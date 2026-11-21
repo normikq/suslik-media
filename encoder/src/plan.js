@@ -20,6 +20,68 @@ const TIERS = [
 
 const even = (x) => Math.max(2, 2 * Math.round(x / 2));
 
+// ---- Потолок битрейта по исходнику (21.11) ----
+// Копия не должна тратить столько же, сколько оригинал: потолок верхней ступени = битрейт видео исходника × доля
+// по кодеку (H.264 и старше сжимают хуже HEVC), пересчитанный к размеру ступени (битрейт растёт примерно как
+// пиксели^0,66: 4K → 1080p ≈ ÷2,5). «Лёгкий» исходник (потолок заметно ниже базового) — у 720p 40 % от верхней.
+const SRC_RATIO = { h264: 0.7, mpeg2video: 0.5, mpeg4: 0.6, vc1: 0.6, wmv3: 0.6, hevc: 1.0, vp9: 1.0, av1: 1.2 };
+const AUDIO_GUESS = { aac: 192e3, ac3: 448e3, eac3: 640e3, dts: 1509e3, truehd: 3000e3, mlp: 3000e3, flac: 1000e3, opus: 128e3,
+  mp3: 192e3, mp2: 224e3, vorbis: 160e3, pcm_s16le: 1536e3, pcm_s24le: 2304e3 };
+const MIN_TOP_RATE = 1.5e6;
+const MIN_SECOND_RATE = 0.8e6;
+const LIGHT_FRACTION = 0.85; // потолок ниже 85 % базового — исходник «лёгкий»
+const SECOND_SHARE = 0.4;
+
+/** Битрейт потока, бит/с: bit_rate ffprobe или тег BPS (mkvmerge пишет его в MKV). null — неизвестно. */
+function streamBps(raw) {
+  const t = raw?.tags || {};
+  for (const v of [raw?.bit_rate, t.BPS, t['BPS-eng'], t.bps]) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+/** Битрейт видео исходника: у дорожки, иначе общий минус звук (по тегам или по типичному для кодека). null — неизвестно. */
+function sourceVideoBps(probe, raw = {}) {
+  const rawById = new Map((raw.streams || []).map((s) => [s.index, s]));
+  const v = probe.streams.find((s) => s.codec_type === 'video');
+  if (!v) return null;
+  const own = v.bit_rate || streamBps(rawById.get(v.index));
+  if (own) return own;
+  const total = Number(probe.format?.bit_rate);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  let audio = 0;
+  for (const a of probe.streams.filter((s) => s.codec_type === 'audio')) {
+    audio += streamBps(rawById.get(a.index)) || AUDIO_GUESS[a.codec_name] || 256e3;
+  }
+  const rest = total - audio;
+  return rest > total * 0.2 ? rest : null; // звук «съел» почти всё — оценке не верим
+}
+
+/** Потолки ступеней по исходнику: меняет tier.maxrate, у верхней — capped. → описание для журнала или ''. */
+function applySourceCaps(video, v, disp, srcBps) {
+  if (!srcBps || !video.length) return '';
+  const ratio = SRC_RATIO[v.codec_name] ?? 0.7;
+  const srcPix = Math.max(1, disp.w * disp.h);
+  const top = video[0];
+  if (top.copy) {
+    // v1-copy: верхняя — копия (без потолка); «лёгкая» копия — 720p 40 % от её битрейта
+    const second = video.find((t) => t.secondary);
+    const eq = srcBps * ratio;
+    if (second && eq < 7e6 * LIGHT_FRACTION) second.maxrate = Math.round(Math.min(second.maxrate, Math.max(MIN_SECOND_RATE, eq * SECOND_SHARE)));
+    return second ? `источник ${(srcBps / 1e6).toFixed(1)} Мбит/с → 720p до ${(second.maxrate / 1e6).toFixed(1)}` : '';
+  }
+  const base = top.maxrate;
+  const eqTop = srcBps * ratio * Math.pow(Math.min(1, (top.width * top.height) / srcPix), 0.66);
+  top.maxrate = Math.round(Math.min(base, Math.max(MIN_TOP_RATE, eqTop)));
+  const light = top.maxrate < base * LIGHT_FRACTION;
+  for (const t of video.slice(1)) {
+    if (light) t.maxrate = Math.round(Math.min(t.maxrate, Math.max(MIN_SECOND_RATE, top.maxrate * SECOND_SHARE)));
+  }
+  return `источник ${(srcBps / 1e6).toFixed(1)} Мбит/с ${v.codec_name} → ` + video.map((t) => `${t.dir} до ${(t.maxrate / 1e6).toFixed(1)}`).join(', ');
+}
+
 // Что NVDEC декодирует наверняка (кадры сразу в памяти GPU). Остальное (H.264 10 бит, 4:2:2, MPEG-4 ASP…) — масштаб на CPU
 const NVDEC_OK = {
   h264: ['yuv420p', 'yuvj420p'],
@@ -103,14 +165,17 @@ function buildPlan(probe, profile, raw = {}) {
   const skipped = [];
 
   let video;
+  let rateNote = '';
   let tonemap = false;
   let dovi = null;
   if (profile === 'v1-copy') {
     video = copyTiers(v, displaySize(v, rawById.get(v.index)));
+    rateNote = applySourceCaps(video, v, displaySize(v, rawById.get(v.index)), sourceVideoBps(probe, raw));
   } else if (profile === 'v1') {
     tonemap = isHdr(v);
     dovi = doviInfo(v, rawById.get(v.index));
     video = videoTiers(displaySize(v, rawById.get(v.index)));
+    rateNote = applySourceCaps(video, v, displaySize(v, rawById.get(v.index)), sourceVideoBps(probe, raw));
   } else {
     throw Object.assign(new Error(`неизвестный профиль ${profile}`), { retryable: false });
   }
@@ -132,7 +197,7 @@ function buildPlan(probe, profile, raw = {}) {
     subs.push({ dir: `s${subs.length}`, src_index: s.index, language: lang2(s.language), name: trackName(s.language, s.title, 'subtitle', subs.length), forced: !!s.forced });
   }
 
-  return { profile, srcVideoIndex: v.index, srcCodec: v.codec_name || '', srcPixFmt: v.pix_fmt || '', fps, interlaced: /^(tt|bb|tb|bt)$/.test(rawById.get(v.index)?.field_order || ''), tonemap, dovi, video, audio, subs, skipped };
+  return { profile, srcVideoIndex: v.index, srcCodec: v.codec_name || '', srcPixFmt: v.pix_fmt || '', fps, interlaced: /^(tt|bb|tb|bt)$/.test(rawById.get(v.index)?.field_order || ''), tonemap, dovi, video, audio, subs, skipped, rateNote };
 }
 
 function hlsOut(dir, file) {
@@ -278,4 +343,4 @@ function planDirs(plan) {
   return [...plan.video, ...plan.audio, ...plan.subs].map((x) => x.dir);
 }
 
-module.exports = { buildPlan, buildFfmpegArgs, planDirs, gpuPathOk, videoTiers, SEG, AUDIO_BITRATE, MAX_AUDIO, MAX_SUBS };
+module.exports = { buildPlan, buildFfmpegArgs, planDirs, gpuPathOk, sourceVideoBps, applySourceCaps, videoTiers, SEG, AUDIO_BITRATE, MAX_AUDIO, MAX_SUBS };

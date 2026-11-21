@@ -157,7 +157,7 @@ async function processJob(job, ctx) {
       log.info(`[encode] ${profile} ${cfg.encoder}: ${videoDesc}; ` +
         `звук ${plan.audio.length}; субтитры ${plan.subs.length}; пропущено ${plan.skipped.length}; тонмаппинг ${plan.tonemapPath || 'нет'}` +
         `${plan.dovi ? ` (DV ${plan.dovi.profile ?? '?'}${plan.dovi.needsRpu ? ', по RPU' : ''})` : ''}` +
-        `; масштаб ${plan.gpu ? 'GPU' : 'CPU'}`);
+        `; масштаб ${plan.gpu ? 'GPU' : 'CPU'}${plan.rateNote ? `; потолок: ${plan.rateNote}` : ''}`);
       const durS = probe.duration_ms / 1000;
       const t0 = Date.now();
       const kv = {};

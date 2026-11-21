@@ -68,6 +68,8 @@ s0/ … s5/  index.m3u8, subs.vtt    # текстовые субтитры, до
 - Звук DTS/TrueHD/AC3/E-AC3 и прочее → AAC-LC стерео (`mp4a.40.2`), 128 кбит (до 21.11 — 160).
 - Видео v1 с 21.11 — HEVC **Main10** (`hvc1.2.4…`), 1080p `cq 23` `p4`, 720p `cq 25` `p2`: около −30% места при VMAF не ниже прежних 8 бит `cq 21`
   (RTX 3060 Ti, Cyberpunk Edgerunners и Biutiful). Плеер сайта проверяет поддержку Main10 отдельно (`hls.codec` в variant-url).
+- Потолок битрейта с 21.11 — по исходнику: 1080p не выше ~70 % видео H.264-исходника (HEVC — 100 %, 4K пересчитан к 1080p),
+  у «лёгких» исходников 720p — 40 % от 1080p (`encoder/README.md`). WEB-DL «Айда» 4,5 Мбит/с: 1080p до 2,5, 720p до 1,0 вместо 7 и 4.
 - HDR (PQ/HLG, Dolby Vision) → SDR, `VIDEO-RANGE=SDR`. Тонмаппинг: `libplacebo` на видеокарте через Vulkan (масштаб + bt.2390 + bt709 за проход, DV по RPU), запасной — уменьшение до 1080p, затем `zscale`+`tonemap=hable`; DV 5 без libplacebo — `failed` без повтора (`encoder/README.md`, «Тонмаппинг HDR → SDR»).
 - Пример: `master-v1.m3u8`, `media-1080p.m3u8`.
 

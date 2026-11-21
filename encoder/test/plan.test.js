@@ -42,8 +42,10 @@ test('аргументы ffmpeg v1: ключевые кадры каждые 6 �
   assert.equal(a.filter((x) => x === 'expr:gte(t,n_forced*6)').length, 2);
   assert.equal(a.filter((x) => x === 'hevc_nvenc').length, 2);
   assert.match(s, /-no-scenecut 1/);
-  assert.match(s, /-maxrate 7000000 -bufsize 14000000/);
-  assert.match(s, /-maxrate 4000000 -bufsize 8000000/);
+  // потолки — по исходнику (applySourceCaps), не выше базовых 7 и 4 Мбит/с; в аргументах — они же, bufsize ×2
+  const [m1, m2] = plan.video.map((t) => t.maxrate);
+  assert.ok(m1 <= 7e6 && m2 <= 4e6, `${m1} ${m2}`);
+  assert.ok(s.includes(`-maxrate ${m1} -bufsize ${m1 * 2}`) && s.includes(`-maxrate ${m2} -bufsize ${m2 * 2}`));
   assert.equal(a.filter((x) => x === 'independent_segments+single_file').length, 4); // 2 видео + 2 звука
   assert.match(s, /tonemap=tonemap=hable/);
   assert.match(s, /-map 0:3 -c:s webvtt/);
@@ -76,7 +78,7 @@ test('v1-copy 1080p: копия + 720p с ключевыми кадрами ис
   assert.equal(a[a.indexOf('-filter_complex') + 1], '[0:0]format=yuv420p,scale=1280:720,setsar=1[c720p]');
   const enc = a.slice(a.indexOf('[c720p]', a.indexOf('-filter_complex') + 2));
   const e = enc.join(' ');
-  assert.match(e, /-c:v hevc_nvenc .*-cq 24 .*-maxrate 4000000 -bufsize 8000000/);
+  assert.match(e, new RegExp(`-c:v hevc_nvenc .*-cq 24 .*-maxrate ${plan.video[1].maxrate} -bufsize ${plan.video[1].maxrate * 2}`));
   assert.match(e, /-no-scenecut 1 -g (\d+) -force_key_frames source -forced-idr 1/);
   assert.ok(Number(/-g (\d+)/.exec(e)[1]) >= 1000);
   assert.doesNotMatch(s, /expr:gte/); // своих ключевых кадров у 720p нет
@@ -229,8 +231,8 @@ test('v1 в 10 битах: main10, p010le, у 720p свои cq и пресет; 
   const a = buildFfmpegArgs(t, sdr, '/src.mkv', '/w');
   const s = a.join(' ');
   assert.match(a[a.indexOf('-filter_complex') + 1], /scale_cuda=w=1920:h=1080:format=p010le,split=2/);
-  assert.match(s, /-preset p4 -tune hq -profile:v main10 -rc vbr -cq 23 .*-maxrate 7000000/);
-  assert.match(s, /-preset p2 -tune hq -profile:v main10 -rc vbr -cq 25 .*-maxrate 4000000/);
+  assert.match(s, /-preset p4 -tune hq -profile:v main10 -rc vbr -cq 23 .*-maxrate \d+/);
+  assert.match(s, /-preset p2 -tune hq -profile:v main10 -rc vbr -cq 25 .*-maxrate \d+/);
   // на CPU (повтор после сбоя) — тот же формат
   const c = buildFfmpegArgs(t, { ...sdr, gpu: false }, '/src.mkv', '/w');
   assert.ok(c[c.indexOf('-filter_complex') + 1].startsWith('[0:0]format=p010le,split=2'));
@@ -246,4 +248,34 @@ test('v1 в 10 битах: main10, p010le, у 720p свои cq и пресет; 
   assert.match(cp.join(' '), /-preset p2 -tune hq -profile:v main -rc vbr -cq 25 /);
   // звук 128 кбит/с
   assert.match(s, /-c:a aac -profile:a aac_low -b:a 128000/);
+});
+
+test('потолок битрейта по исходнику: 1080p ≤ 70 % видео H.264 (HEVC — 100 %, 4K пересчитан), 720p лёгких — 40 %', () => {
+  const { sourceVideoBps } = require('../src/plan');
+  const mk = (codec, w, h, total, audio, extra = {}) => ({ duration_ms: 3132000, format: { bit_rate: total }, streams: [
+    { index: 0, codec_type: 'video', codec_name: codec, width: w, height: h, pix_fmt: 'yuv420p', color_transfer: 'bt709', avg_frame_rate: '24000/1001', bit_rate: null, ...extra },
+    ...audio.map((c, i) => ({ index: i + 1, codec_type: 'audio', codec_name: c, channels: 6, language: 'rus' }))] });
+  const caps = (p, prof = 'v1', raw) => buildPlan(p, prof, raw).video.map((t) => t.maxrate);
+
+  // «Айда»: WEB-DL H.264 4,48 Мбит/с, два AC3 по ~448 кбит/с → видео ~3,6 → 1080p 2,5, 720p 40 %
+  const ayda = mk('h264', 1920, 1080, 4482000, ['ac3', 'ac3']);
+  assert.equal(Math.round(sourceVideoBps(ayda) / 1e5), 36);
+  assert.deepEqual(caps(ayda), [2510200, 1004080]);
+  // битрейт дорожки из тега BPS (MKV) важнее оценки по звуку
+  assert.equal(caps(ayda, 'v1', { streams: [{ index: 0, tags: { BPS: '3000000' } }] })[0], 2100000);
+  // тяжёлый (Biutiful): потолки базовые
+  assert.deepEqual(caps(mk('h264', 1920, 1080, 11944233, ['dts', 'ac3'])), [6991063, 4000000]);
+  // 4K HEVC 14,9: пересчёт к 1080p (÷~2,5), 720p лёгкая
+  assert.deepEqual(caps(mk('hevc', 3840, 2160, 14900000, ['eac3'])).map((x) => Math.round(x / 1e5)), [57, 23]);
+  // нижние границы и неизвестный битрейт
+  assert.deepEqual(caps(mk('h264', 1920, 1080, 1200000, ['aac'])), [1500000, 800000]);
+  assert.deepEqual(caps(mk('h264', 1920, 1080, null, ['aac'])), [7000000, 4000000]);
+  // v1-copy: копия без потолка, 720p лёгкой копии — 40 % её битрейта
+  const cp = buildPlan(mk('hevc', 1920, 1080, 4000000, ['aac']), 'v1-copy');
+  assert.equal(cp.video[0].maxrate, undefined);
+  assert.equal(cp.video[1].maxrate, 1523200);
+  // в аргументах ffmpeg — эти потолки и bufsize ×2
+  const a = buildFfmpegArgs({ ...cfg, tenBit: true, cq720: 25, nvencPreset720: 'p2' }, buildPlan(ayda, 'v1'), '/src.mkv', '/w').join(' ');
+  assert.match(a, /-maxrate 2510200 -bufsize 5020400/);
+  assert.match(a, /-maxrate 1004080 -bufsize 2008160/);
 });
