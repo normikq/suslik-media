@@ -167,7 +167,25 @@ function parseDetails(d, type) {
 }
 
 function keyOf(l) {
-  return `${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
+  // p2: с 21.11 фильм берётся тот же, что у постера; прежние записи (свой поиск, «Opera Ayda» вместо «Айда!») не читаются
+  return `p2|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
+}
+
+// Фильм TMDB постера: те же запросы, что у сайта (library-model getPosterQueries), и тот же поиск и кэш (posters.tmdbRef).
+// Иначе постер и страница фильма могли указывать на разные произведения: «Айда!» (сериал) и «Opera Ayda» (фильм, Египет),
+// оба 2026 — свой поиск страницы шёл с языком ru-RU и брал первое совпадение по году. Тесты подменяют (_setPosterRef).
+let posterRef = (q) => require("./posters").tmdbRef(q);
+
+async function posterMatch(m) {
+  let queries = [];
+  try { queries = model.getPosterQueries(m) || []; } catch { /* без файлов */ }
+  for (const q of queries) {
+    try {
+      const ref = await posterRef(q);
+      if (ref && ref.id && (ref.media_type === "movie" || ref.media_type === "tv")) return { id: ref.id, media_type: ref.media_type };
+    } catch { /* следующий запрос */ }
+  }
+  return null;
 }
 
 function remember(key, body) {
@@ -191,7 +209,8 @@ async function detailsFor(m) {
   if (inflight.has(key)) return inflight.get(key);
   const job = (async () => {
     try {
-      const match = await findMatch(l);
+      // сначала — тот же фильм, что у постера; свой поиск — только если постер не нашёлся
+      const match = (await posterMatch(m)) || (await findMatch(l));
       if (!match) {
         const body = { found: false };
         remember(key, body);
@@ -223,6 +242,9 @@ module.exports = {
   ageOf,
   _setHttp(fn) {
     httpGet = fn;
+  },
+  _setPosterRef(fn) {
+    posterRef = fn || ((q) => require("./posters").tmdbRef(q));
   },
   _reset() {
     cache.clear();

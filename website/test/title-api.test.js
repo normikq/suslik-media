@@ -108,6 +108,7 @@ let token;
 
 test.before(async () => {
   tmdb._setHttp(async (url, params) => fakeTmdb(url, params));
+  tmdb._setPosterRef(async () => null); // постер не найден — страница ищет сама (свой поиск проверяют тесты ниже)
   titleRoutes.setMagnetLookup(async id => MAGNETS[id] || null);
   server = createApp().listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
@@ -243,4 +244,20 @@ test("title: возраст — Россия с плюсом, иначе США,
   assert.equal(tmdb.ageOf({ release_dates: { results: [{ iso_3166_1: "US", release_dates: [{ certification: "R" }] }] } }, "movie"), "R");
   assert.equal(tmdb.ageOf({ content_ratings: { results: [{ iso_3166_1: "RU", rating: "16" }] } }, "tv"), "16+");
   assert.equal(tmdb.ageOf({}, "movie"), null);
+});
+
+test("title: фильм тот же, что у постера — свой поиск не нужен («Айда!», а не «Opera Ayda»)", async () => {
+  tmdb._reset();
+  calls = [];
+  const asked = [];
+  tmdb._setPosterRef(async q => { asked.push(q); return { id: 95396, media_type: "tv" }; });
+  try {
+    const { json } = await get("/api/title/1");
+    assert.equal(json.type, "tv");
+    assert.equal(json.tmdb_id, 95396);
+    assert.ok(asked.length >= 1, "спросили постер");
+    assert.ok(!calls.some(c => c.url.includes("/search/")), "свой поиск TMDB не шёл");
+  } finally {
+    tmdb._setPosterRef(async () => null);
+  }
 });
