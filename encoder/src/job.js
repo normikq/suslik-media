@@ -35,7 +35,8 @@ async function processJob(job, ctx) {
   // задание «звук» (§18): внешние озвучки в xN/; без type — видео, как раньше
   if (job.type === 'audio') return processAudioJob(job, ctx, JobError);
   const { cfg, api, log, signal } = ctx;
-  const state = { stage: 'probe', progress: 0, eta_s: null, fps: null };
+  // speed — скорость кодирования ×N к длительности (ffmpeg speed), для прогноза заказов на сайте (docs/AI-ORDER.md §2.8)
+  const state = { stage: 'probe', progress: 0, eta_s: null, fps: null, speed: null, profile: null };
   const jobDir = path.join(cfg.workDir, String(job.job_id).replace(/[^\w.-]/g, '_'));
   let timer = null;
   let readyId = null;
@@ -47,6 +48,10 @@ async function processJob(job, ctx) {
     if (ctl.cancelled) return;
     const body = { job_id: job.job_id, stage: state.stage, progress: Math.round(state.progress * 1000) / 1000, eta_s: state.eta_s };
     if (state.fps !== null) body.fps = state.fps;
+    if (state.stage === 'encode' && state.speed > 0) {
+      body.encode_speed = state.speed;
+      if (state.profile) body.profile = state.profile;
+    }
     try { await api.progress(body); } catch (e) {
       if (ctl.take(e)) { clearInterval(timer); return; }
       log.warn(`[progress] ${e.message}`);
@@ -129,6 +134,7 @@ async function processJob(job, ctx) {
     // 4. кодирование
     state.stage = 'encode';
     state.progress = 0;
+    state.profile = profile;
     let plan;
     try {
       plan = buildPlan(probe, profile, raw);
@@ -174,6 +180,7 @@ async function processJob(job, ctx) {
               state.progress = Math.min(0.999, us / 1e6 / durS);
               const speed = parseFloat(kv.speed);
               state.eta_s = speed > 0 ? Math.round((durS - us / 1e6) / speed) : null;
+              state.speed = speed > 0 ? Math.round(speed * 100) / 100 : null;
             }
             const fps = parseFloat(kv.fps);
             state.fps = Number.isFinite(fps) ? Math.round(fps) : null;
@@ -224,14 +231,20 @@ async function processJob(job, ctx) {
     if (ctx.beforeUpload) await ctx.beforeUpload();
     ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
+    const upT0 = Date.now();
     try {
       await upload(cfg, outDir, hlsId, profile, { signal: jsig, log, onProgress: onUpload, name: uploadName });
     } catch (e) { throw new JobError('upload', e.message, true); } finally { ctx.afterUpload?.(); }
     ctl.check();
 
-    // 7. done
+    const uploadMs = Date.now() - upT0;
+
+    // 7. done. encode_speed (×N к длительности) и upload_bps — для прогноза заказов (§2.8); без кодирования (resume) — без encode_speed
+    const doneBody = { job_id: job.job_id, hls_id: hlsId, profile, manifest: out.manifest, manifest_sha256: out.sha256, bytes: out.bytes };
+    if (encodeMs > 0 && probe.duration_ms > 0) doneBody.encode_speed = Math.round((probe.duration_ms / encodeMs) * 100) / 100;
+    if (uploadMs >= 1000 && out.bytes > 0) doneBody.upload_bps = Math.round(out.bytes / (uploadMs / 1000));
     try {
-      await api.done({ job_id: job.job_id, hls_id: hlsId, profile, manifest: out.manifest, manifest_sha256: out.sha256, bytes: out.bytes });
+      await api.done(doneBody);
     } catch (e) {
       if (ctl.take(e)) throw e;
       throw new JobError('done', `POST done: ${e.message}`, true);
