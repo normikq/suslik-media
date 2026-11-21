@@ -11,7 +11,8 @@ const { fingerprintUrl } = require('./fingerprint');
 const { buildPlan, buildFfmpegArgs, planDirs } = require('./plan');
 const { tonemapPathFor } = require('./tonemap');
 const { finalizeOutput } = require('./manifest');
-const { upload } = require('./upload');
+const { upload, tmpName } = require('./upload');
+const { readyKey, loadReady, saveReady, dropReady } = require('./ready');
 const { run, lastLine } = require('./proc');
 const { processAudioJob } = require('./audiojob');
 const { createJobControl, cancelledResult, reportFailed } = require('./cancel');
@@ -37,6 +38,7 @@ async function processJob(job, ctx) {
   const state = { stage: 'probe', progress: 0, eta_s: null, fps: null };
   const jobDir = path.join(cfg.workDir, String(job.job_id).replace(/[^\w.-]/g, '_'));
   let timer = null;
+  let readyId = null;
   // jsig — сигнал задания: остановка воркера или снятие на сайте; signal — только остановка воркера
   const ctl = createJobControl(signal);
   const jsig = ctl.signal;
@@ -132,71 +134,88 @@ async function processJob(job, ctx) {
       plan = buildPlan(probe, profile, raw);
       plan.tonemapPath = profile === 'v1' ? tonemapPathFor(cfg, plan) : null; // DV без базы HDR10 и без libplacebo — без повтора
     } catch (e) { throw new JobError('encode', e.message, e.retryable !== false); }
-    const outDir = path.join(jobDir, profile);
-    fs.rmSync(jobDir, { recursive: true, force: true });
-    for (const d of planDirs(plan)) fs.mkdirSync(path.join(outDir, d), { recursive: true });
-    let args = buildFfmpegArgs(cfg, plan, job.mirror_url, outDir);
-    plan.gpu = args.includes('-hwaccel_output_format');
-    const videoDesc = profile === 'v1-copy'
-      ? plan.video.map((t) => (t.copy ? `копия ${t.dir}` : `${t.dir}${t.sourceKeys ? ' (force_key_frames source)' : ''}`)).join(' + ')
-      : `видео ${plan.video.map((t) => `${t.dir} ${t.width}x${t.height}`).join(', ')}`;
-    log.info(`[encode] ${profile} ${cfg.encoder}: ${videoDesc}; ` +
-      `звук ${plan.audio.length}; субтитры ${plan.subs.length}; пропущено ${plan.skipped.length}; тонмаппинг ${plan.tonemapPath || 'нет'}` +
-      `${plan.dovi ? ` (DV ${plan.dovi.profile ?? '?'}${plan.dovi.needsRpu ? ', по RPU' : ''})` : ''}` +
-      `; масштаб ${plan.gpu ? 'GPU' : 'CPU'}`);
-    const durS = probe.duration_ms / 1000;
-    const t0 = Date.now();
-    const kv = {};
-    const encodeOnce = () => run(cfg.ffmpeg, args, {
-      signal: jsig,
-      tailBytes: 16384,
-      onLine(line) {
-        const i = line.indexOf('=');
-        if (i < 0) return;
-        kv[line.slice(0, i)] = line.slice(i + 1);
-        if (line.startsWith('progress=')) {
-          const us = Number(kv.out_time_us ?? kv.out_time_ms);
-          if (Number.isFinite(us) && us > 0) {
-            state.progress = Math.min(0.999, us / 1e6 / durS);
-            const speed = parseFloat(kv.speed);
-            state.eta_s = speed > 0 ? Math.round((durS - us / 1e6) / speed) : null;
-          }
-          const fps = parseFloat(kv.fps);
-          state.fps = Number.isFinite(fps) ? Math.round(fps) : null;
-        }
-      },
-    });
-    log.info(`[encode] ffmpeg ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
-    let r = await encodeOnce();
-    ctl.check();
-    if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
-    if (r.code !== 0 && plan.gpu) {
-      // путь на видеокарте не взлетел (старый ffmpeg, необычный исходник) — сразу повтор с масштабом на CPU
-      log.warn(`[encode] на GPU не вышло (ffmpeg exit ${r.code}: ${lastLine(r.stderr)}) — повтор с масштабом на CPU`);
-      plan.gpu = false;
-      fs.rmSync(outDir, { recursive: true, force: true });
+    // закодировано раньше (выгрузка упала, воркер остановили, done не прошёл) — сразу выгрузка, src/ready.js
+    readyId = readyKey(hlsId, profile, fingerprint, buildFfmpegArgs(cfg, plan, 'SRC', 'OUT'));
+    const saved = loadReady(cfg, readyId);
+    let outDir = path.join(jobDir, profile);
+    let out;
+    let encodeMs = 0;
+    let uploadName;
+    if (saved) {
+      outDir = saved.outDir;
+      out = saved.out;
+      uploadName = saved.tmpName;
+      log.info(`[resume] ${hlsId}/${profile} закодирован раньше (${new Date(saved.at).toISOString()}) — без кодирования, сразу выгрузка`);
+    } else {
+      fs.rmSync(jobDir, { recursive: true, force: true });
       for (const d of planDirs(plan)) fs.mkdirSync(path.join(outDir, d), { recursive: true });
-      args = buildFfmpegArgs(cfg, plan, job.mirror_url, outDir);
-      state.progress = 0;
+      let args = buildFfmpegArgs(cfg, plan, job.mirror_url, outDir);
+      plan.gpu = args.includes('-hwaccel_output_format');
+      const videoDesc = profile === 'v1-copy'
+        ? plan.video.map((t) => (t.copy ? `копия ${t.dir}` : `${t.dir}${t.sourceKeys ? ' (force_key_frames source)' : ''}`)).join(' + ')
+        : `видео ${plan.video.map((t) => `${t.dir} ${t.width}x${t.height}`).join(', ')}`;
+      log.info(`[encode] ${profile} ${cfg.encoder}: ${videoDesc}; ` +
+        `звук ${plan.audio.length}; субтитры ${plan.subs.length}; пропущено ${plan.skipped.length}; тонмаппинг ${plan.tonemapPath || 'нет'}` +
+        `${plan.dovi ? ` (DV ${plan.dovi.profile ?? '?'}${plan.dovi.needsRpu ? ', по RPU' : ''})` : ''}` +
+        `; масштаб ${plan.gpu ? 'GPU' : 'CPU'}`);
+      const durS = probe.duration_ms / 1000;
+      const t0 = Date.now();
+      const kv = {};
+      const encodeOnce = () => run(cfg.ffmpeg, args, {
+        signal: jsig,
+        tailBytes: 16384,
+        onLine(line) {
+          const i = line.indexOf('=');
+          if (i < 0) return;
+          kv[line.slice(0, i)] = line.slice(i + 1);
+          if (line.startsWith('progress=')) {
+            const us = Number(kv.out_time_us ?? kv.out_time_ms);
+            if (Number.isFinite(us) && us > 0) {
+              state.progress = Math.min(0.999, us / 1e6 / durS);
+              const speed = parseFloat(kv.speed);
+              state.eta_s = speed > 0 ? Math.round((durS - us / 1e6) / speed) : null;
+            }
+            const fps = parseFloat(kv.fps);
+            state.fps = Number.isFinite(fps) ? Math.round(fps) : null;
+          }
+        },
+      });
       log.info(`[encode] ffmpeg ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
-      r = await encodeOnce();
+      let r = await encodeOnce();
       ctl.check();
       if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
-    }
-    if (r.code !== 0) throw new JobError('encode', `ffmpeg exit ${r.code}: ${lastLine(r.stderr)}`, true);
-    const encodeMs = Date.now() - t0;
-    log.info(`[encode] готово за ${(encodeMs / 1000).toFixed(1)} с (${plan.tonemapPath || 'без тонмаппинга'}, масштаб ${plan.gpu ? 'GPU' : 'CPU'})`);
-    state.progress = 1;
-    state.eta_s = 0;
-    state.fps = null;
+      if (r.code !== 0 && plan.gpu) {
+        // путь на видеокарте не взлетел (старый ffmpeg, необычный исходник) — сразу повтор с масштабом на CPU
+        log.warn(`[encode] на GPU не вышло (ffmpeg exit ${r.code}: ${lastLine(r.stderr)}) — повтор с масштабом на CPU`);
+        plan.gpu = false;
+        fs.rmSync(outDir, { recursive: true, force: true });
+        for (const d of planDirs(plan)) fs.mkdirSync(path.join(outDir, d), { recursive: true });
+        args = buildFfmpegArgs(cfg, plan, job.mirror_url, outDir);
+        state.progress = 0;
+        log.info(`[encode] ffmpeg ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
+        r = await encodeOnce();
+        ctl.check();
+        if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
+      }
+      if (r.code !== 0) throw new JobError('encode', `ffmpeg exit ${r.code}: ${lastLine(r.stderr)}`, true);
+      encodeMs = Date.now() - t0;
+      log.info(`[encode] готово за ${(encodeMs / 1000).toFixed(1)} с (${plan.tonemapPath || 'без тонмаппинга'}, масштаб ${plan.gpu ? 'GPU' : 'CPU'})`);
+      state.progress = 1;
+      state.eta_s = 0;
+      state.fps = null;
 
-    // 5. проверка плейлистов, субтитры, manifest.json
-    state.stage = 'verify';
-    let out;
-    try {
-      out = finalizeOutput({ outDir, plan, job, hlsId, fingerprint, durationMs: probe.duration_ms, encoder: cfg.encoder, ffmpegVersion: ctx.ffmpegVersion });
-    } catch (e) { throw new JobError('verify', e.message, false); }
-    log.info(`[verify] ${out.bytes} байт, manifest ${out.sha256}`);
+      // 5. проверка плейлистов, субтитры, manifest.json
+      state.stage = 'verify';
+      try {
+        out = finalizeOutput({ outDir, plan, job, hlsId, fingerprint, durationMs: probe.duration_ms, encoder: cfg.encoder, ffmpegVersion: ctx.ffmpegVersion });
+      } catch (e) { throw new JobError('verify', e.message, false); }
+      log.info(`[verify] ${out.bytes} байт, manifest ${out.sha256}`);
+      // сохранить до выгрузки: при сбое дальше повтор задания не кодирует заново
+      try {
+        uploadName = tmpName(hlsId, profile);
+        outDir = saveReady(cfg, readyId, outDir, { hls_id: hlsId, profile, fingerprint, out, tmpName: uploadName }).outDir;
+      } catch (e) { log.warn(`[resume] не сохранил закодированное: ${e.message}`); }
+    }
 
     // 6. CDN. Видеокарта свободна — цикл берёт следующее задание (конвейер); выгрузки идут по очереди
     state.stage = 'upload';
@@ -206,7 +225,7 @@ async function processJob(job, ctx) {
     ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
     try {
-      await upload(cfg, outDir, hlsId, profile, { signal: jsig, log, onProgress: onUpload });
+      await upload(cfg, outDir, hlsId, profile, { signal: jsig, log, onProgress: onUpload, name: uploadName });
     } catch (e) { throw new JobError('upload', e.message, true); } finally { ctx.afterUpload?.(); }
     ctl.check();
 
@@ -218,10 +237,14 @@ async function processJob(job, ctx) {
       throw new JobError('done', `POST done: ${e.message}`, true);
     }
     log.info(`[done] ${job.job_id} → ${hlsId}/${profile}`);
+    dropReady(cfg, readyId);
     return { result: 'done', hls_id: hlsId, profile, bytes: out.bytes, manifest: out.manifest, outDir, encode_ms: encodeMs };
   } catch (e) {
     // снято на сайте: ошибка этапа после убитого ffmpeg/rsync — следствие отмены, failed не шлём
-    if (ctl.take(e) || ctl.cancelled) return cancelledResult(job, state.stage, ctl.cancelled, log);
+    if (ctl.take(e) || ctl.cancelled) {
+      if (readyId) dropReady(cfg, readyId); // снято на сайте — сохранённое не нужно
+      return cancelledResult(job, state.stage, ctl.cancelled, log);
+    }
     const je = e instanceof JobError ? e : new JobError(state.stage, e.message || String(e), true);
     log.error(`[failed] ${job.job_id} ${je.stage}: ${je.message} (retryable=${je.retryable})`);
     await reportFailed(api, log, { job_id: job.job_id, stage: je.stage, error: je.message.slice(0, 500), retryable: je.retryable });

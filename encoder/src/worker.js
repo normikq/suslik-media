@@ -7,6 +7,7 @@ const path = require('node:path');
 const { run } = require('./proc');
 const { processJob, sleep } = require('./job');
 const { detectTonemap, describeTonemap } = require('./tonemap');
+const { READY_DIR, pruneReady } = require('./ready');
 
 const ENCODER_NAME = { nvenc: 'hevc_nvenc', x265: 'libx265', x264: 'libx264' };
 
@@ -87,7 +88,7 @@ const RESTART_MARK = '.restart';
 function cleanWork(workDir) {
   if (!fs.existsSync(workDir)) return;
   for (const e of fs.readdirSync(workDir)) {
-    if (e === '.lock' || e === RESTART_MARK) continue;
+    if (e === '.lock' || e === RESTART_MARK || e === READY_DIR) continue;
     fs.rmSync(path.join(workDir, e), { recursive: true, force: true });
   }
 }
@@ -101,6 +102,7 @@ function cleanWork(workDir) {
  */
 async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false, onResult, processFn = processJob }) {
   cleanWork(cfg.workDir);
+  try { pruneReady(cfg); } catch (e) { log.warn(`[resume] ${e.message}`); }
   const pipeline = cfg.pipeline !== false && !cfg.once;
   const active = new Set(); // { gpu: true — до начала выгрузки, promise, release }
   let uploadTail = Promise.resolve();

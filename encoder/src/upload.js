@@ -107,7 +107,8 @@ function checkAnswer(answer, hlsId, profile) {
 }
 
 function uploadRsync(cfg, srcDir, hlsId, profile, opts) {
-  return rsyncFinalize(cfg, srcDir, tmpName(hlsId, profile), cfg.upload.finalizeCmd, hlsId, profile, opts);
+  // opts.name — та же папка на CDN при повторе сохранённого задания (src/ready.js): rsync --partial докачивает
+  return rsyncFinalize(cfg, srcDir, opts.name || tmpName(hlsId, profile), cfg.upload.finalizeCmd, hlsId, profile, opts);
 }
 
 /**
