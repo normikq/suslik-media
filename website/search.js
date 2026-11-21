@@ -188,7 +188,8 @@ const providers = {
 };
 
 // Русскоязычные трекеры (приоритетные): rutor, rutracker, kinozal.
-Object.assign(providers, require("./search-ru").make({ int, parseSize, normHash }));
+const searchRu = require("./search-ru");
+Object.assign(providers, searchRu.make({ int, parseSize, normHash }));
 
 function enabledProviders() {
   const wanted = String(process.env.SEARCH_PROVIDERS || "rutor,rutracker,kinozal,nnmclub,prowlarr,jackett,apibay,nyaa")
@@ -223,30 +224,42 @@ function getResult(id) {
 }
 
 // ---- поиск ----------------------------------------------------------------------------------
-const searchCache = new Map(); // query -> { out, until }
+const searchCache = new Map(); // "запрос|набор трекеров" -> { out, until }
 const SEARCH_CACHE_MS = 5 * 60 * 1000;
+const providerHealth = new Map(); // name -> { last_ok_at, last_error, last_error_at } (unix, с)
 
-async function search(rawQuery) {
+// Набор трекеров: по умолчанию SEARCH_PROVIDERS; opts.providers (заказ: ORDER_SEARCH_PROVIDERS) — свой набор из
+// включённых трекеров, независимо от SEARCH_PROVIDERS. Неизвестные и выключенные имена пропускаются.
+function providerSet(list) {
+  if (!Array.isArray(list)) return enabledProviders();
+  const seen = new Set();
+  return list.map(s => String(s || "").trim().toLowerCase())
+    .filter(n => n && !seen.has(n) && seen.add(n) && providers[n] && providers[n].enabled());
+}
+
+async function search(rawQuery, opts = {}) {
   const q = String(rawQuery || "").replace(/\s+/g, " ").trim().slice(0, 120);
   if (q.length < 2) { const e = new Error("Введите минимум 2 символа."); e.status = 400; throw e; }
-  const cacheKey = q.toLowerCase() + "|" + enabledProviders().join(",");
+  const names = providerSet(opts && opts.providers);
+  const cacheKey = q.toLowerCase() + "|" + names.join(",");
   const hit = searchCache.get(cacheKey);
   if (hit && hit.until > Date.now()) return hit.out;
 
-  const names = enabledProviders();
   const started = Date.now();
   const settled = await Promise.all(names.map(async name => {
     const t0 = Date.now();
     try {
       const rows = await providers[name].search(q);
+      providerHealth.set(name, { ...(providerHealth.get(name) || {}), last_ok_at: Math.floor(Date.now() / 1000) });
       return { name, ok: true, rows, ms: Date.now() - t0 };
     } catch (err) {
-      const raw = String(err.message || err);
+      const raw = searchRu.redact(String(err.message || err));
       const code = err.code || (/ENOTFOUND|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ECONNABORTED/.exec(raw) || [])[0];
       const hint = { ENOTFOUND: "домен не найден с этого сервера (DNS/блокировка)", ETIMEDOUT: "нет ответа (таймаут или блокировка)",
         ECONNREFUSED: "соединение отклонено", ECONNRESET: "соединение сброшено (блокировка?)", ECONNABORTED: "таймаут" }[code];
       const msg = (hint ? `${hint}: укажите зеркало в .env или уберите «${name}» из SEARCH_PROVIDERS` : raw).slice(0, 160);
       console.warn(`[поиск:${name}] ошибка: ${raw.slice(0, 160)} (${Date.now() - t0} мс)`);
+      providerHealth.set(name, { ...(providerHealth.get(name) || {}), last_error: msg, last_error_at: Math.floor(Date.now() / 1000) });
       return { name, ok: false, rows: [], error: msg, ms: Date.now() - t0 };
     }
   }));
@@ -273,7 +286,10 @@ async function search(rawQuery) {
     const magnet = r.magnet || buildMagnet(r.infoHash, r.title); // RU-трекеры с закрытым доступом получают magnet лениво, при добавлении
     const id = storeResult({ ...r, magnet });
     return { id, title: r.title, size: r.size, seeders: r.seeders, leechers: r.leechers, date: r.date,
-      provider: r.provider, ru: !!r.ru, kind: classify(r.title, r.cats), sources: r.sources, infoHash: r.infoHash || null, hasMagnet: !!magnet, magnet: magnet || null };
+      provider: r.provider, ru: !!r.ru, kind: classify(r.title, r.cats), sources: r.sources, infoHash: r.infoHash || null, hasMagnet: !!magnet, magnet: magnet || null,
+      // «ленивая» раздача закрытого трекера: magnet — через resolveLazy(getResult(id)); ключ (трекер, id) для слияния
+      providerKey: r.providerKey,
+      lazy: r.lazy && !magnet ? { tracker: r.lazy.tracker || r.providerKey, id: String(r.lazy.topic || r.lazy.id || "") } : null };
   });
   await refineKinds(results).catch(() => {}); // тип по TMDB (мультфильмы и т. п.)
   const out = {
@@ -292,10 +308,37 @@ async function resolveLazy(r) {
   const x = await p.resolve(r);
   return { magnet: x.magnet || buildMagnet(x.infoHash, r.title), infoHash: x.infoHash || "" };
 }
+// Для заказа: magnet и HTML страницы раздачи (RuTracker — описание с MediaInfo); у других трекеров html — "".
+// r — результат getResult(id) (с providerKey и lazy). Старый resolveLazy не меняется.
+async function resolveLazyDetailed(r) {
+  const p = providers[r && r.providerKey];
+  if (!r || !r.lazy || !p || !p.resolve) return { magnet: "", infoHash: "", html: "" };
+  const x = p.resolveDetailed ? await p.resolveDetailed(r) : { ...(await p.resolve(r)), html: "" };
+  return { magnet: x.magnet || buildMagnet(x.infoHash, r.title), infoHash: x.infoHash || "", html: x.html || "" };
+}
 async function downloadLazy(r) {
   const p = providers[r.providerKey];
   if (!r.lazy || !p || !p.download) throw new Error("Для этого результата нет файла .torrent.");
   return p.download(r);
 }
 
-module.exports = { resolveLazy, downloadLazy, search, getResult, enabledProviders, trustedTorrentOrigins, buildMagnet, hashFromMagnet, parseSize, providers };
+// Состояние поиска для админки (GET /api/search/health). Время — unix, секунды.
+async function health() {
+  const trackers = Object.keys(providers).filter(n => providers[n].enabled()).map(name => {
+    const h = providerHealth.get(name) || {};
+    const st = providers[name].state ? providers[name].state() : {};
+    return {
+      name, label: providers[name].label,
+      last_ok_at: h.last_ok_at || null,
+      // ошибка актуальна, пока после неё не было успешного поиска; пауза входа (капча) — всегда
+      last_error: st.login_error || (h.last_error && (!h.last_ok_at || h.last_error_at >= h.last_ok_at) ? h.last_error : null),
+      login: st.login ?? null, session_age_s: st.session_age_s ?? null, cf_expires_at: st.cf_expires_at ?? null,
+      login_paused_until: st.login_paused_until ?? null, proxied: !!st.proxied
+    };
+  });
+  const [flaresolverr, tunnel] = await Promise.all([searchRu.health.flareHealth(), searchRu.health.tunnelHealth()]);
+  return { trackers, flaresolverr, tunnel };
+}
+function _resetForTests() { searchCache.clear(); providerHealth.clear(); resultStore.clear(); }
+
+module.exports = { resolveLazy, resolveLazyDetailed, downloadLazy, search, health, getResult, enabledProviders, providerSet, trustedTorrentOrigins, buildMagnet, hashFromMagnet, parseSize, providers, _resetForTests };
