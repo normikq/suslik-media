@@ -179,8 +179,14 @@ async function processAudioJob(job, ctx, JobError) {
     state.stage = 'upload';
     state.progress = 0;
     state.eta_s = null;
+    // общая очередь выгрузок с видео (конвейер, worker.runLoop): rrsync на CDN пускает одного пользователя за раз —
+    // второй сеанс сразу обрывается (rsync exit 12)
+    if (ctx.beforeUpload) await ctx.beforeUpload();
+    ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
-    try { await uploadAudio(cfg, outDir, hlsId, profile, tracks.map((t) => t.dir), { signal: jsig, log, onProgress: onUpload }); } catch (e) { throw new JobError('upload', e.message, true); }
+    try {
+      await uploadAudio(cfg, outDir, hlsId, profile, tracks.map((t) => t.dir), { signal: jsig, log, onProgress: onUpload });
+    } catch (e) { throw new JobError('upload', e.message, true); } finally { ctx.afterUpload?.(); }
     ctl.check();
 
     // 4. audio-done

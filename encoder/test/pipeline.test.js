@@ -47,10 +47,10 @@ test('конвейер: B кодируется, пока A выгружаетс�
     const t0 = Date.now();
     const loop = runLoop({ cfg: { workDir: tmp, idleSec: 0.02, errorSec: 0.01 }, api, log, processFn, onResult: (r, j) => results.push(j.job_id) });
     // дождаться, пока всё сделается, и остановить цикл меткой перезапуска
-    while (results.length < 3) await wait(5);
+    while (results.length < 3) await wait(1);
+    const ms = Date.now() - t0;
     fs.writeFileSync(path.join(tmp, RESTART_MARK), '');
     assert.equal(await loop, 'restart');
-    const ms = Date.now() - t0;
     assert.ok(events.indexOf('B:encode') < events.indexOf('A:done'), `B кодируется во время выгрузки A: ${events}`);
     assert.ok(events.indexOf('B:upload') > events.indexOf('A:done'), `выгрузки по очереди: ${events}`);
     assert.deepEqual(stats(), { maxEnc: 1, maxUp: 1, maxActive: 2 });
@@ -100,5 +100,20 @@ test('конвейер: ошибка до выгрузки освобождае�
     assert.equal(s2.stats().maxActive, 1);
   } finally {
     fs.rmSync(s2.tmp, { recursive: true, force: true });
+  }
+});
+
+test('конвейер: задание «звук» не выгружается одновременно с видео (rrsync на CDN — один сеанс)', async () => {
+  const { tmp, api, processFn, events, stats } = setup([{ job_id: 'V' }, { job_id: 'A1', type: 'audio' }, { job_id: 'A2', type: 'audio' }], { encodeMs: 10, uploadMs: 60 });
+  try {
+    const results = [];
+    const loop = runLoop({ cfg: { workDir: tmp, idleSec: 0.02, errorSec: 0.01 }, api, log, processFn, onResult: (r, j) => results.push(j.job_id) });
+    while (results.length < 3) await wait(5);
+    fs.writeFileSync(path.join(tmp, RESTART_MARK), '');
+    await loop;
+    assert.equal(stats().maxUp, 1);
+    assert.ok(events.indexOf('A1:upload') > events.indexOf('V:done'), `${events}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
