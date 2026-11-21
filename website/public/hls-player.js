@@ -14,6 +14,7 @@
   "use strict";
 
   const HEVC_TYPE = 'video/mp4; codecs="hvc1.1.6.L120.90"';
+  const HEVC10_TYPE = 'video/mp4; codecs="hvc1.2.4.L120.90"'; // Main10: v1 кодируется в 10 битах с 21.11
   const AVC_TYPE = 'video/mp4; codecs="avc1.640028"';
   const HLS_MIME = "application/vnd.apple.mpegurl";
   const POLL_SHEET_MS = 60000; // окно фильма открыто, файл ещё не в очереди — спрашиваем статус раз в минуту
@@ -69,8 +70,10 @@
     // H.264-раздача даёт H.264 в HLS (docs/HLS.md §5), а v1 — HEVC
     const own = String(hls.vcodec || "").toLowerCase();
     const avc = own ? own === "h264" : hls.profile === "v1-copy" && String((hls.direct || {}).vcodec || "").toLowerCase() === "h264";
-    const mse = avc ? !!caps.avcMse : !!caps.hevcMse;
-    const nat = !!caps.nativeHls && (avc ? !!caps.nativeAvc : !!caps.nativeHevc);
+    // HEVC Main10 (hls.codec "hvc1.2…"/"hev1.2…") — своя проверка: старые видеокарты умеют только Main
+    const main10 = !avc && /^(hvc1|hev1)\.2\./i.test(String(hls.codec || ""));
+    const mse = avc ? !!caps.avcMse : main10 ? !!caps.hevc10Mse : !!caps.hevcMse;
+    const nat = !!caps.nativeHls && (avc ? !!caps.nativeAvc : main10 ? !!caps.nativeHevc10 : !!caps.nativeHevc);
     if (nat && (caps.safari || !mse)) return "native";
     if (mse) return "hlsjs";
     return null;
@@ -78,7 +81,7 @@
 
   /**
    * Что показать по ответу variant-url и возможностям браузера.
-   * caps: {hevcMse, avcMse, nativeHls, nativeHevc, nativeAvc, safari, canPlay(mime) → bool}.
+   * caps: {hevcMse, hevc10Mse, avcMse, nativeHls, nativeHevc, nativeHevc10, nativeAvc, safari, canPlay(mime) → bool}.
    * kind: legacy (блока hls нет — как раньше, внешние плееры) | hls | direct | wait | soon | unsupported.
    * wait — encoding или restoring (у restoring — restoring: true); при direct_ok оба дают direct с upgrade.
    * hls из архива (docs/HLS.md §20, hls.from_archive) — fromArchive: true, источник выбирается как обычно.
@@ -375,9 +378,11 @@
     const ua = (root.navigator && root.navigator.userAgent) || "";
     return {
       hevcMse: mse(HEVC_TYPE),
+      hevc10Mse: mse(HEVC10_TYPE),
       avcMse: mse(AVC_TYPE),
       nativeHls: can(HLS_MIME),
       nativeHevc: can(HEVC_TYPE),
+      nativeHevc10: can(HEVC10_TYPE),
       nativeAvc: can(AVC_TYPE),
       safari: /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg\/|Android/.test(ua),
       canPlay: can

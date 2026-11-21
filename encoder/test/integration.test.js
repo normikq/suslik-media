@@ -157,7 +157,8 @@ test('интеграция: образец → v1 и v1-copy через загл
     assert.equal(m.source.fingerprint, sampleFp);
     assert.equal(m.source.size, fs.statSync(sample).size);
     assert.deepEqual(m.video.map((x) => [x.dir, x.width, x.height]), [['1080p', 1920, 1080], ['720p', 1280, 720]]);
-    const codecRe = encoder === 'x264' ? /^avc1\.[0-9a-f]{6}$/ : /^hvc1\.1\.6\.L\d+\.90$/;
+    // nvenc — 10 бит (Main10, hvc1.2.4…, 21.11), x265 — Main
+    const codecRe = encoder === 'x264' ? /^avc1\.[0-9a-f]{6}$/ : encoder === 'nvenc' ? /^hvc1\.2\.4\.L\d+\.90$/ : /^hvc1\.1\.6\.L\d+\.90$/;
     for (const x of m.video) {
       assert.match(x.codec, codecRe);
       assert.ok(x.bandwidth >= x.avg_bandwidth && x.avg_bandwidth > 0);

@@ -1238,6 +1238,13 @@ function v1Source(a, file) {
   return s && s.ad_id != null && s.path && store.getAlias(String(s.ad_id), s.path) ? s : file;
 }
 
+/** Строка кодека видео версии из manifest ("hvc1.2.4.L120.90" — HEVC Main10 с 21.11, "avc1.640028"…) или "". */
+function videoCodecStringOf(id, profile) {
+  const v = store.getAsset(String(id || ""))?.profiles?.[profile]?.manifest?.video;
+  const c = Array.isArray(v) && v.length ? String(v[0].codec || "") : "";
+  return CODEC_RE.test(c) ? c : "";
+}
+
 /** Кодек видео версии по её manifest: "h264" | "hevc" | "" (неизвестно). Для выбора движка в плеере сайта. */
 function videoCodecOf(id, profile) {
   const v = store.getAsset(String(id || ""))?.profiles?.[profile]?.manifest?.video;
@@ -1766,6 +1773,7 @@ module.exports = {
   forgetMagnet,
   ensureV1,
   videoCodecOf,
+  videoCodecStringOf,
   normAcodec,
   cleanManifest,
   masterPlaylist,

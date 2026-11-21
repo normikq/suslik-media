@@ -582,3 +582,22 @@ test("интеграция с master-v1.m3u8: levelList и showQualityMenu", () 
   );
   assert.equal(hlsPlayer.showQualityMenu(levels, "hlsjs"), true);
 });
+
+test("pickSource: HEVC Main10 (hls.codec hvc1.2…) — нужна поддержка Main10, одного Main мало", () => {
+  const r = structuredClone(fxReady);
+  r.hls.profile = "v1";
+  r.hls.vcodec = "hevc";
+  r.hls.codec = "hvc1.2.4.L120.90";
+  // браузер с HEVC только Main (старая видеокарта): Main10 не взять
+  assert.equal(hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: false }).kind, "unsupported");
+  const ok = hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: true });
+  assert.equal(ok.kind, "hls");
+  assert.equal(ok.engine, "hlsjs");
+  // Safari: нативный HLS с Main10
+  assert.equal(hlsPlayer.pickSource(r, { ...SAFARI, hevc10Mse: true, nativeHevc10: true }).engine, "native");
+  // старые 8-битные версии (hvc1.1…) и без codec — как раньше, по hevcMse
+  r.hls.codec = "hvc1.1.6.L120.90";
+  assert.equal(hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: false }).kind, "hls");
+  delete r.hls.codec;
+  assert.equal(hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: false }).kind, "hls");
+});

@@ -133,3 +133,15 @@ test("уже сломанный ассет: упавшее v1 на удалён�
   watch("200");
   assert.deepEqual(v1Jobs().map(j => [j.ad_id, j.state]), [["200", "queued"]]);
 });
+
+test("videoCodecStringOf: строка кодека из manifest (Main10 — hvc1.2.4…)", () => {
+  reset();
+  watch("100");
+  const w = work();
+  done(w, manCopy);
+  assert.equal(hls.videoCodecStringOf(w.r.hls_id, "v1-copy"), "avc1.640028");
+  done({ j: { job_id: "x" }, r: { hls_id: w.r.hls_id, profile: "v1" } },
+    { ...manV1, video: [{ ...manV1.video[0], codec: "hvc1.2.4.L120.90" }] });
+  assert.equal(hls.videoCodecStringOf(w.r.hls_id, "v1"), "hvc1.2.4.L120.90");
+  assert.equal(hls.videoCodecStringOf("ffffffffffffffff", "v1"), "");
+});

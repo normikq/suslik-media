@@ -117,7 +117,7 @@ function checkOutput(out, label) {
   for (const [dir, w, h] of tiers) {
     const seg = path.join(out, dir, 'video.m4s');
     const info = videoInfo(seg);
-    assert.equal(info.pix_fmt, 'yuv420p', `${label} ${dir} pix_fmt`);
+    assert.equal(info.pix_fmt, encoder === 'nvenc' ? 'yuv420p10le' : 'yuv420p', `${label} ${dir} pix_fmt`);
     assert.equal(info.color_transfer, 'bt709', `${label} ${dir} color_transfer`);
     assert.equal(info.color_primaries, 'bt709', `${label} ${dir} color_primaries`);
     assert.equal(info.width, w, `${label} ${dir} width`);

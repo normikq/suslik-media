@@ -65,7 +65,9 @@ s0/ … s5/  index.m3u8, subs.vtt    # текстовые субтитры, до
 - HEVC NVENC: 1080p ≤ 7 Мбит, 720p ≤ 4 Мбит (до 20.11 — 5 и 3), `-cq 21` (было 24); ограниченный VBR (`-cq` + `-maxrate`/`-bufsize`).
 - Ключевые кадры каждые 6 с на обеих дорожках (`-g`/`-force_key_frames "expr:gte(t,n_forced*6)"`, без scenecut-ключей между ними), чтобы сегменты 1080p и 720p совпадали.
 - fMP4, `-hls_segment_type fmp4 -hls_flags independent_segments+single_file` — один `.m4s` на дорожку, `EXT-X-BYTERANGE`, `EXT-X-MAP` с байтовым диапазоном. Тег `-tag:v hvc1`.
-- Звук DTS/TrueHD/AC3/E-AC3 и прочее → AAC-LC стерео (`mp4a.40.2`), 160 кбит.
+- Звук DTS/TrueHD/AC3/E-AC3 и прочее → AAC-LC стерео (`mp4a.40.2`), 128 кбит (до 21.11 — 160).
+- Видео v1 с 21.11 — HEVC **Main10** (`hvc1.2.4…`), 1080p `cq 23` `p4`, 720p `cq 25` `p2`: около −30% места при VMAF не ниже прежних 8 бит `cq 21`
+  (RTX 3060 Ti, Cyberpunk Edgerunners и Biutiful). Плеер сайта проверяет поддержку Main10 отдельно (`hls.codec` в variant-url).
 - HDR (PQ/HLG, Dolby Vision) → SDR, `VIDEO-RANGE=SDR`. Тонмаппинг: `libplacebo` на видеокарте через Vulkan (масштаб + bt.2390 + bt709 за проход, DV по RPU), запасной — уменьшение до 1080p, затем `zscale`+`tonemap=hable`; DV 5 без libplacebo — `failed` без повтора (`encoder/README.md`, «Тонмаппинг HDR → SDR»).
 - Пример: `master-v1.m3u8`, `media-1080p.m3u8`.
 

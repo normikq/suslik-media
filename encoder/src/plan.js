@@ -12,7 +12,7 @@ const { libplaceboFilter, vulkanArgs, doviNeedsRpu, tonemapPathFor } = require('
 const SEG = 6;            // длина сегмента и шаг ключевых кадров, с
 const MAX_AUDIO = 4;
 const MAX_SUBS = 6;
-const AUDIO_BITRATE = 160000;
+const AUDIO_BITRATE = 128000; // 160 → 128 кбит/с (21.11): стерео AAC-LC, как у внешних озвучек (audiojob.js)
 const TIERS = [
   { dir: '1080p', maxW: 1920, maxH: 1080, maxrate: 7e6 },
   { dir: '720p', maxW: 1280, maxH: 720, maxrate: 4e6 },
@@ -63,6 +63,7 @@ function videoTiers(disp) {
     out.push({ dir: t.dir, width: even(disp.w * f), height: even(disp.h * f), maxrate: t.maxrate });
   }
   if (disp.w <= 1280 && disp.h <= 720) return [out[1]];
+  out[1].secondary = true; // своя «лёгкая» настройка: cq720, nvencPreset720
   return out;
 }
 
@@ -76,7 +77,7 @@ function copyTiers(v, disp) {
   if (big) {
     const t = TIERS[1];
     const f = Math.min(1, t.maxW / disp.w, t.maxH / disp.h);
-    out.push({ dir: t.dir, width: even(disp.w * f), height: even(disp.h * f), maxrate: t.maxrate, sourceKeys: true });
+    out.push({ dir: t.dir, width: even(disp.w * f), height: even(disp.h * f), maxrate: t.maxrate, sourceKeys: true, secondary: true });
   }
   return out;
 }
@@ -144,7 +145,10 @@ function hlsOut(dir, file) {
 
 const commonOut = ['-map_metadata', '-1', '-map_chapters', '-1', '-max_muxing_queue_size', '4096'];
 
-function videoEncoderArgs(cfg, tier, fps, tonemap) {
+/** Видео v1 в 10 битах (Main10): только nvenc и cfg.tenBit; v1-copy — 8 бит, как её копия (переключение качества внутри Main). */
+const tenBitOf = (cfg, plan) => plan.profile === 'v1' && cfg.encoder === 'nvenc' && !!cfg.tenBit;
+
+function videoEncoderArgs(cfg, tier, fps, tonemap, tenBit = false) {
   // сами по себе ключевые кадры не появятся — только принудительные: каждые 6 с (v1)
   // или ровно на ключевых кадрах исходника (720p в v1-copy, интервал у исходника до 11 с — §5)
   const gop = tier.sourceKeys ? Math.max(1000, Math.ceil(fps * 30)) : Math.max(1000, Math.ceil(fps * SEG * 2));
@@ -153,8 +157,13 @@ function videoEncoderArgs(cfg, tier, fps, tonemap) {
   // после тонмаппинга помечаем bt709 явно; иначе цвет берётся из кадров исходника
   const color = tonemap ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : [];
   if (cfg.encoder === 'nvenc') {
-    return ['-c:v', 'hevc_nvenc', '-preset', cfg.nvencPreset, '-tune', 'hq', '-profile:v', 'main', '-rc', 'vbr',
-      '-cq', String(cfg.cq), '-b:v', '0', ...rate, '-spatial-aq', '1', '-no-scenecut', '1', '-g', String(gop), ...kf,
+    const second = !!tier.secondary;
+    const cq = second && Number.isFinite(cfg.cq720) ? cfg.cq720 : cfg.cq;
+    return ['-c:v', 'hevc_nvenc', '-preset', (second && cfg.nvencPreset720) || cfg.nvencPreset, '-tune', 'hq',
+      '-profile:v', tenBit ? 'main10' : 'main', '-rc', 'vbr', '-cq', String(cq), '-b:v', '0',
+      // одинаковые B-кадры у всех ступеней (как по умолчанию у p4): у p2 их меньше, и метки времени 720p сдвигались
+      // на 2 кадра относительно 1080p — при переключении качества рывок
+      '-bf', '3', '-b_ref_mode', 'middle', ...rate, '-spatial-aq', '1', '-no-scenecut', '1', '-g', String(gop), ...kf,
       '-tag:v', 'hvc1', ...color];
   }
   if (cfg.encoder === 'x265') {
@@ -186,6 +195,8 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
   if (tm === 'libplacebo') args.push(...vulkanArgs(cfg.tonemapPath.device.index));
   args.push(...inputNetArgs(src, cfg), '-i', src);
 
+  const tenBit = tenBitOf(cfg, plan);
+  const pixFmt = tenBit ? 'p010le' : 'yuv420p';
   if (gpu) {
     const deint = plan.interlaced ? 'bwdif_cuda=mode=send_frame:deint=interlaced,' : '';
     const enc = plan.video.filter((t) => !t.copy);
@@ -193,7 +204,7 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
     if (plan.profile === 'v1') {
       // верхняя ступень + 8 бит за один scale_cuda (тот же размер — без пересчёта), остальные — от неё
       const [top, ...rest] = enc;
-      graph = `[0:${plan.srcVideoIndex}]${deint}scale_cuda=w=${top.width}:h=${top.height}:format=yuv420p`;
+      graph = `[0:${plan.srcVideoIndex}]${deint}scale_cuda=w=${top.width}:h=${top.height}:format=${pixFmt}`;
       graph += rest.length ? `,split=${enc.length}${enc.map((_, i) => `[g${i}]`).join('')};[g0]setsar=1[v0]` : ',setsar=1[v0]';
       rest.forEach((t, k) => { graph += `;[g${k + 1}]scale_cuda=w=${t.width}:h=${t.height},setsar=1[v${k + 1}]`; });
     } else {
@@ -208,7 +219,7 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
         continue;
       }
       const label = plan.profile === 'v1' ? `[v${i++}]` : `[c${t.dir}]`;
-      args.push('-map', label, ...videoEncoderArgs(cfg, t, plan.fps, false), ...commonOut, ...hlsOut(dir, 'video.m4s'));
+      args.push('-map', label, ...videoEncoderArgs(cfg, t, plan.fps, false, tenBit), ...commonOut, ...hlsOut(dir, 'video.m4s'));
     }
   } else if (plan.profile === 'v1') {
     const top = plan.video[0];
@@ -216,14 +227,14 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
     if (plan.interlaced) pre.push('bwdif=mode=send_frame:deint=interlaced');
     if (tm === 'libplacebo') {
       // HDR (PQ/HLG, DV с RPU) → SDR bt709, уже в размере верхней ступени, yuv420p
-      pre.push(libplaceboFilter(top.width, top.height));
+      pre.push(libplaceboFilter(top.width, top.height, pixFmt));
     } else if (tm === 'cpu') {
       // HDR (PQ/HLG, DV с базой HDR10) → SDR bt709; уменьшаем до тонмаппинга, чтобы float32 считался не на 4K
       pre.push(`scale=${top.width}:${top.height}`, 'format=yuv420p10le',
         'zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=hable:desat=0',
         'zscale=t=bt709:m=bt709:r=tv');
     }
-    pre.push('format=yuv420p');
+    pre.push(`format=${pixFmt}`);
     const n = plan.video.length;
     let graph = `[0:${plan.srcVideoIndex}]${pre.join(',')}`;
     graph += n > 1 ? `,split=${n}${plan.video.map((_, i) => `[s${i}]`).join('')};` : '[s0];';
@@ -231,7 +242,7 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
     args.push('-filter_complex', graph);
     plan.video.forEach((t, i) => {
       const dir = path.join(outDir, t.dir);
-      args.push('-map', `[v${i}]`, ...videoEncoderArgs(cfg, t, plan.fps, plan.tonemap), ...commonOut, ...hlsOut(dir, 'video.m4s'));
+      args.push('-map', `[v${i}]`, ...videoEncoderArgs(cfg, t, plan.fps, plan.tonemap, tenBit), ...commonOut, ...hlsOut(dir, 'video.m4s'));
     });
   } else {
     // v1-copy: копия + (если есть) 720p из того же входа за один проход

@@ -18,7 +18,7 @@ GET /internal/hls/next ──204──► пауза SM_IDLE_S
    │              encode {hls_id, profile}
    ├─ ffmpeg читает исходник прямо по HTTP (-reconnect…), одна команда на всё:
    │     1080p/ 720p/ (v1 и v1-copy; у v1-copy 1080p/ — копия) — video.m4s + index.m3u8
-   │     a0…a3/ — AAC-LC стерео 160 кбит, audio.m4s + index.m3u8
+   │     a0…a3/ — AAC-LC стерео 128 кбит, audio.m4s + index.m3u8
    │     s0…s5/ — subs.vtt (текстовые субтитры) + тривиальный index.m3u8; PGS/VobSub/DVB → skipped
    ├─ проверка плейлистов (EXT-X-MAP, EXT-X-BYTERANGE, смещения без дыр до конца файла), manifest.json
    ├─ rsync → /srv/hls/.tmp/<hls_id>.<profile>.<rand>/ (rrsync), затем ssh «finalize …» (атомарный перенос на CDN)
@@ -145,8 +145,11 @@ POST /internal/hls/audio-done {job_id, hls_id, profile, tracks:[{key, dir, codec
 | `SM_TONEMAP`, `SM_VULKAN_DEVICE` | `auto`, пусто | путь HDR → SDR — раздел «Тонмаппинг HDR → SDR» |
 | `SM_HWDEC` | `1` при nvenc | декодирование исходника на видеокарте (`-hwaccel cuda`) |
 | `SM_GPU_SCALE` | `1` при nvenc | масштаб на видеокарте: `-hwaccel_output_format cuda`, `scale_cuda` (`bwdif_cuda` для черезстрочного) — кадры не копируются в память и обратно. Только без тонмаппинга и для исходников, которые декодирует NVDEC (H.264 8 бит, HEVC/AV1/VP9 8–10 бит 4:2:0, MPEG-2); иначе и при сбое ffmpeg (повтор сразу) — масштаб на CPU. Нет `scale_cuda` в ffmpeg — выключается при старте. 4K SDR → 1080p+720p в 2,3 раза быстрее (RTX 5070 Ti) |
-| `SM_CQ` | `21` (nvenc) / `23` | качество: `-cq` у nvenc, `-crf` у x265/x264 |
+| `SM_10BIT` | `1` при nvenc | v1 в HEVC Main10 (`p010le`): при том же `cq` на ~20% меньше и VMAF выше (замер 21.11). v1-copy — 8 бит, как её копия |
+| `SM_CQ` | `23` (nvenc 10 бит) / `21` (nvenc 8 бит) / `23` | качество верхней (или единственной) ступени: `-cq` у nvenc, `-crf` у x265/x264 |
+| `SM_CQ_720` | `cq + 2` при 10 битах, иначе `cq` | качество второй ступени (720p) |
 | `SM_NVENC_PRESET` | `p4` | пресет nvenc (p5 на RTX 3060 Ti в 1,5 раза медленнее при том же VMAF) |
+| `SM_NVENC_PRESET_720` | `p2` | пресет второй ступени; B-кадры у всех ступеней одинаковые (`-bf 3 -b_ref_mode middle`), иначе метки времени 720p сдвигаются |
 | `SM_SW_PRESET` | `medium` | пресет x265/x264 (`ultrafast` для тестов) |
 | `SM_WORK_DIR` | `encoder/work` | временные файлы (нужно место на весь фильм в HLS, ~3–5 ГБ) |
 | `SM_LOG_DIR` | `encoder/logs` | журнал |

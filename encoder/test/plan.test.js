@@ -161,9 +161,13 @@ test('rsyncTarget: путь от корня rrsync (/srv/hls/.tmp/) — по у�
   assert.notEqual(rsyncTarget('', n), `.tmp/${n}`);
 });
 
-test('качество по умолчанию: nvenc -cq 21 (20.11, было 24), x265/x264 — 23', () => {
+test('качество по умолчанию: nvenc 10 бит cq 23/25, p4/p2 (21.11); 8 бит — 21; x265/x264 — 23', () => {
   const { loadConfig } = require('../src/config');
-  assert.equal(loadConfig({ SM_SITE_URL: 'https://s.example.org', HLS_WORKER_TOKEN: 't' }).cq, 21);
+  const d = loadConfig({ SM_SITE_URL: 'https://s.example.org', HLS_WORKER_TOKEN: 't' });
+  assert.deepEqual([d.tenBit, d.cq, d.cq720, d.nvencPreset, d.nvencPreset720], [true, 23, 25, 'p4', 'p2']);
+  const e = loadConfig({ SM_SITE_URL: 'https://s.example.org', HLS_WORKER_TOKEN: 't', SM_10BIT: '0' });
+  assert.deepEqual([e.tenBit, e.cq, e.cq720], [false, 21, 21]);
+  assert.equal(loadConfig({ SM_SITE_URL: 'https://s.example.org', HLS_WORKER_TOKEN: 't', SM_CQ_720: '27' }).cq720, 27);
   assert.equal(loadConfig({ SM_SITE_URL: 'https://s.example.org', HLS_WORKER_TOKEN: 't', SM_ENCODER: 'x265' }).cq, 23);
   assert.equal(loadConfig({ SM_SITE_URL: 'https://s.example.org', HLS_WORKER_TOKEN: 't', SM_CQ: '24' }).cq, 24);
 });
@@ -217,4 +221,29 @@ test('в исходниках нет управляющих символов (\b
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) {
     assert.doesNotMatch(fs.readFileSync(path.join(dir, f), 'utf8'), /[\x00-\x08\x0b\x0c\x0e-\x1f]/, f);
   }
+});
+
+test('v1 в 10 битах: main10, p010le, у 720p свои cq и пресет; v1-copy — 8 бит', () => {
+  const t = { ...cfg, gpuScale: true, tenBit: true, cq: 23, cq720: 25, nvencPreset: 'p4', nvencPreset720: 'p2' };
+  const sdr = buildPlan(copyProbe(1920, 1080), 'v1');
+  const a = buildFfmpegArgs(t, sdr, '/src.mkv', '/w');
+  const s = a.join(' ');
+  assert.match(a[a.indexOf('-filter_complex') + 1], /scale_cuda=w=1920:h=1080:format=p010le,split=2/);
+  assert.match(s, /-preset p4 -tune hq -profile:v main10 -rc vbr -cq 23 .*-maxrate 7000000/);
+  assert.match(s, /-preset p2 -tune hq -profile:v main10 -rc vbr -cq 25 .*-maxrate 4000000/);
+  // на CPU (повтор после сбоя) — тот же формат
+  const c = buildFfmpegArgs(t, { ...sdr, gpu: false }, '/src.mkv', '/w');
+  assert.ok(c[c.indexOf('-filter_complex') + 1].startsWith('[0:0]format=p010le,split=2'));
+  // HDR: libplacebo сразу в p010le
+  const h = buildFfmpegArgs({ ...t, tonemapPath: { mode: 'libplacebo', device: { index: 0 } } }, { ...buildPlan(probeReq, 'v1'), tonemapPath: 'libplacebo' }, '/src.mkv', '/w');
+  assert.match(h[h.indexOf('-filter_complex') + 1], /libplacebo=w=1920:h=\d+:format=p010le:.*,format=p010le,split=2/);
+  // единственная ступень (исходник 720p) — настройки верхней
+  const one = buildFfmpegArgs(t, buildPlan(copyProbe(1280, 720), 'v1'), '/src.mkv', '/w').join(' ');
+  assert.match(one, /-preset p4 -tune hq -profile:v main10 -rc vbr -cq 23 /);
+  // v1-copy: 720p в 8 битах (Main, как копия), но с cq720 и p2
+  const cp = buildFfmpegArgs(t, buildPlan(copyProbe(1920, 1080), 'v1-copy'), '/src.mkv', '/w');
+  assert.match(cp[cp.indexOf('-filter_complex') + 1], /format=yuv420p/);
+  assert.match(cp.join(' '), /-preset p2 -tune hq -profile:v main -rc vbr -cq 25 /);
+  // звук 128 кбит/с
+  assert.match(s, /-c:a aac -profile:a aac_low -b:a 128000/);
 });

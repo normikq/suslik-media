@@ -55,8 +55,13 @@ function loadConfig(env = process.env) {
     keyframeProbeSec: num(env.SM_KEYFRAME_PROBE_S, 600), // окно замера keyframe_interval_max_s
     reconnectDelayMax: num(env.SM_RECONNECT_DELAY_MAX, 30),
     // качество: -cq для nvenc, -crf для x265/x264
-    cq: num(env.SM_CQ, encoder === 'nvenc' ? 21 : 23), // nvenc 24 → 21 (20.11): средний битрейт 1080p был ~1,6 Мбит, у сравнимых сервисов ~3,4
+    // v1 в 10 битах (HEVC Main10, только nvenc): при том же cq на ~20% меньше и VMAF выше; с cq 23/25 — около −30% места
+    // при качестве не хуже прежних 8 бит cq 21 (замер 21.11 на RTX 3060 Ti: Cyberpunk Edgerunners, Biutiful). v1-copy — 8 бит, как копия
+    tenBit: bool(env.SM_10BIT, encoder === 'nvenc'),
+    cq: num(env.SM_CQ, encoder === 'nvenc' ? (bool(env.SM_10BIT, true) ? 23 : 21) : 23), // верхняя ступень (или единственная)
+    cq720: num(env.SM_CQ_720, NaN),             // вторая ступень (720p); пусто — 25 при 10 битах, иначе как cq
     nvencPreset: env.SM_NVENC_PRESET || 'p4', // p5 → p4 (21.11): RTX 3060 Ti упирается в NVENC — ×6,8 → ×10,3, VMAF тот же (94,8, Biutiful)
+    nvencPreset720: env.SM_NVENC_PRESET_720 || 'p2', // вторая ступень: быстрее, на VMAF почти не влияет (−0,4 при cq 24)
     swPreset: env.SM_SW_PRESET || 'medium',    // x265/x264; для тестов — ultrafast
     // выгрузка на CDN
     upload: {
@@ -75,6 +80,7 @@ function loadConfig(env = process.env) {
     },
     once: bool(env.SM_ONCE, false),              // одно задание и выход (для проверки)
   };
+  if (!Number.isFinite(cfg.cq720)) cfg.cq720 = cfg.tenBit ? cfg.cq + 2 : cfg.cq;
   return cfg;
 }
 

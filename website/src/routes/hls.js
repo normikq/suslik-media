@@ -283,6 +283,9 @@ async function variantHls(req, { adId, path, size }) {
     // кодек видео версии из её manifest: у заново добавленной раздачи меток media-tags ещё нет (direct.vcodec пуст)
     const vcodec = hls.videoCodecOf(st.hls_id, st.profile);
     if (vcodec) block.vcodec = vcodec;
+    // точная строка: плеер проверяет, умеет ли браузер именно её (HEVC Main10 — hvc1.2.4…, с 21.11)
+    const codec = hls.videoCodecStringOf(st.hls_id, st.profile);
+    if (codec) block.codec = codec;
     if (st.from_archive) block.from_archive = true; // §20: CDN отдаёт из архива, старт и перемотка медленнее
   } else if (st.status === "encoding") {
     if (st.profile) block.profile = st.profile;
