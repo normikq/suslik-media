@@ -28,3 +28,38 @@ test('run(onLine): строки, разделённые CR (перерисовк
   assert.equal(r.code, 0);
   assert.deepEqual(lines, ['  10  10%  1.00MB/s  0:00:09', '  50  50%  1.00MB/s  0:00:05', '  100 100%  1.00MB/s  0:00:10', 'ok']);
 });
+
+test('выгрузка: сетевой сбой rsync — повтор в ту же папку, без перекодирования; не сетевой — сразу ошибка', async () => {
+  const up = require('../src/upload');
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-up-'));
+  const cfg = { upload: { mode: 'rsync', ssh: 'u@cdn', sshBin: 'ssh', rsyncBin: 'rsync', finalizeCmd: 'finalize {name}', retries: 3, retryDelayS: 0.01 } };
+  const log = { info() {}, warn() {}, error() {} };
+  try {
+    const calls = [];
+    let fails = 2;
+    up._setRun(async (bin, args) => {
+      calls.push([bin, args[args.length - 1]]);
+      if (bin === 'rsync') return fails-- > 0 ? { code: 10, stdout: '', stderr: 'rsync error: error in socket IO (code 10)' } : { code: 0, stdout: '', stderr: '' };
+      return { code: 0, stdout: 'ok 0123456789abcdef/v1 100\n', stderr: '' };
+    });
+    await up.upload(cfg, src, '0123456789abcdef', 'v1', { log });
+    const rsyncs = calls.filter((c) => c[0] === 'rsync').map((c) => c[1]);
+    assert.equal(rsyncs.length, 3);
+    assert.equal(new Set(rsyncs).size, 1, 'одна и та же папка назначения — докачка');
+
+    // не сетевая ошибка (например, 23 — не все файлы) — без повторов
+    calls.length = 0;
+    up._setRun(async (bin) => (bin === 'rsync' ? { code: 23, stdout: '', stderr: 'partial transfer' } : { code: 0, stdout: '', stderr: '' }));
+    await assert.rejects(up.upload(cfg, src, '0123456789abcdef', 'v1', { log }), /rsync exit 23/);
+
+    // попытки кончились
+    up._setRun(async (bin) => (bin === 'rsync' ? { code: 12, stdout: '', stderr: 'protocol data stream' } : { code: 0, stdout: '', stderr: '' }));
+    await assert.rejects(up.upload(cfg, src, '0123456789abcdef', 'v1', { log }), /rsync exit 12/);
+  } finally {
+    up._setRun(null);
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+});
