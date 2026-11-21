@@ -1,0 +1,251 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-order-tmdb-test-"));
+process.env.TMDB_API_KEY = "test-tmdb-key";
+process.env.ORDER_TICKER = "false";
+
+const t = require("../src/services/order-tmdb");
+
+function makeFake({
+  searchMovie = () => [],
+  searchTv = () => [],
+  searchMulti = () => [],
+  movies = {},
+  tvs = {},
+  seasons = {},
+} = {}) {
+  const calls = [];
+  const fn = async (url, params = {}) => {
+    calls.push({ url, params });
+    if (url.endsWith("/search/movie")) {
+      return { results: typeof searchMovie === "function" ? searchMovie(params) : searchMovie };
+    }
+    if (url.endsWith("/search/tv")) {
+      return { results: typeof searchTv === "function" ? searchTv(params) : searchTv };
+    }
+    if (url.endsWith("/search/multi")) {
+      return { results: typeof searchMulti === "function" ? searchMulti(params) : searchMulti };
+    }
+    const seasonMatch = url.match(/\/tv\/(\d+)\/season\/(\d+)$/);
+    if (seasonMatch) {
+      const key = `${seasonMatch[1]}:${seasonMatch[2]}`;
+      if (seasons[key]) return seasons[key];
+      throw Object.assign(new Error("404"), { status: 404 });
+    }
+    const movieMatch = url.match(/\/movie\/(\d+)$/);
+    if (movieMatch) {
+      const id = Number(movieMatch[1]);
+      if (movies[id]) return movies[id];
+      throw Object.assign(new Error("404"), { status: 404 });
+    }
+    const tvMatch = url.match(/\/tv\/(\d+)$/);
+    if (tvMatch) {
+      const id = Number(tvMatch[1]);
+      if (tvs[id]) return tvs[id];
+      throw Object.assign(new Error("404"), { status: 404 });
+    }
+    throw Object.assign(new Error("404"), { status: 404 });
+  };
+  return { fn, calls };
+}
+
+test("(a) известный год: поиск фильма с primary_release_year возвращает status one и детали", async () => {
+  t._reset();
+  const { fn, calls } = makeFake({
+    searchMovie: (params) =>
+      params.primary_release_year === 2021
+        ? [{ id: 438631, title: "Дюна", original_title: "Dune", release_date: "2021-09-15", popularity: 50 }]
+        : [],
+    movies: {
+      438631: {
+        id: 438631,
+        title: "Дюна",
+        original_title: "Dune",
+        release_date: "2021-09-15",
+        runtime: 155,
+        credits: { crew: [{ job: "Director", name: "Режиссёр N" }] },
+        poster_path: "/p.jpg",
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Дюна"], year: 2021 });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 438631);
+  assert.equal(res.film.year, 2021);
+  assert.equal(res.film.director, "Режиссёр N");
+  assert.equal(res.film.runtime_min, 155);
+  assert.ok(calls[0].url.endsWith("/search/movie"));
+  assert.equal(calls[0].params.primary_release_year, 2021);
+});
+
+test("(a2) известный год: если везде только другой год, возвращает status none", async () => {
+  t._reset();
+  const wrongMovie = [{ id: 841, title: "Дюна", release_date: "1984-12-14" }];
+  const { fn } = makeFake({
+    searchMovie: wrongMovie,
+    searchTv: wrongMovie,
+    searchMulti: [{ id: 841, media_type: "movie", title: "Дюна", release_date: "1984-12-14" }],
+  });
+  t._setHttp(fn);
+
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Дюна"], year: 2021 });
+  assert.equal(res.status, "none");
+});
+
+test("(b) Айда: точное совпадение сериала побеждает частичное совпадение фильма", async () => {
+  t._reset();
+  const { fn } = makeFake({
+    searchTv: [{ id: 1, name: "Айда!", original_name: "Ayda", first_air_date: "2026-03-01", popularity: 5 }],
+    searchMovie: [{ id: 2, title: "Опера Айда", original_title: "Opera Ayda", release_date: "2026-01-10", popularity: 20 }],
+    tvs: {
+      1: {
+        id: 1,
+        name: "Айда!",
+        original_name: "Ayda",
+        first_air_date: "2026-03-01",
+        created_by: [{ name: "Автор" }],
+        episode_run_time: [50],
+        poster_path: "/p.jpg",
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const res = await t.resolveFilm({ kind: "unknown", titles: ["Айда"], year: 2026 });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.type, "tv");
+  assert.equal(res.film.id, 1);
+});
+
+test("(c) несколько равноценных кандидатов: возвращает status many и choices", async () => {
+  t._reset();
+  const { fn } = makeFake({
+    searchMovie: [
+      { id: 841, title: "Dune", release_date: "1984-12-14", popularity: 10 },
+      { id: 438631, title: "Dune", release_date: "2021-09-15", popularity: 12 },
+    ],
+    movies: {
+      841: {
+        id: 841,
+        title: "Dune",
+        original_title: "Dune",
+        release_date: "1984-12-14",
+        runtime: 137,
+        credits: { crew: [{ job: "Director", name: "Режиссёр 1984" }] },
+        poster_path: "/p.jpg",
+      },
+      438631: {
+        id: 438631,
+        title: "Dune",
+        original_title: "Dune",
+        release_date: "2021-09-15",
+        runtime: 155,
+        credits: { crew: [{ job: "Director", name: "Режиссёр 2021" }] },
+        poster_path: "/p.jpg",
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Dune"], year: null });
+  assert.equal(res.status, "many");
+  assert.equal(res.choices.length, 2);
+  for (const ch of res.choices) {
+    assert.equal(ch.type, "movie");
+    assert.ok(ch.id);
+    assert.ok(ch.title);
+    assert.ok(ch.year);
+    assert.ok(ch.director);
+  }
+});
+
+test("(d) сериал с сезоном: запрашивает /tv/<id>/season/<n> и возвращает число серий", async () => {
+  t._reset();
+  const { fn, calls } = makeFake({
+    searchTv: [{ id: 95396, name: "Severance", first_air_date: "2022-02-17" }],
+    tvs: {
+      95396: {
+        id: 95396,
+        name: "Severance",
+        original_name: "Severance",
+        first_air_date: "2022-02-17",
+        created_by: [{ name: "Автор" }],
+        episode_run_time: [50],
+        poster_path: "/p.jpg",
+      },
+    },
+    seasons: {
+      "95396:2": {
+        episodes: Array.from({ length: 10 }, () => ({ runtime: 50 })),
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const res = await t.resolveFilm({ kind: "series", titles: ["Severance"], year: null, season: 2 });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.type, "tv");
+  assert.equal(res.film.season, 2);
+  assert.equal(res.film.season_episodes, 10);
+  assert.ok(calls.some((c) => c.url.endsWith("/tv/95396/season/2")));
+});
+
+test("(e) normTitle: нормализация ё→е, пунктуации и пробелов", () => {
+  assert.equal(t.normTitle("Ёлки, 2!"), "елки 2");
+});
+
+test("(f) без года: fallback на /search/multi при пустых /search/movie и /search/tv", async () => {
+  t._reset();
+  const { fn, calls } = makeFake({
+    searchMovie: [],
+    searchTv: [],
+    searchMulti: [
+      { id: 7, media_type: "movie", title: "Бьютифул", original_title: "Biutiful", release_date: "2010-05-17" },
+    ],
+    movies: {
+      7: {
+        id: 7,
+        title: "Бьютифул",
+        original_title: "Biutiful",
+        release_date: "2010-05-17",
+        runtime: 148,
+        credits: { crew: [{ job: "Director", name: "Режиссёр N" }] },
+        poster_path: "/p.jpg",
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const res = await t.resolveFilm({ kind: "unknown", titles: ["Biutiful"], year: null });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 7);
+  assert.ok(calls.some((c) => c.url.endsWith("/search/multi")));
+});
+
+test("(g) сетевая ошибка всех запросов поиска: resolveFilm отклоняется со статусом 502", async () => {
+  t._reset();
+  t._setHttp(async () => {
+    throw new Error("ECONNRESET");
+  });
+
+  await assert.rejects(
+    () => t.resolveFilm({ kind: "movie", titles: ["Дюна"], year: 2021 }),
+    (err) => err && err.status === 502
+  );
+});
+
+test("(h) filmById с невалидным id: отклоняется со статусом 400", async () => {
+  t._reset();
+  await assert.rejects(
+    () => t.filmById("movie", 0),
+    (err) => err && err.status === 400
+  );
+});

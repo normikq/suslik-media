@@ -1,0 +1,510 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+// Изолированное окружение до загрузки модулей приложения
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-orders-test-"));
+process.env.ORDER_TICKER = "false";
+process.env.AUTO_CLEAN = "false";
+process.env.SESSION_SECRET = "test-session-secret";
+process.env.ORDER_LOOKUP_WAIT_MS = "200";
+
+const config = require("../src/config");
+const orders = require("../src/services/orders");
+const cleanup = require("../src/services/cleanup");
+
+const owner = { id: "u_1", role: "admin", name: "Владелец" };
+const admin2 = { id: "u_2", role: "admin" };
+const user = { id: "u_3", role: "allow", name: "Гость" };
+const user2 = { id: "u_4", role: "allow" };
+
+const origConfig = {
+  OWNER_USER_ID: config.OWNER_USER_ID,
+  ORDER_DAY_MAX: config.ORDER_DAY_MAX,
+  ORDER_ACTIVE_MAX: config.ORDER_ACTIVE_MAX,
+  ORDER_QUEUE_MAX: config.ORDER_QUEUE_MAX
+};
+
+test.beforeEach(() => {
+  config.OWNER_USER_ID = "u_1";
+  config.ORDER_ACTIVE_MAX = 5;
+  config.ORDER_DAY_MAX = 10;
+  config.ORDER_QUEUE_MAX = 20;
+});
+
+test.after(() => {
+  config.OWNER_USER_ID = origConfig.OWNER_USER_ID;
+  config.ORDER_DAY_MAX = origConfig.ORDER_DAY_MAX;
+  config.ORDER_ACTIVE_MAX = origConfig.ORDER_ACTIVE_MAX;
+  config.ORDER_QUEUE_MAX = origConfig.ORDER_QUEUE_MAX;
+});
+
+function makeCandidate(i) {
+  const h = String(i + 1).repeat(40);
+  return {
+    key: "h:" + h,
+    infoHash: h,
+    magnet: "magnet:?xt=urn:btih:" + h,
+    title: "Release " + i,
+    size: 8e9,
+    seeders: 10,
+    in_library: false,
+    cached: false,
+    score: 100 - i,
+    reasons: [],
+    label: "x"
+  };
+}
+
+function setup(opts = {}) {
+  orders._reset();
+
+  const film = opts.tv
+    ? {
+        type: "tv",
+        id: 95396,
+        title: "Сериал",
+        original: "Show",
+        year: 2022,
+        runtime_min: 50,
+        director: null,
+        directors: [],
+        poster: null,
+        overview: null,
+        season: 1,
+        season_episodes: 6
+      }
+    : {
+        type: "movie",
+        id: 45958,
+        title: "Бьютифул",
+        original: "Biutiful",
+        year: 2010,
+        runtime_min: 148,
+        director: "Иньярриту",
+        directors: ["Иньярриту"],
+        poster: null,
+        overview: null,
+        season: null,
+        season_episodes: null
+      };
+
+  const candidates = [makeCandidate(0), makeCandidate(1), makeCandidate(2)];
+
+  const ctx = {
+    clock: 1_800_000_000_000,
+    film,
+    candidates,
+    findResult: {
+      candidates,
+      rejected: [],
+      providers: [{ name: "rutracker", ok: true, count: 3, error: null, ms: 5 }],
+      tookMs: 5,
+      allFailed: false
+    },
+    findCalls: [],
+    uploads: [],
+    nextId: 1000,
+    uploadImpl: async () => ({ id: ctx.nextId++, ready: false }),
+    filesById: {},
+    removed: [],
+    magnets: [],
+    statuses: {},
+    enq: [],
+    cancelled: [],
+    jobs: {},
+    index: new Map()
+  };
+
+  orders._setDeps({
+    orderAi: {
+      parseQuery: async t => ({
+        parsed: {
+          kind: ctx.film.type === "tv" ? "series" : "movie",
+          titles: [t],
+          year: null,
+          season: null,
+          episodes: null,
+          audio: [],
+          edition: null,
+          hints: null,
+          confidence: 0.3
+        },
+        via: "rules"
+      }),
+      nameFilm: async () => null
+    },
+    tmdb: {
+      resolveFilm: async () => ({ status: "one", film: { ...ctx.film } }),
+      filmById: async () => ({ ...ctx.film })
+    },
+    tmdbIndex: {
+      lookup: (type, id) => ctx.index.get(type + ":" + id) || [],
+      add() {},
+      remove() {},
+      startBackground() {},
+      stopBackground() {}
+    },
+    orderSearch: {
+      find: async (f, want) => {
+        ctx.findCalls.push({ film: f, want });
+        return ctx.findResult;
+      },
+      reasonText: () => "причина"
+    },
+    alldebrid: {
+      upload: async m => {
+        ctx.uploads.push(m);
+        return ctx.uploadImpl(m);
+      },
+      files: async id => ctx.filesById[id] ?? null,
+      remove: async id => {
+        ctx.removed.push(String(id));
+      },
+      magnets: async () => ctx.magnets
+    },
+    hls: {
+      videoFiles: f => f.filter(x => /\.mkv$/.test(x.path)),
+      episodeOf: p => {
+        const m = /S(\d+)E(\d+)/i.exec(p);
+        return m ? "S" + m[1].padStart(2, "0") + "E" + m[2].padStart(2, "0") : null;
+      },
+      statusFor: (a, p) => ctx.statuses[a + "|" + p] || { status: "none", hls_id: null },
+      enqueue: o => {
+        ctx.enq.push(o);
+        return { job: { hls_id: "h" + ctx.enq.length } };
+      },
+      cancelJob: id => {
+        ctx.cancelled.push(id);
+      }
+    },
+    hlsStore: {
+      allJobs: () => new Map(),
+      jobForFile: (a, p) => ctx.jobs[a + "|" + p] || null,
+      getAsset: () => null
+    },
+    now: () => ctx.clock
+  });
+
+  return ctx;
+}
+
+function ready(ctx, adId, files) {
+  ctx.magnets = [{ id: adId, statusCode: 4, downloaded: 8e9, size: 8e9, hash: null }];
+  ctx.filesById[adId] = files;
+}
+
+const order = id => orders._orders.get(id);
+
+async function proposed(ctx, u, q = "бьютифул") {
+  const r = await orders.lookup({ query: q }, u);
+  await orders._wait(r.order_id);
+  return r;
+}
+
+// (a) полный цикл заказа обычным пользователем
+test("полный цикл заказа пользователем: поиск, одобрение, скачивание, кодирование, готово", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  assert.equal(r.status, "proposed");
+  assert.ok(r.order_id);
+  assert.equal(r.proposal.title, "Release 0");
+  assert.equal(r.alternatives.length, 2);
+
+  const id = r.order_id;
+  const s = await orders.submit(id, {}, user);
+  assert.equal(s.status, "awaiting_approval");
+
+  await orders.approve(id, owner);
+  assert.equal(order(id).status, "downloading");
+  assert.equal(ctx.uploads[0], ctx.candidates[0].magnet);
+  assert.equal(ctx.enq.length, 0);
+  assert.equal(order(id).ad_id, "1000");
+
+  ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: 4e9, size: 8e9 }];
+  await orders.tick();
+  assert.equal(order(id).status, "downloading");
+  assert.ok(order(id).status_text.includes("Качается раздача"));
+
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }, { path: "extra.mkv", size: 1e6 }]);
+  await orders.tick();
+  assert.equal(order(id).status, "encoding");
+  assert.equal(ctx.enq.length, 1);
+  assert.equal(ctx.enq[0].path, "Biutiful.2010.mkv");
+  assert.equal(ctx.enq[0].priority, 1);
+
+  ctx.statuses["1000|Biutiful.2010.mkv"] = { status: "ready", hls_id: "h1" };
+  await orders.tick();
+  assert.equal(order(id).status, "ready");
+  assert.equal(orders.list(user).unseen_ready, 1);
+
+  orders.seen(id, user);
+  assert.equal(orders.list(user).unseen_ready, 0);
+  assert.equal(orders.list(user).orders[0].ready[0].path, "Biutiful.2010.mkv");
+});
+
+// (b) заказ владельца без одобрения и сразу с готовой раздачей
+test("заказ владельцем проходит без одобрения и с приоритетом 0", async () => {
+  const ctx = setup();
+  ctx.uploadImpl = async () => ({ id: 2000, ready: true });
+  ctx.filesById[2000] = [{ path: "Biutiful.mkv", size: 8e9 }];
+
+  const r = await proposed(ctx, owner);
+  const s = await orders.submit(r.order_id, {}, owner);
+  assert.equal(s.status, "encoding");
+  assert.equal(order(r.order_id).approved_by, "u_1");
+  assert.equal(ctx.enq[0].priority, 0);
+});
+
+// (c) правило владельца по OWNER_USER_ID
+test("OWNER_USER_ID определяет необходимость одобрения для админов", async () => {
+  const ctx = setup();
+  config.OWNER_USER_ID = "";
+  assert.equal(orders.isOwner(admin2), true);
+
+  const r1 = await proposed(ctx, admin2);
+  const s1 = await orders.submit(r1.order_id, {}, admin2);
+  assert.equal(s1.status, "downloading");
+
+  config.OWNER_USER_ID = "u_1";
+  assert.equal(orders.isOwner(admin2), false);
+  ctx.film = { ...ctx.film, id: 1001, title: "Другой фильм" }; // иначе — тот же заказ (объединение)
+
+  const r2 = await proposed(ctx, admin2);
+  const s2 = await orders.submit(r2.order_id, {}, admin2);
+  assert.equal(s2.status, "awaiting_approval");
+});
+
+// (d) объединение одинаковых заказов (watchers)
+test("повторный заказ того же фильма другим пользователем добавляет наблюдателя", async () => {
+  const ctx = setup();
+  const r1 = await proposed(ctx, user);
+  const id = r1.order_id;
+  await orders.submit(id, {}, user);
+
+  const r2 = await orders.lookup({ query: "бьютифул" }, user2);
+  assert.equal(r2.existing, true);
+  assert.equal(r2.order_id, id);
+
+  const s2 = await orders.submit(r2.order_id, {}, user2);
+  assert.equal(s2.watcher, true);
+  assert.equal(orders.get(id, user2).watcher, true);
+  assert.equal(orders.list(user2).orders.some(o => o.id === id), true);
+
+  await assert.rejects(orders.cancel(id, user2), e => e.status === 403);
+});
+
+// (e) сериал с частично готовыми сериями
+test("сериал: дозаказ только недостающих серий и приоритеты кодирования", async () => {
+  const ctx = setup({ tv: true });
+  ctx.index.set("tv:95396", ["500"]);
+  ctx.filesById["500"] = [1, 2, 3, 4].map(n => ({ path: `Show.S01E0${n}.mkv`, size: 1e9 }));
+  for (const n of [1, 2, 3, 4]) {
+    ctx.statuses[`500|Show.S01E0${n}.mkv`] = { status: "ready", hls_id: "r" + n };
+  }
+
+  const r = await proposed(ctx, user, "сериал");
+  assert.equal(r.status, "partial");
+  assert.deepEqual(r.missing_episodes, [5, 6]);
+  assert.equal(r.available.length, 4);
+  assert.deepEqual(ctx.findCalls[0].want.episodes, [5, 6]);
+
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+
+  ready(ctx, 1000, [1, 2, 3, 4, 5, 6].map(n => ({ path: `New.S01E0${n}.mkv`, size: 1e9 })));
+  await orders.tick();
+
+  assert.equal(order(r.order_id).status, "encoding");
+  assert.deepEqual(ctx.enq.map(e => e.path), ["New.S01E05.mkv", "New.S01E06.mkv"]);
+  assert.deepEqual(ctx.enq.map(e => e.priority), [1, 2]);
+  assert.equal(order(r.order_id).status_text, "Кодируется 0 из 2 серий");
+});
+
+// (f) защита раздач от автоочистки
+test("protectedAdIds защищает активные раздачи от cleanup и снимает защиту после ready", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  const id = r.order_id;
+  await orders.submit(id, {}, user);
+  await orders.approve(id, owner);
+
+  const ids = orders.protectedAdIds();
+  assert.equal(ids.has("1000"), true);
+
+  // первая встреча раздач — отсчёт простоя с этого момента
+  cleanup.pickForCleanup([{ id: 1000 }, { id: 999 }], Date.now(), { protected: ids, idleDays: 10, maxItems: 800 });
+  const picked = cleanup
+    .pickForCleanup([{ id: 1000 }, { id: 999 }], Date.now() + 100 * 86400000, {
+      protected: ids,
+      idleDays: 10,
+      maxItems: 800
+    })
+    .map(x => x.id);
+  assert.equal(picked.includes(1000), false);
+  assert.equal(picked.includes(999), true);
+
+  ready(ctx, 1000, [{ path: "F.mkv", size: 8e9 }]);
+  await orders.tick();
+  ctx.statuses["1000|F.mkv"] = { status: "ready", hls_id: "h1" };
+  await orders.tick();
+
+  assert.equal(order(id).status, "ready");
+  assert.equal(orders.protectedAdIds().has("1000"), false);
+});
+
+// (g1) отмена в downloading
+test("отмена заказа в состоянии downloading удаляет раздачу из AllDebrid", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+
+  await orders.cancel(r.order_id, user);
+  assert.deepEqual(ctx.removed, ["1000"]);
+  assert.equal(order(r.order_id).status, "cancelled");
+});
+
+// (g2) отмена в awaiting_approval
+test("отмена заказа в awaiting_approval не трогает AllDebrid", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+
+  await orders.cancel(r.order_id, user);
+  assert.deepEqual(ctx.removed, []);
+});
+
+// (g3) отмена в encoding
+test("отмена в encoding снимает задания из очереди и удаляет раздачу после завершения кодирования", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  const id = r.order_id;
+  await orders.submit(id, {}, user);
+  await orders.approve(id, owner);
+
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+
+  ctx.jobs["1000|Biutiful.2010.mkv"] = { job_id: "j1", state: "queued" };
+  await orders.cancel(id, user);
+  assert.equal(ctx.cancelled.includes("j1"), true);
+  assert.deepEqual(ctx.removed, []);
+
+  delete ctx.jobs["1000|Biutiful.2010.mkv"];
+  await orders.tick();
+  assert.deepEqual(ctx.removed, ["1000"]);
+});
+
+// (g4) отмена раздачи, уже бывшей в медиатеке
+test("отмена не удаляет раздачу, если она уже была в медиатеке (in_library)", async () => {
+  const ctx = setup();
+  ctx.candidates[0].in_library = true;
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+
+  await orders.cancel(r.order_id, user);
+  assert.deepEqual(ctx.removed, []);
+});
+
+// (h1) истечение срока обычного предложения
+test("предложение без оформления удаляется через 30 минут", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  ctx.clock += 31 * 60 * 1000;
+  await orders.tick();
+
+  assert.throws(() => orders.get(r.order_id, user), e => e.status === 404);
+});
+
+// (h2) ожидание появления раздачи (waiting_release)
+test("waiting_release: повторный поиск, нахождение раздачи и истечение срока 7 дней", async () => {
+  const ctx = setup();
+  ctx.findResult = { candidates: [], rejected: [], providers: [], tookMs: 1, allFailed: false };
+
+  const r = await proposed(ctx, user);
+  assert.equal(r.status, "not_found");
+  const id = r.order_id;
+
+  const s = await orders.submit(id, {}, user);
+  assert.equal(s.status, "waiting_release");
+
+  ctx.clock += 86400000 + 1000;
+  ctx.findResult = { candidates: ctx.candidates, rejected: [], providers: [], tookMs: 1, allFailed: false };
+  await orders.tick();
+  await orders._wait(id);
+  assert.equal(order(id).status, "proposed");
+
+  ctx.clock += 86400000;
+  await orders.tick();
+  assert.equal(order(id).status, "proposed");
+
+  ctx.clock += 8 * 86400000;
+  await orders.tick();
+  assert.equal(order(id).status, "cancelled");
+});
+
+// (h3) повтор поиска при search_failed
+test("search_failed: повторный поиск запускается по расписанию", async () => {
+  const ctx = setup();
+  ctx.findResult = {
+    candidates: [],
+    rejected: [],
+    providers: [{ name: "rutracker", ok: false, count: 0, error: "timeout" }],
+    tookMs: 1,
+    allFailed: true
+  };
+
+  const r = await proposed(ctx, user);
+  assert.equal(r.status, "search_failed");
+  assert.equal(ctx.findCalls.length, 1);
+
+  ctx.clock += 11 * 60 * 1000;
+  await orders.tick();
+  await orders._wait(r.order_id);
+  assert.equal(ctx.findCalls.length, 2);
+});
+
+// (i) ограничения на количество заказов и размер очереди
+test("лимиты активных заказов и очереди действуют для пользователей и не ограничивают владельца", async () => {
+  const ctx = setup();
+  config.ORDER_ACTIVE_MAX = 1;
+
+  const r1 = await proposed(ctx, user);
+  await orders.submit(r1.order_id, {}, user);
+
+  ctx.film = { ...ctx.film, id: 1002, title: "Другой фильм" }; // иначе — тот же заказ (объединение)
+  const r2 = await proposed(ctx, user);
+  await assert.rejects(orders.submit(r2.order_id, {}, user), e => e.status === 429);
+  assert.equal(orders.limitsFor(user).can_order, false);
+
+  config.ORDER_QUEUE_MAX = 1;
+  assert.ok(orders.limitsFor(user2).reason.includes("Очередь заполнена"));
+  assert.equal(orders.limitsFor(owner).can_order, true);
+});
+
+// (j) перебор кандидатов при ошибке и повторный заказ другой версии после failed
+test("при отказе AllDebrid перебираются кандидаты, затем можно выбрать другую версию", async () => {
+  const ctx = setup();
+  ctx.uploadImpl = async () => {
+    throw new Error("AllDebrid отказал");
+  };
+
+  const r = await proposed(ctx, user);
+  const id = r.order_id;
+  await orders.submit(id, {}, user);
+  await orders.approve(id, owner);
+
+  assert.equal(order(id).status, "failed");
+  assert.equal(ctx.uploads.length, 3);
+
+  ctx.uploadImpl = async () => ({ id: ctx.nextId++, ready: false });
+  const s = await orders.submit(id, { candidate: 1 }, user);
+  assert.equal(s.status, "awaiting_approval");
+  assert.equal(order(id).chosen, 1);
+});

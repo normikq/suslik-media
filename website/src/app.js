@@ -27,6 +27,9 @@ const markersRoutes = require("./routes/markers");
 const activity = require("./routes/activity");
 const hlsRoutes = require("./routes/hls");
 const titleRoutes = require("./routes/title");
+const ordersRoutes = require("./routes/orders");
+const aiRoutes = require("./routes/ai");
+const orders = require("./services/orders");
 
 function createApp() {
   const app = express();
@@ -123,6 +126,10 @@ function createApp() {
   app.use(markersRoutes);
   app.use(hlsRoutes.router);
   app.use(titleRoutes);
+  // Заказ фильмов (docs/AI-ORDER.md §4) и счётчики ИИ; фон заказов (опрос AllDebrid, сроки, индекс TMDB) — ORDER_TICKER
+  app.use(ordersRoutes);
+  app.use(aiRoutes);
+  orders.start();
   app.use(activity.router);
 
   // Static files

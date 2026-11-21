@@ -85,6 +85,7 @@ test('выгрузка упала — повтор задания без код�
       assert.ok(lines.some((l) => l.startsWith('[resume]')), 'в журнале — [resume]');
       assert.ok(fs.existsSync(path.join(cdn, stub.hlsId, 'v1', 'manifest.json')), 'выгружено');
       assert.equal(stub.state.done.length, 1);
+      assert.equal(stub.state.done[0].encode_speed, undefined, 'без кодирования — без encode_speed');
       assert.deepEqual(fs.readdirSync(path.join(tmp, 'work', READY_DIR)), [], 'после done запись удалена');
     } finally {
       await stub.close();

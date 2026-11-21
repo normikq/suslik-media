@@ -179,6 +179,9 @@ test('интеграция: образец → v1 и v1-copy через загл
     // T4: сервер требует manifest целиком в done
     assert.deepEqual(done.manifest, JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8')));
     assert.equal(done.bytes, dirBytes(out));
+    // AI-ORDER §2.8: скорость кодирования ×N к длительности — для прогноза заказов; upload_bps — только при выгрузке ≥ 1 с
+    assert.ok(done.encode_speed > 0, `encode_speed ${done.encode_speed}`);
+    assert.ok(done.upload_bps === undefined || done.upload_bps > 0);
   });
 
   await t.test('v1-copy: копия 1080p + 720p с ключевыми кадрами исходника', async () => {

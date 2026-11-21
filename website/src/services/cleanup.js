@@ -94,6 +94,8 @@ function forget(id) {
   aiTitle.dropMagnet(key);
   // HLS: алиасы и задания раздачи (ассеты остаются и находятся снова по отпечатку, docs/HLS.md §11)
   require("./hls").forgetMagnet(key);
+  // Заказ фильмов: индекс «фильм TMDB → раздачи» (docs/AI-ORDER.md §2.4)
+  require("./tmdb-index").remove(key);
   if (usage.delete(key)) persistUsage();
   if (treeCache.delete(Number(id))) persistTreeCache();
 }
@@ -101,10 +103,14 @@ function forget(id) {
 /**
  * Что удалить: [{ id, reason }]. Чистая функция (без сети) — её проверяют тесты.
  * magnets — список из AllDebrid ({ id }), now — текущее время.
+ * opts.protected — Set ad_id, которые удалять нельзя (раздачи заказов в работе, orders.protectedAdIds(),
+ * docs/AI-ORDER.md §2.6): они не удаляются ни по сроку, ни по пределу, но в пределе считаются.
  */
 function pickForCleanup(magnets, now = Date.now(), opts = {}) {
   const idleMs = (opts.idleDays ?? config.LIBRARY_IDLE_DAYS) * 24 * 3600 * 1000;
   const max = opts.maxItems ?? config.LIBRARY_MAX_ITEMS;
+  const guarded = opts.protected instanceof Set ? opts.protected : new Set();
+  const isGuarded = id => guarded.has(String(id));
   const items = magnets.map(m => {
     const key = String(m.id);
     let t = usage.get(key);
@@ -118,15 +124,26 @@ function pickForCleanup(magnets, now = Date.now(), opts = {}) {
   const out = [];
   const keep = [];
   for (const it of items) {
-    if (now - it.t > idleMs) out.push({ id: it.id, reason: "idle" });
+    if (now - it.t > idleMs && !isGuarded(it.id)) out.push({ id: it.id, reason: "idle" });
     else keep.push(it);
   }
   if (keep.length > max) {
-    // давно не открытые — первыми; при равном времени — добавленные раньше (меньший id)
+    // давно не открытые — первыми; при равном времени — добавленные раньше (меньший id); защищённые пропускаются
     keep.sort((a, b) => a.t - b.t || a.id - b.id);
-    for (const it of keep.slice(0, keep.length - max)) out.push({ id: it.id, reason: "limit" });
+    const free = keep.filter(it => !isGuarded(it.id));
+    for (const it of free.slice(0, keep.length - max)) out.push({ id: it.id, reason: "limit" });
   }
   return out;
+}
+
+/** Раздачи заказов в работе (services/orders.js); модуля нет или сбой — пустое множество. */
+function protectedIds() {
+  try {
+    return require("./orders").protectedAdIds();
+  } catch (err) {
+    console.warn("[cleanup] защита раздач заказов:", err.message);
+    return new Set();
+  }
 }
 
 /** После каждой удачной загрузки библиотеки; работает не чаще раза в час. Возвращает, сколько удалено. */
@@ -137,7 +154,7 @@ async function maybeSweep(magnets, onChanged) {
   sweeping = true;
   let n = 0;
   try {
-    for (const { id, reason } of pickForCleanup(magnets).slice(0, MAX_DELETES_PER_SWEEP)) {
+    for (const { id, reason } of pickForCleanup(magnets, Date.now(), { protected: protectedIds() }).slice(0, MAX_DELETES_PER_SWEEP)) {
       const m = magnets.find(x => x.id === id);
       try {
         await deleteMagnet(id);

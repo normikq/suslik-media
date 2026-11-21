@@ -43,9 +43,12 @@ test("posters: «Название (год)» — результат TMDB тог�
   assert.ok(!asked.some(q => /\(\d{4}\)/.test(q)));
 });
 
-test("posters: год ±1 подходит, без совпадения — первый найденный, без года — как раньше", async () => {
+test("posters: год ±1 подходит, без совпадения — без постера («Айда»: другой год не берём), без года — как раньше", async () => {
   assert.equal((await searchPoster("Frieren Beyond Journey's End (2024)")).poster, "/api/poster/img/w500/frieren.jpg");
-  assert.equal((await searchPoster("Dune (1999)")).poster, "/api/poster/img/w500/dune84.jpg");
+  asked.length = 0;
+  assert.equal((await searchPoster("Dune (1999)")).poster, null);
+  // без совпадения в search/multi — ещё search/movie и search/tv с годом
+  assert.ok(asked.length >= 3, `запросы: ${asked}`);
   assert.equal((await searchPoster("Dune")).poster, "/api/poster/img/w500/dune84.jpg");
   // название-год без скобок — не год
   assert.equal((await searchPoster("2012 (2009)")).poster, "/api/poster/img/w500/2012.jpg");
