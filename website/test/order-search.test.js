@@ -1,0 +1,382 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  parseReleaseTitle,
+  parseRutrackerTopic,
+  matchFilm,
+  scoreCandidate,
+  find,
+  reasonText,
+  phrasesFor,
+  normTitle
+} = require("../src/services/order-search");
+
+const GB = 1024 ** 3;
+const film = {
+  type: "movie",
+  id: 45958,
+  title: "Бьютифул",
+  original: "Biutiful",
+  year: 2010,
+  runtime_min: 148,
+  directors: ["Alejandro González Iñárritu"]
+};
+const tv = {
+  type: "tv",
+  id: 1396,
+  title: "Во все тяжкие",
+  original: "Breaking Bad",
+  year: 2008,
+  runtime_min: 47,
+  season_episodes: 7,
+  directors: []
+};
+const H1 = "a".repeat(40);
+const H2 = "b".repeat(40);
+const kinds = p => p.audio.map(a => a.kind);
+
+const RT_TITLE = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub + MVO + Original + Sub";
+const KZ_TITLE = "Бьютифул / Biutiful / 2010 / ДБ, СТ / BDRip (1080p)";
+
+describe("parseReleaseTitle", () => {
+  it("разбирает формат RuTracker для фильма", () => {
+    const p = parseReleaseTitle(RT_TITLE);
+    assert.deepEqual(p.titles, ["Бьютифул", "Biutiful"]);
+    assert.equal(p.director, "Алехандро Гонсалес Иньярриту");
+    assert.equal(p.year, 2010);
+    assert.equal(p.source, "BDRip");
+    assert.equal(p.res, "1080p");
+    assert.deepEqual(kinds(p), ["dub", "mvo", "original", "sub"]);
+  });
+
+  it("разбирает формат Kinozal", () => {
+    const p = parseReleaseTitle(KZ_TITLE);
+    assert.equal(p.year, 2010);
+    assert.deepEqual(kinds(p), ["dub", "sub"]);
+  });
+
+  it("разбирает формат Rutor", () => {
+    const p = parseReleaseTitle("Бьютифул / Biutiful (2010) BDRip 1080p от HDClub | D, P");
+    assert.deepEqual(kinds(p), ["dub", "mvo"]);
+  });
+
+  it("разбирает сериал в формате RuTracker", () => {
+    const p = parseReleaseTitle("Во все тяжкие / Breaking Bad / Сезон: 1 / Серии: 1-7 из 7 (Винс Гиллиган) [2008, США, драма, BDRip 1080p] MVO (LostFilm) + Original");
+    assert.equal(p.season, 1);
+    assert.deepEqual(p.episodes, { from: 1, to: 7, total: 7 });
+    assert.ok(p.audio.some(a => a.kind === "mvo" && a.name === "LostFilm"));
+  });
+
+  it("разбирает сериал в формате Kinozal", () => {
+    const p = parseReleaseTitle("Во все тяжкие (1-8 серии из 8) / Breaking Bad / 2008 / ПМ (LostFilm) / WEB-DL (1080p)");
+    assert.deepEqual(p.episodes, { from: 1, to: 8, total: 8 });
+    assert.equal(p.source, "WEB-DL");
+  });
+
+  it("разбирает сезон S02 и студии/авторские озвучки", () => {
+    const p = parseReleaseTitle("Ведьмак / The Witcher / S02 / 2021 / ПМ (HDRezka Studio), AVO (Гаврилов) / WEB-DLRip");
+    assert.equal(p.season, 2);
+    assert.ok(p.audio.some(a => a.kind === "mvo" && a.name === "HDRezka"));
+    assert.ok(p.audio.some(a => a.kind === "avo" && a.name === "Гаврилов"));
+  });
+
+  it("определяет UHD BDRemux, HDR10 и Dolby Vision", () => {
+    const p = parseReleaseTitle("Дюна / Dune (Дени Вильнёв) [2021, США, фантастика, UHD BDRemux 2160p, HDR10, Dolby Vision] Dub + Original");
+    assert.equal(p.source, "Remux");
+    assert.equal(p.res, "2160p");
+    assert.equal(p.hdr, true);
+    assert.equal(p.dv, true);
+  });
+});
+
+describe("parseRutrackerTopic", () => {
+  it("извлекает видео, аудио и субтитры из HTML", () => {
+    const res = parseRutrackerTopic(
+      "<span>Видео: HEVC, 1920x1080, 23.976 fps, 6 500 kbps, 10 bit, HDR10</span><br>" +
+      "Аудио 1: Русский, AC3 | Дубляж<br>" +
+      "Аудио 2: Русский | MVO | LostFilm<br>" +
+      "Аудио 3: Английский<br>" +
+      "Субтитры: русские"
+    );
+    assert.deepEqual(res.video, {
+      codec: "HEVC",
+      width: 1920,
+      height: 1080,
+      fps: 23.976,
+      kbps: 6500,
+      bit10: true,
+      hdr: "HDR10"
+    });
+    assert.deepEqual(res.audio, [
+      { kind: "dub" },
+      { kind: "mvo", name: "LostFilm" },
+      { kind: "original" },
+      { kind: "sub" }
+    ]);
+    assert.equal(res.mediainfo, true);
+  });
+
+  it("возвращает null для текста без MediaInfo", () => {
+    assert.equal(parseRutrackerTopic("<p>Просто текст</p>"), null);
+  });
+});
+
+describe("matchFilm", () => {
+  it("подтверждает точное совпадение с режиссёром", () => {
+    const m = matchFilm(parseReleaseTitle(RT_TITLE), film);
+    assert.equal(m.ok, true);
+    assert.equal(m.director, "match");
+  });
+
+  it("понижает уверенность при другом режиссёре (ремейк)", () => {
+    const first = matchFilm(parseReleaseTitle(RT_TITLE), film);
+    const remake = matchFilm(parseReleaseTitle("Бьютифул / Biutiful (Иван Петров) [2010, Россия, драма, WEB-DL 1080p] MVO"), film);
+    assert.equal(remake.ok, true);
+    assert.equal(remake.director, "mismatch");
+    assert.ok(remake.confidence < first.confidence);
+  });
+
+  it("отклоняет другой год, но допускает +/- 1 год", () => {
+    const bad = matchFilm(parseReleaseTitle("Бьютифул / Biutiful / 2014 / ДБ / BDRip (1080p)"), film);
+    assert.equal(bad.ok, false);
+    assert.match(bad.why, /год/);
+
+    const near = matchFilm(parseReleaseTitle("Бьютифул / Biutiful / 2011 / ДБ / BDRip (1080p)"), film);
+    assert.equal(near.ok, true);
+  });
+
+  it("допускает опечатки, но не путает короткие названия", () => {
+    const typo = matchFilm(parseReleaseTitle("Бьютифкл / Biutifel / 2010 / ДБ / BDRip (1080p)"), { ...film, original: null });
+    assert.equal(typo.ok, true);
+
+    const diff = matchFilm(parseReleaseTitle("Брут / Brut / 2010 / ДБ / BDRip"), { type: "movie", title: "Брат", original: null, year: 2010 });
+    assert.equal(diff.ok, false);
+  });
+
+  it("сопоставляет транслит", () => {
+    const m = matchFilm(parseReleaseTitle("Byutiful (2010) WEB-DL 1080p"), { type: "movie", title: "Бьютифул", original: null, year: 2010 });
+    assert.equal(m.ok, true);
+  });
+});
+
+describe("scoreCandidate", () => {
+  const score = (cand, f = film, want = {}, weights = undefined) =>
+    scoreCandidate(cand, f, want, weights, { maxGb: 40 });
+
+  it("формирует причины для хорошего 1080p WEB-DL", () => {
+    const s = score({ title: "Бьютифул / Biutiful / 2010 / ДБ / WEB-DL (1080p)", size: 8 * GB, seeders: 48 }, film, { audio: [] });
+    assert.equal(s.rejected, null);
+    assert.ok(s.reasons.includes("есть дубляж"));
+    assert.ok(s.reasons.includes("1080p без HDR"));
+    assert.ok(s.reasons.includes("48 сидов"));
+  });
+
+  it("предпочитает лёгкий BDRip 1080p тяжёлому 4K Remux", () => {
+    const bd = score({ title: RT_TITLE, size: 8 * GB, seeders: 48 });
+    const remux = score({
+      title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRemux 2160p, HDR10, Dolby Vision] Dub",
+      size: 35 * GB,
+      seeders: 48
+    });
+    assert.ok(bd.score > remux.score);
+  });
+
+  it("отбрасывает экранки и раздачи больше 40 ГБ", () => {
+    const cam = score({ title: "Бьютифул / Biutiful (2010) CAMRip | D", size: 2 * GB, seeders: 10 });
+    assert.match(cam.rejected, /экранка/);
+
+    const big = score({ title: "Бьютифул / Biutiful [2010, BDRemux 2160p] Dub", size: 61 * GB, seeders: 20 });
+    assert.match(big.rejected, /40 ГБ/);
+    assert.equal(big.short, "61 ГБ");
+  });
+
+  it("отбрасывает 0 сидов, если раздача не в библиотеке", () => {
+    const dead = score({ title: RT_TITLE, size: 8 * GB, seeders: 0 });
+    assert.equal(dead.rejected, "нет сидов");
+
+    const lib = score({ title: RT_TITLE, size: 8 * GB, seeders: 0, in_library: true });
+    assert.equal(lib.rejected, null);
+  });
+
+  it("учитывает нужную озвучку и пользовательские веса", () => {
+    const onwave = score({ title: "Бьютифул / Biutiful (2010) WEB-DL 1080p | MVO (OnWave)", size: 8 * GB, seeders: 20 }, film, { audio: ["OnWave"] });
+    const lost = score({ title: "Бьютифул / Biutiful (2010) WEB-DL 1080p | MVO (LostFilm)", size: 8 * GB, seeders: 20 }, film, { audio: ["OnWave"] });
+    assert.ok(onwave.score > lost.score);
+
+    const cand = { title: RT_TITLE, size: 8 * GB, seeders: 20 };
+    assert.equal(score(cand, film, {}, { res_1080: 0 }).score, score(cand, film, {}).score - 150);
+  });
+
+  it("проверяет сезон и серии для сериалов", () => {
+    const t = "Во все тяжкие / Breaking Bad / Сезон: 1 / Серии: 1-7 из 7 [2008, США, драма, BDRip 1080p] MVO (LostFilm)";
+    assert.equal(score({ title: t, size: 10 * GB, seeders: 20 }, tv, { season: 1, episodes: [5, 6] }).rejected, null);
+    assert.match(score({ title: t, size: 10 * GB, seeders: 20 }, tv, { season: 2 }).rejected, /сезон/);
+
+    const inc = "Во все тяжкие / Breaking Bad / Сезон: 1 / Серии: 1-7 из 10 [2008, США, драма, BDRip 1080p] MVO (LostFilm)";
+    assert.match(score({ title: inc, size: 10 * GB, seeders: 20 }, tv, { season: 1, episodes: [8, 9] }).rejected, /нет серий/);
+  });
+});
+
+describe("reasonText и phrasesFor", () => {
+  it("форматирует reasonText", () => {
+    const txt = reasonText(
+      { reasons: ["есть дубляж", "1080p без HDR", "48 сидов"] },
+      [{ reason: "больше 40 ГБ — 61 ГБ", short: "61 ГБ", label: "ремукс 4K" }]
+    );
+    assert.equal(txt, "есть дубляж, 1080p без HDR, 48 сидов; ремукс 4K отброшен — 61 ГБ");
+  });
+
+  it("генерирует до 4 уникальных поисковых фраз", () => {
+    const pf = phrasesFor(film, {});
+    assert.ok(pf.length <= 4);
+    assert.equal(new Set(pf.map(normTitle)).size, pf.length);
+    assert.ok(pf.includes("Biutiful 2010"));
+
+    const ptv = phrasesFor(tv, { season: 2 });
+    assert.ok(ptv.includes("Во все тяжкие сезон 2"));
+    assert.ok(ptv.includes("Breaking Bad S02"));
+  });
+});
+
+describe("find", () => {
+  const prov = (ok = true) => [
+    { name: "RuTracker", ok, count: 1, ms: 5 },
+    { name: "Kinozal", ok, count: 1, ms: 5 }
+  ];
+  const row = (o) => ({ id: "x", size: 8 * GB, seeders: 10, provider: "RuTracker", infoHash: null, magnet: null, ...o });
+  const BD = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub + Original";
+  const KZ = KZ_TITLE;
+  const baseOpts = (extra) => ({ providersList: ["rutracker", "kinozal"], deadlineMs: 500, resolveLazy: async () => null, ...extra });
+
+  it("(a) склеивает дубликаты по infoHash и формирует label", async () => {
+    const res = await find(film, {}, baseOpts({
+      search: async () => ({
+        results: [
+          row({ id: "1", title: BD, infoHash: H1, seeders: 5 }),
+          row({ id: "2", title: KZ, provider: "Kinozal", infoHash: H1, seeders: 30 })
+        ],
+        providers: prov()
+      })
+    }));
+    assert.equal(res.candidates.length, 1);
+    const c = res.candidates[0];
+    assert.equal(c.seeders, 30);
+    assert.ok(c.sources.includes("RuTracker"));
+    assert.ok(c.sources.includes("Kinozal"));
+    assert.equal(c.infoHash, H1);
+    assert.ok(c.label.includes("BDRip 1080p"));
+    assert.ok(c.label.includes("ГБ"));
+    assert.equal(c.eta_s, null);
+    assert.equal(c.cached, false);
+  });
+
+  it("(b) догружает ленивый magnet через resolveLazy", async () => {
+    const seen = [];
+    const res = await find(film, {}, baseOpts({
+      search: async () => ({
+        results: [
+          row({ id: "r1", title: BD, seeders: 5 }),
+          row({ id: "k1", title: KZ, provider: "Kinozal", infoHash: H1, seeders: 30 })
+        ],
+        providers: prov()
+      }),
+      resolveLazy: async (c) => {
+        seen.push(c);
+        return { magnet: "magnet:?xt=urn:btih:" + H1, infoHash: H1 };
+      }
+    }));
+    assert.ok(seen.some(c => c.result_id === "r1"));
+    assert.equal(res.candidates.length, 1);
+    assert.equal(res.candidates[0].infoHash, H1);
+  });
+
+  it("(c) ограничивает параллельность поиска и передаёт список провайдеров", async () => {
+    let active = 0, maxActive = 0, calls = 0;
+    const optsSeen = [];
+    await find(film, {}, baseOpts({
+      search: async (_q, o) => {
+        calls++;
+        optsSeen.push(o);
+        active++;
+        if (active > maxActive) maxActive = active;
+        await new Promise(r => setTimeout(r, 20));
+        active--;
+        return { results: [], providers: prov() };
+      }
+    }));
+    assert.ok(calls <= 4);
+    assert.ok(maxActive <= 2);
+    for (const o of optsSeen) assert.deepEqual(o, { providers: ["rutracker", "kinozal"] });
+  });
+
+  it("(d) завершается по дедлайну с timedOut и allFailed", async () => {
+    const t0 = Date.now();
+    const res = await find(film, {}, baseOpts({
+      deadlineMs: 100,
+      search: () => new Promise(r => setTimeout(() => r({ results: [], providers: prov() }), 1000).unref())
+    }));
+    assert.ok(Date.now() - t0 < 600);
+    assert.deepEqual(res.candidates, []);
+    assert.equal(res.timedOut, true);
+    assert.equal(res.providers.length, 2);
+    for (const p of res.providers) {
+      assert.equal(p.ok, false);
+      assert.equal(p.error, "не успел ответить");
+    }
+    assert.equal(res.allFailed, true);
+  });
+
+  it("(e) различает пустой поиск, падение трекеров и исключение", async () => {
+    const empty = await find(film, {}, baseOpts({
+      search: async () => ({
+        results: [row({ title: "Другой фильм / Other (2010) BDRip 1080p | D", infoHash: H1 })],
+        providers: prov()
+      })
+    }));
+    assert.deepEqual(empty.candidates, []);
+    assert.ok(empty.rejected.length > 0);
+    assert.equal(empty.allFailed, false);
+
+    const down = await find(film, {}, baseOpts({
+      search: async () => ({ results: [], providers: prov(false) })
+    }));
+    assert.equal(down.allFailed, true);
+
+    const err = await find(film, {}, baseOpts({
+      search: async () => { throw new Error("boom"); }
+    }));
+    assert.equal(err.allFailed, true);
+    assert.deepEqual(err.candidates, []);
+  });
+
+  it("(f) поднимает раздачу из libraryHashes и сортирует по score", async () => {
+    const res = await find(film, {}, baseOpts({
+      libraryHashes: new Set([H2]),
+      search: async () => ({
+        results: [
+          row({ id: "1", title: BD, infoHash: H1, seeders: 100 }),
+          row({ id: "2", title: KZ, provider: "Kinozal", infoHash: H2, seeders: 2 })
+        ],
+        providers: prov()
+      })
+    }));
+    assert.equal(res.candidates[0].infoHash, H2);
+    assert.equal(res.candidates[0].in_library, true);
+    for (let i = 1; i < res.candidates.length; i++) {
+      assert.ok(res.candidates[i - 1].score >= res.candidates[i].score);
+    }
+  });
+
+  it("(g) вызывает onProvider с объектами { name, ok }", async () => {
+    const events = [];
+    await find(film, {}, baseOpts({
+      onProvider: (p) => events.push(p),
+      search: async () => ({ results: [], providers: prov() })
+    }));
+    assert.ok(events.length >= 1);
+    assert.ok(events.every(e => typeof e.name === "string" && typeof e.ok === "boolean"));
+  });
+});
