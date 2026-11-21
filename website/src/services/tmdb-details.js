@@ -196,6 +196,18 @@ function remember(key, body) {
   persist();
 }
 
+// Заказ фильмов (docs/AI-ORDER.md §2.4): найденный фильм раздачи — в индекс tmdb-index (уже готовое по фильму TMDB)
+function indexed(m, body) {
+  if (body && body.found && body.tmdb_id && m && m.id !== undefined) {
+    try {
+      require("./tmdb-index").add(body.type, body.tmdb_id, m.id);
+    } catch (err) {
+      console.warn("[tmdb-index]", err.message);
+    }
+  }
+  return body;
+}
+
 /**
  * Сведения о раздаче m (объект медиатеки: name, files, aiTitle). Без ключа TMDB или не нашлось — { found: false }.
  * Сбой сети не запоминается (бросает ошибку со status 502).
@@ -206,8 +218,8 @@ async function detailsFor(m) {
   if (!l.query) return { found: false };
   const key = keyOf(l);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < (hit.body.found ? HIT_MS : MISS_MS)) return hit.body;
-  if (inflight.has(key)) return inflight.get(key);
+  if (hit && Date.now() - hit.at < (hit.body.found ? HIT_MS : MISS_MS)) return indexed(m, hit.body);
+  if (inflight.has(key)) return inflight.get(key).then(body => indexed(m, body));
   const job = (async () => {
     try {
       // сначала — тот же фильм, что у постера; свой поиск — только если постер не нашёлся
@@ -222,7 +234,7 @@ async function detailsFor(m) {
       const d = await httpGet(`${TMDB}/${type}/${match.id}`, { language: "ru-RU", append_to_response: extra });
       const body = parseDetails(d || {}, type);
       remember(key, body);
-      return body;
+      return indexed(m, body);
     } catch (err) {
       const e = new Error("Не удалось получить сведения о фильме.");
       e.status = 502;

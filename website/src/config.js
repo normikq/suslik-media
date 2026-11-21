@@ -125,6 +125,32 @@ const VARIANT_OFFSETS_FILE = path.join(DATA_DIR, "variant-offsets.json"); // п�
 const HLS_ASSETS_FILE = path.join(DATA_DIR, "hls-assets.json");
 const HLS_ALIASES_FILE = path.join(DATA_DIR, "hls-aliases.json");
 const HLS_QUEUE_FILE = path.join(DATA_DIR, "hls-queue.json");
+
+// Заказ фильмов (docs/AI-ORDER.md, services/orders.js): заказы и индекс «фильм TMDB → раздачи»
+const ORDERS_FILE = path.join(DATA_DIR, "orders.json");
+const TMDB_INDEX_FILE = path.join(DATA_DIR, "tmdb-index.json");
+const intEnv = (name, def, min = 0) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && process.env[name] !== "" && process.env[name] !== undefined ? Math.max(min, Math.round(v)) : def;
+};
+const listEnv = name => (process.env[name] || "").split(",").map(s => s.trim()).filter(Boolean);
+// Владелец (§2.10): номер пользователя сайта (u_<discord id> или discord id); пусто — владелец любой админ
+const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
+// Доверенные: заказы без одобрения (с этапа 7; на этапе 1 одобрение у всех, кроме владельца), свои лимиты
+const ORDER_TRUSTED = listEnv("ORDER_TRUSTED");
+const ORDER_QUEUE_MAX = intEnv("ORDER_QUEUE_MAX", 20, 1); // заказов в работе на весь сервер
+const ORDER_DAY_MAX = intEnv("ORDER_DAY_MAX", 3); // остальные: в сутки
+const ORDER_ACTIVE_MAX = intEnv("ORDER_ACTIVE_MAX", 1); // остальные: одновременно в работе
+const ORDER_TRUSTED_DAY_MAX = intEnv("ORDER_TRUSTED_DAY_MAX", 10);
+const ORDER_TRUSTED_ACTIVE_MAX = intEnv("ORDER_TRUSTED_ACTIVE_MAX", 3);
+// Сколько lookup ждёт поиск по трекерам, прежде чем ответить searching и продолжить в фоне
+const ORDER_LOOKUP_WAIT_MS = intEnv("ORDER_LOOKUP_WAIT_MS", 3000);
+// Поиск по трекерам для заказа (services/order-search.js, §6.4–6.5)
+const ORDER_SEARCH_PROVIDERS = listEnv("ORDER_SEARCH_PROVIDERS").length ? listEnv("ORDER_SEARCH_PROVIDERS") : ["rutracker", "kinozal", "rutor", "nnmclub"];
+const ORDER_SEARCH_DEADLINE_MS = intEnv("ORDER_SEARCH_DEADLINE_MS", 8000, 1000);
+const ORDER_MAX_GB = intEnv("ORDER_MAX_GB", 40, 1);
+// Фоновые проходы заказов (опрос AllDebrid раз в минуту, индекс TMDB раз в сутки); false — выключены (тесты)
+const ORDER_TICKER = process.env.ORDER_TICKER !== "false";
 // (Комнаты совместного просмотра живут только в памяти: после перезапуска приложения входят заново)
 
 if (!process.env.SESSION_SECRET) {
@@ -200,6 +226,20 @@ module.exports = {
   HLS_ASSETS_FILE,
   HLS_ALIASES_FILE,
   HLS_QUEUE_FILE,
+  ORDERS_FILE,
+  TMDB_INDEX_FILE,
+  OWNER_USER_ID,
+  ORDER_TRUSTED,
+  ORDER_QUEUE_MAX,
+  ORDER_DAY_MAX,
+  ORDER_ACTIVE_MAX,
+  ORDER_TRUSTED_DAY_MAX,
+  ORDER_TRUSTED_ACTIVE_MAX,
+  ORDER_LOOKUP_WAIT_MS,
+  ORDER_SEARCH_PROVIDERS,
+  ORDER_SEARCH_DEADLINE_MS,
+  ORDER_MAX_GB,
+  ORDER_TICKER,
   HLS_ENABLED,
   HLS_CDN_URL,
   normalizeCdnUrl,

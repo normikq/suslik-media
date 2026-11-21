@@ -1,0 +1,227 @@
+"use strict";
+
+// Какой это фильм (docs/AI-ORDER.md §2.3): разобранный запрос (order-ai / order-parse) → фильм TMDB.
+// 1. search/movie с primary_release_year или search/tv с first_air_date_year по каждому из titles (ru-RU),
+//    затем без года, затем search/multi.
+// 2. Кандидаты — совпадение названия после нормализации (ё→е, регистр, пунктуация) с title/original_title
+//    (name/original_name); год известен — только тот же год ±1, фильм другого года не берём (posters.tmdbCandidates,
+//    та же правка, что для «Айда»).
+// 3. Один уверенный — { status: "one", film }; несколько — { status: "many", choices } («Вы имели в виду?»);
+//    ни одного — { status: "none" }.
+// Сведения фильма: длительность, режиссёр, постер, описание; для сериала — число серий сезона (/tv/{id}/season/{n}).
+// HTTP подменяется в тестах (_setHttp). Ключ TMDB в журнал не пишется.
+
+const axios = require("axios");
+const config = require("../config");
+const { tmdbCandidates, yearOfTmdb } = require("./posters");
+const { parseDetails } = require("./tmdb-details");
+
+const TMDB = "https://api.themoviedb.org/3";
+const MAX_CHOICES = 4;
+const CACHE_MS = 6 * 3600 * 1000;
+
+let httpGet = async (url, params) => {
+  const r = await axios.get(url, { params: { api_key: config.TMDB_API_KEY, ...params }, timeout: 6000, validateStatus: () => true });
+  if (r.status < 200 || r.status >= 300) {
+    const err = new Error(`TMDB ответил ${r.status}`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.data;
+};
+
+const detailsCache = new Map(); // "movie:1|s2" → { at, film }
+
+/** Нормализация названия: нижний регистр, ё→е, без знаков, схлопнутые пробелы (как order-parse.normTitle). */
+function normTitle(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const namesOf = x => [x.title, x.original_title, x.name, x.original_name].filter(Boolean).map(normTitle).filter(Boolean);
+
+/** Насколько название результата похоже на запрос: 2 — совпало, 1 — одно содержит другое по словам, 0 — нет. */
+function nameScore(item, titles) {
+  const names = namesOf(item);
+  let best = 0;
+  for (const t of titles) {
+    if (!t) continue;
+    for (const n of names) {
+      if (n === t) return 2;
+      if ((` ${n} `.includes(` ${t} `) || ` ${t} `.includes(` ${n} `)) && Math.min(n.length, t.length) >= 3) best = 1;
+    }
+  }
+  return best;
+}
+
+function typesFor(kind) {
+  if (kind === "movie") return ["movie"];
+  if (kind === "series" || kind === "tv") return ["tv"];
+  return ["movie", "tv"];
+}
+
+const kindOf = kind => (kind === "movie" ? "movie" : kind === "series" || kind === "tv" ? "tv" : null);
+
+/**
+ * Кандидаты TMDB по разобранному запросу: [{ item (результат поиска с media_type), score }], лучшие первыми.
+ * Шаги §2.3: с годом → без года → multi; на каждом шаге — совпадение названия и правило года.
+ */
+async function searchCandidates(parsed) {
+  const titles = [...new Set((Array.isArray(parsed?.titles) ? parsed.titles : []).map(normTitle).filter(Boolean))].slice(0, 4);
+  const rawTitles = (Array.isArray(parsed?.titles) ? parsed.titles : []).map(t => String(t || "").trim()).filter(Boolean).slice(0, 4);
+  const year = Number.isInteger(parsed?.year) && parsed.year > 1880 && parsed.year < 2100 ? parsed.year : null;
+  const kind = kindOf(parsed?.kind);
+  if (!rawTitles.length) return [];
+  const yearParam = { movie: "primary_release_year", tv: "first_air_date_year" };
+
+  const collect = (results, defaultType) =>
+    tmdbCandidates(results, { year, kind, defaultType })
+      .map(item => ({ item, score: nameScore(item, titles) }))
+      .filter(c => c.score > 0);
+
+  const steps = [];
+  if (year) steps.push(types => types.map(type => ({ url: `${TMDB}/search/${type}`, type, params: { [yearParam[type]]: year } })));
+  steps.push(types => types.map(type => ({ url: `${TMDB}/search/${type}`, type, params: {} })));
+  steps.push(() => [{ url: `${TMDB}/search/multi`, type: null, params: {} }]);
+
+  let failed = 0;
+  let asked = 0;
+  for (const step of steps) {
+    const found = new Map();
+    for (const q of rawTitles) {
+      for (const r of step(typesFor(parsed?.kind))) {
+        asked++;
+        let data;
+        try {
+          data = await httpGet(r.url, { query: q, include_adult: false, language: "ru-RU", ...r.params });
+        } catch {
+          failed++;
+          continue;
+        }
+        for (const c of collect(data && data.results, r.type)) {
+          const key = `${c.item.media_type}:${c.item.id}`;
+          const old = found.get(key);
+          if (!old || old.score < c.score) found.set(key, c);
+        }
+      }
+    }
+    if (found.size) {
+      return [...found.values()].sort((a, b) =>
+        b.score - a.score ||
+        (year ? Number(yearOfTmdb(b.item) === year) - Number(yearOfTmdb(a.item) === year) : 0) ||
+        (Number(b.item.popularity) || 0) - (Number(a.item.popularity) || 0));
+    }
+  }
+  if (failed && failed === asked) {
+    const err = new Error("TMDB недоступен.");
+    err.status = 502;
+    throw err;
+  }
+  return [];
+}
+
+/** Один уверенный кандидат? Один с точным названием; или первый заметно популярнее остальных (×5) при точном названии. */
+function confident(cands) {
+  if (cands.length === 1) return cands[0];
+  const exact = cands.filter(c => c.score === 2);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) {
+    const [a, b] = exact.map(c => Number(c.item.popularity) || 0);
+    if (a >= 5 * Math.max(b, 0.5)) return exact[0];
+  }
+  return null;
+}
+
+function toFilm(d, type, seasonData, season) {
+  const p = parseDetails(d || {}, type);
+  const genres = p.genres || [];
+  const film = {
+    type,
+    id: p.tmdb_id || Number(d && d.id) || null,
+    title: p.title,
+    original: p.original_title,
+    year: p.year,
+    runtime_min: p.runtime_min,
+    director: (p.directors || [])[0] || null,
+    directors: p.directors || [],
+    genre: genres[0] || null,
+    country: (p.countries || [])[0] || null,
+    poster: p.poster,
+    overview: p.overview,
+    season: type === "tv" ? season || null : null,
+    season_episodes: null,
+    seasons: p.seasons
+  };
+  if (type === "tv" && seasonData && Array.isArray(seasonData.episodes)) {
+    film.season_episodes = seasonData.episodes.length || null;
+    const runs = seasonData.episodes.map(e => Number(e && e.runtime)).filter(n => n > 0 && n < 600);
+    if (runs.length && !film.runtime_min) film.runtime_min = Math.round(runs.reduce((a, b) => a + b, 0) / runs.length);
+  }
+  return film;
+}
+
+/** Фильм по номеру TMDB: { type, id, title, original, year, runtime_min, director, poster, overview, season, season_episodes }. */
+async function filmById(type, id, { season = null } = {}) {
+  if (type !== "movie" && type !== "tv") throw Object.assign(new Error("Неверный тип фильма."), { status: 400 });
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n <= 0) throw Object.assign(new Error("Неверный номер фильма."), { status: 400 });
+  const s = type === "tv" ? (Number.isInteger(season) && season > 0 && season < 100 ? season : 1) : null;
+  const key = `${type}:${n}|s${s || 0}`;
+  const hit = detailsCache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.film };
+  const extra = type === "tv" ? "credits,content_ratings" : "credits,release_dates";
+  const [d, seasonData] = await Promise.all([
+    httpGet(`${TMDB}/${type}/${n}`, { language: "ru-RU", append_to_response: extra }),
+    s ? httpGet(`${TMDB}/tv/${n}/season/${s}`, { language: "ru-RU" }).catch(() => null) : null
+  ]);
+  const film = toFilm(d, type, seasonData, s);
+  detailsCache.set(key, { at: Date.now(), film });
+  if (detailsCache.size > 500) detailsCache.delete(detailsCache.keys().next().value);
+  return { ...film };
+}
+
+/**
+ * Разобранный запрос (§2.2) → { status: "one", film } | { status: "many", choices: [{type,id,title,year,director,genre,country,poster}] }
+ * | { status: "none" }. Без ключа TMDB — ошибка 503, TMDB недоступен — 502.
+ */
+async function resolveFilm(parsed) {
+  if (!config.TMDB_API_KEY) throw Object.assign(new Error("На сервере не задан TMDB_API_KEY."), { status: 503 });
+  const cands = await searchCandidates(parsed || {});
+  if (!cands.length) return { status: "none" };
+  const season = Number.isInteger(parsed && parsed.season) ? parsed.season : null;
+  const one = confident(cands);
+  if (one) {
+    const film = await filmById(one.item.media_type, one.item.id, { season });
+    return { status: "one", film };
+  }
+  const top = cands.slice(0, MAX_CHOICES);
+  const choices = await Promise.all(top.map(async c => {
+    try {
+      const f = await filmById(c.item.media_type, c.item.id, { season });
+      return { type: f.type, id: f.id, title: f.title, year: f.year, director: f.director, genre: f.genre, country: f.country, poster: f.poster };
+    } catch {
+      const p = parseDetails(c.item, c.item.media_type);
+      return { type: c.item.media_type, id: c.item.id, title: p.title, year: p.year, director: null, genre: null, country: null, poster: p.poster };
+    }
+  }));
+  return { status: "many", choices };
+}
+
+module.exports = {
+  normTitle,
+  nameScore,
+  searchCandidates,
+  resolveFilm,
+  filmById,
+  _setHttp(fn) {
+    httpGet = fn;
+  },
+  _reset() {
+    detailsCache.clear();
+  }
+};

@@ -727,8 +727,25 @@ function progress(body, now = Date.now()) {
   job.eta_s = (job.stage === "encode" || job.stage === "upload") && Number.isFinite(eta) && eta >= 0 ? Math.round(eta) : null;
   job.state = "running";
   job.leased_until = t + LEASE_S;
+  // Прогноз заказов (docs/AI-ORDER.md §2.8): текущая скорость кодирования ×N (старый воркер поле не шлёт — умолчания)
+  const speed = Number(body.encode_speed);
+  if (job.stage === "encode" && Number.isFinite(speed) && speed > 0) {
+    job.encode_speed = Math.round(speed * 100) / 100;
+    recordEta("encode", PROFILES.has(body.profile) ? body.profile : job.profile, speed, true);
+  }
   store.putJob(job.job_id, job);
   return publicJob(job);
+}
+
+// Замеры для прогноза заказов (services/order-eta.js); сбой прогноза не мешает кодированию
+function recordEta(kind, profile, value, live = false) {
+  try {
+    const eta = require("./order-eta");
+    if (kind === "encode") eta.recordEncodeSpeed(profile, value, { live });
+    else if (kind === "upload") eta.recordUploadBps(value);
+  } catch (err) {
+    console.warn("[hls] прогноз заказов:", err.message);
+  }
 }
 
 /**
@@ -747,6 +764,9 @@ function done(body, now = Date.now()) {
   const t = sec(now);
   const job = getLiveJob(body.job_id);
   if (job) store.deleteJob(job.job_id);
+  // §2.8 AI-ORDER: итог файла — скорость кодирования ×N и выгрузки на CDN (у старого воркера полей нет)
+  if (Number(body.encode_speed) > 0) recordEta("encode", profile, Number(body.encode_speed));
+  if (Number(body.upload_bps) > 0) recordEta("upload", profile, Number(body.upload_bps));
 
   asset.profiles = asset.profiles || {};
   asset.pending_delete = Array.isArray(asset.pending_delete) ? asset.pending_delete : [];
