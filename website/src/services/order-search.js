@@ -548,7 +548,11 @@ async function find(film, want, opts = {}) {
   let searchMod = null;
   const lib = () => searchMod || (searchMod = require("../../search"));
   const search = opts.search || ((q, o) => lib().search(q, o));
-  const resolveLazy = opts.resolveLazy || (c => lib().resolveLazy(lib().getResult(c.result_id) || {}));
+  const resolveLazy = opts.resolveLazy || (c => {
+    const s = lib();
+    const r = s.getResult(c.result_id) || {};
+    return (s.resolveLazyDetailed || s.resolveLazy)(r);
+  });
   want = want || {};
 
   let timedOut = false;
