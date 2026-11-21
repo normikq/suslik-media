@@ -198,12 +198,16 @@ async function processJob(job, ctx) {
     } catch (e) { throw new JobError('verify', e.message, false); }
     log.info(`[verify] ${out.bytes} байт, manifest ${out.sha256}`);
 
-    // 6. CDN
+    // 6. CDN. Видеокарта свободна — цикл берёт следующее задание (конвейер); выгрузки идут по очереди
     state.stage = 'upload';
     state.progress = 0;
     state.eta_s = null;
+    if (ctx.beforeUpload) await ctx.beforeUpload();
+    ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
-    try { await upload(cfg, outDir, hlsId, profile, { signal: jsig, log, onProgress: onUpload }); } catch (e) { throw new JobError('upload', e.message, true); }
+    try {
+      await upload(cfg, outDir, hlsId, profile, { signal: jsig, log, onProgress: onUpload });
+    } catch (e) { throw new JobError('upload', e.message, true); } finally { ctx.afterUpload?.(); }
     ctl.check();
 
     // 7. done

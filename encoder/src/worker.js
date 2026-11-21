@@ -92,23 +92,46 @@ function cleanWork(workDir) {
   }
 }
 
-async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false, onResult }) {
+/**
+ * Главный цикл. Конвейер (cfg.pipeline, по умолчанию да): когда задание дошло до выгрузки на CDN (ctx.beforeUpload),
+ * видеокарта свободна — берётся следующее задание и кодируется, пока предыдущее выгружается. Одновременно — не больше
+ * одного кодирующегося и одного выгружающегося; выгрузки идут по очереди (закодированное ждёт, пока выгрузится предыдущее,
+ * и тогда нового не берём — готовые файлы не копятся на диске). cfg.once — одно задание целиком, без конвейера.
+ * processFn — для тестов (по умолчанию processJob).
+ */
+async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false, onResult, processFn = processJob }) {
   cleanWork(cfg.workDir);
+  const pipeline = cfg.pipeline !== false && !cfg.once;
+  const active = new Set(); // { gpu: true — до начала выгрузки, promise, release }
+  let uploadTail = Promise.resolve();
+  let wake = null;
+  const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
+  const changed = () => new Promise((resolve) => {
+    wake = resolve;
+    signal?.addEventListener('abort', resolve, { once: true });
+  });
+  // взять новое: никто не кодирует и не больше одного задания в работе (выгружается)
+  const canTake = () => active.size === 0 || (active.size === 1 && [...active].every((x) => !x.gpu));
+  const drain = () => Promise.all([...active].map((x) => x.promise));
+
   for (;;) {
     if (signal?.aborted) break;
-    // обновление: дорабатываем текущее задание, новое не берём — выходим, systemd запустит уже новый код
+    // обновление: дорабатываем текущие задания, новое не берём — выходим, systemd запустит уже новый код
     const mark = path.join(cfg.workDir, RESTART_MARK);
     if (fs.existsSync(mark)) {
+      if (active.size) log.info('[loop] метка .restart — жду текущие задания');
+      await drain();
       try { fs.rmSync(mark, { force: true }); } catch { /* ignore */ }
       log.info('[loop] метка .restart — выходим для перезапуска с новым кодом');
       return 'restart';
     }
+    if (!canTake()) { await changed(); continue; }
     let job = null;
     try {
       job = await api.next();
     } catch (e) {
       log.warn(`[next] ${e.message}`);
-      await sleep(cfg.errorSec * 1000, signal);
+      await Promise.race([sleep(cfg.errorSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
       continue;
     }
     if (!job) {
@@ -116,21 +139,44 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
       await sleep(cfg.idleSec * 1000, signal);
       continue;
     }
-    let res;
-    try {
-      res = await processJob(job, { cfg, api, log, signal, ffmpegVersion, keepWork });
-    } catch (e) {
-      // processJob сам ловит ошибки; сюда — только совсем неожиданное
-      log.error('[loop]', e);
-      res = { result: 'failed', error: e.message };
-      await sleep(cfg.errorSec * 1000, signal);
-    } finally {
+    const slot = { gpu: true, release: null, promise: null };
+    const ctx = {
+      cfg, api, log, signal, ffmpegVersion, keepWork,
+      // перед выгрузкой: видеокарта свободна (цикл берёт следующее), ждём очереди на выгрузку
+      async beforeUpload() {
+        slot.gpu = false;
+        notify();
+        const prev = uploadTail;
+        uploadTail = new Promise((resolve) => { slot.release = resolve; });
+        await prev;
+      },
+      afterUpload() { if (slot.release) { slot.release(); slot.release = null; } },
+    };
+    slot.promise = (async () => {
+      let res;
+      try {
+        res = await processFn(job, ctx);
+      } catch (e) {
+        // processJob сам ловит ошибки; сюда — только совсем неожиданное
+        log.error('[loop]', e);
+        res = { result: 'failed', error: e.message };
+        await sleep(cfg.errorSec * 1000, signal);
+      } finally {
+        ctx.afterUpload();
+        active.delete(slot);
+        notify();
+      }
+      // result cancelled (снято на сайте, §19) — без паузы, сразу следующий next
+      onResult?.(res, job);
+    })();
+    active.add(slot);
+    if (!pipeline) {
+      await slot.promise;
       if (!keepWork) { try { cleanWork(cfg.workDir); } catch (e) { log.warn(`[clean] ${e.message}`); } }
+      if (cfg.once) break;
     }
-    // result cancelled (снято на сайте, §19) — без паузы, сразу следующий next
-    onResult?.(res, job);
-    if (cfg.once) break;
   }
+  await drain();
 }
 
 module.exports = { runLoop, checkTools, gpuScaleSelfTest, acquireLock, cleanWork, parseFfmpegVersion, versionOk, RESTART_MARK };
