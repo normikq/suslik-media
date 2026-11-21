@@ -109,22 +109,16 @@ const D = {
       magnets: async () => (await require("./library").getLibrary()).data.magnets
     };
   },
-  // Кандидат без magnet (страница раздачи трекера): order-search.resolveCandidate, иначе search.resolveLazy
+  // Кандидат без magnet (страница раздачи трекера): как в order-search.find — search.resolveLazy по result_id
   async resolveLazy(cand) {
-    if (deps.resolveLazy) return deps.resolveLazy(cand);
-    let os = null;
-    try {
-      os = D.orderSearch();
-    } catch {
-      /* нет модуля */
-    }
-    if (os && typeof os.resolveCandidate === "function") return os.resolveCandidate(cand);
-    const search = require("../../search");
-    const r = (cand.result_id && typeof search.getResult === "function" && search.getResult(cand.result_id)) ||
-      (cand.lazy ? { ...cand, lazy: true, providerKey: cand.lazy.tracker, id: cand.lazy.id } : null);
-    if (!r) return null;
-    const x = await search.resolveLazy(r);
-    return (x && x.magnet) || null;
+    const x = deps.resolveLazy
+      ? await deps.resolveLazy(cand)
+      : await (() => {
+        const search = require("../../search");
+        return search.resolveLazy(search.getResult(cand.result_id) || {});
+      })();
+    const magnet = typeof x === "string" ? x : x && x.magnet;
+    return typeof magnet === "string" && magnet.startsWith("magnet:") ? magnet : null;
   },
   nowMs: () => (deps.now ? deps.now() : Date.now())
 };
@@ -488,8 +482,11 @@ function publicOrder(o, user, { admin = false } = {}) {
     want: o.want,
     candidates: cands,
     chosen: o.chosen || 0,
-    proposal: cands[o.chosen || 0] || null,
-    alternatives: cands.filter((_, i) => i !== (o.chosen || 0)),
+    // порядок держится: proposal = candidates[0], alternatives[i] = candidates[i+1] (номер в submit/choose — индекс candidates)
+    proposal: cands[0] || null,
+    alternatives: cands.slice(1),
+    // awaiting_user (этап 3): { text, choices: [{ id, label }] }; ответ — POST /api/order/:id/answer { choice: id }
+    question: o.status === "awaiting_user" && o.question ? o.question : null,
     reason_text: o.reason_text || null,
     providers: o.providers || [],
     progress: typeof o.progress === "number" ? o.progress : null,
@@ -565,7 +562,7 @@ function responseFromOrder(o, user, extra = {}) {
     available: extra.available || o.available || [],
     missing_episodes: o.tmdb && o.tmdb.type === "tv" ? normEpisodes(o.want.episodes) : null,
     proposal: o.status === "proposed" || MERGEABLE.has(o.status) ? pub.proposal : null,
-    alternatives: o.status === "proposed" ? pub.alternatives : [],
+    alternatives: o.status === "proposed" || MERGEABLE.has(o.status) ? pub.alternatives : [],
     eta_s: o.eta_s ?? null,
     order_id: o.id,
     existing: extra.existing,
@@ -834,6 +831,28 @@ async function submit(id, { candidate } = {}, user) {
     return { status: o.status, eta_s: null, order_id: o.id };
   }
   if (ACTIVE.has(o.status) || o.status === "waiting_release") return { status: o.status, eta_s: o.eta_s ?? null, order_id: o.id };
+  // «Попробовать другую версию»: failed (не поиск) + другой кандидат → снова approved / awaiting_approval
+  if (o.status === "failed" && (!o.error || o.error.stage !== "search") && (o.candidates || []).length) {
+    const i = candidate === undefined || candidate === null ? (o.chosen || 0) + 1 : Number(candidate);
+    if (!Number.isInteger(i) || i < 0 || i >= o.candidates.length) throw new OrderError(400, "bad_candidate", "Других версий нет.");
+    const lim = limitsFor(user);
+    if (lim.active_max !== null && lim.active >= lim.active_max) throw Object.assign(new OrderError(429, "limit", lim.reason || "Слишком много заказов в работе."), { limits: lim });
+    await dropMagnet(o);
+    Object.assign(o, { chosen: i, switches: 0, ad_id: null, files: [], download: null, error: null, progress: null });
+    if (needsApproval(user)) {
+      o.status = "awaiting_approval";
+      updateEta(o);
+      save(o);
+      return { status: o.status, eta_s: o.eta_s ?? null, order_id: o.id };
+    }
+    o.status = "approved";
+    o.approved_by = uid;
+    save(o);
+    await startDownload(o);
+    updateEta(o);
+    save(o);
+    return { status: o.status, eta_s: o.eta_s ?? null, order_id: o.id };
+  }
   if (o.status !== "proposed") throw new OrderError(409, "bad_state", o.status === "searching" ? "Поиск ещё идёт." : "Этот заказ уже нельзя оформить.");
   if (candidate !== undefined && candidate !== null) {
     const i = Number(candidate);
@@ -1089,7 +1108,8 @@ function refreshEncoding(o) {
       f.progress = Number(st.progress) || 0;
     } else if (st.state === "failed") {
       f.status = "failed";
-    } else if (f.status !== "ready") {
+    } else if (f.status !== "ready" && nowS() - (o.encoding_started_at || 0) > 2 * MIN &&
+      !safe(() => D.hlsStore().jobForFile(o.ad_id, f.path))) {
       // задания нет (раздачу забыли, очередь очистили) — поставить снова
       try {
         hls.enqueue({ ad_id: o.ad_id, path: f.path, size: f.size, hash: o.ad_hash || undefined, priority: 2 });
@@ -1242,7 +1262,17 @@ function adminList({ status } = {}, user) {
   const items = [...orders.values()]
     .filter(o => (group ? group.has(o.status) : !["parsed", "proposed", "not_found"].includes(o.status)))
     .sort((a, b) => b.created_at - a.created_at);
-  return { orders: items.map(o => publicOrder(o, user, { admin: true })), limits: { queue: queueInfo(), queue_max: config.ORDER_QUEUE_MAX, owner_set: Boolean(config.OWNER_USER_ID) }, eta: safe(() => D.eta().snapshot()) };
+  const counts = { awaiting: 0, active: 0, failed: 0 };
+  for (const o of orders.values()) {
+    for (const k of Object.keys(counts)) if (ADMIN_GROUPS[k].has(o.status)) counts[k]++;
+  }
+  const q = queueInfo();
+  return {
+    orders: items.map(o => publicOrder(o, user, { admin: true })),
+    counts,
+    limits: { queue_length: q.length, queue_max: config.ORDER_QUEUE_MAX, queue_full: q.full, queue_eta_at: q.eta_at, owner_set: Boolean(config.OWNER_USER_ID) },
+    eta: safe(() => D.eta().snapshot())
+  };
 }
 
 /** Раздачи заказов в работе — автоочистка их не трогает (§2.6). */

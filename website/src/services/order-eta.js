@@ -98,6 +98,7 @@ function fileSeconds({ duration_s, size = 0, profile = "v1", download_left = 0, 
 
 /** Округление прогноза вверх до 5 мин (не меньше 5 мин); null/не число — null. */
 function roundEta(seconds) {
+  if (seconds === null || seconds === undefined || seconds === "") return null;
   const s = Number(seconds);
   if (!Number.isFinite(s) || s < 0) return null;
   return Math.max(ROUND_S, Math.ceil(s / ROUND_S) * ROUND_S);
