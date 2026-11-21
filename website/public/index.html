@@ -397,6 +397,7 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
 <link rel="stylesheet" href="redesign.css?v=45">
+<link rel="stylesheet" href="order.css?v=1">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
   html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 28px; height: 28px; margin: -14px 0 0 -14px; z-index: 50;
@@ -479,6 +480,8 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
           <button type="button" id="showSearchTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="sm-nav-label">Поиск</span><span class="sm-tag">Трекеры</span></button>
           <button type="button" id="showFavTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a1 1 0 011 1v15l-8-4-8 4V5a1 1 0 011-1z"/></svg><span class="sm-nav-label">Избранное</span><span id="sideFavCount" class="sm-count"></span></button>
           <button type="button" id="showLinkTab" class="sm-nav-btn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="sm-nav-label">Добавить по ссылке</span></button>
+          <button type="button" id="showOrderTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 5h16l-1.5 9h-13zM9 19.5h.01M16 19.5h.01M4 5L3 2"/></svg><span class="sm-nav-label" data-i18n="order.nav_order">Заказать</span></button>
+          <button type="button" id="showOrdersTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="sm-nav-label" data-i18n="order.nav_orders">Мои заказы</span><span id="ordersBadge" class="sm-count" aria-live="polite"></span></button>
         </nav>
 
         <div class="sm-side-group side-collection" role="group" aria-label="Коллекции">
@@ -556,6 +559,33 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
           </div>
           <section id="historyPanel" class="sm-card history-panel"><div class="sm-card-head"><h3>История поиска и загрузок</h3><button id="clearHistory" class="sm-btn sm-btn-sm" type="button">Очистить</button></div><p class="sm-hint">Сохраняется в этом браузере, в том числе после обновления страницы.</p><div id="searchHistory"></div></section>
         </div>
+      </section>
+
+      <section id="orderTab" class="sm-page hidden">
+        <div class="sm-page-head">
+          <h1 data-i18n="order.title">Заказать</h1>
+          <p data-i18n="order.tagline">Напишите, что хотите посмотреть: название, год, режиссёра, серии или озвучку. Найдём фильм, выберем раздачу и подготовим его для просмотра на сайте.</p>
+        </div>
+        <form id="orderForm" role="search">
+          <label for="orderInput" class="ord-label" data-i18n="order.label">Что хотите посмотреть?</label>
+          <div class="sm-search-form">
+            <div class="sm-input-icon">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input id="orderInput" type="search" maxlength="200" autocomplete="off" enterkeyhint="search" placeholder="Например: бьютифул с дубляжом" data-i18n-placeholder="order.placeholder">
+            </div>
+            <button id="orderBtn" type="submit" class="sm-btn sm-btn-primary sm-btn-lg" data-i18n="order.find">Найти</button>
+          </div>
+        </form>
+        <div id="orderResult" class="ord-result" aria-live="polite"></div>
+      </section>
+
+      <section id="ordersTab" class="sm-page hidden">
+        <div class="sm-page-head sm-page-head-row">
+          <div><h1 data-i18n="order.orders_title">Мои заказы</h1><p data-i18n="order.orders_tagline">Что заказано, сколько осталось и что уже можно смотреть.</p></div>
+          <div class="sm-head-actions"><button type="button" id="ordersRefresh" class="sm-btn" data-i18n="order.orders_refresh">Обновить</button></div>
+        </div>
+        <div id="ordersStatus" class="status" role="status"></div>
+        <div id="ordersList" class="ord-list"></div>
       </section>
 
       <section id="searchTab" class="sm-page hidden">
@@ -1079,7 +1109,12 @@ let aiTitleReadyAt = 0; // когда снова можно спросить И�
 let libraryDirty = false;
 function setTab(tab) {
   const library = tab === "library", search = tab === "search", apps = tab === "apps", sessions = tab === "sessions";
-  $("linkTab").classList.toggle("hidden", library || search || apps || sessions);
+  const order = tab === "order", orders = tab === "orders"; // «Заказать» и «Мои заказы» (order.js)
+  $("linkTab").classList.toggle("hidden", library || search || apps || sessions || order || orders);
+  if ($("orderTab")) $("orderTab").classList.toggle("hidden", !order);
+  if ($("ordersTab")) $("ordersTab").classList.toggle("hidden", !orders);
+  if ($("showOrderTab")) $("showOrderTab").classList.toggle("secondary", !order);
+  if ($("showOrdersTab")) $("showOrdersTab").classList.toggle("secondary", !orders);
   $("sessionsTab").classList.toggle("hidden", !sessions);
   $("libraryTab").classList.toggle("hidden", !library);
   $("searchTab").classList.toggle("hidden", !search);
@@ -3115,5 +3150,6 @@ checkSession();
 
 <script src="hls-player.js" defer></script>
 <script src="home.js?v=9" defer></script>
+<script src="order.js?v=1" defer></script>
 </body>
 </html>
