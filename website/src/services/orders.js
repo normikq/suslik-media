@@ -1001,7 +1001,16 @@ async function startDownload(o) {
   } catch (err) {
     return nextCandidate(o, err.message || "AllDebrid не принял раздачу");
   }
-  if (!orders.has(o.id) || o.status !== "approved") return; // отменили во время загрузки
+  if (!orders.has(o.id) || o.status !== "approved") {
+    // отменили во время загрузки: раздача уже в AllDebrid — убрать по тем же правилам, что при отмене (§2.6)
+    if (item && item.id != null && !preexisting) {
+      o.ad_id = String(item.id);
+      o.ad_preexisting = false;
+      await dropMagnet(o);
+      save(o);
+    }
+    return;
+  }
   const t = nowS();
   o.ad_id = String(item.id);
   o.ad_hash = (item.hash && String(item.hash).toLowerCase()) || infoHash;
@@ -1202,6 +1211,9 @@ async function answer(id, { choice } = {}, user) {
   if (o.status !== "awaiting_user") throw new OrderError(409, "bad_state", "Заказ не ждёт ответа.");
   const c = String(choice || "");
   if (c === "cancel") return cancel(id, user);
+  const choices = (o.question && Array.isArray(o.question.choices)) ? o.question.choices : [];
+  const ok = choices.some(x => (x && typeof x === "object" ? String(x.id) : String(x)) === c);
+  if (!ok) throw new OrderError(400, "bad_choice", "Нет такого варианта ответа.");
   o.answer = c.slice(0, 60);
   startEncoding(o);
   return { status: o.status };

@@ -508,3 +508,54 @@ test("при отказе AllDebrid перебираются кандидаты,
   assert.equal(s.status, "awaiting_approval");
   assert.equal(order(id).chosen, 1);
 });
+
+// (k) отмена во время загрузки в AllDebrid
+test("отмена во время загрузки в AllDebrid удаляет только что добавленную раздачу", async () => {
+  const ctx = setup();
+  let release;
+  ctx.uploadImpl = () => new Promise(res => {
+    release = () => res({ id: 777, ready: false });
+  });
+
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+
+  const p = orders.approve(r.order_id, owner);
+  for (let i = 0; i < 50 && ctx.uploads.length !== 1; i++) {
+    await new Promise(res => setImmediate(res));
+  }
+
+  await orders.cancel(r.order_id, user);
+  release();
+  await p;
+
+  for (let i = 0; i < 5; i++) {
+    await new Promise(res => setImmediate(res));
+  }
+
+  assert.deepEqual(ctx.removed, ["777"]);
+  assert.equal(order(r.order_id).status, "cancelled");
+});
+
+// (l) валидация ответа пользователя на вопрос
+test("answer принимает только вариант из question.choices", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+
+  const o = order(r.order_id);
+  o.status = "awaiting_user";
+  o.question = { text: "Нужной озвучки нет", choices: [{ id: "dub", label: "С дубляжом" }] };
+
+  await assert.rejects(
+    orders.answer(r.order_id, { choice: "goblin" }, user),
+    e => e.status === 400 && e.code === "bad_choice"
+  );
+  assert.equal(order(r.order_id).status, "awaiting_user");
+
+  const res = await orders.answer(r.order_id, { choice: "dub" }, user);
+  assert.notEqual(res.status, "awaiting_user");
+  assert.equal(order(r.order_id).answer, "dub");
+});

@@ -806,7 +806,7 @@
     const id = r.order_id;
     if (!id) return;
     if (button) button.disabled = true;
-    const res = await request("POST", "/api/order/" + encodeURIComponent(id) + "/submit", Number.isInteger(idx) && idx > 0 ? { candidate: idx } : {});
+    const res = await request("POST", "/api/order/" + encodeURIComponent(id) + "/submit", Number.isInteger(idx) && idx >= 0 ? { candidate: idx } : {});
     if (res.error || !res.body) {
       if (button) button.disabled = false;
       return toast(T("error", { reason: res.error || T("error_net") }), true);

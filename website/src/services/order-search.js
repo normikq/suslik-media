@@ -557,7 +557,7 @@ async function find(film, want, opts = {}) {
 
   let timedOut = false;
   let timer;
-  const deadline = new Promise(res => { timer = setTimeout(() => { timedOut = true; res(); }, deadlineMs); });
+  const deadline = new Promise(res => { timer = setTimeout(() => { timedOut = true; res(); }, deadlineMs); if (timer.unref) timer.unref(); });
   const left = () => deadlineMs - (Date.now() - t0);
 
   const provRows = new Map(); // trackerKey -> row
