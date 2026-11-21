@@ -13,6 +13,31 @@ const posterInflight = new Map();
 
 const IMG_FILE = /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
 
+// ---- Общий выбор фильма TMDB (постер, страница фильма, заказ — services/tmdb-details.js, services/order-tmdb.js) ----
+// Год известен — только тот же год (±1: премьера на фестивале, сериал под Новый год); фильм другого года не берётся
+// никогда («Айда!», сериал 2026, и «Opera Ayda»; «Dune (1999)» — не «Дюна» 1984). kind ("movie"|"tv") — сначала свой тип.
+const yearOfTmdb = item => Number(String((item && (item.release_date || item.first_air_date)) || "").slice(0, 4)) || 0;
+
+/** Результаты поиска TMDB (у search/movie и search/tv нет media_type — передайте defaultType) → подходящие по типу и году. */
+function tmdbCandidates(results, { year = null, kind = null, defaultType = null, needPoster = false, needId = !needPoster } = {}) {
+  let found = (Array.isArray(results) ? results : [])
+    .map(x => (x && !x.media_type && defaultType ? { ...x, media_type: defaultType } : x))
+    .filter(x => x && (!needId || x.id) && (x.media_type === "movie" || x.media_type === "tv") && (!needPoster || x.poster_path));
+  if (kind) {
+    const same = found.filter(x => x.media_type === kind);
+    if (same.length) found = same;
+  }
+  if (!year) return found;
+  const exact = found.filter(x => yearOfTmdb(x) === year);
+  const near = found.filter(x => yearOfTmdb(x) !== year && Math.abs(yearOfTmdb(x) - year) <= 1);
+  return [...exact, ...near];
+}
+
+/** Один фильм из результатов: первый подходящий по правилам tmdbCandidates или null. */
+function pickTmdb(results, opts = {}) {
+  return tmdbCandidates(results, opts)[0] || null;
+}
+
 // Название по-русски из переводов TMDB (сначала ru-RU, потом другие ru); у русского фильма без перевода — оригинал.
 // Перевода нет — пустая строка. [data] — ответ /{type}/{id}/translations, [match] — результат поиска.
 function russianTitle(data, match) {
@@ -123,14 +148,13 @@ async function searchBase(rawQuery) {
   // Если по самому названию постера нет, пробуем очищенное и без дефисов.
   // «Dune (2021)» — название и год (так ищут по названию от ИИ, services/aititle.js): TMDB ищет год как часть
   // названия, поэтому ищем без него и берём результат того же года (±1: премьера на фестивале, сериал под Новый год).
-  // Без совпадения по году — первый найденный, как раньше.
+  // Без совпадения по году в search/multi — search/movie и search/tv с годом (multi отдаёт первые 20 по популярности,
+  // нужный фильм может не попасть). Фильм другого года не берётся (pickTmdb, «Айда»): лучше без постера, чем чужой.
   let match = null;
   let failed = 0;
   const ym = /^(.*\S)\s*\((\d{4})\)$/.exec(query);
   const year = ym ? Number(ym[2]) : null;
   const variants = posterQueryVariants(ym ? ym[1] : query);
-  const yearOf = item => Number(String(item.release_date || item.first_air_date || "").slice(0, 4)) || 0;
-  let fallback = null;
 
   for (const q of variants) {
     try {
@@ -138,19 +162,26 @@ async function searchBase(rawQuery) {
         params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
         timeout: 5000
       });
-      const results = Array.isArray(response.data?.results) ? response.data.results : [];
-      const found = results.filter(item => item.poster_path && (item.media_type === "movie" || item.media_type === "tv"));
-      if (!year) match = found[0] || null;
-      else {
-        match = found.find(item => yearOf(item) === year) || found.find(item => Math.abs(yearOf(item) - year) <= 1) || null;
-        if (!fallback) fallback = found[0] || null;
-      }
+      match = pickTmdb(response.data?.results, { year, needPoster: true });
     } catch {
       failed++;
     }
     if (match) break;
   }
-  if (!match) match = fallback;
+  if (!match && year && variants.length) {
+    for (const [type, yearParam] of [["movie", "primary_release_year"], ["tv", "first_air_date_year"]]) {
+      try {
+        const response = await axios.get(`https://api.themoviedb.org/3/search/${type}`, {
+          params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, [yearParam]: year },
+          timeout: 5000
+        });
+        match = pickTmdb(response.data?.results, { year, defaultType: type, needPoster: true });
+      } catch {
+        failed++;
+      }
+      if (match) break;
+    }
+  }
 
   // Название по-русски: поиск идёт без языка (с ru-RU TMDB отдал бы и другие постеры, а клиенты 30 дней помнят путь
   // постера и по нему сливают версии), поэтому переводы — отдельным запросом. Сбой — ответ не запоминается.
@@ -253,6 +284,9 @@ async function tmdbRef(query) {
 
 module.exports = {
   POSTER_SIZES,
+  yearOfTmdb,
+  tmdbCandidates,
+  pickTmdb,
   searchPoster,
   tmdbRef,
   getPosterImagePath,

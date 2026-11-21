@@ -96,6 +96,7 @@ function fakeTmdb(url, params) {
       };
     return { results: [] };
   }
+  if (url.endsWith("/search/movie") || url.endsWith("/search/tv")) return { results: [] };
   if (url.endsWith("/movie/693134")) return MOVIE;
   if (url.endsWith("/movie/438631")) return { ...MOVIE, id: 438631, title: "Дюна", release_dates: { results: [] } };
   if (url.endsWith("/tv/95396")) return TV;

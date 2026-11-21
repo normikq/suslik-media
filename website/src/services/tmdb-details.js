@@ -67,25 +67,25 @@ function lookupOf(m) {
   return { query: base.trim(), year: year || null, kind };
 }
 
-const yearOf = item => Number(String(item.release_date || item.first_air_date || "").slice(0, 4)) || 0;
-
+// Свой поиск (постер не нашёлся): тот же выбор, что у постера (posters.pickTmdb) — год известен, другой год не берём;
+// без совпадения в search/multi — search/movie|tv с годом.
 async function findMatch({ query, year, kind }) {
-  let fallback = null;
-  for (const q of posterQueryVariants(query)) {
+  const { pickTmdb } = require("./posters");
+  const variants = posterQueryVariants(query);
+  for (const q of variants) {
     const data = await httpGet(`${TMDB}/search/multi`, { query: q, include_adult: false, language: "ru-RU" });
-    const results = Array.isArray(data && data.results) ? data.results : [];
-    let found = results.filter(x => x && x.id && (x.media_type === "movie" || x.media_type === "tv"));
-    if (kind) {
-      const same = found.filter(x => x.media_type === kind);
-      if (same.length) found = same;
-    }
-    const match = year
-      ? found.find(x => yearOf(x) === year) || found.find(x => Math.abs(yearOf(x) - year) <= 1) || null
-      : found[0] || null;
+    const match = pickTmdb(data && data.results, { year, kind });
     if (match) return match;
-    if (!fallback) fallback = found[0] || null;
   }
-  return fallback;
+  if (!year || !variants.length) return null;
+  const types = kind === "tv" ? [["tv", "first_air_date_year"]] : kind === "movie" ? [["movie", "primary_release_year"]]
+    : [["movie", "primary_release_year"], ["tv", "first_air_date_year"]];
+  for (const [type, yearParam] of types) {
+    const data = await httpGet(`${TMDB}/search/${type}`, { query: variants[0], include_adult: false, language: "ru-RU", [yearParam]: year });
+    const match = pickTmdb(data && data.results, { year, kind, defaultType: type });
+    if (match) return match;
+  }
+  return null;
 }
 
 let regionNames = null;
@@ -168,7 +168,8 @@ function parseDetails(d, type) {
 
 function keyOf(l) {
   // p2: с 21.11 фильм берётся тот же, что у постера; прежние записи (свой поиск, «Opera Ayda» вместо «Айда!») не читаются
-  return `p2|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
+  // p3: с 22.11 год известен — фильм другого года не берётся (posters.pickTmdb); записи p2 с чужим годом не читаются
+  return `p3|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
 }
 
 // Фильм TMDB постера: те же запросы, что у сайта (library-model getPosterQueries), и тот же поиск и кэш (posters.tmdbRef).
