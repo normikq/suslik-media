@@ -119,10 +119,11 @@ function audioFromZone(zone) {
 // ---- разбор названия раздачи --------------------------------------------------------------------
 const YEAR_ONLY = /^\s*((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2}|\.{3}|н\.?\s*в\.?))?\s*$/i;
 const ANY_YEAR = /(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2}))?(?![\p{L}\p{N}])/u;
+// «N сезон» — первым: у Kinozal «(1 сезон: 1-10 серии из 10)», и «сезон: 1-10» дало бы сезоны 1…10
 const SEASON_RES = [
+  /(?<![\p{L}\p{N}])(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?\s*(?:-?й\s*)?сезон/iu,
   /(?<![\p{L}\p{N}])сезон[ыа]?\s*[:№]?\s*(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?/iu,
   /(?<![\p{L}\p{N}])season\s*[:№]?\s*(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?/iu,
-  /(?<![\p{L}\p{N}])(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?\s*(?:-?й\s*)?сезон/iu,
   /(?<![\p{L}\p{N}])S(\d{1,2})(?:\s*[-–—]\s*S?(\d{1,2}))?(?=E\d|(?![\p{L}\p{N}]))/iu
 ];
 const EP_RES = [
@@ -417,7 +418,7 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (film.type === "tv") {
     const ws = want && want.season;
     if (ws) {
-      if (parsed.season == null) { if (ws !== 1) return reject("сезон не указан"); }
+      if (parsed.season == null) { if (ws !== 1 && !sequelSeason(title, film, ws)) return reject("сезон не указан"); }
       else if (ws < parsed.season || ws > (parsed.season_to || parsed.season)) return reject(`другой сезон (${parsed.season})`, "другой сезон");
     }
     const missing = episodesMissing(parsed, want && want.episodes);
@@ -506,6 +507,13 @@ function hashOf(r) {
   if (/^[0-9a-f]{40}$/.test(h)) return h;
   const m = /xt=urn:btih:([0-9a-z]{32,40})/i.exec(String(r.magnet || ""));
   return m && m[1].length === 40 ? m[1].toLowerCase() : null;
+}
+
+/** «Бегущие по краю 2 / Edgerunners 2» — второй сезон без слова «сезон»: сразу после названия стоит номер ws. */
+function sequelSeason(title, film, ws) {
+  const t = ` ${normTitle(title)} `;
+  return [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean)
+    .some(n => t.includes(` ${n} ${ws} `));
 }
 
 /** Фразы поиска: русское, оригинальное, оригинальное + год; для сериала — с «сезон N» / «S0N». Не больше 4, без повторов. */

@@ -316,3 +316,33 @@ test("(n) запрос — название до подзаголовка: ед�
   assert.equal(res.status, "one");
   assert.equal(res.film.id, 9);
 });
+
+test("(o) сериал и год не первого сезона: находится и берётся сезон этого года", async () => {
+  t._reset();
+  const show = { id: 1396, name: "Во все тяжкие", original_name: "Breaking Bad", first_air_date: "2008-01-20", popularity: 90 };
+  const seasons = [1, 2, 3, 4, 5].map(n => ({ season_number: n, air_date: `${2007 + n}-07-01` }));
+  const { fn } = makeFake({
+    searchTv: (params) => (params.first_air_date_year ? [] : [show]),
+    tvs: { 1396: { ...show, number_of_seasons: 5, seasons } },
+    seasons: { "1396:5": { episodes: Array.from({ length: 16 }, () => ({ runtime: 47 })) } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "series", titles: ["Во все тяжкие"], year: 2012, season: null });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.season_from_year, 5);
+  assert.equal(res.film.season_episodes, 16);
+});
+
+test("(p) шаг с годом нашёл только частичные совпадения — поиск идёт дальше и находит точное", async () => {
+  t._reset();
+  const dark = { id: 70523, name: "Тьма", original_name: "Dark", first_air_date: "2017-12-01", popularity: 60 };
+  const { fn } = makeFake({
+    searchMovie: (params) => (params.primary_release_year ? [{ id: 3, title: "Тьма: Вторжение", release_date: "2019-05-01" }] : []),
+    searchTv: (params) => (params.first_air_date_year ? [] : [dark]),
+    tvs: { 70523: { ...dark, number_of_seasons: 3 } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "unknown", titles: ["Тьма"], year: 2019 });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 70523);
+});

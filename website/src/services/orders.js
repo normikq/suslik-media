@@ -754,7 +754,7 @@ async function lookup(input, user) {
     if (res.status !== "one" || !res.film) return lookupResponse(user, { status: "not_found", via });
     film = res.film;
     want = {
-      season: film.type === "tv" ? (Number.isInteger(parsed.season) && parsed.season > 0 ? parsed.season : 1) : null,
+      season: film.type === "tv" ? (Number.isInteger(parsed.season) && parsed.season > 0 ? parsed.season : film.season_from_year || 1) : null,
       episodes: film.type === "tv" ? normEpisodes(parsed.episodes) : null,
       audio: Array.isArray(parsed.audio) ? parsed.audio.map(String).slice(0, 5) : [],
       edition: parsed.edition || null

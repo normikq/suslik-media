@@ -484,3 +484,28 @@ describe("scoreCandidate: раздачи с битрейтом ×2 вырыва�
     assert.equal(a.score, b.score);
   });
 });
+
+describe("сезон в названии раздачи", () => {
+  const edge = { type: "tv", id: 105248, title: "Киберпанк: Бегущие по краю", original: "Cyberpunk: Edgerunners", year: 2022, season_episodes: 10, directors: [] };
+  const cand = (title, tracker) => ({ title, tracker, size: 17 * GB, seeders: 10 });
+  it("Kinozal «(1 сезон: 1-10 серии из 10)» — это 1 сезон, а не сезоны 1…10", () => {
+    const t = "Киберпанк: Бегущие по краю (1 сезон: 1-10 серии из 10) / Cyberpunk: Edgerunners / 2022 / ДБ / BDRip (1080p)";
+    const p = parseReleaseTitle(t, "kinozal");
+    assert.equal(p.season, 1);
+    assert.equal(p.season_to, null);
+    assert.ok(scoreCandidate(cand(t, "kinozal"), edge, { season: 2 }).rejected);
+  });
+  it("Kinozal «(1-2 сезоны: …)» — сезоны 1–2", () => {
+    const p = parseReleaseTitle("Киберпанк: Бегущие по краю (1-2 сезоны: 1-20 серии из 20) / Cyberpunk: Edgerunners / 2022-2026 / ДБ / WEB-DL (1080p)", "kinozal");
+    assert.equal(p.season, 1);
+    assert.equal(p.season_to, 2);
+  });
+  it("RuTracker «Сезон: 2» по-прежнему 2", () => {
+    assert.equal(parseReleaseTitle("Во все тяжкие / Breaking Bad / Сезон: 2 / Серии: 1-13 из 13 [2009, WEB-DL 1080p] MVO", "rutracker").season, 2);
+  });
+  it("«Бегущие по краю 2 / Edgerunners 2» без слова «сезон» подходит ко 2 сезону, но не к 3", () => {
+    const t = "Киберпанк: Бегущие по краю 2 / Cyberpunk: Edgerunners 2 / Серии: 1-10 из 10 [2026, WEB-DL 1080p] MVO";
+    assert.ok(!scoreCandidate(cand(t, "rutracker"), edge, { season: 2 }).rejected);
+    assert.ok(scoreCandidate(cand(t, "rutracker"), edge, { season: 3 }).rejected);
+  });
+});

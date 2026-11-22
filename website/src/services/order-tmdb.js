@@ -70,6 +70,20 @@ function subtitleMatch(item, titles) {
   });
 }
 
+/**
+ * tmdbCandidates с правилом года для заказа: фильм — тот же год ±1; сериал — уже выходил к этому году
+ * (у сериала в поиске только год первого сезона: «Бегущие по краю 2026» — сериал 2022, сезон 2 вышел в 2026).
+ */
+function byYear(results, { year, kind, defaultType }) {
+  if (!year) return tmdbCandidates(results, { year: null, kind, defaultType });
+  return tmdbCandidates(results, { year: null, kind, defaultType }).filter(x => {
+    const y = yearOfTmdb(x);
+    // год из будущего («Бегущий по лезвию 2049») — не год сезона, у сериала тоже только ±1
+    const real = year <= new Date().getUTCFullYear() + 1;
+    return x.media_type === "tv" && real ? y > 0 && y <= year + 1 : Math.abs(y - year) <= 1;
+  });
+}
+
 function typesFor(kind) {
   if (kind === "movie") return ["movie"];
   if (kind === "series" || kind === "tv") return ["tv"];
@@ -91,7 +105,7 @@ async function searchCandidates(parsed) {
   const yearParam = { movie: "primary_release_year", tv: "first_air_date_year" };
 
   const collect = (results, defaultType) =>
-    tmdbCandidates(results, { year, kind, defaultType })
+    byYear(results, { year, kind, defaultType })
       .map(item => ({ item, score: nameScore(item, titles), subtitle: subtitleMatch(item, titles) }))
       .filter(c => c.score > 0);
 
@@ -100,6 +114,11 @@ async function searchCandidates(parsed) {
   steps.push(types => types.map(type => ({ url: `${TMDB}/search/${type}`, type, params: {} })));
   steps.push(() => [{ url: `${TMDB}/search/multi`, type: null, params: {} }]);
 
+  const partial = new Map();
+  const sortStrict = list => list.sort((a, b) =>
+    b.score - a.score ||
+    (year ? Number(yearOfTmdb(b.item) === year) - Number(yearOfTmdb(a.item) === year) : 0) ||
+    (Number(b.item.popularity) || 0) - (Number(a.item.popularity) || 0));
   let failed = 0;
   let asked = 0;
   for (const step of steps) {
@@ -121,13 +140,12 @@ async function searchCandidates(parsed) {
         }
       }
     }
-    if (found.size) {
-      return [...found.values()].sort((a, b) =>
-        b.score - a.score ||
-        (year ? Number(yearOfTmdb(b.item) === year) - Number(yearOfTmdb(a.item) === year) : 0) ||
-        (Number(b.item.popularity) || 0) - (Number(a.item.popularity) || 0));
-    }
+    // только частичные совпадения («Тьма: Вторжение» на «Тьма 2019») — дальше: следующий шаг может найти точное
+    // (сериал «Тьма» 2017 — в шаге с годом его нет); частичные остаются запасом
+    for (const [k, c] of found) if (!partial.has(k)) partial.set(k, c);
+    if ([...found.values()].some(c => c.score === 2)) return sortStrict([...found.values()]);
   }
+  if (partial.size) return sortStrict([...partial.values()]);
   if (failed && failed === asked) {
     const err = new Error("TMDB недоступен.");
     err.status = 502;
@@ -163,7 +181,7 @@ async function searchCandidates(parsed) {
         } catch {
           continue;
         }
-        for (const item of tmdbCandidates(data && data.results, { year: step.year, kind, defaultType: type })) {
+        for (const item of byYear(data && data.results, { year: step.year, kind, defaultType: type })) {
           const score = nameScore(item, norm);
           if (!score || (step.within && !inQuery(item))) continue;
           const key = `${item.media_type}:${item.id}`;
@@ -244,6 +262,11 @@ async function filmById(type, id, { season = null } = {}) {
     s ? httpGet(`${TMDB}/tv/${n}/season/${s}`, { language: "ru-RU" }).catch(() => null) : null
   ]);
   const film = toFilm(d, type, seasonData, s);
+  if (type === "tv") {
+    film.season_years = (Array.isArray(d && d.seasons) ? d.seasons : [])
+      .filter(x => x && Number(x.season_number) > 0)
+      .map(x => ({ season: Number(x.season_number), year: Number(String(x.air_date || "").slice(0, 4)) || null }));
+  }
   detailsCache.set(key, { at: Date.now(), film });
   if (detailsCache.size > 500) detailsCache.delete(detailsCache.keys().next().value);
   return { ...film };
@@ -260,7 +283,16 @@ async function resolveFilm(parsed) {
   const season = Number.isInteger(parsed && parsed.season) ? parsed.season : null;
   const one = confident(cands);
   if (one) {
-    const film = await filmById(one.item.media_type, one.item.id, { season });
+    let film = await filmById(one.item.media_type, one.item.id, { season });
+    // сериал, сезон не назван, а год — не первого сезона: сезон, вышедший в этом году («Бегущие по краю 2026» → 2)
+    const year = Number.isInteger(parsed && parsed.year) ? parsed.year : null;
+    if (film.type === "tv" && season == null && year && film.year && year > film.year) {
+      const hit = (film.season_years || []).filter(x => x.year === year).pop();
+      if (hit && hit.season > 1) {
+        film = await filmById("tv", film.id, { season: hit.season });
+        film.season_from_year = hit.season;
+      }
+    }
     return { status: "one", film };
   }
   const top = cands.slice(0, MAX_CHOICES);
