@@ -355,6 +355,56 @@ async function libraryByName(film, known) {
   return out;
 }
 
+/**
+ * Раздачи медиатеки, в которых уже есть всё нужное заказу (§2.4): для сериала — все серии want.episodes сезона
+ * (или весь сезон), для фильма — видеофайл. Тогда ничего не скачивается: заказ берёт эту раздачу и докодирует
+ * то, чего нет на CDN (готовые серии hls.enqueue пропускает). → кандидаты в формате order-search (in_library, ad_id).
+ */
+async function libraryCandidates(o) {
+  const film = { ...(o.film || {}), type: o.tmdb.type, id: o.tmdb.id, title: o.tmdb.title, original: o.tmdb.original, year: o.tmdb.year };
+  const index = safe(() => D.tmdbIndex());
+  const ids = new Set(((index && safe(() => index.lookup(film.type, film.id))) || []).map(String));
+  for (const id of await libraryByName(film, ids)) ids.add(id);
+  if (!ids.size) return [];
+  let magnets = [];
+  try {
+    magnets = (await D.alldebrid().magnets()) || [];
+  } catch {}
+  const byId = new Map(magnets.filter(Boolean).map(m => [String(m.id), m]));
+  const hls = D.hls();
+  const season = o.want.season || 1;
+  const wanted = normEpisodes(o.want.episodes) ||
+    (o.film && o.film.season_episodes ? Array.from({ length: o.film.season_episodes }, (_, i) => i + 1) : null);
+  const out = [];
+  for (const adId of ids) {
+    let files;
+    try {
+      files = await D.alldebrid().files(adId);
+    } catch {
+      continue;
+    }
+    if (!files) continue;
+    const vids = hls.videoFiles(files);
+    if (!vids.length) continue;
+    let have = null;
+    if (film.type === "tv") {
+      have = new Set(vids.map(f => parseEp(hls.episodeOf(f.path))).filter(e => e && e.season === season).map(e => e.episode));
+      if (!have.size || (wanted && !wanted.every(e => have.has(e)))) continue;
+    }
+    const m = byId.get(adId) || {};
+    const size = vids.reduce((a, f) => a + (Number(f.size) || 0), 0);
+    out.push({
+      key: `library:${adId}`, ad_id: adId, infoHash: m.hash ? String(m.hash).toLowerCase() : null,
+      magnet: m.hash ? `magnet:?xt=urn:btih:${String(m.hash).toLowerCase()}` : null, lazy: null, result_id: null,
+      tracker: "library", sources: ["library"], title: String(m.name || m.filename || `Раздача ${adId}`), size,
+      seeders: 0, parsed: null, in_library: true, cached: false, score: 1e9,
+      reasons: [film.type === "tv" ? `уже в медиатеке: серии ${[...have].sort((a, b) => a - b).join(", ")}` : "уже в медиатеке"],
+      confidence: 1, label: "Уже в медиатеке", eta_s: null
+    });
+  }
+  return out;
+}
+
 async function libraryHashes() {
   try {
     const magnets = await D.alldebrid().magnets();
@@ -653,6 +703,20 @@ function runSearch(o) {
     o.providers = [];
     save(o);
     try {
+      // всё нужное уже есть в раздаче медиатеки — без трекеров: только докодировать (§2.4)
+      const lib = await libraryCandidates(o).catch(() => []);
+      if (!orders.has(o.id) || o.status !== "searching") return;
+      if (lib.length) {
+        o.candidates = lib.slice(0, MAX_CANDIDATES);
+        o.chosen = 0;
+        o.status = "proposed";
+        o.error = null;
+        o.from_library = true;
+        o.reason_text = "Уже есть в медиатеке — ничего не скачиваем, только подготовим к просмотру";
+        o.expires_at = nowS() + PROPOSED_TTL;
+        updateEta(o);
+        return;
+      }
       const search = D.orderSearch();
       const libHashes = await libraryHashes();
       const film = {
@@ -1092,6 +1156,18 @@ async function dropMagnet(o) {
 async function startDownload(o) {
   const cand = (o.candidates || [])[o.chosen || 0];
   if (!cand) return fail(o, "download", "Нет раздачи для загрузки");
+  if (cand.ad_id && cand.in_library) {
+    // раздача медиатеки: в AllDebrid уже есть и готова — без загрузки, сразу к выбору файлов
+    const t = nowS();
+    o.ad_id = String(cand.ad_id);
+    o.ad_hash = cand.infoHash || null;
+    o.ad_preexisting = true;
+    o.download = { started_at: t, last_progress_at: t, sample_at: t, downloaded: Number(cand.size) || 0, size: Number(cand.size) || 0 };
+    o.progress = 0;
+    o.status = "downloading";
+    save(o);
+    return onFilesReady(o);
+  }
   let magnet = cand.magnet || null;
   try {
     if (!magnet && (cand.lazy || cand.result_id)) magnet = await D.resolveLazy(cand);

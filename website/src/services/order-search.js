@@ -43,7 +43,8 @@ const DEFAULT_WEIGHTS = Object.freeze({
   seed: 2, seed_max: 100,
   relevance_div: 20,
   director: 100,            // режиссёр из TMDB есть в названии
-  director_mismatch: -150   // в названии другой режиссёр (ремейк)
+  director_mismatch: -150,  // в названии другой режиссёр (ремейк)
+  season_pack: -150         // нужен один сезон, а в раздаче несколько (лишние гигабайты и время)
 });
 
 // ---- словарь озвучек и студий (§6.4) -----------------------------------------------------------
@@ -428,6 +429,10 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
 
   let score = 0;
   const reasons = [];
+  if (film.type === "tv" && want && want.season && parsed.season_to && parsed.season_to > parsed.season) {
+    score += W.season_pack;
+    reasons.push(`сезоны ${parsed.season}–${parsed.season_to} одной раздачей`);
+  }
   if (cand.in_library) { score += W.in_library; reasons.push("уже в AllDebrid"); }
   if (cand.cached) { score += W.cached; reasons.push("в кэше AllDebrid"); }
 

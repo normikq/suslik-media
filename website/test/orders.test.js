@@ -835,3 +835,48 @@ test("libraryByName: раздача из index.lookup не дублируетс�
   assert.equal(r.available[0].ad_id, "777");
   assert.deepEqual(added, []);
 });
+
+test("libraryCandidates: сериал целиком в медиатеке — без поиска и без upload, кодируются только недостающие серии", async () => {
+  const ctx = setup({ tv: true });
+  ctx.index.set("tv:" + ctx.film.id, ["500"]);
+  ctx.filesById["500"] = [1, 2, 3, 4, 5, 6].map(n => ({
+    path: `Show.S01E0${n}.mkv`,
+    size: 1e9
+  }));
+  ctx.statuses["500|Show.S01E01.mkv"] = { status: "ready", hls_id: "h1" };
+  ctx.statuses["500|Show.S01E02.mkv"] = { status: "ready", hls_id: "h2" };
+
+  const r = await orders.lookup({ query: "Show" }, owner);
+  await orders._wait(r.order_id);
+
+  assert.ok(r.status === "partial" || r.status === "proposed");
+  assert.equal(r.proposal.tracker, "library");
+  assert.equal(ctx.findCalls.length, 0);
+
+  await orders.submit(r.order_id, {}, owner);
+
+  assert.equal(ctx.uploads.length, 0);
+  assert.deepEqual(
+    ctx.enq.map(j => j.path),
+    ["Show.S01E03.mkv", "Show.S01E04.mkv", "Show.S01E05.mkv", "Show.S01E06.mkv"]
+  );
+  const o = orders._orders.get(r.order_id);
+  assert.equal(o.ad_id, "500");
+});
+
+test("libraryCandidates: в раздаче не все недостающие серии — идёт в поиск по трекерам", async () => {
+  const ctx = setup({ tv: true });
+  ctx.index.set("tv:" + ctx.film.id, ["500"]);
+  ctx.filesById["500"] = [1, 2, 3, 4].map(n => ({
+    path: `Show.S01E0${n}.mkv`,
+    size: 1e9
+  }));
+  ctx.statuses["500|Show.S01E01.mkv"] = { status: "ready", hls_id: "h1" };
+  ctx.statuses["500|Show.S01E02.mkv"] = { status: "ready", hls_id: "h2" };
+
+  const r = await orders.lookup({ query: "Show" }, owner);
+  await orders._wait(r.order_id);
+
+  assert.equal(ctx.findCalls.length, 1);
+  assert.notEqual(r.proposal.tracker, "library");
+});
