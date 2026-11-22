@@ -3,6 +3,7 @@
 const config = require("../config");
 const store = require("./hls-store");
 const hls = require("./hls");
+const voiceRank = require("./voice-rank");
 const ca = require("./custom-audio");
 const { pickAudio } = require("./sidecars");
 
@@ -109,8 +110,10 @@ function customTrackName(t) {
 
 /**
  * Дорожки для файлов ассета. files: [{ ad_id, path, shift_ms, list, custom }] — list: файлы раздачи (AllDebrid),
- * custom: дорожки пользователей этого видео (как trackLinks). Порядок стабильный: по файлам, у каждого — сначала
- * из раздачи (в порядке списка), затем пользователей (по времени добавления). Только .mka. Повтор ключа — первый.
+ * custom: дорожки пользователей этого видео (как trackLinks). Порядок: по приоритету озвучки (voice-rank: дубляж,
+ * студии вроде Flarrow Films и LostFilm, другие русские, остальные) — так из лишних сверх 8 отпадают наименее нужные;
+ * внутри ранга — по файлам, у каждого сначала из раздачи (в порядке списка), затем пользователей (по времени
+ * добавления). Только .mka. Повтор ключа — первый.
  * → [{ key, kind, name, language, base_offset_ms, shift_ms, offset_ms, src: {ad_id, path} }].
  */
 function pickTracks(files) {
@@ -124,7 +127,7 @@ function pickTracks(files) {
   for (const f of Array.isArray(files) ? files : []) {
     const shift = Number(f.shift_ms) || 0;
     const list = Array.isArray(f.list) ? f.list : [];
-    for (const s of pickAudio(list, f.path)) {
+    for (const s of pickAudio(list, f.path, { max: Infinity })) {
       if (!MKA_RE.test(s.path)) continue;
       const p = normPath(s.path);
       push({ key: `file:${p}`, kind: "file", name: fileTrackName(f.path, p), language: fileTrackLang(p),
@@ -139,7 +142,7 @@ function pickTracks(files) {
         base_offset_ms: base, shift_ms: shift, offset_ms: base + shift, src: { ad_id: String(t.audioMagnetId), path: t.audioPath } });
     }
   }
-  return out;
+  return voiceRank.byRank(out);
 }
 
 /** Файлы ассета: источник (если его раздача ещё в медиатеке — есть алиас) и алиасы, со сдвигом shift_ms. */
@@ -420,7 +423,9 @@ function audioDone(body, now = Date.now()) {
     added++;
   }
   const own = audio.filter(x => !x.external);
-  const external = audio.filter(x => x.external).sort((x, y) => dirNum(x.dir) - dirNum(y.dir));
+  // в плеере внешние — по приоритету озвучки (дубляж, студии, русские…), внутри ранга — по номеру папки
+  const external = voiceRank.byRank(audio.filter(x => x.external).sort((x, y) => dirNum(x.dir) - dirNum(y.dir)),
+    x => ({ name: x.name, language: x.language, src: ext[x.external.key] && ext[x.external.key].src }));
   v.manifest.audio = [...own, ...external];
   store.putAsset(id, a);
   if (myJob) store.deleteJob(myJob.job_id);

@@ -54,6 +54,7 @@ function loadConfig(env = process.env) {
     // конвейер: пока задание выгружается на CDN, следующее уже кодируется (worker.runLoop)
     pipeline: bool(env.SM_PIPELINE, true),
     parallelAudio: bool(env.SM_PARALLEL_AUDIO, true), // «звук» (процессор) параллельно с кодированием фильма (видеокарта)
+    audioTracksParallel: num(env.SM_AUDIO_TRACKS_PARALLEL, 3), // дорожек одного задания «звук» одновременно
     progressSec: num(env.SM_PROGRESS_S, 2),    // progress продлевает аренду и двигает полосу в админке и окне фильма
     keyframeProbeSec: num(env.SM_KEYFRAME_PROBE_S, 600), // окно замера keyframe_interval_max_s
     reconnectDelayMax: num(env.SM_RECONNECT_DELAY_MAX, 30),

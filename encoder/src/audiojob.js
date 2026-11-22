@@ -123,12 +123,26 @@ async function processAudioJob(job, ctx, JobError) {
     await sendProgress();
     ctl.check();
 
-    // 1. кодирование, дорожка за дорожкой
+    // 1. кодирование: дорожки параллельно (по cfg.audioTracksParallel, AAC — одно ядро на дорожку, плюс чтение .mka
+    // по зеркалу). Сбой одной — остальные останавливаются, задание падает с её ошибкой (как раньше).
     const outDir = path.join(jobDir, profile);
     fs.rmSync(jobDir, { recursive: true, force: true });
     const durS = durationMs / 1000;
     const n = tracks.length;
-    for (let i = 0; i < n; i++) {
+    const par = Math.max(1, Math.min(n, Math.floor(cfg.audioTracksParallel || 3)));
+    const done = new Array(n).fill(0); // доля готовности каждой дорожки
+    const t0all = Date.now();
+    const pool = new AbortController();
+    const onAbort = () => pool.abort();
+    if (jsig.aborted) pool.abort();
+    else jsig.addEventListener('abort', onAbort, { once: true });
+    const updateProgress = () => {
+      const p = done.reduce((a, b) => a + b, 0) / n;
+      state.progress = Math.min(0.999, p);
+      const el = (Date.now() - t0all) / 1000;
+      state.eta_s = p > 0.01 ? Math.round((el * (1 - p)) / p) : null;
+    };
+    const encodeTrack = async (i) => {
       const t = tracks[i];
       const dir = path.join(outDir, t.dir);
       fs.mkdirSync(dir, { recursive: true });
@@ -138,7 +152,7 @@ async function processAudioJob(job, ctx, JobError) {
       const t0 = Date.now();
       const kv = {};
       const r = await run(cfg.ffmpeg, args, {
-        signal: jsig,
+        signal: pool.signal,
         tailBytes: 16384,
         onLine(line) {
           const k = line.indexOf('=');
@@ -147,20 +161,36 @@ async function processAudioJob(job, ctx, JobError) {
           if (!line.startsWith('progress=')) return;
           const us = Number(kv.out_time_us ?? kv.out_time_ms);
           if (!Number.isFinite(us) || us <= 0) return;
-          const done = Math.min(1, us / 1e6 / durS);
-          state.progress = Math.min(0.999, (i + done) / n);
-          const speed = parseFloat(kv.speed);
-          state.eta_s = speed > 0 ? Math.round(((1 - done) * durS + (n - i - 1) * durS) / speed) : null;
+          done[i] = Math.min(1, us / 1e6 / durS);
+          updateProgress();
         },
       });
-      ctl.check();
-      if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
+      if (pool.signal.aborted) return; // остановили из-за соседней дорожки, отмены или остановки воркера
       if (r.code !== 0) {
         const c = classifyFfmpegError(r.stderr, r.code);
         throw new JobError('encode', `${t.dir} (${t.key}): ${c.message}`, c.retryable);
       }
+      done[i] = 1;
+      updateProgress();
       log.info(`[encode] ${t.dir} готово за ${Math.round((Date.now() - t0) / 1000)} с`);
+    };
+    let nextIdx = 0;
+    let firstErr = null;
+    const lane = async () => {
+      while (!pool.signal.aborted && nextIdx < n) {
+        const i = nextIdx++;
+        try { await encodeTrack(i); } catch (e) { if (!firstErr) firstErr = e; pool.abort(); }
+      }
+    };
+    if (par > 1) log.info(`[encode] ${n} дорожек, по ${par} одновременно`);
+    try {
+      await Promise.all(Array.from({ length: par }, lane));
+    } finally {
+      jsig.removeEventListener('abort', onAbort);
     }
+    ctl.check();
+    if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
+    if (firstErr) throw firstErr;
     state.progress = 1;
     state.eta_s = 0;
 
