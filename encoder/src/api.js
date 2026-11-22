@@ -25,6 +25,8 @@ function cancelCode(status, text) {
 }
 
 function createApi({ siteUrl, token, timeoutMs = 30000 }) {
+  // сервер понимает /next?kinds= (заголовок X-Hls-Kinds) — тогда воркер берёт «звук» параллельно с фильмом
+  const state = { kindsOk: false };
   async function call(method, path, body, { job = false } = {}) {
     const res = await fetch(`${siteUrl}/internal/hls/${path}`, {
       method,
@@ -35,6 +37,7 @@ function createApi({ siteUrl, token, timeoutMs = 30000 }) {
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (path.startsWith('next')) state.kindsOk = (res.headers.get('x-hls-kinds') || '').split(',').map((x) => x.trim()).includes('audio');
     if (res.status === 204) return null;
     const text = await res.text();
     if (!res.ok) {
@@ -48,7 +51,9 @@ function createApi({ siteUrl, token, timeoutMs = 30000 }) {
   }
   const jobCall = (path) => (b) => call('POST', path, b, { job: true });
   return {
-    next: () => call('GET', 'next'),
+    /** kinds: 'audio' | 'video' | undefined (любое) */
+    next: (kinds) => call('GET', kinds ? `next?kinds=${encodeURIComponent(kinds)}` : 'next'),
+    get kindsOk() { return state.kindsOk; },
     probe: jobCall('probe'),
     progress: jobCall('progress'),
     done: jobCall('done'),

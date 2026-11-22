@@ -104,7 +104,7 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
   cleanWork(cfg.workDir);
   try { pruneReady(cfg); } catch (e) { log.warn(`[resume] ${e.message}`); }
   const pipeline = cfg.pipeline !== false && !cfg.once;
-  const active = new Set(); // { gpu: true — до начала выгрузки, promise, release }
+  const active = new Set(); // { kind: 'video'|'audio', gpu: true — кодирует (до начала выгрузки), promise, release }
   let uploadTail = Promise.resolve();
   let wake = null;
   const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
@@ -112,8 +112,21 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     wake = resolve;
     signal?.addEventListener('abort', resolve, { once: true });
   });
-  // взять новое: никто не кодирует и не больше одного задания в работе (выгружается)
-  const canTake = () => active.size === 0 || (active.size === 1 && [...active].every((x) => !x.gpu));
+  // Что можно взять сейчас. Фильм: никто не кодирует фильм и не больше одного фильма в работе (второй выгружается).
+  // «Звук» (§18, только процессор): одно задание сразу, параллельно с фильмом — если сервер понимает /next?kinds=.
+  // Выгрузки на CDN всё равно по одной (uploadTail). → 'any' | 'video' | 'audio' | null (ждать)
+  const wants = () => {
+    const list = [...active];
+    const video = list.filter((x) => x.kind !== 'audio');
+    const audio = list.filter((x) => x.kind === 'audio');
+    // старый сервер или SM_PARALLEL_AUDIO=0 — как раньше: одно кодирование и одна выгрузка, задания любые
+    if (!(cfg.parallelAudio !== false && api.kindsOk)) return active.size === 0 || (active.size === 1 && !list[0].gpu) ? 'any' : null;
+    const takeVideo = video.length === 0 || (video.length === 1 && !video[0].gpu);
+    const takeAudio = audio.length === 0;
+    if (takeVideo && takeAudio) return 'any';
+    return takeVideo ? 'video' : takeAudio ? 'audio' : null;
+  };
+  const canTake = () => wants() !== null;
   const drain = () => Promise.all([...active].map((x) => x.promise));
 
   for (;;) {
@@ -129,8 +142,9 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     }
     if (!canTake()) { await changed(); continue; }
     let job = null;
+    const want = wants();
     try {
-      job = await api.next();
+      job = await api.next(want === 'any' ? undefined : want);
     } catch (e) {
       log.warn(`[next] ${e.message}`);
       await Promise.race([sleep(cfg.errorSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
@@ -138,10 +152,13 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     }
     if (!job) {
       if (cfg.once) break;
-      await sleep(cfg.idleSec * 1000, signal);
+      // занято другое задание — ждём его конца или паузу, что раньше (освободился слот — сразу спрашиваем снова)
+      await Promise.race([sleep(cfg.idleSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
       continue;
     }
-    const slot = { gpu: true, release: null, promise: null };
+    const kind = job.type === 'audio' ? 'audio' : 'video';
+    if (want !== 'any' && want !== kind) log.warn(`[next] просил ${want}, сервер дал ${kind} — беру (старый сервер?)`);
+    const slot = { kind, gpu: true, release: null, promise: null };
     const ctx = {
       cfg, api, log, signal, ffmpegVersion, keepWork,
       // перед выгрузкой: видеокарта свободна (цикл берёт следующее), ждём очереди на выгрузку

@@ -775,3 +775,42 @@ test("HLS выключен: события custom-audio ничего не дел
     config.HLS_ENABLED = was;
   }
 });
+
+test("next ?kinds=audio: пока видеокарта занята, воркер получает только «звук»; заголовок X-Hls-Kinds", async () => {
+  const videoPath = "Kinds.2011.1080p/Kinds.2011.1080p.mkv";
+  treeCache.set(910021, [{ type: "file", path: videoPath, size: 1000, sourceLink: "https://alldebrid.com/f/k1" }]);
+  treeCache.set(910022, [{ type: "file", path: "Voice.mka", size: 200, sourceLink: "https://alldebrid.com/f/k2" }]);
+
+  const id = makeReady(910021, videoPath, 1000, "fp-kinds-910021");
+  ca.addTracks({
+    movieMagnetId: 910021,
+    audioMagnetId: 910022,
+    pairs: [{ videoPath, audioPath: "Voice.mka", voice: "Voice", offsetMs: 0 }],
+    author: "u_1"
+  });
+  await settle();
+
+  // Убрать задания «звук» других ассетов и поставить одно видео-задание
+  for (const j of [...store.allJobs().values()]) {
+    if (j.type === "audio" && j.hls_id !== id) store.deleteJob(j.job_id);
+  }
+  try {
+    hls.enqueue({ ad_id: "910023", path: "Other.2012.1080p.mkv", size: 1000, priority: 0 });
+  } catch {}
+
+  const r = await call("GET", "/internal/hls/next?kinds=audio", { token: config.HLS_WORKER_TOKEN });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.type, "audio");
+  assert.equal(r.json.hls_id, id);
+  assert.ok((r.headers.get("x-hls-kinds") || "").includes("audio"));
+
+  // Второй запрос: заданий «звук» больше нет
+  const r2 = await call("GET", "/internal/hls/next?kinds=audio", { token: config.HLS_WORKER_TOKEN });
+  assert.equal(r2.status, 204);
+
+  // видео-задание в очереди есть — его выдаёт kinds=video, а kinds=audio его не трогал
+  const queuedVideo = [...store.allJobs().values()].filter(j => j.type !== "audio" && j.state === "queued");
+  assert.ok(queuedVideo.length >= 1, "в очереди есть видео-задание");
+  const v = hls.next(Date.now(), { kinds: new Set(["video"]) });
+  assert.ok(v && v.type !== "audio");
+});

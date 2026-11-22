@@ -100,12 +100,20 @@ async function audioJobBody(job, base) {
   return { body: { job_id: job.job_id, type: "audio", hls_id: job.hls_id, profile: job.profile, duration_ms: job.duration_ms, tracks } };
 }
 
+function parseKinds(v) {
+  const list = String(v || "").split(",").map(x => x.trim()).filter(x => x === "video" || x === "audio");
+  return list.length ? new Set(list) : null;
+}
+
 // Задание в аренду + mirror_url. Файла больше нет в раздаче → задание failed (без повтора), AllDebrid не ответил →
 // failed с повтором; берётся следующее (не больше 3 за запрос). Пусто → 204. Задание «звук» (§18) — свой формат.
 internal.get("/internal/hls/next", ...worker, wrap(async (req, res) => {
   const base = publicBase(req);
+  // ?kinds=audio — воркер сейчас кодирует фильм и может взять только «звук» (процессор); без параметра — любое задание
+  const kinds = parseKinds(req.query.kinds);
+  res.setHeader("X-Hls-Kinds", "video,audio"); // сервер понимает kinds — воркер включает параллельный «звук»
   for (let i = 0; i < 3; i++) {
-    const job = hls.next();
+    const job = hls.next(Date.now(), { kinds });
     if (!job) break;
     if (job.type === "audio") {
       let r;

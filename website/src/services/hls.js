@@ -542,8 +542,12 @@ function audioSnapshot(j) {
   return { tracks, duration_ms: a.duration_ms || v.manifest?.duration_ms || null };
 }
 
-/** Выдать следующее задание в аренду (или null → 204). Просроченная аренда возвращает задание в очередь. */
-function next(now = Date.now()) {
+/**
+ * Выдать следующее задание в аренду (или null → 204). Просроченная аренда возвращает задание в очередь.
+ * kinds — какие задания воркер может взять сейчас: Set из "video" / "audio" (пока видеокарта занята фильмом, воркер
+ * берёт только «звук» — он идёт на процессоре параллельно); null — любые (как раньше).
+ */
+function next(now = Date.now(), { kinds = null } = {}) {
   const t = sec(now);
   let best = null;
   const gone = new Set();
@@ -554,6 +558,7 @@ function next(now = Date.now()) {
       store.putJob(j.job_id, j);
     }
     if (j.state !== "queued" || (j.leased_until || 0) > t) continue;
+    if (kinds && !kinds.has(store.isAudioJob(j) ? "audio" : "video")) continue;
     if (store.isAudioJob(j)) {
       const snap = audioSnapshot(j);
       if (snap.gone) {
