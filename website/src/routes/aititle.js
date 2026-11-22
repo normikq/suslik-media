@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const config = require("../config");
 const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin, requireAdmin, deviceId } = require("../middleware/auth");
 const library = require("../services/library");
@@ -28,12 +29,22 @@ async function ownMagnets(req, res, ids) {
   }
   const want = new Set(ids);
   const ready = (data.magnets || []).filter(x => want.has(String(x.id)) && Number(x.statusCode) === 4);
+  if (config.HLS_ENABLED) {
+    // записи каталога, чьей раздачи под этим id в облаке нет (docs/HLS.md §21)
+    const { item } = require("../services/card-view");
+    for (const id of ids) {
+      if (ready.some(x => String(x.id) === id)) continue;
+      const m = item(id);
+      if (m && !ready.some(x => String(x.id) === String(m.id))) ready.push(m);
+    }
+  }
   if (!ready.length) {
     res.status(404).json({ error: "Раздача не найдена или ещё не готова." });
     return null;
   }
   const admin = isLibraryAdmin(req);
-  const own = ownerChecker(req);
+  const addedBy = ownerChecker(req);
+  const own = id => (config.HLS_ENABLED ? require("../services/cards").idsFor(id) : [id]).some(addedBy);
   if (!admin && ready.some(m => !own(m.id))) {
     res.status(403).json({ error: "Определить через ИИ может только тот, кто добавил раздачу." });
     return null;

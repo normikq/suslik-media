@@ -83,19 +83,38 @@ async function deleteMagnet(id) {
   return response.data?.data?.message || "Раздача удалена.";
 }
 
-/** Раздачи больше нет: убрать её из всех служебных списков. */
+/** Внешняя озвучка уже в готовом видео записи каталога. */
+function isEncoded(track) {
+  if (!require("./cards").retains(track.movieMagnetId)) return false;
+  const key = `custom:${track.id}`;
+  for (const a of require("./hls-store").allAssets().values()) {
+    for (const v of Object.values(a.profiles || {})) {
+      if ((v?.manifest?.audio || []).some(x => x.external?.key === key)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Раздачи больше нет в облаке: убрать её из служебных списков. Если её держит запись каталога с готовым видео
+ * (docs/HLS.md §21) — остаются прогресс, полка, озвучки, название, индекс фильма и связь с видео.
+ */
 function forget(id) {
   const key = String(id);
+  const catalogued = config.HLS_ENABLED;
+  const kept = catalogued && require("./cards").forget(key);
   releaseTrackedDownload(key);
   deleteOwner(key);
-  dropEverywhere(key);
-  dropMagnet(key);
-  customAudio.dropMagnet(Number(key));
-  aiTitle.dropMagnet(key);
-  // HLS: алиасы и задания раздачи (ассеты остаются и находятся снова по отпечатку, docs/HLS.md §11)
-  require("./hls").forgetMagnet(key);
-  // Заказ фильмов: индекс «фильм TMDB → раздачи» (docs/AI-ORDER.md §2.4)
-  require("./tmdb-index").remove(key);
+  if (!kept) {
+    dropEverywhere(key);
+    dropMagnet(key);
+    customAudio.dropMagnet(Number(key), catalogued ? { keep: isEncoded } : {});
+    aiTitle.dropMagnet(key);
+    // Заказ фильмов: индекс «фильм TMDB → раздачи» (docs/AI-ORDER.md §2.4)
+    require("./tmdb-index").remove(key);
+  }
+  // HLS: задания раздачи и, если её не держит запись, алиасы (ассеты остаются всегда, docs/HLS.md §11)
+  require("./hls").forgetMagnet(key, { keepAliases: kept });
   if (usage.delete(key)) persistUsage();
   if (treeCache.delete(Number(id))) persistTreeCache();
 }

@@ -20,7 +20,6 @@ const WAS = "was"; // ссылка, чей id провайдер выдал за
 const REF_RE = /^\d{1,20}$/;
 const MKA_RE = /\.mka$/i;
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
-const GONE_LONG_MS = 3600 * 1000;
 
 let ready = false;
 let useDisk = true;
@@ -126,24 +125,23 @@ function addFiles(r, list, ref = null) {
 }
 
 /**
- * id ссылки совпал с id чужой карточки (провайдер выдал id заново): приложение пишет прогресс новой раздачи под теми же
- * ключами. Места старой карточки с такими путями получают свои ключи, записи переносятся. Только для новых файлов.
+ * id ссылки совпал с id записи — чужой или этой же (провайдер выдал id заново): приложение пишет место файла под
+ * «id|путь», и тот же ключ не должен значить другое место записи. Такое место получает свой ключ, прогресс переносится.
+ * files — файлы ссылки: новые или все, если ссылку получила уже известная раздача.
  */
-function freeSlots(r, ref, added) {
+function freeSlots(r, ref, files) {
   const owner = db.allCards().get(ref);
-  if (!owner || owner.id === r.card) return;
-  const paths = new Set(added.map(f => db.pathAt(f, ref)));
+  if (!owner) return;
+  const mine = new Map(files.map(f => [db.pathAt(f, ref), f]));
+  const { list, byPath } = db.slots(owner);
+  const used = new Set(byPath.keys());
   const moves = [];
-  for (const slot of db.slots(owner).list) {
-    for (const x of slot.files) {
-      for (const l of x.r.links) {
-        if (l.p !== WAS) continue;
-        const path = db.pathAt(x.f, l.ref);
-        if (paths.has(path)) moves.push([`${ref}|${path}`, `${l.ref}|${path}`]);
-      }
-    }
-    if (!paths.has(slot.path)) continue;
-    const path = `~${slot.files[0].r.k}/${slot.path}`;
+  for (const slot of list) {
+    const f = mine.get(slot.path);
+    if (!f || slot.files.some(x => x.f === f)) continue;
+    let path = `~${slot.files[0].r.k}/${slot.path}`;
+    for (let i = 2; used.has(path); i++) path = `~${slot.files[0].r.k}.${i}/${slot.path}`;
+    used.add(path);
     for (const x of slot.files) updates.setSlot(x.f, path);
     moves.push([`${ref}|${slot.path}`, `${ref}|${path}`]);
     db.changed();
@@ -170,6 +168,8 @@ function init() {
   if (useDisk) db.read();
   ready = true;
   migration = migrate();
+  // прогресс и дорожки второго id той же раздачи — и под id записи (повтор ничего не меняет)
+  for (const c of db.allCards().values()) if (db.idsOf(c).length > 1) updates.unifyProgress(c);
 }
 
 function treeFiles(ref) {
@@ -361,6 +361,9 @@ function detach(r, link) {
   }
   require("./custom-audio").rekeyMagnet(old, ref);
   db.changed(r);
+  // места прежней раздачи — под её внутренним id: иначе их принял бы за свои новый владелец id
+  require("./sync").move(r.files.filter(db.isVideo).map(f => [`${old}|${db.pathAt(f, ref)}`, `${ref}|${db.pathAt(f, ref)}`]));
+  updates.unifyProgress(db.card(r.card));
   console.warn(`[cards] id ${old} выдан другой раздаче: прежняя раздача теперь ${ref}`);
 }
 
@@ -434,6 +437,7 @@ function learnOne(m, { provider = AD, on = null, soft = false } = {}) {
     });
     const ref = provider === AD && !db.byRef(pid) ? pid : db.mint(`ref:${provider}:${pid}`);
     link = db.addLink(r, { p: provider, id: pid, ref, on: null });
+    freeSlots(r, ref, r.files);
   }
 
   if (on === true && link.on !== true) {
@@ -645,13 +649,6 @@ function isPresent(ref) {
   return on === true || on === false ? on : undefined;
 }
 
-/** Раздачи нет в облаке больше часа. */
-function isGoneLong(ref, now = Date.now()) {
-  init();
-  const l = db.byRef(ref)?.link;
-  return !!l && l.on === false && now - (l.gone || 0) > GONE_LONG_MS;
-}
-
 /** Под этим id в облаке уже другая раздача (кэш дерева файлов не годится). */
 function isReused(ref, hash) {
   init();
@@ -689,26 +686,16 @@ function liveSource(ad, path) {
   return null;
 }
 
-/** Один и тот же файл, под каким бы id раздачи он ни был. */
-function identity(ad, path) {
+/** Все id той же записи; id сразу у двух разных записей (провайдер выдал заново) — только он сам. */
+function idsFor(id) {
   init();
-  const p = db.normPath(path);
-  const r = db.releaseOfRef(ad);
-  const f = r ? db.fileOf(r, p, ad) : null;
-  return f ? `${r.k}|${f.p}` : `${ad}|${p}`;
-}
-
-function fileSize(ad, path) {
-  init();
-  const r = db.releaseOfRef(ad);
-  return (r && db.fileOf(r, path, ad)?.s) || 0;
-}
-
-/** Две записи — одна карточка. */
-function sameCard(a, b) {
-  init();
-  const x = db.releaseOfRef(a)?.card;
-  return !!x && x === db.releaseOfRef(b)?.card;
+  const key = String(id ?? "");
+  const own = db.card(key);
+  const r = db.releaseOfRef(key);
+  const byRelease = r ? db.card(r.card) : null;
+  if (own && byRelease && own !== byRelease) return [key];
+  const c = own || byRelease;
+  return c ? [...new Set([key, ...db.idsOf(c)])] : [key];
 }
 
 /**
@@ -789,7 +776,7 @@ function progressKeys(id, path) {
   const r = db.releaseOfRef(id);
   const f = r ? db.fileOf(r, p, id) : null;
   const c = f ? db.card(r.card) : db.card(id);
-  const slot = c ? db.slots(c).byPath.get(f ? db.slotOf(f) : p) : null;
+  const slot = !c ? null : f ? db.slots(c).byPath.get(db.slotOf(f)) : db.slotAt(c, id, p);
   if (!slot) return [];
   const out = new Set([`${c.id}|${slot.path}`]);
   for (const x of slot.files) {
@@ -813,11 +800,11 @@ function trackKeys(id) {
 }
 
 /** Заказ знает фильм и серии файлов точно: [{ path, episode }]. */
-function setSeries(ref, { tmdb = null, season = null, files = [] } = {}) {
+function setSeries(ref, { tmdb = null, titles = [], season = null, files = [] } = {}) {
   init();
   const r = db.releaseOfRef(ref);
   if (!r) return;
-  if (tmdb) r.series = { tmdb };
+  if (tmdb) r.series = { tmdb, ...(titles.length ? { titles } : {}) };
   if (season) {
     for (const x of files) {
       const f = Number.isInteger(x.episode) ? db.fileOf(r, x.path, ref) : null;
@@ -865,12 +852,9 @@ module.exports = {
   settle,
   catchUp,
   isPresent,
-  isGoneLong,
+  idsFor,
   isReused,
   liveSource,
-  identity,
-  fileSize,
-  sameCard,
   slotSiblings,
   retains,
   forget,

@@ -123,6 +123,8 @@ const D = {
   nowMs: () => (deps.now ? deps.now() : Date.now())
 };
 const nowS = () => Math.floor(D.nowMs() / 1000);
+// Постоянные записи каталога (docs/HLS.md §21); HLS выключен — их нет
+const catalogue = () => (config.HLS_ENABLED ? require("./cards") : null);
 
 // Простейший разбор без модулей соседей: год из текста, остальное — название
 function simpleParse(text) {
@@ -237,11 +239,16 @@ function findSame(tmdb, want, exceptId = null) {
 }
 
 /** Какие серии уже покрыты заказами: { all: bool, episodes: Set, orders }. */
+/** Серии, которые даст заказ: выбрана часть из облака — только она. */
+function episodesOf(o) {
+  const cand = (o.candidates || [])[o.chosen || 0];
+  return normEpisodes(cand && cand.partial ? cand.episodes : o.want.episodes);
+}
 function coveredBy(list) {
   const eps = new Set();
   let all = false;
   for (const o of list) {
-    const e = normEpisodes(o.want.episodes);
+    const e = episodesOf(o);
     if (!e) all = true;
     else for (const n of e) eps.add(n);
   }
@@ -272,11 +279,22 @@ const filmNames = film => [...new Set([film.title, film.original, ...(Array.isAr
  * Серия файла для заказа → { season, episode } | null. Сначала hls.episodeOf; он не знает названия сериала и не
  * понимает «Cyberpunk Edgerunners 2 - 03 [WEB-DL].mkv», где сезон — номер после названия. Здесь название известно:
  * «<название> <season> - <серия>». Общий episodeOf так не расширить: «2» бывает частью названия, а от его ответа
- * зависят ключи переиспользования и замена ассетов на CDN.
+ * зависят ключи переиспользования и замена ассетов на CDN. Дальше — «Season 1/09», «Show - 09», «9 серия», «Ep 09»
+ * (episode-name.js); names — названия раздачи, из них берётся сезон.
  */
-function episodeIn(film, path, season) {
+function episodeIn(film, path, season, names = []) {
   const known = parseEp(D.hls().episodeOf(path));
-  if (known || !film || !(season > 1)) return known;
+  if (known || !film) return known;
+  const layout = require("./card-layout");
+  if (layout.isExtra(path)) return null;
+  const byFolder = layout.explicitOf(path);
+  if (byFolder) return { season: byFolder.s, episode: byFolder.e };
+  return sequelIn(film, path, season) || require("./episode-name").episodeByName(film, path, names);
+}
+
+/** «<название> <season> - <серия>» при заказе второго и следующих сезонов. */
+function sequelIn(film, path, season) {
+  if (!(season > 1)) return null;
   const base = String(path).split(/[\\/]/).pop().replace(/^(?:\s*\[[^\]]*\])+[\s._]*/, "").toLowerCase().replace(/ё/g, "е");
   for (const name of filmNames(film)) {
     const words = name.split(" ").join("[^\\p{L}\\p{N}]+");
@@ -318,6 +336,9 @@ async function availableFor(film, want) {
   const ad = D.alldebrid();
   const out = [];
   const known = (index.lookup(film.type, film.id) || []).map(String);
+  const cards = catalogue();
+  // сначала записи каталога: готовое есть и тогда, когда раздачу из облака удалили
+  const covered = cards ? readyInCatalogue(film, want, new Set(known), out) : new Set();
   // раздачи без записи в индексе (фоновое сопоставление не нашло фильм по имени: «Киберпанк Бегущие по краю. Сезон 2»,
   // а у сериала в TMDB только английское название) — по имени раздачи и всем названиям фильма
   for (const adId of await libraryByName(film, new Set(known))) {
@@ -326,7 +347,17 @@ async function availableFor(film, want) {
       index.add(film.type, film.id, adId);
     } catch {}
   }
+  const releaseName = new Map(); // id → имя раздачи: в нём бывает сезон
+  if (film.type === "tv" && known.length) {
+    try {
+      for (const m of (await ad.magnets()) || []) if (m) releaseName.set(String(m.id), String(m.name || m.filename || ""));
+    } catch {
+      /* без имён — только по файлам */
+    }
+  }
   for (const adId of known) {
+    if (cards && cards.isPresent(adId) === false) continue; // в облаке её нет, готовое уже взято из записи
+    if (film.type === "movie" && covered.has(adId)) continue;
     let files;
     try {
       files = await ad.files(adId);
@@ -334,7 +365,7 @@ async function availableFor(film, want) {
       continue; // сеть — в следующий раз
     }
     if (!files) {
-      index.remove(adId); // раздачи больше нет в AllDebrid
+      if (!cards?.retains(adId)) index.remove(adId); // раздачи больше нет в AllDebrid
       continue;
     }
     const vids = hls.videoFiles(files);
@@ -351,7 +382,7 @@ async function availableFor(film, want) {
       continue;
     }
     for (const f of vids) {
-      const ep = episodeIn(film, f.path, want.season || 1);
+      const ep = episodeIn(film, f.path, want.season || 1, [releaseName.get(String(adId))]);
       if (!ep || ep.season !== (want.season || 1)) continue;
       const st = statusOf(f);
       if (!st) continue;
@@ -363,6 +394,38 @@ async function availableFor(film, want) {
   }
   out.sort((a, b) => (a.episode || 0) - (b.episode || 0) || (a.status === "ready" ? -1 : 1));
   return out;
+}
+
+/**
+ * Готовое по фильму из записей каталога: запись известна индексу под любым своим id либо называется как фильм
+ * (правила libraryByName). Дописывает out. → id записей, давших готовое.
+ */
+function readyInCatalogue(film, want, known, out) {
+  const view = require("./card-view");
+  const named = nameMatcher(film);
+  const covered = new Set();
+  for (const card of view.readyCards()) {
+    if (!card.ids.some(id => known.has(id)) && !(named && card.names.some(named))) continue;
+    const { movie, files } = view.readyFiles(card.id);
+    const add = (episode, f) => {
+      out.push({ episode, ad_id: card.id, path: f.path, hls_id: f.hls_id, status: "ready", eta_s: null });
+      for (const id of card.ids) covered.add(id);
+    };
+    if (film.type === "movie") {
+      if (movie) add(null, movie);
+      continue;
+    }
+    const season = want.season || 1;
+    for (const f of files) {
+      const placed = card.show && f.at && f.at.sure && Number.isFinite(f.at.e) ? { season: f.at.s, episode: f.at.e } : null;
+      // у записи сериала сезон файла знает запись: по именам всех её раздач «Show - 05» стал бы чужим сезоном
+      const ep = (f.ep && { season: f.ep[0], episode: f.ep[1] }) || placed || f.paths.map(p => episodeIn(film, p, season, card.names)).find(Boolean) ||
+        (f.at && f.at.sure && Number.isFinite(f.at.e) ? { season: f.at.s, episode: f.at.e } : null);
+      if (!ep || ep.season !== season || out.some(x => x.episode === ep.episode)) continue;
+      add(ep.episode, f);
+    }
+  }
+  return covered;
 }
 
 /** «Dune.2021.2160p.UHD.BluRay» → «Dune (2021)», «Cyberpunk.Edgerunners.S02.1080p» → «Cyberpunk Edgerunners»; с пробелами — как есть. */
@@ -379,8 +442,8 @@ function sceneName(raw) {
  * «Дюна» подошла бы к любой «Дюне». → [ad_id].
  */
 async function libraryByName(film, known) {
-  const search = safe(() => D.orderSearch());
-  if (!search || typeof search.parseReleaseTitle !== "function" || typeof search.matchFilm !== "function") return [];
+  const named = nameMatcher(film);
+  if (!named) return [];
   let magnets;
   try {
     magnets = await D.alldebrid().magnets();
@@ -390,21 +453,31 @@ async function libraryByName(film, known) {
   const out = [];
   for (const m of Array.isArray(magnets) ? magnets : []) {
     if (!m || m.statusCode !== 4 || known.has(String(m.id))) continue;
-    const raw = String(m.name || m.filename || "");
-    if (!raw) continue;
-    const name = sceneName(raw);
-    const parsed = safe(() => search.parseReleaseTitle(name));
-    if (!parsed || (film.type === "movie" && !parsed.year)) continue;
-    const r = safe(() => search.matchFilm(parsed, film));
-    if (r && r.ok && /^название совпало/.test(r.why)) out.push(String(m.id));
+    if (named(String(m.name || m.filename || ""))) out.push(String(m.id));
   }
   return out;
+}
+
+/** Имя раздачи — это название фильма? Модуля поиска нет → null. */
+function nameMatcher(film) {
+  const search = safe(() => D.orderSearch());
+  if (!search || typeof search.parseReleaseTitle !== "function" || typeof search.matchFilm !== "function") return null;
+  return raw => {
+    if (!raw) return false;
+    const name = sceneName(raw);
+    const parsed = safe(() => search.parseReleaseTitle(name));
+    if (!parsed || (film.type === "movie" && !parsed.year)) return false;
+    const r = safe(() => search.matchFilm(parsed, film));
+    return !!(r && r.ok && /^название совпало/.test(r.why));
+  };
 }
 
 /**
  * Раздачи медиатеки, в которых уже есть всё нужное заказу (§2.4): для сериала — все серии want.episodes сезона
  * (или весь сезон), для фильма — видеофайл. Тогда ничего не скачивается: заказ берёт эту раздачу и докодирует
  * то, чего нет на CDN (готовые серии hls.enqueue пропускает). → кандидаты в формате order-search (in_library, ad_id).
+ * Серии не названы пользователем, а в облаке лишь часть недостающих (вышло 9 из 12) — кандидат с partial: true и
+ * episodes — что из него можно подготовить сейчас.
  */
 async function libraryCandidates(o) {
   const film = { ...(o.film || {}), type: o.tmdb.type, id: o.tmdb.id, title: o.tmdb.title, original: o.tmdb.original, year: o.tmdb.year };
@@ -422,7 +495,10 @@ async function libraryCandidates(o) {
   const wanted = normEpisodes(o.want.episodes) ||
     (o.film && o.film.season_episodes ? Array.from({ length: o.film.season_episodes }, (_, i) => i + 1) : null);
   const out = [];
+  const cards = catalogue();
+  const done = new Set((o.available || []).map(a => a.episode));
   for (const adId of ids) {
+    if (cards && cards.isPresent(adId) === false) continue; // докодировать можно только то, что есть в облаке
     let files;
     try {
       files = await D.alldebrid().files(adId);
@@ -433,24 +509,31 @@ async function libraryCandidates(o) {
     const vids = hls.videoFiles(files);
     if (!vids.length) continue;
     let have = null;
+    let fresh = null;
+    let partial = false;
+    const m = byId.get(adId) || {};
     const started = new Set(); // серии этой раздачи, которые уже на CDN или кодируются
     if (film.type === "tv") {
       have = new Set();
       for (const f of vids) {
-        const e = episodeIn(film, f.path, season);
+        const e = episodeIn(film, f.path, season, [m.name || m.filename]);
         if (!e || e.season !== season) continue;
         have.add(e.episode);
         if (["ready", "cold", "restoring", "encoding"].includes(hls.statusFor(adId, f.path).status)) started.add(e.episode);
       }
-      if (!have.size || (wanted && !wanted.every(e => have.has(e)))) continue;
+      if (!have.size) continue;
+      fresh = (wanted || [...have]).filter(e => have.has(e) && !started.has(e) && !done.has(e)).sort((a, b) => a - b);
+      if (wanted && !wanted.every(e => have.has(e))) {
+        if (o.explicit_episodes || !fresh.length) continue;
+        partial = true;
+      }
     }
-    const m = byId.get(adId) || {};
     const size = vids.reduce((a, f) => a + (Number(f.size) || 0), 0);
     const name = String(m.name || m.filename || `Раздача ${adId}`);
     const why = [];
     if (film.type === "tv") {
       if (started.size) why.push(`в этой раздаче уже готовы или кодируются серии ${episodeRanges(started)}`);
-      why.push(`подготовить серии ${episodeRanges((wanted || [...have]).filter(e => !started.has(e)))}`);
+      why.push(`подготовить серии ${episodeRanges(partial ? fresh : (wanted || [...have]).filter(e => !started.has(e)))}`);
     } else why.push("уже в медиатеке");
     out.push({
       key: `library:${adId}`, ad_id: adId, infoHash: m.hash ? String(m.hash).toLowerCase() : null,
@@ -458,11 +541,37 @@ async function libraryCandidates(o) {
       tracker: "library", sources: ["library"], title: name, size, started: started.size,
       seeders: 0, parsed: null, in_library: true, cached: false, score: 1e9,
       reasons: why,
-      confidence: 1, label: `Уже в медиатеке · ${name}`, eta_s: null
+      confidence: 1, label: `Уже в медиатеке · ${name}`, eta_s: null,
+      ...(fresh ? { fresh_episodes: fresh } : {}),
+      ...(partial ? { partial: true, episodes: fresh } : {})
     });
   }
   // раздач сезона бывает несколько: продолжать ту, где он уже начат, а не первую попавшуюся (иначе «вторая версия»)
-  return out.sort((a, b) => b.started - a.started);
+  return out.sort((a, b) => Number(!!a.partial) - Number(!!b.partial) || (a.partial ? b.episodes.length - a.episodes.length : 0) || b.started - a.started);
+}
+
+/** Серии сезона, которые лежат в облаке, а на сайте их нет и в заказах тоже. */
+async function waitingInCloud(film, want, available, covered) {
+  const probe = { film: { ...film, season_episodes: null }, tmdb: film, want: { ...want, episodes: null }, available };
+  const list = await libraryCandidates(probe).catch(() => []);
+  const eps = new Set();
+  for (const c of list) for (const e of c.fresh_episodes || []) if (!covered.has(e)) eps.add(e);
+  return [...eps].sort((a, b) => a - b);
+}
+
+/**
+ * Часть недостающего из облака и найденное трекерами. Найденная раздача главнее (§2.4), часть — вторым вариантом; первая
+ * она, только если трекер не нашёл ничего, нашёл её же или прямо называет не больше серий, чем уже есть в облаке.
+ */
+function withPartial(o, partial, found) {
+  if (!partial.length) return found;
+  const hashes = new Set(partial.map(c => c.infoHash).filter(Boolean));
+  const others = found.filter(c => !hashes.has(String(c.infoHash || "").toLowerCase()));
+  if (!others.length || others[0] !== found[0]) return [...partial, ...others];
+  const range = others[0].parsed && others[0].parsed.episodes;
+  const wanted = normEpisodes(o.want.episodes);
+  const noMore = range && wanted && wanted.filter(e => e >= range.from && e <= range.to).length <= partial[0].episodes.length;
+  return noMore ? [...partial, ...others] : [others[0], ...partial, ...others.slice(1)];
 }
 
 async function libraryHashes() {
@@ -717,7 +826,7 @@ function responseFromOrder(o, user, extra = {}) {
     status: lookupStatusOf(o, extra.available),
     film: o.film,
     available: extra.available || o.available || [],
-    missing_episodes: o.tmdb && o.tmdb.type === "tv" ? normEpisodes(o.want.episodes) : null,
+    missing_episodes: o.tmdb && o.tmdb.type === "tv" ? episodesOf(o) : null,
     proposal: o.status === "proposed" || MERGEABLE.has(o.status) ? pub.proposal : null,
     alternatives: o.status === "proposed" || MERGEABLE.has(o.status) ? pub.alternatives : [],
     eta_s: o.eta_s ?? null,
@@ -762,21 +871,32 @@ function runSearch(o) {
     o.status = "searching";
     o.providers = [];
     save(o);
+    let partial = []; // часть недостающего, которая уже в облаке
+    const proposeFromCloud = list => {
+      o.candidates = list.slice(0, MAX_CANDIDATES);
+      o.chosen = 0;
+      o.status = "proposed";
+      o.error = null;
+      o.from_library = true;
+      o.reason_text = list[0].partial
+        ? `В облаке уже есть серии ${episodeRanges(list[0].episodes)} — подготовим их, ничего не скачивая`
+        : "Уже есть в медиатеке — ничего не скачиваем, только подготовим к просмотру";
+      o.expires_at = nowS() + PROPOSED_TTL;
+      if (o.recheck) {
+        o.from_release = true;
+        o.recheck = false;
+        o.seen_by = [];
+        o.expires_at = nowS() + RELEASE_PROPOSED_TTL;
+      }
+      updateEta(o);
+    };
     try {
       // всё нужное уже есть в раздаче медиатеки — без трекеров: только докодировать (§2.4)
       const lib = await libraryCandidates(o).catch(() => []);
       if (!orders.has(o.id) || o.status !== "searching") return;
-      if (lib.length) {
-        o.candidates = lib.slice(0, MAX_CANDIDATES);
-        o.chosen = 0;
-        o.status = "proposed";
-        o.error = null;
-        o.from_library = true;
-        o.reason_text = "Уже есть в медиатеке — ничего не скачиваем, только подготовим к просмотру";
-        o.expires_at = nowS() + PROPOSED_TTL;
-        updateEta(o);
-        return;
-      }
+      partial = lib.filter(c => c.partial);
+      const full = lib.filter(c => !c.partial);
+      if (full.length) return proposeFromCloud(full);
       const search = D.orderSearch();
       const libHashes = await libraryHashes();
       const film = {
@@ -800,7 +920,8 @@ function runSearch(o) {
       });
       if (!orders.has(o.id) || o.status !== "searching") return; // отменили во время поиска
       o.providers = Array.isArray(r && r.providers) ? r.providers.map(p => ({ name: p.name, ok: Boolean(p.ok), count: Number(p.count) || 0, error: p.error || null, ms: p.ms ?? null })) : [];
-      const cands = Array.isArray(r && r.candidates) ? r.candidates.slice(0, MAX_CANDIDATES) : [];
+      const cands = withPartial(o, partial, Array.isArray(r && r.candidates) ? r.candidates : []).slice(0, MAX_CANDIDATES);
+      if (cands.length && cands[0].partial) return proposeFromCloud(cands);
       if (cands.length) {
         o.candidates = cands;
         o.chosen = 0;
@@ -832,6 +953,7 @@ function runSearch(o) {
       }
     } catch (err) {
       if (!orders.has(o.id) || o.status !== "searching") return;
+      if (partial.length) return proposeFromCloud(partial); // трекеры не нужны тому, что уже в облаке
       searchFailed(o, err && err.code === "module_missing" ? "Поиск по трекерам ещё не подключён" : "Трекеры недоступны");
       if (!(err && err.code === "module_missing")) console.warn(`[orders] поиск ${o.id}:`, err && err.message);
     } finally {
@@ -940,16 +1062,23 @@ async function lookup(input, user) {
   const available = await availableFor(film, want);
   const tmdbRef = { type: film.type, id: film.id, title: film.title, original: film.original, year: film.year, runtime_min: film.runtime_min };
   let missing = null;
+  let explicit = false; // серии назвал пользователь: их частью не подменяем
 
   if (film.type === "movie") {
     if (available.length) return lookupResponse(user, { status: "ready", film, available, eta_s: available[0].eta_s ?? null, via });
     const same = findSame(tmdbRef, want)[0];
     if (same) return responseFromOrder(same, user, { existing: true, available });
   } else {
-    const wanted = want.episodes || (film.season_episodes ? Array.from({ length: film.season_episodes }, (_, i) => i + 1) : null);
+    explicit = Boolean(want.episodes);
+    let wanted = want.episodes || (film.season_episodes ? Array.from({ length: film.season_episodes }, (_, i) => i + 1) : null);
     const have = new Set(available.map(a => a.episode));
     const sameList = findSame(tmdbRef, want);
     const cov = coveredBy(sameList);
+    // TMDB не знает числа серий или отстал: «всё готово» — только если и в облаке нет новой серии
+    if (!explicit && available.length && !cov.all && (!wanted || wanted.every(e => have.has(e)))) {
+      const waiting = await waitingInCloud(film, want, available, cov.episodes);
+      if (waiting.length) wanted = waiting;
+    }
     if (!wanted) {
       if (available.length) return lookupResponse(user, { status: "ready", film, available, via });
       if (cov.all && sameList[0]) return responseFromOrder(sameList[0], user, { existing: true, available });
@@ -957,7 +1086,7 @@ async function lookup(input, user) {
       missing = wanted.filter(e => !have.has(e) && !cov.all && !cov.episodes.has(e));
       if (!missing.length) {
         if (wanted.every(e => have.has(e))) return lookupResponse(user, { status: "ready", film, available, missing_episodes: [], via });
-        const cover = sameList.find(o => !normEpisodes(o.want.episodes) || wanted.some(e => !have.has(e) && normEpisodes(o.want.episodes).includes(e)));
+        const cover = sameList.find(o => !episodesOf(o) || wanted.some(e => !have.has(e) && episodesOf(o).includes(e)));
         if (cover) return responseFromOrder(cover, user, { existing: true, available });
       }
       // заказываются только недостающие серии
@@ -991,6 +1120,7 @@ async function lookup(input, user) {
     seen_by: [],
     muted: [],
     available,
+    explicit_episodes: explicit,
     created_at: t,
     updated_at: t,
     approved_by: null
@@ -1208,7 +1338,7 @@ async function dropMagnet(o) {
   try {
     await D.alldebrid().remove(adId);
     try {
-      D.tmdbIndex().remove(adId);
+      if (!catalogue()?.retains(adId)) D.tmdbIndex().remove(adId);
     } catch {
       /* индекс не обязателен */
     }
@@ -1286,7 +1416,8 @@ async function nextCandidate(o, reason) {
     save(o);
     return startDownload(o);
   }
-  return fail(o, "download", reason && /не качается/.test(reason) ? reason : "раздача не качается");
+  // причина в самих файлах — её и называем; сбой загрузки — общими словами
+  return fail(o, "download", reason && /не качается|^В раздаче|^Не удалось определить/.test(reason) ? reason : "раздача не качается");
 }
 
 /** Раздача готова в AllDebrid: выбрать файлы (§2.6) и поставить в очередь HLS. */
@@ -1301,6 +1432,7 @@ async function onFilesReady(o) {
   const hls = D.hls();
   const vids = hls.videoFiles(files);
   let chosen = [];
+  let recognized = 0;
   if (o.tmdb.type === "movie") {
     const f = vids.slice().sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))[0];
     if (f) chosen = [{ path: f.path, size: Number(f.size) || 0, episode: null }];
@@ -1308,14 +1440,18 @@ async function onFilesReady(o) {
     const wanted = normEpisodes(o.want.episodes);
     const byEp = new Map();
     for (const f of vids) {
-      const ep = episodeIn({ ...o.film, title: o.tmdb.title, original: o.tmdb.original }, f.path, o.want.season || 1);
+      const ep = episodeIn({ ...o.film, title: o.tmdb.title, original: o.tmdb.original }, f.path, o.want.season || 1, [(o.candidates || [])[o.chosen || 0]?.title]);
+      if (ep) recognized++;
       if (!ep || ep.season !== (o.want.season || 1) || (wanted && !wanted.includes(ep.episode))) continue;
       const prev = byEp.get(ep.episode);
       if (!prev || (Number(f.size) || 0) > prev.size) byEp.set(ep.episode, { path: f.path, size: Number(f.size) || 0, episode: ep.episode });
     }
     chosen = [...byEp.values()].sort((a, b) => a.episode - b.episode);
   }
-  if (!chosen.length) return nextCandidate(o, o.tmdb.type === "movie" ? "В раздаче нет видео" : "В раздаче нет нужных серий");
+  if (!chosen.length) {
+    return nextCandidate(o, o.tmdb.type === "movie" || !vids.length ? "В раздаче нет видео"
+      : recognized ? "В раздаче нет нужных серий" : "Не удалось определить номера серий по именам файлов");
+  }
   o.files = chosen.map(f => ({ ...f, hls_id: null, status: "queued", progress: 0 }));
   o.progress = null;
   try {
@@ -1323,10 +1459,27 @@ async function onFilesReady(o) {
   } catch (err) {
     console.warn("[orders] индекс TMDB:", err.message);
   }
+  catalogueOrder(o, files);
   o.status = "checking_audio";
   save(o);
   // Этап 3: проверка озвучек (§2.7, meta.audioTracks); пока — сразу кодирование
   startEncoding(o);
+}
+
+/** Записать раздачу заказа в каталог до очереди: готовое привяжется, номера серий заказ знает точно. */
+function catalogueOrder(o, files) {
+  const cards = catalogue();
+  if (!cards) return;
+  try {
+    const cand = (o.candidates || [])[o.chosen || 0] || {};
+    const ref = cards.learn({ id: o.ad_id, hash: o.ad_hash, name: cand.in_library ? "" : cand.title, files }, { on: true, soft: true });
+    if (!ref) return;
+    const tv = o.tmdb.type === "tv";
+    const titles = [...new Set([o.tmdb.title, o.tmdb.original, ...((o.film && o.film.titles) || [])].filter(Boolean))];
+    cards.setSeries(ref, { tmdb: `${o.tmdb.type}:${o.tmdb.id}`, titles, season: tv ? o.want.season || 1 : null, files: o.files });
+  } catch (err) {
+    console.warn("[orders] каталог:", err.message);
+  }
 }
 
 function startEncoding(o) {

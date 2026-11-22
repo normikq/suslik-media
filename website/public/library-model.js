@@ -127,8 +127,23 @@ function collectionTypeLabel(filmCount, name) {
 const playlistCache=new WeakMap();
 function buildPlaylist(magnet){
   let pl=playlistCache.get(magnet);
-  if(!pl){ pl=applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
+  if(!pl){ pl=playlistFromLayout(magnet)||applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
   return pl;
+}
+// Запись каталога сайта (docs/HLS.md §21): в files только готовое, поэтому вид и номера серий прислал сервер —
+// по одним готовым файлам одна серия стала бы фильмом, а 1, 2, 7 — сериями 1, 2, 3. У приложений этих полей нет
+function playlistFromLayout(m){
+  if(!m||!m.layout) return null;
+  const placed=(m.files||[]).filter(f=>f&&Array.isArray(f.at));
+  if(!placed.length) return null;
+  if(m.layout==="movie") return {type:"movie",file:placed[0]};
+  const seasons=new Map();
+  for(const file of placed){
+    const [season,episode,title]=file.at;
+    if(!seasons.has(season)) seasons.set(season,[]);
+    seasons.get(season).push(title?{season,episode,file,title}:{season,episode,file});
+  }
+  return {type:"series",seasons:[...seasons.entries()].sort((a,b)=>a[0]-b[0]).map(([season,items])=>({season,items:items.sort((a,b)=>a.episode-b.episode||String(a.file.path).localeCompare(String(b.file.path)))}))};
 }
 function applyAiTitle(pl, m){
   const ai=m&&m.aiTitle;

@@ -454,7 +454,7 @@
   }
 
   function requestVariant(api, adId, path) {
-    return api("/api/file/variant-url", { method: "POST", body: JSON.stringify({ ad_id: String(adId), path }) });
+    return api("/api/file/variant-url", { method: "POST", body: JSON.stringify({ ad_id: String(adId), path, card: true }) });
   }
 
   /** Запрос к API по умолчанию (как api() в index.html): адрес от места hls-player.js — сервер может быть не в корне. */

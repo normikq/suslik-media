@@ -4,7 +4,8 @@
 // и то, что из них выводится (места серий, строение). Что с ними делать — cards.js, card-updates.js, card-view.js.
 //
 //   карточка  { id, seq, was: [прежние id влитых карточек], hidden?: { at, refs: [раздачи, которые ещё могут мелькнуть в облаке] } }
-//   раздача   { k, card, seq, hash?, name, size, full, series?: { tmdb }, links: [...], files: [...] }
+//   раздача   { k, card, seq, hash?, name, size, full, series?: { tmdb, titles? }, pin?: { season, ai }, links: [...], files: [...] }
+//     pin: раздача в записи сериала (§21.6) — её сезон и её ответ ИИ закреплены, чужие сезоны записи их не меняют.
 //     ссылка  { p: провайдер, id: id у него (строка), ref: числовой id, под которым раздачу знают службы сайта,
 //               on: true | false | null (в облаке | нет | не знаем), gone?: с какого времени нет (мс) }
 //     файл    { p: путь, s: размер, h?: hls_id, sh?: сдвиг, fp?: отпечаток, slot?: место в карточке (нет — p),
@@ -275,12 +276,13 @@ function acceptedAi(c) {
 
 function layout(r) {
   const c = cards.get(r.card);
-  const ai = c ? acceptedAi(c) : null;
-  const aiKey = ai ? `${ai.kind}|${ai.season}` : "";
+  // в записи сериала ответ ИИ у каждой раздачи свой: сезон записи перекрасил бы все сезоны в один
+  const ai = r.pin ? r.pin.ai : c ? acceptedAi(c) : null;
+  const aiKey = `${ai ? `${ai.kind}|${ai.season}` : ""}|${r.pin ? r.pin.season : "-"}`;
   const hit = layouts.get(r.k);
   if (hit && hit.aiKey === aiKey) return hit;
   const files = r.files.filter(isVideo);
-  const made = layoutOf({ name: r.name, files, partial: !r.full, ai });
+  const made = layoutOf({ name: r.name, files, partial: !r.full, ai, season: r.pin ? r.pin.season : null });
   made.aiKey = aiKey;
   layouts.set(r.k, made);
   return made;
@@ -343,6 +345,34 @@ function slots(c) {
   });
 }
 
+/** Запись сериала из нескольких частей (§21.6). */
+const isShow = c => cached(c, "show", () => releasesOf(c).some(r => r.pin));
+
+/** Раздачи, которыми была запись id до слияния в c (или раздача с этим id). */
+function formerReleases(c, id) {
+  const key = String(id);
+  if (key === c.id) return [];
+  const own = releaseOfRef(key);
+  if (own && own.card === c.id) return [own];
+  if (!c.was.includes(key)) return [];
+  const entry = merges.filter(m => !m.undone && m.from && m.from.id === key).at(-1);
+  return entry ? entry.releases.map(k => releases.get(k)).filter(r => r && r.card === c.id) : [];
+}
+
+/**
+ * Место по id и пути. У сезонов бывают одинаковые пути («01.mkv»): под прежним id путь значит файл той раздачи, под id
+ * записи — её место.
+ */
+function slotAt(c, id, path) {
+  const p = normPath(path);
+  const { byPath } = slots(c);
+  for (const r of formerReleases(c, id)) {
+    const f = fileOf(r, p, String(id));
+    if (f && isVideo(f)) return byPath.get(slotOf(f)) || null;
+  }
+  return byPath.get(p) || null;
+}
+
 // ---- Файл ----
 
 const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
@@ -363,11 +393,7 @@ function read() {
   } catch { /* ниже */ }
   if (!isObj(raw) || raw.v !== VERSION || !isObj(raw.cards) || !isObj(raw.releases)) {
     const aside = `${config.CARDS_FILE}.broken-${Date.now()}`;
-    try {
-      fs.writeFileSync(aside, text, { mode: 0o600 });
-    } catch (err) {
-      console.warn("[cards] не удалось отложить копию cards.json:", err.message);
-    }
+    fs.writeFileSync(aside, text, { mode: 0o600 }); // копии нет — не продолжаем: следующая запись стёрла бы оригинал
     console.warn(`[cards] cards.json повреждён или другой версии: копия в ${aside}, карточки собираются заново`);
     return;
   }
@@ -413,5 +439,5 @@ module.exports = {
   card, byRef: byRefEntry, releaseOfRef, releaseOfLink, releaseOfHash, releasesOf,
   mint, createRelease, setHash, addLink, relinkLink, moveRelease, deleteRelease, retireCard, reviveCard, logMerge, keepApart,
   fileOf, keptAsset, rankOf, assetOf, rankFile, playsFile, fingerprintOf,
-  acceptedAi, layout, idsOf, ordered, slots
+  acceptedAi, layout, idsOf, ordered, slots, isShow, formerReleases, slotAt
 };

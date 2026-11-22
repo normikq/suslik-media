@@ -107,12 +107,13 @@ function filmOf(adId) {
 
 const has = adId => byAd.has(String(adId ?? ""));
 
-/** Оставить только раздачи из списка медиатеки (остальные удалены из AllDebrid). → сколько убрано. */
+/** Оставить раздачи из списка медиатеки и те, что держит запись каталога (docs/HLS.md §21). → сколько убрано. */
 function prune(presentIds) {
   const present = new Set([...presentIds].map(String));
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
   let n = 0;
   for (const ad of [...byAd.keys()]) {
-    if (!present.has(ad)) {
+    if (!present.has(ad) && !cards?.retains(ad)) {
       remove(ad);
       n++;
     }

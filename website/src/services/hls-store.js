@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const { EventEmitter } = require("events");
 const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
 
@@ -19,6 +20,9 @@ const { makeJsonWriter } = require("../utils/json-writer");
 // Задания «звук» (§18, type: "audio") в индексы файлов не входят: у них нет файла, только hls_id и профиль.
 // У ассета внешние озвучки (§18): ext_audio — ключ дорожки → { dir: "xN", … }, pending_delete_paths — [{profile, path}].
 // Логика (что ставить, что отвечать воркеру) — в services/hls.js; здесь только данные и индексы.
+
+// "alias" { ad_id, path, hls_id, shift_ms } — файл связан с ассетом (записи каталога, services/cards.js)
+const events = new EventEmitter();
 
 let assets = new Map();
 let aliases = new Map();
@@ -161,6 +165,7 @@ function setAlias(adId, path, hlsId, shiftMs = 0) {
   aliases.set(key, { hls_id: hlsId, shift_ms: shiftMs });
   addTo(byAlias, hlsId, key);
   persistAliases();
+  events.emit("alias", { ad_id: String(adId), path, hls_id: hlsId, shift_ms: shiftMs });
 }
 
 function deleteAlias(key) {
@@ -242,6 +247,7 @@ function _reset({ reload = false } = {}) {
 }
 
 module.exports = {
+  events,
   fileKey,
   isAudioJob,
   reuseKeyOf,

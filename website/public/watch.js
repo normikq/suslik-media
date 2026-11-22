@@ -56,13 +56,34 @@
     return pl.file ? [{ season: null, episode: null, file: pl.file }] : [];
   }
 
+  /** Путь этого файла или прежний путь его места (обновлённая раздача, docs/HLS.md §21). */
+  function samePlace(file, path) { return file.path === path || (Array.isArray(file.was) && file.was.includes(path)); }
+
+  /**
+   * Прежний адрес части сериала (/watch/<id 2 сезона>, docs/HLS.md §21.6) → { q, own: её пункты }. Путь и номер сезона
+   * там значили её файл, а не одноимённый файл первого сезона.
+   */
+  function fromOldAddress(pl, others, id, q) {
+    const mine = x => Array.isArray(x.file.from) && x.file.from.some(k => k.startsWith(id + "|"));
+    const own = flatItems(pl).filter(mine);
+    const out = Object.assign({}, q);
+    if (q.f) {
+      const hit = flatItems(pl).concat(others || []).find(x => Array.isArray(x.file.from) && x.file.from.includes(id + "|" + q.f));
+      if (hit) out.f = hit.file.path;
+    } else if (own.length && (q.s != null || q.e != null)) {
+      const seasons = [...new Set(own.map(x => x.season))];
+      if (seasons.length === 1) out.s = seasons[0];
+    }
+    return { q: out, own };
+  }
+
   /** Что открыть: ?f — по пути, ?s&e — серия, иначе сохранённый путь (savedPath), иначе первый пункт. */
   function pickItem(pl, q, savedPath) {
     const all = flatItems(pl);
     if (!all.length) return null;
     q = q || {};
     if (q.f) {
-      const hit = all.find(x => x.file.path === q.f);
+      const hit = all.find(x => x.file.path === q.f) || all.find(x => samePlace(x.file, q.f));
       if (hit) return hit;
     }
     if (q.s != null || q.e != null) {
@@ -73,7 +94,7 @@
       }
     }
     if (savedPath) {
-      const hit = all.find(x => x.file.path === savedPath);
+      const hit = all.find(x => x.file.path === savedPath) || all.find(x => samePlace(x.file, savedPath));
       if (hit) return hit;
     }
     return all[0];
@@ -342,7 +363,8 @@
     const L = root.SuslikLibrary;
     const list = (lib.magnets || []).filter(m => !L.isVoiceOverOnly(m));
     L.setPosterDb(readJson(POSTER_STORE_KEY));
-    const m = list.find(x => String(x.id) === P.id);
+    // запись могла слиться с другой: прежние адреса /watch/<id> открывают её же
+    const m = list.find(x => String(x.id) === P.id) || list.find(x => Array.isArray(x.aliases) && x.aliases.includes(P.id));
     if (!m) return showMissing();
     if (Number(m.statusCode) !== 4) return showMissing("Раздача ещё не готова: " + (m.status || "скачивается") + ". Загляните позже.");
     let pl;
@@ -352,6 +374,17 @@
       const main = others.reduce((a, b) => ((Number(b.file.size) || 0) > (Number(a.file.size) || 0) ? b : a));
       pl = { type: "movie", file: main.file };
       others = otherFiles(pl, m.files);
+    }
+    let q = parseQuery(location.search);
+    let part = [];
+    if (String(m.id) !== P.id) {
+      const old = fromOldAddress(pl, others, P.id, q);
+      q = old.q;
+      part = old.own;
+      const keep = new URLSearchParams();
+      for (const k of ["f", "s", "e", "t"]) if (q[k] != null) keep.set(k, String(q[k]));
+      const search = keep.toString();
+      history.replaceState(history.state, "", P.siteBase + "/watch/" + encodeURIComponent(m.id) + (search ? "?" + search : ""));
     }
     const kind = kindOf(pl, pl && L.isCollection(pl, m));
     if (kind === "none") return showMissing("В раздаче нет видео, которое можно открыть.");
@@ -366,15 +399,16 @@
     loadDetails();
 
     // Где остановились — до выбора серии (без ?s&e/?f): не дольше 3 с
-    const q = parseQuery(location.search);
     let watchLate = false;
     const watchReady = loadWatch();
     await Promise.race([watchReady, new Promise(r => setTimeout(() => { watchLate = true; r(); }, 3000))]);
     let saved = null;
     if (kind !== "movie") {
       let best = null;
-      for (const it of flatItems(pl)) { const w = S.watch.get(m.id + "|" + it.file.path); if (w && (!best || w.at > best.at)) best = { at: w.at, path: it.file.path }; }
-      saved = best ? best.path : readJson(LAST_EP_KEY)[m.id] || null;
+      // прежний адрес сезона открывает этот сезон, адрес сериала — где остановились
+      const scope = part.length ? part : flatItems(pl);
+      for (const it of scope) { const w = S.watch.get(m.id + "|" + it.file.path); if (w && (!best || w.at > best.at)) best = { at: w.at, path: it.file.path }; }
+      saved = best ? best.path : part.length ? part[0].file.path : readJson(LAST_EP_KEY)[m.id] || null;
     }
     const item = pickAny(q, saved);
     if (kind !== "movie" && !location.search.match(/[?&](?:s|e|f)=/)) {
@@ -673,7 +707,8 @@
   // ---------- Плеер ----------
 
   function pickAny(q, saved) {
-    return (q.f && S.others.find(x => x.file.path === q.f)) || pickItem(S.pl, q, saved);
+    const exact = q.f && flatItems(S.pl).concat(S.others).find(x => x.file.path === q.f);
+    return exact || (q.f && S.others.find(x => samePlace(x.file, q.f))) || pickItem(S.pl, q, saved);
   }
   function watchEntry(item) { return S.watch.get(S.m.id + "|" + item.file.path) || null; }
 
@@ -769,7 +804,11 @@
   // Адрес зеркала (подписанный, 12 ч) для внешнего плеера — один раз на файл
   function mirrorUrl(item) {
     const f = item.file;
-    if (!f.sourceLink) return Promise.reject(new Error("Ссылка на файл ещё не готова — обновите медиатеку."));
+    if (!f.sourceLink) {
+      return Promise.reject(new Error(Array.isArray(f.at) || S.m.gone
+        ? "Файла больше нет в облаке: его можно смотреть только на сайте."
+        : "Ссылка на файл ещё не готова — обновите медиатеку."));
+    }
     if (!S.mirror.has(f.path)) {
       const name = f.name || basename(f.path) || "video";
       const job = api("/api/file/mirror-url?link=" + encodeURIComponent(f.sourceLink) + "&name=" + encodeURIComponent(name))
@@ -894,7 +933,7 @@
   }
 
   return {
-    sitePaths, parseQuery, kindOf, flatItems, otherFiles, resumeSec, clockText, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
+    sitePaths, parseQuery, kindOf, flatItems, otherFiles, fromOldAddress, resumeSec, clockText, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
     watchBadge, trackLabel, qualityOptions, subtitleOptions, overlayFor, playerHref, qualityOf, versionLabel,
     formatBytes, runtimeText, dateText, factRows, aboutTitle
   };

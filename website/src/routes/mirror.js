@@ -149,25 +149,72 @@ function parseVariantRequest(body) {
   return { adId, filePath };
 }
 
+// Ответ по записи каталога, у чьей версии раздачи в облаке нет (или облако не ответило): играет только CDN
+async function cloudlessVariant(req, res, hit) {
+  let block = null;
+  try {
+    block = await variantHls(req, { adId: hit.ref, path: hit.path, size: hit.size, live: false });
+  } catch (err) {
+    console.warn("[hls] variant-url:", err.message);
+  }
+  if (!block) return res.status(404).json({ error: "Файла больше нет в облаке." });
+  res.json({
+    ok: true,
+    url: null,
+    source_url: null,
+    name: cleanFileName(hit.path.split("/").pop()) || "video",
+    path: hit.path,
+    size: hit.size,
+    ad_id: Number(hit.ref),
+    variant_key: `${hit.ref}|${hit.path}`,
+    audio: [],
+    subtitles: [],
+    hls: block
+  });
+}
+
 // Только POST: путь файла не должен попадать в строку запроса и логи nginx.
 router.post("/api/file/variant-url", requireLogin, mirrorUrlLimiter, async (req, res) => {
   const reqInfo = parseVariantRequest(req.body || {});
   if (!reqInfo) return res.status(400).json({ error: "Некорректный ad_id или путь к файлу варианта." });
-  const { adId, filePath } = reqInfo;
-  const key = `${adId}|${filePath}`;
+  let { adId, filePath } = reqInfo;
   const now = Date.now();
   const base = publicBase(req);
   res.setHeader("Cache-Control", "no-store");
+  // card: true шлёт только плеер сайта: id — записи каталога, путь — её места. Приложения всегда получают свой файл
+  const hit = config.HLS_ENABLED && req.body.card === true ? require("../services/card-view").variant(adId, filePath) : null;
+  if (hit) {
+    if (!hit.live) return cloudlessVariant(req, res, hit);
+    adId = Number(hit.ref);
+    filePath = hit.path;
+  }
+  const key = `${adId}|${filePath}`;
 
   let entry = variantUrlCache.get(key);
-  if (entry && entry.expiresAt <= now) { variantUrlCache.delete(key); entry = null; }
+  // раздачи в облаке уже нет — её ссылка из кэша не годится: спросить облако (список мог быть и неполным)
+  if (entry && (entry.expiresAt <= now || (config.HLS_ENABLED && require("../services/cards").isPresent(adId) === false))) {
+    variantUrlCache.delete(key);
+    entry = null;
+  }
 
   try {
     if (!entry) {
-      const list = await getMagnetFileList(adId);
-      if (!list || !list.length) return res.status(404).json({ error: "Для этой раздачи не найдено файлов." });
+      let list;
+      try {
+        list = await getMagnetFileList(adId);
+      } catch (err) {
+        if (hit) return cloudlessVariant(req, res, hit);
+        throw err;
+      }
+      if (!list || !list.length) {
+        if (hit) return cloudlessVariant(req, res, hit);
+        return res.status(404).json({ error: "Для этой раздачи не найдено файлов." });
+      }
       const f = findFile(list, filePath);
-      if (!f || !f.sourceLink) return res.status(404).json({ error: "Файл варианта не найден в раздаче." });
+      if (!f || !f.sourceLink) {
+        if (hit) return cloudlessVariant(req, res, hit);
+        return res.status(404).json({ error: "Файл варианта не найден в раздаче." });
+      }
       const parsed = safeHttpsUrl(f.sourceLink);
       if (!isAllDebridFileLink(parsed)) return res.status(502).json({ error: "Некорректная ссылка на медиафайл." });
       const link = parsed.toString();

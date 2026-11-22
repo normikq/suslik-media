@@ -41,7 +41,7 @@ const sec = now => Math.floor(now / 1000);
 const EXT_DIR_RE = /^x[0-7]$/; // §18: папки внешних озвучек внутри профиля
 
 // События для связанных модулей (внешние озвучки §18, services/hls-audio.js) без жёсткой связности:
-// "profile-ready" { hls_id, profile } — после done видео-профиля.
+// "profile-ready" { hls_id, profile } — после done видео-профиля; "probe" { ad_id, path, size, fingerprint } — отпечаток файла.
 const events = new EventEmitter();
 function emit(name, payload) {
   try {
@@ -51,6 +51,8 @@ function emit(name, payload) {
   }
 }
 const normPath = p => String(p ?? "").replace(/\\/g, "/");
+// Постоянные записи каталога (§21); HLS выключен — их нет. require здесь: cards сам зависит от этого модуля
+const catalogue = () => (config.HLS_ENABLED ? require("./cards") : null);
 
 // §18: пока для только что готовой v1-copy подбираются внешние озвучки (hls-audio ходит в AllDebrid), видео-задания
 // ассета (v1, приоритет 4) не выдаются: иначе единственный воркер сразу берёт долгое v1, задание «звук» для v1-copy
@@ -299,8 +301,10 @@ function readyProfile(a) {
 function coldProfile(a) {
   if (!a?.profiles) return null;
   const p = a.active_profile;
-  if (p && a.profiles[p]?.status === "cold") return p;
-  return ["v1", "v1-copy"].find(x => a.profiles[x]?.status === "cold") || null;
+  // lost — архив её не отдал, а источника в облаке нет (§21): запись остаётся, играть и переиспользовать нечего
+  const cold = x => a.profiles[x]?.status === "cold" && !a.profiles[x].lost;
+  if (p && cold(p)) return p;
+  return ["v1", "v1-copy"].find(cold) || null;
 }
 
 /**
@@ -658,6 +662,7 @@ function handleProbe(jobOrId, body, now = Date.now()) {
   const dur = Number(body.duration_ms);
   const durationMs = Number.isFinite(dur) && dur > 0 ? Math.round(dur) : null;
   const t = sec(now);
+  emit("probe", { ad_id: String(job.ad_id), path: job.path, size: job.size, fingerprint: fp });
 
   // Перекодирование по команде админа (reencode): без переиспользования, всегда v1 из этого файла
   if (job.force && job.hls_id) {
@@ -685,7 +690,7 @@ function handleProbe(jobOrId, body, now = Date.now()) {
     const a = store.getAsset(job.hls_id);
     if (a && (!a.fingerprint || a.fingerprint === fp)) {
       const ps = a.profiles?.[job.profile]?.status;
-      if (ps === "ready" || ps === "cold") return finishAlias(job, job.hls_id, store.getAlias(job.ad_id, job.path)?.shift_ms || 0, true);
+      if (ps === "ready" || (ps === "cold" && !a.profiles[job.profile].lost)) return finishAlias(job, job.hls_id, store.getAlias(job.ad_id, job.path)?.shift_ms || 0, true);
       if (liveEncoder(job.hls_id, job.job_id, t)) return waitJob(job, t);
       if (!a.fingerprint) a.fingerprint = fp;
       if (!a.duration_ms && durationMs) a.duration_ms = durationMs;
@@ -1018,6 +1023,7 @@ function requestRestore(id, profile, now = Date.now(), opts = {}) {
   if (!v) throw new HlsError("unknown_profile", "У ассета нет такого профиля.", 404);
   if (v.status !== "cold" || (a.pending_delete || []).includes(p)) throw new HlsError("not_cold", "Версии нет в архиве.", 409);
   const already = !!v.restore_requested_at;
+  delete v.lost; // админ просит попробовать ещё раз
   if (!already) {
     v.restore_requested_at = sec(now);
     v.restore_attempts = 0;
@@ -1046,7 +1052,21 @@ function giveUpRestore(id, a, profile, reason, now) {
   const s = a.source && a.source.ad_id != null && a.source.path ? a.source : null;
   const uf = user && v.restore_file ? v.restore_file : null;
   const sameAsSource = uf && s && String(s.ad_id) === uf.ad_id && normPath(s.path) === uf.path;
-  const file = uf && !sameAsSource ? uf : s ? { ad_id: String(s.ad_id), path: s.path, size: s.size, hash: s.hash, hls_id: id } : null;
+  let file = uf && !sameAsSource ? uf : s ? { ad_id: String(s.ad_id), path: s.path, size: s.size, hash: s.hash, hls_id: id } : null;
+  const cards = catalogue();
+  if (cards && file) {
+    const src = cards.liveSource(file.ad_id, file.path);
+    if (!src) {
+      // раздачи в облаке уже нет: кодировать не из чего, а удалить запись — потерять единственную связь с видео (§21)
+      clearRestore(v);
+      if (reason === "нет ответа") v.restore_error = reason; // CDN молчал, копия цела: попросим при следующем «Смотреть»
+      else Object.assign(v, { lost: true, restore_error: reason });
+      store.putAsset(id, a);
+      console.warn(`[hls] возврат ${id}/${profile} из архива не удался (${reason}), источника в облаке нет: запись сохранена`);
+      return;
+    }
+    if (!src.same) file = { ...file, ad_id: src.ad_id, path: src.path, size: src.size || file.size, hash: src.hash };
+  }
   v.archived = false;
   console.warn(`[hls] возврат ${id}/${profile} из архива не удался (${reason}): кодируем заново`);
   const info = { canonical_id: a.canonical_id || null, edition: a.edition || null, episode: a.episode || null };
@@ -1103,7 +1123,7 @@ function pendingRestores(now = Date.now()) {
 }
 
 function clearRestore(v) {
-  for (const k of ["restore_requested_at", "restore_attempts", "restore_timeouts", "restore_error", "restore_user", "restore_file"]) delete v[k];
+  for (const k of ["restore_requested_at", "restore_attempts", "restore_timeouts", "restore_error", "restore_user", "restore_file", "lost"]) delete v[k];
 }
 
 /**
@@ -1217,11 +1237,14 @@ function enabledFor(userId) {
   return !config.HLS_BETA_USERS.length || config.HLS_BETA_USERS.includes(String(userId ?? ""));
 }
 
-/** Раздача удалена (cleanup.forget): алиасы и задания этого adId. Ассеты остаются. */
-function forgetMagnet(adId) {
+/**
+ * Раздача удалена (cleanup.forget): алиасы и задания этого adId. Ассеты остаются. keepAliases — её держит запись
+ * каталога (§21): снимаются только задания.
+ */
+function forgetMagnet(adId, { keepAliases = false } = {}) {
   const key = String(adId);
   lastStatus.delete(key);
-  const res = { aliases: store.deleteAliasesOf(key), jobs: store.deleteJobsOf(key) };
+  const res = { aliases: keepAliases ? 0 : store.deleteAliasesOf(key), jobs: store.deleteJobsOf(key) };
   dropOrphanEncodings();
   return res;
 }
@@ -1280,7 +1303,9 @@ function copyNeedsV1(copy) {
 /** Из чего кодировать v1: источник ассета, пока его раздача есть (у файла есть алиас), иначе file — файл, который смотрят. */
 function v1Source(a, file) {
   const s = a?.source;
-  return s && s.ad_id != null && s.path && store.getAlias(String(s.ad_id), s.path) ? s : file;
+  if (!s || s.ad_id == null || !s.path || !store.getAlias(String(s.ad_id), s.path)) return file;
+  // алиасы удалённой раздачи теперь остаются (§21): есть ли она, знает запись каталога
+  return catalogue()?.isPresent(s.ad_id) === false ? file : s;
 }
 
 /** Строка кодека видео версии из manifest ("hvc1.2.4.L120.90" — HEVC Main10 с 21.11, "avc1.640028"…) или "". */

@@ -605,6 +605,9 @@ test("variant-url: по умолчанию «Смотреть» не стави�
 
 test("медиатека ?hls=1: только раздачи с видео на CDN и только эти видео", () => {
   const { onlyOnCdn } = require("../src/routes/library");
+  // список — постоянные записи (§21): готовое прежних тестов файла тоже было бы в нём
+  store._reset();
+  require("../src/services/cards")._reset();
   makeReady(700092, "Ready.mkv", 1000, "fp-lib-700092");
   const data = {
     ok: true,

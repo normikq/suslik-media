@@ -1695,8 +1695,23 @@ function collectionTypeLabel(filmCount, name) {
 const playlistCache=new WeakMap();
 function buildPlaylist(magnet){
   let pl=playlistCache.get(magnet);
-  if(!pl){ pl=applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
+  if(!pl){ pl=playlistFromLayout(magnet)||applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
   return pl;
+}
+// Запись каталога сайта (docs/HLS.md §21): в files только готовое, поэтому вид и номера серий прислал сервер —
+// по одним готовым файлам одна серия стала бы фильмом, а 1, 2, 7 — сериями 1, 2, 3. У приложений этих полей нет
+function playlistFromLayout(m){
+  if(!m||!m.layout) return null;
+  const placed=(m.files||[]).filter(f=>f&&Array.isArray(f.at));
+  if(!placed.length) return null;
+  if(m.layout==="movie") return {type:"movie",file:placed[0]};
+  const seasons=new Map();
+  for(const file of placed){
+    const [season,episode,title]=file.at;
+    if(!seasons.has(season)) seasons.set(season,[]);
+    seasons.get(season).push(title?{season,episode,file,title}:{season,episode,file});
+  }
+  return {type:"series",seasons:[...seasons.entries()].sort((a,b)=>a[0]-b[0]).map(([season,items])=>({season,items:items.sort((a,b)=>a.episode-b.episode||String(a.file.path).localeCompare(String(b.file.path)))}))};
 }
 function applyAiTitle(pl, m){
   const ai=m&&m.aiTitle;
@@ -2346,7 +2361,7 @@ function getItemSpecs(m) {
   return { quality, codec, type, cat };
 }
 
-function tileSig(m){ return JSON.stringify([(serverTagMap[m.id]||[]).join(),m.name,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode,Math.round(magnetWatchFraction(m.id)*100)]); }
+function tileSig(m){ return JSON.stringify([m.seasons||0,(serverTagMap[m.id]||[]).join(),m.name,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode,Math.round(magnetWatchFraction(m.id)*100)]); }
 
 function renderLibrary(animate=true) {
   const target=$("libraryResults"), query=$("librarySearch") ? $("librarySearch").value.trim().toLowerCase() : "";
@@ -2514,17 +2529,18 @@ function renderLibrary(animate=true) {
     info.append(name,more); more.append(sub,st);
     if(magnet.canRemove!==false){
       const downloading=Number(magnet.statusCode)<4;
-      const label=downloading?"✕ Отменить":"🗑 Удалить";
+      const allSeasons=!downloading&&Number(magnet.seasons)>1;
+      const label=downloading?"✕ Отменить":allSeasons?"🗑 Удалить все сезоны":"🗑 Удалить";
       const rm=document.createElement("button"); rm.type="button"; rm.className="tile-remove"+(downloading?" cancel":"");
       rm.textContent=label; rm.title=downloading?"Отменить загрузку":"Удалить из библиотеки"; rm.setAttribute("aria-label",rm.title);
       let armTimer=null;
       rm.addEventListener("click",async e=>{
         e.stopPropagation();
         // Подтверждение вторым нажатием: окна confirm() в WebView приложения не показываются.
-        if(!rm.classList.contains("armed")){ rm.classList.add("armed"); rm.textContent="Точно? Нажмите ещё раз"; armTimer=setTimeout(()=>{rm.classList.remove("armed");rm.textContent=label;},4000); return; }
+        if(!rm.classList.contains("armed")){ rm.classList.add("armed"); rm.textContent=allSeasons?"Точно все сезоны? Нажмите ещё раз":"Точно? Нажмите ещё раз"; armTimer=setTimeout(()=>{rm.classList.remove("armed");rm.textContent=label;},4000); return; }
         clearTimeout(armTimer); rm.disabled=true; rm.textContent=downloading?"Отмена…":"Удаление…";
         try{
-          await api(`/api/magnets/${magnet.id}/${downloading?"cancel":"delete"}`,{method:"POST"});
+          await api(downloading?`/api/magnets/${magnet.id}/cancel`:`/api/cards/${magnet.id}/delete`,{method:"POST"});
           cachedLibrary=cachedLibrary.filter(x=>x.id!==magnet.id);
           try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
           renderLibrary(false);

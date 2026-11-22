@@ -9,6 +9,9 @@ const assets = require("./hls-store");
 const db = require("./card-store");
 const match = require("./card-match");
 const { titleKeys } = require("./card-layout");
+const { markOf, seasonGuess } = require("./episode-name");
+const shows = require("./show-match");
+const L = require("../../public/library-model.js");
 const { fingerprintLink } = require("./card-fingerprint");
 
 const CHECK_PARALLEL = 2;
@@ -128,7 +131,7 @@ function places(c) {
 }
 
 /** Куда в карточке встают места пришедшей части: по отпечатку, по серии, по тому же пути, иначе — новое место. */
-function pairPlaces(target, incoming) {
+function pairPlaces(target, incoming, { strict = false, reserved = new Map() } = {}) {
   const out = new Map();
   const used = new Set();
   const side = list => ({ files: list });
@@ -155,17 +158,29 @@ function pairPlaces(target, incoming) {
     if (!a || used.has(a)) continue;
     const ka = match.episodeKey(a.at, loose);
     const kb = match.episodeKey(b.at, loose);
-    if (!ka || !kb || ka === kb) take(b, a);
+    // strict — запись сериала: одинаковый путь у сезонов («01.mkv», «NCOP.mkv») — не одно место
+    if (strict ? ka && ka === kb : !ka || !kb || ka === kb) take(b, a);
   }
   const taken = new Set([...target.map(x => x.path), ...out.values()]);
   for (const b of incoming) {
     if (out.has(b.path)) continue;
     let path = b.path;
-    for (let i = 2; taken.has(path); i++) path = `~${i}/${b.path}`;
+    for (let i = 2; taken.has(path) || (reserved.has(path) && reserved.get(path) !== b.path); i++) path = `~${i}/${b.path}`;
     taken.add(path);
     out.set(b.path, path);
   }
   return out;
+}
+
+/**
+ * Пути, которыми приложения зовут файлы раздачи с id записи c: путь → какому из приходящих мест он разрешён (null —
+ * никакому). Разрешён только месту этого же файла: одинаковый путь у чужой раздачи — не оно.
+ */
+function reservedPaths(c, incoming, placeOf) {
+  const r = db.releaseOfRef(c.id);
+  if (!r) return new Map();
+  const coming = incoming.includes(r);
+  return new Map(r.files.filter(db.isVideo).map(f => [db.pathAt(f, c.id), coming ? placeOf(f) : null]));
 }
 
 function setSlot(f, path) {
@@ -179,7 +194,7 @@ function placeNewFiles(r, files, before) {
   if (!before.length || !vids.length) return;
   db.changed(r);
   const at = db.layout(r).at;
-  const map = pairPlaces(before, vids.map(f => ({ path: f.p, fps: new Set([db.fingerprintOf(r, f)].filter(Boolean)), at: at.get(f.p) || null })));
+  const map = pairPlaces(before, vids.map(f => ({ path: f.p, fps: new Set([db.fingerprintOf(r, f)].filter(Boolean)), at: at.get(f.p) || null })), { strict: !!r.pin, reserved: reservedPaths(db.card(r.card), [r], f => f.p) });
   for (const f of vids) setSlot(f, map.get(f.p));
   db.changed(r);
 }
@@ -229,9 +244,61 @@ function audioLinked(c) {
 
 // ---- Слияние ----
 
+/** Сезон, которым в записи other названы совпавшие по содержимому файлы раздачи; нет или разные → null. */
+function seasonByContent(r, other) {
+  const there = places(other);
+  const found = new Set();
+  for (const f of r.files) {
+    if (!db.isVideo(f)) continue;
+    const fp = db.fingerprintOf(r, f);
+    const at = fp && there.find(x => x.fps.has(fp))?.at;
+    if (at && at.sure) found.add(at.s);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/** Сезон раздачи без названного сезона: по содержимому записи other, иначе по названиям. Не один → null. */
+function seasonFor(r, other = null) {
+  const byContent = other ? seasonByContent(r, other) : null;
+  if (byContent !== null) return byContent;
+  const lay = db.layout(r);
+  const found = new Set();
+  for (const [p, h] of lay.at) if (!h.sure) found.add(seasonGuess(r.name, p));
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/**
+ * Обе записи — один сериал из частей: у каждой раздачи закрепить сезон и ответ ИИ, пока они ещё каждая о себе.
+ * → [k] закреплённых сейчас (для отмены).
+ */
+function pinParts(into, from) {
+  const todo = [];
+  for (const [c, other] of [[into, from], [from, into]]) {
+    for (const r of db.releasesOf(c)) {
+      if (r.pin) continue;
+      const lay = db.layout(r);
+      const open = lay.type === "series" && [...lay.at.values()].some(h => !h.sure);
+      const ai = db.acceptedAi(c);
+      todo.push([r, {
+        season: open ? seasonFor(r, other) ?? 1 : null,
+        ai: ai ? { status: "accepted", base: ai.base, kind: ai.kind, season: ai.season } : null
+      }]);
+    }
+  }
+  for (const [r, pin] of todo) {
+    r.pin = pin;
+    db.changed(r);
+  }
+  return todo.map(([r]) => r.k);
+}
+
+const ofShow = evidence => evidence.reason === "season" || evidence.reason === "episode";
+
 /** Влить from в into (into старше). evidence: { reason, matched?, compared? }. */
 function mergeCards(into, from, evidence) {
-  const map = pairPlaces(places(into), places(from));
+  const show = ofShow(evidence) || db.isShow(into) || db.isShow(from);
+  const pinned = show ? pinParts(into, from) : [];
+  const map = pairPlaces(places(into), places(from), { strict: show, reserved: reservedPaths(into, db.releasesOf(from), db.slotOf) });
   const before = new Map();
   for (const slot of db.slots(from).list) {
     const to = map.get(slot.path);
@@ -247,6 +314,7 @@ function mergeCards(into, from, evidence) {
     reason: evidence.reason,
     ...(evidence.compared ? { matched: evidence.matched, compared: evidence.compared } : {}),
     releases: moved.map(r => r.k),
+    ...(pinned.length ? { pinned } : {}),
     slots: []
   };
   if (into.hidden) entry.into_hidden = into.hidden;
@@ -309,6 +377,7 @@ function absorbRelease(into, from) {
   }
   if (!into.size && from.size) into.size = from.size;
   if (!into.series && from.series) into.series = from.series;
+  if (!into.pin && from.pin) into.pin = from.pin;
   for (const link of [...from.links]) {
     into.links.push(link);
     db.relinkLink(into, link, {});
@@ -318,7 +387,7 @@ function absorbRelease(into, from) {
   return into;
 }
 
-/** Отменить слияние из журнала (scripts/cards.js): пара больше не склеивается сама. */
+/** Отменить слияние из журнала (POST /api/cards/unmerge): пара больше не склеивается сама. */
 function unmerge(n) {
   const entry = db.allMerges().find(m => m.n === Number(n));
   if (!entry) throw new Error("Нет такого слияния.");
@@ -332,6 +401,8 @@ function unmerge(n) {
   if (!moved.length || !stay.length) throw new Error("Разъединять нечего: раздачи слияния уже объединены.");
   const card = { id: entry.from.id, seq: entry.from.seq, was: [...entry.from.was] };
   if (entry.from.hidden) card.hidden = entry.from.hidden;
+  // что смотрели, пока записи были одной, остаётся у своей серии
+  const keys = moved.flatMap(r => r.files.filter(db.isVideo).map(f => [r.k, f.p, `${into.id}|${db.slotOf(f)}`]));
   db.reviveCard(card, into);
   for (const r of moved) db.moveRelease(r, card.id);
   for (const [k, p, was] of entry.slots) {
@@ -342,7 +413,23 @@ function unmerge(n) {
   if (entry.into_hidden) into.hidden = entry.into_hidden;
   for (const a of moved) for (const b of stay) db.keepApart(a.k, b.k);
   entry.undone = deps.now();
+  const otherParts = db.allMerges().some(m => !m.undone && m.into === into.id && m.pinned);
+  for (const k of entry.pinned || []) {
+    const r = db.allReleases().get(k);
+    if (!r || !r.pin || (r.card === into.id && otherParts)) continue;
+    delete r.pin;
+    db.changed(r);
+  }
   for (const r of moved) db.changed(r);
+  const before = new Map();
+  for (const [k, p, key] of keys) {
+    const r = db.allReleases().get(k);
+    const f = r.files.find(x => x.p === p);
+    const slot = db.slotOf(f);
+    if (!before.has(slot)) before.set(slot, []);
+    before.get(slot).push(key);
+  }
+  unifyProgress(card, before);
   return card;
 }
 
@@ -404,7 +491,7 @@ function releaseSide(r) {
   const main = mainFiles(r);
   return {
     type: lay.type,
-    files: main.map(f => ({ p: f.p, fps: new Set([db.fingerprintOf(r, f)].filter(Boolean)), at: lay.at.get(f.p) })),
+    files: main.map(f => ({ p: f.p, n: markOf(f.p)?.e, fps: new Set([db.fingerprintOf(r, f)].filter(Boolean)), at: lay.at.get(f.p) })),
     titles: titleKeys(r.name, main.map(f => f.p)),
     edition: editionOf(r.name),
     tmdb: r.series ? r.series.tmdb : null
@@ -419,6 +506,7 @@ function cardSide(c) {
     if (!at.has(slot.path)) continue;
     files.push({
       p: slot.path,
+      n: markOf(slot.path)?.e,
       at: at.get(slot.path),
       ready: slot.files.some(x => db.playsFile(x.f)),
       fps: new Set(slot.files.map(({ r, f }) => db.fingerprintOf(r, f)).filter(Boolean)),
@@ -436,7 +524,7 @@ function cardSide(c) {
 
 /** У раздачи есть несверенный файл, который может совпасть: решать рано. */
 function unsure(r, side) {
-  if (!config.HLS_CARD_CHECK || !present(r)) return false;
+  if (!present(r)) return false;
   const sizes = new Set(side.files.filter(f => f.ready).flatMap(f => [...f.sizes]));
   return mainFiles(r).some(f => sizes.has(f.s) && !db.fingerprintOf(r, f) && (f.err?.n || 0) < GIVE_UP_WAITING);
 }
@@ -446,7 +534,13 @@ function qualifies(from, to, sides) {
   const target = sides.get(to.id);
   for (const r of db.releasesOf(from)) {
     if (!sides.has(r.k)) sides.set(r.k, releaseSide(r));
-    const d = match.decide(sides.get(r.k), target);
+    let side = sides.get(r.k);
+    // обновление сезона внутри записи сериала: какой это сезон, говорит совпавшее содержимое
+    if (side.type === "series" && db.isShow(to) && side.files.some(f => f.at && !f.at.sure)) {
+      const s = seasonByContent(r, to);
+      if (s !== null) side = { ...side, files: side.files.map(f => (f.at && !f.at.sure ? { ...f, at: { ...f.at, s, sure: true } } : f)) };
+    }
+    const d = match.decide(side, target);
     if (!d) continue;
     if (d.reason !== "same_files" && unsure(r, target)) continue;
     return d;
@@ -494,6 +588,122 @@ function pickMerges(seen) {
     busy.add(b.id);
     return true;
   });
+}
+
+// ---- Один сериал — одна запись (§21.6) ----
+
+const GENERIC_TITLE = /^(?:\d+|season|сезон|серия|серии|series|episodes?|ep|video|видео|tv|anime|аниме|downloads?|pack|новая папка)(?: \d+)?$/u;
+const COUNTRY = /(?:^|[\s._([])(US|UK|AU)(?=[\s._)\]]|$)/g;
+let titleCache = new WeakMap(); // строение раздачи → её названия
+
+function titlesOf(r) {
+  const lay = db.layout(r);
+  let out = titleCache.get(lay);
+  if (out) return out;
+  const paths = mainFiles(r).map(f => f.p);
+  const keys = new Set(titleKeys(r.name, paths));
+  if (/ \/ /.test(r.name)) for (const part of r.name.split(" / ")) for (const k of titleKeys(part, [])) keys.add(k);
+  out = new Set([...keys].filter(k => k.replace(/[^\p{L}]/gu, "").length >= 2 && !GENERIC_TITLE.test(k)));
+  titleCache.set(lay, out);
+  return out;
+}
+
+function filmOfRef(ref) {
+  try {
+    const film = require("./tmdb-index").filmOf(ref);
+    return film && film.type === "tv" ? `tv:${film.id}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Запись как сериал для show-match или null: не сериал, скрыта, готового нет, у готового не понять сезон. */
+function showSide(c) {
+  if (c.hidden) return null;
+  const list = db.slots(c).list;
+  if (!list.some(slot => slot.files.some(x => db.playsFile(x.f)))) return null;
+  const { type, at } = shape(c);
+  if (type !== "series") return null;
+  const eps = new Map();
+  const years = new Map();
+  for (const slot of list) {
+    const hint = at.get(slot.path);
+    if (!hint || !Number.isFinite(hint.e)) continue;
+    const ready = slot.files.filter(x => db.playsFile(x.f));
+    if (!ready.length) continue;
+    const s = hint.sure ? hint.s : seasonGuess(ready[0].r.name, ready[0].f.p);
+    if (s === null) return null;
+    const have = new Set();
+    for (const { r, f } of ready) {
+      have.add(f.h);
+      const fp = db.fingerprintOf(r, f);
+      if (fp) have.add(fp);
+      const year = L.extractYear(r.name);
+      if (year) years.set(`${s}|${year}`, [s, year]);
+    }
+    for (let e = hint.e; e <= (hint.end || hint.e); e++) eps.set(`${s}:${e}`, have);
+  }
+  if (!eps.size) return null;
+  const side = { c, eps, years: [...years.values()], titles: new Set(), ids: new Set(), found: new Set(), filmTitles: new Set(), countries: new Set(), res: new Set() };
+  for (const r of db.releasesOf(c)) {
+    for (const t of titlesOf(r)) side.titles.add(t);
+    if (r.series) {
+      if (/^tv:/.test(String(r.series.tmdb))) side.ids.add(r.series.tmdb);
+      for (const name of r.series.titles || []) for (const t of titleKeys(name, [])) side.filmTitles.add(t);
+    }
+    for (const l of r.links) {
+      const film = owns(r, l) ? filmOfRef(l.ref) : null;
+      if (film) side.found.add(film);
+    }
+    for (const m of String(r.name).matchAll(COUNTRY)) side.countries.add(m[1]);
+    const res = /(2160|1080|720|576|480)[pi]/i.exec(r.name);
+    if (res) side.res.add(res[1]);
+  }
+  return side;
+}
+
+/** Влить новые сезоны и отдельные серии в запись своего сериала. → записи, которые выросли. */
+function joinShows() {
+  const sides = [...db.allCards().values()].sort((a, b) => a.seq - b.seq).map(showSide).filter(Boolean);
+  if (sides.length < 2) return [];
+  // искать только среди записей с общим ключом: названием, основой «Название 2», номером TMDB
+  const byKey = new Map();
+  const keysOf = side => {
+    const out = new Set([...side.ids, ...side.found]);
+    for (const t of [...side.titles, ...side.filmTitles]) {
+      out.add(`t:${t}`);
+      const s = shows.sequelOf(t);
+      if (s) out.add(`t:${s.base}`);
+    }
+    return out;
+  };
+  const index = (side, at) => {
+    for (const key of keysOf(side)) {
+      if (!byKey.has(key)) byKey.set(key, new Set());
+      byKey.get(key).add(at);
+    }
+  };
+  const apartPairs = new Set(db.allApart().flatMap(([a, b]) => [`${a}|${b}`, `${b}|${a}`]));
+  const separated = (a, b) => apartPairs.size > 0 && db.releasesOf(a).some(x => db.releasesOf(b).some(y => apartPairs.has(`${x.k}|${y.k}`)));
+  const current = [];
+  const grown = [];
+  for (const side of sides) {
+    const near = new Set();
+    for (const key of keysOf(side)) for (const i of byKey.get(key) || []) near.add(i);
+    const older = [...near].sort((a, b) => a - b).map(i => current[i]).filter(x => x && !separated(x.c, side.c));
+    const hit = older.length ? shows.choose(side, older) : null;
+    if (!hit) {
+      index(side, current.length);
+      current.push(side);
+      continue;
+    }
+    const into = mergeCards(hit.into.c, side.c, { reason: hit.reason });
+    const i = current.indexOf(hit.into);
+    current[i] = showSide(into) || hit.into;
+    index(current[i], i);
+    grown.push(into);
+  }
+  return grown;
 }
 
 // ---- Сверка ----
@@ -556,7 +766,7 @@ async function check({ r, f }) {
 }
 
 function pump() {
-  if (!config.HLS_ENABLED || !config.HLS_CARD_CHECK) return;
+  if (!config.HLS_ENABLED) return;
   const now = deps.now();
   started = started.filter(t => now - t < 3600e3);
   while (checking.size < CHECK_PARALLEL && started.length < CHECKS_PER_HOUR && queue.length) {
@@ -594,7 +804,14 @@ function settle({ verify = true } = {}) {
       linkSame(seen, linked);
       if (round >= ROUNDS_MAX) break;
       const todo = pickMerges(seen);
-      if (!todo.length) break;
+      if (!todo.length) {
+        // по содержимому склеивать больше нечего — теперь сезоны и отдельные серии одного сериала
+        const grownShows = joinShows();
+        if (!grownShows.length) break;
+        for (const c of grownShows) linked.add(c.id);
+        merged += grownShows.length;
+        continue;
+      }
       for (const { a, b, evidence } of todo) {
         mergeCards(a, b, evidence);
         linked.add(a.id);
@@ -631,6 +848,7 @@ function setHooks(hooks) {
 
 function reset() {
   generation++;
+  titleCache = new WeakMap();
   queue = [];
   checking.clear();
   started = [];

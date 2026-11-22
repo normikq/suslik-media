@@ -629,8 +629,38 @@ function hasAudioMagnetTracks(audioMagnetId) {
   return Boolean(set && set.size > 0);
 }
 
-// Раздачу удалили: пропадают связки фильма (ключи "<id>|…") и дорожки, чьим источником она была
-function dropMagnet(magnetId) {
+/** Провайдер выдал id заново другой раздаче: связки прежней живут под её внутренним id (services/cards.js). */
+function rekeyMagnet(from, to) {
+  const src = Number(from);
+  const prefix = `${from}|`;
+  let changed = false;
+  for (const [key, list] of [...store]) {
+    for (const t of list) {
+      if (t.audioMagnetId !== src) continue;
+      t.audioMagnetId = Number(to);
+      changed = true;
+    }
+    if (!key.startsWith(prefix)) continue;
+    store.delete(key);
+    store.set(`${to}|${key.slice(prefix.length)}`, list);
+    changed = true;
+  }
+  if (!changed) return false;
+  keyById.clear();
+  keysByAudioMagnet.clear();
+  for (const [key, list] of store) {
+    for (const t of list) {
+      keyById.set(t.id, key);
+      indexAudioMagnet(t.audioMagnetId, key);
+    }
+  }
+  persist();
+  return true;
+}
+
+// Раздачу удалили: пропадают связки фильма (ключи "<id>|…") и дорожки, чьим источником она была.
+// keep(дорожка) — её не трогать: она уже закодирована у видео записи каталога (docs/HLS.md §21)
+function dropMagnet(magnetId, { keep: held = () => false } = {}) {
   const targetId = Number(magnetId);
   const prefix = `${magnetId}|`;
   let n = 0;
@@ -651,11 +681,11 @@ function dropMagnet(magnetId) {
     for (const key of [...affectedKeys]) {
       const list = store.get(key);
       if (!list) continue;
-      const keep = list.filter(t => t.audioMagnetId !== targetId);
+      const keep = list.filter(t => t.audioMagnetId !== targetId || held(view(key, t)));
       if (keep.length !== list.length) {
         n += list.length - keep.length;
         for (const t of list) {
-          if (t.audioMagnetId !== targetId) continue;
+          if (keep.includes(t)) continue;
           removed.push(view(key, t));
           keyById.delete(t.id);
         }
@@ -663,7 +693,10 @@ function dropMagnet(magnetId) {
         else store.delete(key);
       }
     }
-    keysByAudioMagnet.delete(targetId);
+    for (const key of [...affectedKeys]) {
+      if (!(store.get(key) || []).some(t => t.audioMagnetId === targetId)) affectedKeys.delete(key);
+    }
+    if (!affectedKeys.size) keysByAudioMagnet.delete(targetId);
   }
   if (n) { total = Math.max(0, total - n); persist(); }
   if (removed.length) emit("removed", removed);
@@ -787,6 +820,7 @@ module.exports = {
   removeTrack,
   hasAudioMagnetTracks,
   dropMagnet,
+  rekeyMagnet,
   trackLinks,
   isSameMovieRelease,
   mayBeLibraryFilm,

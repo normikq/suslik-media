@@ -3,7 +3,8 @@
 // Обновлённая раздача — та же версия или другая (docs/HLS.md §21.4). Чистые правила, без данных и сети.
 // Основа — только отпечаток содержимого (§7): размер, имя и номер лишь выбирают, что сверять. Неоднозначно → не склеивать.
 //
-// Сторона сравнения: { type, files: [{ p, fps: Set, ready, at: { s, e, end, sure } }], titles: Set, edition, tmdb }
+// Сторона сравнения: { type, files: [{ p, fps: Set, ready, n, at: { s, e, end, sure } }], titles: Set, edition, tmdb }
+//   n — номер в имени файла, даже если по одному файлу это ещё не сериал («Show - 12»).
 //   files — основные видео (без бонусов): у раздачи — её файлы, у карточки — её места серий со всеми отпечатками.
 
 const episodic = side => side.type === "series";
@@ -16,7 +17,7 @@ function seasonsOf(side) {
   return new Set(regular.length ? regular : all);
 }
 
-/** Сезоны сторон совместимы: те же; сторона без названного сезона подходит односезонной; наборы — один в другом. */
+/** Сезоны сторон совместимы: те же; сторона без названного сезона подходит односезонной; набор и его часть — тоже. */
 function seasonsFit(a, b) {
   if (!episodic(a) || !episodic(b)) return true;
   const x = seasonsOf(a);
@@ -24,7 +25,7 @@ function seasonsFit(a, b) {
   if (!x.size || !y.size) return Math.max(x.size, y.size) <= 1;
   const within = (p, q) => [...p].every(s => q.has(s));
   if (within(x, y) && within(y, x)) return true;
-  return x.size > 1 && y.size > 1 && (within(x, y) || within(y, x));
+  return (y.size > 1 && within(x, y)) || (x.size > 1 && within(y, x));
 }
 
 /** Ключ серии; loose — сезон у сторон один и назван не у обеих, сравнивается только номер. */
@@ -36,6 +37,12 @@ function episodeKey(at, loose) {
 function looseSeason(a, b) {
   const one = side => new Set(side.files.filter(f => f.at && Number.isFinite(f.at.e)).map(f => f.at.s)).size <= 1;
   return one(a) && one(b) && (!seasonsOf(a).size || !seasonsOf(b).size);
+}
+
+/** single — одиночный файл, series — сериал, где он стал серией с тем же номером. */
+function grown(single, series, one, episode) {
+  return single.type === "movie" && single.files.length === 1 && episodic(series) && seasonsOf(series).size <= 1 &&
+    Number.isFinite(one.n) && !!episode.at && episode.at.e === one.n;
 }
 
 /**
@@ -76,11 +83,21 @@ function decide(release, card) {
     if (release.type === "movie" && card.type === "movie" && release.files.length === 1 && card.files.length === 1) {
       return result("same_file");
     }
+    // раздача выросла: один файл с номером N стал серией N того же сериала
+    if (sameWork && sameEdition && (grown(card, release, pairs[0][0], pairs[0][1]) || grown(release, card, pairs[0][1], pairs[0][0]))) {
+      return result("same_file");
+    }
     // одно совпавшее видео (заставка, бонус, фильм внутри сборника) разные произведения не склеивает
     return bothEpisodic && sameNumbers && sameWork && sameEdition && compared === 1 ? result("same_file") : null;
   }
   if (n === old.length || n === release.files.length) {
     if (!bothEpisodic || sameNumbers || sameWork) return result("same_files");
+  }
+  // запись из нескольких сезонов: совпали все её старые серии того сезона, о котором раздача
+  if (bothEpisodic && sameNumbers && seasonsOf(card).size > 1) {
+    const about = seasonsOf(release);
+    const there = old.filter(a => a.at && about.has(a.at.s));
+    if (there.length && there.every(a => used.has(a))) return result("same_files");
   }
   if (bothEpisodic && sameNumbers && sameWork && sameEdition && n * 2 > compared) return result("most_files");
   return null;

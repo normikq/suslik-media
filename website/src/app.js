@@ -11,6 +11,7 @@ const { libraryChanged } = require("./services/library");
 // Routers
 const authRoutes = require("./routes/auth");
 const libraryRoutes = require("./routes/library");
+const cardsRoutes = require("./routes/cards");
 const favoritesRoutes = require("./routes/favorites");
 const magnetsRoutes = require("./routes/magnets");
 const searchRoutes = require("./routes/search");
@@ -33,6 +34,8 @@ const orders = require("./services/orders");
 
 function createApp() {
   const app = express();
+  // Постоянные записи каталога (docs/HLS.md §21): до первых событий HLS и первой чистки данных
+  if (config.HLS_ENABLED) require("./services/cards").init();
 
   app.disable("x-powered-by");
 
@@ -81,7 +84,7 @@ function createApp() {
   }
 
   // Something changed through the site/apps: the short library cache is dropped
-  const LIBRARY_CHANGES = /^\/api\/(?:magnets|torrents|search\/add)(?:\/|$)/;
+  const LIBRARY_CHANGES = /^\/api\/(?:magnets|torrents|search\/add|cards)(?:\/|$)/;
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD" && LIBRARY_CHANGES.test(req.path)) {
       res.on("finish", () => {
@@ -111,6 +114,7 @@ function createApp() {
   // Mount API routes
   app.use(authRoutes);
   app.use(libraryRoutes);
+  app.use(cardsRoutes);
   app.use(favoritesRoutes);
   app.use(magnetsRoutes);
   app.use(searchRoutes);

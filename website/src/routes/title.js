@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const config = require("../config");
 const { posterLimiter } = require("../middleware/rate-limit");
 const { requireLogin } = require("../middleware/auth");
 const library = require("../services/library");
@@ -11,10 +12,22 @@ const router = express.Router();
 
 // Раздача медиатеки по id (с принятым названием от ИИ) или null. Подменяется в тестах (setMagnetLookup).
 let magnetById = async id => {
-  const { data } = await library.getLibrary();
-  const m = (data.magnets || []).find(x => String(x.id) === String(id));
-  if (!m) return null;
-  const ai = aiTitle.resultFor(m.id);
+  let magnets = [];
+  let failure = null;
+  try {
+    magnets = (await library.getLibrary()).data.magnets || [];
+  } catch (err) {
+    failure = err;
+  }
+  const catalogued = config.HLS_ENABLED;
+  // раздачи в облаке нет (или облако недоступно) — сведения из записи каталога
+  const m = magnets.find(x => String(x.id) === String(id)) || (catalogued ? require("../services/card-view").item(id) : null);
+  if (!m) {
+    if (failure) throw failure;
+    return null;
+  }
+  const ids = catalogued ? require("../services/cards").idsFor(m.id) : [m.id];
+  const ai = ids.map(x => aiTitle.resultFor(x)).find(Boolean);
   return ai ? { ...m, aiTitle: ai } : m;
 };
 

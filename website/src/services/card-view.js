@@ -7,7 +7,7 @@ const hls = require("./hls");
 const db = require("./card-store");
 const cards = require("./cards");
 const updates = require("./card-updates");
-const { layoutOf } = require("./card-layout");
+const L = require("../../public/library-model.js");
 
 const baseName = p => String(p).split("/").pop();
 const isVideoItem = f => hls.videoFiles([f]).length > 0;
@@ -32,6 +32,22 @@ function cardOf(id) {
   if (c) return c;
   const r = db.releaseOfRef(id);
   return r ? db.card(r.card) : null;
+}
+
+const SEASON_TOKEN = /[\s._-]*(?:[([]\s*)?(?<![\p{L}\p{N}])(?:s\d{1,2}(?:e\d{1,3})?|season[\s._:]*\d{1,2}|сезон[\s._:]*\d{1,2}|\d{1,2}(?:[\s._-]*й)?[\s._]*сезон)(?![\p{L}\p{N}])(?:\s*[)\]])?/giu;
+
+/** Имя записи сериала: раздача первого сезона без пометки сезона и серии («Show.S01.1080p» → «Show.1080p»). */
+function showName(c, at) {
+  let first = null;
+  for (const slot of db.slots(c).list) {
+    const h = at.get(slot.path);
+    if (!h || !best(slot)) continue;
+    const order = [h.s > 0 ? h.s : 999, h.e];
+    if (!first || order[0] < first.order[0] || (order[0] === first.order[0] && order[1] < first.order[1])) first = { order, r: slot.files.at(-1).r };
+  }
+  if (!first || !first.r.name) return "";
+  const name = first.r.name.replace(SEASON_TOKEN, "").replace(/^[\s._-]+/, "").trim();
+  return /\p{L}{2}/u.test(L.escapeTitle(name)) ? name : first.r.name;
 }
 
 /** Элемент списка сайта или null — играть нечего. cloud(ref) → { m, files: Map(путь → файл) } готовой раздачи облака. */
@@ -64,6 +80,22 @@ function siteItem(c, cloud) {
     }
   }
 
+  const show = db.isShow(c) && type === "series";
+  // прежние адреса частей: «id|путь» → место (у сезонов бывают одинаковые пути)
+  const from = new Map();
+  if (show) {
+    for (const id of db.idsOf(c)) {
+      for (const r of db.formerReleases(c, id)) {
+        for (const f of r.files) {
+          if (!db.isVideo(f)) continue;
+          const path = db.slotOf(f);
+          if (!from.has(path)) from.set(path, new Set());
+          from.get(path).add(`${id}|${db.pathAt(f, id)}`);
+        }
+      }
+    }
+  }
+
   const fileFor = ({ slot, pick }) => {
     let out = null;
     for (const x of sameVersion(slot, pick)) {
@@ -77,6 +109,7 @@ function siteItem(c, cloud) {
     const other = new Set();
     for (const x of slot.files) for (const p of [x.f.p, ...Object.values(x.f.at || {})]) if (p !== slot.path) other.add(p);
     if (other.size) out.was = [...other]; // старые ссылки ?f=
+    if (from.has(slot.path)) out.from = [...from.get(slot.path)];
     const h = at.get(slot.path);
     if (type === "movie") {
       if (slot.path === movieMain) out.at = [];
@@ -105,17 +138,20 @@ function siteItem(c, cloud) {
   for (const [path, x] of shown) if (!added.has(path)) files.push(fileFor(x));
 
   const first = rels[0];
-  const size = first.size || (box && box.m.size) || [...shown.values()].reduce((n, x) => n + (x.pick.f.s || 0), 0);
+  const sum = [...shown.values()].reduce((n, x) => n + (x.pick.f.s || 0), 0);
+  const size = (show && sum) || first.size || (box && box.m.size) || sum;
+  const seasons = show ? new Set([...shown.keys()].map(path => at.get(path)?.s).filter(Number.isFinite)).size : 0;
   const out = {
     ...(box ? box.m : { status: "Ready", hash: null, gone: true }),
     id: Number(c.id),
-    name: first.name || (box && box.m.name) || baseName(files.find(isVideoItem).path),
+    name: (show && showName(c, at)) || first.name || (box && box.m.name) || baseName(files.find(isVideoItem).path),
     statusCode: 4,
     size,
     downloaded: box ? box.m.downloaded : size,
     files
   };
   if (files.some(f => f.at)) out.layout = type === "movie" ? "movie" : "series";
+  if (seasons > 1) out.seasons = seasons;
   const others = db.idsOf(c).filter(id => id !== c.id);
   if (others.length) out.aliases = others;
   return out;
@@ -166,7 +202,8 @@ function item(id) {
   if (!shows(c)) return null;
   const r = db.ordered(c)[0];
   const files = r.files.filter(db.isVideo).map(f => ({ name: baseName(f.p), path: f.p, size: f.s || null, type: "file" }));
-  return { id: Number(c.id), name: r.name || baseName(r.files[0]?.p || ""), size: r.size || 0, statusCode: 4, files };
+  const name = db.isShow(c) ? showName(c, updates.shape(c).at) : "";
+  return { id: Number(c.id), name: name || r.name || baseName(r.files[0]?.p || ""), size: r.size || 0, statusCode: 4, files };
 }
 
 /**
@@ -178,7 +215,7 @@ function variant(id, path) {
   cards.catchUp();
   const c = cardOf(id);
   if (!c || c.hidden) return null;
-  const slot = db.slots(c).byPath.get(db.normPath(path));
+  const slot = db.slotAt(c, id, path);
   const pick = slot && best(slot);
   if (!pick) return null;
   const options = sameVersion(slot, pick);
@@ -209,7 +246,7 @@ function variant(id, path) {
 function metadata(id, path) {
   cards.init();
   const c = cardOf(id);
-  const slot = c && db.slots(c).byPath.get(db.normPath(path));
+  const slot = c && db.slotAt(c, id, path);
   const pick = slot && best(slot);
   if (!pick) return null;
   const a = db.assetOf(pick.f);
@@ -246,7 +283,7 @@ function readyCards() {
       // у одиночного файла название бывает только в нём самом
       if (vids.length === 1) names.add(baseName(vids[0].p).replace(/\.[a-z0-9]{1,6}$/i, ""));
     }
-    out.push({ id: c.id, ids: db.idsOf(c), names: [...names] });
+    out.push({ id: c.id, ids: db.idsOf(c), names: [...names], show: db.isShow(c) });
   }
   return out;
 }
@@ -279,16 +316,4 @@ function readyFiles(id) {
   return { movie: movie ? { path: movie.path, hls_id: movie.hls_id } : null, files };
 }
 
-/** Строение раздачи заказа по её файлам: путь → { s, e, end, sure }. */
-function episodeMap(ref, files) {
-  cards.init();
-  const r = db.releaseOfRef(ref);
-  const vids = hls.videoFiles(files).map(f => {
-    const known = r ? db.fileOf(r, f.path, ref) : null;
-    return { p: f.path, s: Number(f.size) || 0, ...(known && known.ep ? { ep: known.ep } : {}) };
-  });
-  const made = layoutOf({ name: r ? r.name : "", files: vids });
-  return made.type === "series" ? made.at : new Map();
-}
-
-module.exports = { siteList, item, variant, metadata, readyCards, readyFiles, episodeMap };
+module.exports = { siteList, item, variant, metadata, readyCards, readyFiles };

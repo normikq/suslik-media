@@ -55,8 +55,10 @@ const body = req => (req.body && typeof req.body === "object" ? req.body : {});
 
 /** Подписанная ссылка зеркала на файл раздачи (как variant-url: дерево AllDebrid → sourceLink → /api/file/proxy). */
 async function mirrorUrlFor(adId, filePath, base) {
-  const list = await getMagnetFileList(Number(adId));
-  const f = list && list.length ? findFile(list, filePath) : null;
+  // раздачу удалили — тот же файл есть у той же записи под другим id (docs/HLS.md §21)
+  const src = (config.HLS_ENABLED && require("../services/cards").liveSource(adId, filePath)) || { ad_id: adId, path: filePath };
+  const list = await getMagnetFileList(Number(src.ad_id));
+  const f = list && list.length ? findFile(list, src.path) : null;
   if (!f || !f.sourceLink) return { gone: true };
   const parsed = safeHttpsUrl(f.sourceLink);
   if (!isAllDebridFileLink(parsed)) return { gone: true };
@@ -252,10 +254,10 @@ router.get("/api/hls/:id/master.m3u8", hlsLimiter, (req, res) => {
  * при status none ставит файл в очередь с приоритетом 0, а следующие две серии сезона — с приоритетом 1; по умолчанию
  * выключено — на CDN только заказанное. Возврат из архива при «Смотреть» остаётся (это не новое кодирование).
  */
-async function variantHls(req, { adId, path, size }) {
+async function variantHls(req, { adId, path, size, live = true }) {
   if (!hls.enabledFor(req.user && req.user.id)) return null;
   let st = hls.statusFor(adId, path);
-  if (config.HLS_ENCODE_ON_WATCH && st.status === "none" && hls.videoFiles([{ path }]).length) {
+  if (live && config.HLS_ENCODE_ON_WATCH && st.status === "none" && hls.videoFiles([{ path }]).length) {
     try {
       hls.enqueue({ ad_id: String(adId), path, size: Number(size) || 0, hash: cachedMagnetHash(adId), priority: 0 });
       const list = await getMagnetFileList(Number(adId)).catch(() => null);

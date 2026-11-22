@@ -7,10 +7,12 @@
 //   - явный номер (S01E03, 1x03, «2 сезон 3 серия», S02/03.mkv) главнее порядкового, в том числе у одной серии;
 //   - «Название 2 - 03» — 2 сезон (2…9 и не «Part 2», «No 8», «Часть 2»);
 //   - «[Группа] Название - 03» и неполный список старой раздачи с «- 03» — сериал;
+//   - короткий сезон и единственная серия с номером («Show - 01», «01», «1 серия», «Ep 01») — сериал (episode-name.js);
 //   - серия, записанная заказом (f.ep), и принятый ответ ИИ — как сказано.
 
 const L = require("../../public/library-model.js");
 const hls = require("./hls");
+const { markOf, numbersOf, withoutCounter } = require("./episode-name");
 
 const EXTRA_DIR = /(?:^|\/)(?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|trailers?|бонус[^/]*|допы|доп[ ._][^/]*)\//i;
 const EXTRA_NAME = /(?:^|[^\p{L}])(?:trailer|трейлер|bonus|бонус|featurette|making[ ._-]of|creditless|nc(?:op|ed)\d*|intro|заставка)(?=[^\p{L}]|$)/iu;
@@ -68,12 +70,13 @@ function commonNumbering(paths) {
 }
 
 /**
+ * season — сезон, закреплённый за раздачей в записи сериала (§21.6): сериям, у которых он не назван.
  * files — видео раздачи [{ p, s, ep?: [сезон, серия] }]; partial — полного списка раздачи не было (восстановлена по
  * ассетам); ai — принятый ответ ИИ или null.
  * → { type: "series" | "collection" | "movie" | "none", at: Map(p → { s, e, end, title, sure }) } — sure: сезон назван
  *   (файлом, папкой, раздачей, заказом, ИИ), а не взят по умолчанию. В at только основные видео: у фильма — он один.
  */
-function layoutOf({ name = "", files = [], partial = false, ai = null } = {}) {
+function layoutOf({ name = "", files = [], partial = false, ai = null, season = null } = {}) {
   const at = new Map();
   if (!files.length) return { type: "none", at };
   // модель не знает .wmv и .mpg — для разбора они как .mkv
@@ -127,10 +130,13 @@ function layoutOf({ name = "", files = [], partial = false, ai = null } = {}) {
       // мелкий ролик рядом с единственной серией или фильмом типа не решает
       const body = largest ? main.filter(f => f.size >= largest / 4 || codes.has(f.p)) : main;
       const num = strong ? null : commonNumbering(body.map(f => f.p));
+      const short = strong ? null : numbersOf(body.map(f => f.p));
       if (!strong && body.length && body.every(f => codes.has(f.p))) {
         asSeries([...codes].map(([p, c]) => [p, { ...c, sure: true }]));
       } else if (num && (num.group || num.n || partial)) {
         asSeries(body.map((f, i) => [f.p, { s: num.n || named || 1, e: num.items[i].e, sure: !!(num.n || named) }]));
+      } else if (short) {
+        asSeries(body.map((f, i) => [f.p, { s: named || 1, e: short[i], sure: named !== null }]));
       } else if (!strong && partial) {
         const eps = body.map(f => EP_WORD.exec(stem(f.p)));
         if (eps.length && eps.every(Boolean) && new Set(eps.map(m => Number(m[1]))).size === eps.length) {
@@ -159,6 +165,9 @@ function layoutOf({ name = "", files = [], partial = false, ai = null } = {}) {
   if (type === "series" && ai && ai.season > 0 && new Set([...at.values()].map(h => h.s)).size === 1) {
     for (const h of at.values()) Object.assign(h, { s: ai.season, sure: true });
   }
+  if (type === "series" && season !== null) {
+    for (const h of at.values()) if (!h.sure) Object.assign(h, { s: season, sure: true });
+  }
   return { type, at };
 }
 
@@ -170,7 +179,10 @@ function titleKeys(name, paths) {
     if (k && /\p{L}/u.test(k)) out.add(k);
   };
   add(name);
+  add(withoutCounter(name));
   for (const p of paths) {
+    const mark = markOf(p);
+    if (mark && mark.title) add(mark.title);
     const s = stem(p);
     const m = /^(.+?)[\s._[(-]+(?:s\d{1,2}[\s._-]*e\d|\d{1,2}x\d{2}|season|сезон|(?:ep|episode|серия)[\s._-]*\d|\d{1,2}[\s._-]*сезон)/i.exec(s);
     const n = m ? null : numberedOf(p);

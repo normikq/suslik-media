@@ -234,10 +234,17 @@ function filesOf(id) {
 /** Подбор по файлам ассета (сеть: списки раздач и дорожки пользователей; сбой — у файла просто нет дорожек). */
 async function gather(id) {
   const files = [];
-  for (const f of filesOf(id)) {
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
+  const own = filesOf(id);
+  // у заменённой серии — и озвучки других раздач её места в записи каталога (§21)
+  const all = cards ? [...own, ...cards.slotSiblings(id, own)] : own;
+  for (const f of all) {
     let list = null;
     let custom = null;
-    try { list = await deps.fileList(f.ad_id); } catch {}
+    // списка файлов удалённой раздачи нет, а привязанные к ней озвучки остаются
+    if (cards?.isPresent(f.ad_id) !== false) {
+      try { list = await deps.fileList(f.ad_id); } catch {}
+    }
     try { custom = await deps.customTracks(f.ad_id, f.path); } catch {}
     files.push({ ...f, list: Array.isArray(list) ? list : [], custom: Array.isArray(custom) ? custom : [] });
   }
@@ -584,6 +591,24 @@ function onRemoved(tracks) {
   return n;
 }
 
+/** Файлы записи каталога связались с готовым (§21): у ассетов могли появиться озвучки. */
+function onLinked(ids) {
+  if (!config.HLS_ENABLED || !ids.length) return null;
+  return run(async () => {
+    for (const id of ids) await refresh(id, { priority: PRIORITY });
+  });
+}
+
+/** Раздача снова в облаке: доделать озвучки ассетов, которым она источник или файл. */
+function onSourceBack(adIds) {
+  const want = new Set([...adIds].map(String));
+  const ids = new Set(assetsWithMagnets(want));
+  for (const [id, a] of store.allAssets()) {
+    if (Object.values(a?.ext_audio || {}).some(e => e?.src && want.has(String(e.src.ad_id)))) ids.add(id);
+  }
+  return onLinked([...ids]);
+}
+
 /**
  * done видео-профиля. v1-copy: пока идёт подбор (сеть), видео-задания ассета (v1) не выдаются (hls.holdVideo) — задание
  * «звук» для копии успевает встать раньше v1. v1 при живой v1-copy: известные дорожки сразу (до hls.settleCopy в done)
@@ -644,6 +669,8 @@ module.exports = {
   onOffset,
   onRemoved,
   onProfileReady,
+  onLinked,
+  onSourceBack,
   idle,
   _reset
 };
