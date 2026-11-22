@@ -248,13 +248,14 @@ router.get("/api/hls/:id/master.m3u8", hlsLimiter, (req, res) => {
 // ---- variant-url: блок hls (вызывается из routes/mirror.js при выдаче, мимо 15-минутного кэша) ----
 
 /**
- * Блок hls для ответа variant-url или null (HLS выключен, пользователь не в бете). «Смотреть» при status none ставит
- * файл в очередь с приоритетом 0, а следующие две серии сезона — с приоритетом 1.
+ * Блок hls для ответа variant-url или null (HLS выключен, пользователь не в бете). При HLS_ENCODE_ON_WATCH «Смотреть»
+ * при status none ставит файл в очередь с приоритетом 0, а следующие две серии сезона — с приоритетом 1; по умолчанию
+ * выключено — на CDN только заказанное. Возврат из архива при «Смотреть» остаётся (это не новое кодирование).
  */
 async function variantHls(req, { adId, path, size }) {
   if (!hls.enabledFor(req.user && req.user.id)) return null;
   let st = hls.statusFor(adId, path);
-  if (st.status === "none" && hls.videoFiles([{ path }]).length) {
+  if (config.HLS_ENCODE_ON_WATCH && st.status === "none" && hls.videoFiles([{ path }]).length) {
     try {
       hls.enqueue({ ad_id: String(adId), path, size: Number(size) || 0, hash: cachedMagnetHash(adId), priority: 0 });
       const list = await getMagnetFileList(Number(adId)).catch(() => null);

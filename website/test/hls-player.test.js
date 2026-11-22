@@ -158,32 +158,33 @@ test("pickSource и messageFor: статус restoring (возврат из ар
   noEta.hls.eta = null;
   assert.equal(hlsPlayer.messageFor(hlsPlayer.pickSource(noEta, CHROME_HEVC)), "Достаём из архива");
 
-  // direct_ok: играем зеркало и ждём HLS, как при encoding
+  // сайт — только CDN: даже при direct_ok файл раздачи напрямую не играем, ждём возврата из архива
   const direct = structuredClone(fxRestoring);
   direct.hls.direct_ok = true;
   direct.hls.direct = { ext: "mp4", vcodec: "h264", acodec: "aac" };
   const res = hlsPlayer.pickSource(direct, CHROME_HEVC);
-  assert.equal(res.kind, "direct");
-  assert.equal(res.upgrade, true);
-  assert.equal(res.url, direct.url);
+  assert.equal(res.kind, "wait");
+  assert.equal(res.restoring, true);
 });
 
 test("pickSource и messageFor: статус none", () => {
   for (const caps of [CHROME_HEVC, FIREFOX, SAFARI, NOTHING]) {
     const res = hlsPlayer.pickSource(fxNone, caps);
     assert.equal(res.kind, "soon");
-    assert.equal(hlsPlayer.messageFor(res), "Скоро будет готово для браузера");
+    assert.equal(hlsPlayer.messageFor(res), "Этого пока нет на сайте — закажите во вкладке «Заказать»");
   }
 });
 
-test("pickSource: mp4-direct", () => {
-  const chromeRes = hlsPlayer.pickSource(fxMp4Direct, CHROME_HEVC);
-  assert.equal(chromeRes.kind, "direct");
-  assert.equal(chromeRes.upgrade, true);
-  assert.equal(chromeRes.url, fxMp4Direct.url);
-
-  assert.equal(hlsPlayer.pickSource(fxMp4Direct, NOTHING).kind, "soon");
-  assert.equal(hlsPlayer.pickSource(fxMp4Direct, FIREFOX).kind, "direct");
+test("pickSource: mp4-direct без готового HLS не играется напрямую (сайт — только CDN)", () => {
+  for (const caps of [CHROME_HEVC, FIREFOX, NOTHING]) {
+    assert.notEqual(hlsPlayer.pickSource(fxMp4Direct, caps).kind, "direct");
+  }
+  // запасной путь у готового HLS остаётся: браузер не тянет HLS-движок — играем mp4 той же раздачи
+  const ready = structuredClone(fxMp4Direct);
+  ready.hls.status = "ready";
+  ready.hls.url = "https://site.example/api/hls/0123456789abcdef/master.m3u8?exp=1&sig=x";
+  const res = hlsPlayer.pickSource(ready, NOTHING);
+  assert.ok(res.kind === "direct" || res.kind === "unsupported");
 });
 
 test("pickSource: статус ready без url не возвращает hls", () => {

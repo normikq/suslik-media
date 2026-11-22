@@ -308,7 +308,7 @@
       return only("wpLogin");
     }
     let lib;
-    try { lib = await api("/api/library"); } catch (e) { return showMissing(e.message); }
+    try { lib = await api("/api/library?hls=1"); } catch (e) { return showMissing(e.message); } // только то, что есть на CDN
     const L = root.SuslikLibrary;
     const list = (lib.magnets || []).filter(m => !L.isVoiceOverOnly(m));
     L.setPosterDb(readJson(POSTER_STORE_KEY));

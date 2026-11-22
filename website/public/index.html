@@ -477,9 +477,9 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
         <nav class="sm-nav" aria-label="Основная навигация">
           <button type="button" id="showLibraryTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6h-5v6H4a1 1 0 01-1-1v-9.5z"/></svg><span class="sm-nav-label">Главная</span></button>
           <button type="button" id="showMineTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M9 4v16"/></svg><span class="sm-nav-label">Моя медиатека</span><span id="sideMineCount" class="sm-count"></span></button>
-          <button type="button" id="showSearchTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="sm-nav-label">Поиск</span><span class="sm-tag">Трекеры</span></button>
+          <button type="button" id="showSearchTab" class="sm-nav-btn secondary hidden"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="sm-nav-label">Поиск</span><span class="sm-tag">Трекеры</span></button>
           <button type="button" id="showFavTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a1 1 0 011 1v15l-8-4-8 4V5a1 1 0 011-1z"/></svg><span class="sm-nav-label">Избранное</span><span id="sideFavCount" class="sm-count"></span></button>
-          <button type="button" id="showLinkTab" class="sm-nav-btn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="sm-nav-label">Добавить по ссылке</span></button>
+          <button type="button" id="showLinkTab" class="sm-nav-btn hidden"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="sm-nav-label">Добавить по ссылке</span></button>
           <button type="button" id="showOrderTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 5h16l-1.5 9h-13zM9 19.5h.01M16 19.5h.01M4 5L3 2"/></svg><span class="sm-nav-label" data-i18n="order.nav_order">Заказать</span></button>
           <button type="button" id="showOrdersTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="sm-nav-label" data-i18n="order.nav_orders">Мои заказы</span><span id="ordersBadge" class="sm-count" aria-live="polite"></span></button>
         </nav>
@@ -529,11 +529,11 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
           <kbd class="sm-kbd" aria-hidden="true">/</kbd>
         </div>
         <div class="sm-top-actions">
-          <button type="button" id="topSearchBtn" class="sm-btn">Поиск по трекерам</button>
+          <button type="button" id="topSearchBtn" class="sm-btn hidden">Поиск по трекерам</button>
           <button type="button" id="showAppsTab" class="sm-btn secondary">Приложения</button>
-          <button type="button" id="topAddBtn" class="sm-btn sm-btn-primary">+ Добавить фильм</button>
+          <button type="button" id="topAddBtn" class="sm-btn sm-btn-primary">+ Заказать фильм</button>
         </div>
-        <button type="button" id="topSearchBtnMobile" class="sm-btn sm-btn-sm sm-mobile-only">Поиск</button>
+        <button type="button" id="topSearchBtnMobile" class="sm-btn sm-btn-sm sm-mobile-only">Заказать</button>
         <button id="mobileSessions" class="hidden" type="button" aria-label="Активные сессии">Сессии</button>
         <button id="mobileLogout" class="hidden" type="button">Выйти</button>
       </header>
@@ -1108,6 +1108,8 @@ let cachedLibrary = [];
 let aiTitleReadyAt = 0; // когда снова можно спросить ИИ (мс эпохи, с сервера; 0 — уже можно)
 let libraryDirty = false;
 function setTab(tab) {
+  // сайт — только готовое на CDN (docs/AI-ORDER.md, этап 8): «Поиск по трекерам» и «Добавить по ссылке» ведут в «Заказать»
+  if (tab === "search" || tab === "links") tab = "order";
   const library = tab === "library", search = tab === "search", apps = tab === "apps", sessions = tab === "sessions";
   const order = tab === "order", orders = tab === "orders"; // «Заказать» и «Мои заказы» (order.js)
   $("linkTab").classList.toggle("hidden", library || search || apps || sessions || order || orders);
@@ -1479,21 +1481,21 @@ $("searchMore").addEventListener("click", () => renderSearchResults(false));
   side.addEventListener("click",e=>{ if(e.target.closest(".sm-nav-btn,.sm-cat,[data-go-home]")) setSide(false); });
   document.addEventListener("keydown",e=>{ if(e.key==="Escape") setSide(false); });
   document.querySelectorAll("[data-go-home]").forEach(b=>b.addEventListener("click",()=>{ setLibraryStatus("all"); $("showLibraryTab").click(); }));
-  const toSearch=()=>setTab("search");
+  const toSearch=()=>setTab("order");
   $("topSearchBtn").addEventListener("click",toSearch);
   $("topSearchBtnMobile").addEventListener("click",toSearch);
-  $("topAddBtn").addEventListener("click",()=>setTab("links"));
+  $("topAddBtn").addEventListener("click",()=>setTab("order"));
   $("sideRefreshBtn").addEventListener("click",()=>{ $("refreshLibrary").click(); if($("libraryTab").classList.contains("hidden")) setTab("library"); });
   $("showFavTab").addEventListener("click",()=>{ libraryCategory="all"; try{sessionStorage.setItem("suslik.libraryCategory","all");}catch{} setLibraryStatus("favorites"); if($("libraryTab").classList.contains("hidden")) setTab("library"); else renderLibrary(false); });
   $("libStatusSeg").addEventListener("click",e=>{ const b=e.target.closest("[data-status]"); if(!b) return; setLibraryStatus(b.dataset.status); renderLibrary(false); });
   $("libReadyBtn").addEventListener("click",()=>{ const r=$("libraryOnlyReady"); r.checked=!r.checked; r.dispatchEvent(new Event("change",{bubbles:true}));
     $("libReadyBtn").classList.toggle("active",r.checked); $("libReadyBtn").setAttribute("aria-pressed",String(r.checked)); });
-  // Поиск сверху: фильтрует медиатеку; Enter — тот же запрос по трекерам; «/» — фокус в поле
+  // Поиск сверху: фильтрует медиатеку; Enter — тот же запрос в «Заказать»; «/» — фокус в поле
   const ls=$("librarySearch");
   ls.addEventListener("focus",()=>{ if($("libraryTab").classList.contains("hidden") && ls.value.trim()) setTab("library"); });
   ls.addEventListener("input",()=>{ if($("libraryTab").classList.contains("hidden")) setTab("library"); });
   ls.addEventListener("keydown",e=>{ if(e.key!=="Enter") return; const q=ls.value.trim(); if(q.length<2) return; e.preventDefault();
-    $("searchInput").value=q; setTab("search"); runSearch(); });
+    $("orderInput").value=q; setTab("order"); if(typeof $("orderForm").requestSubmit==="function") $("orderForm").requestSubmit(); });
   document.addEventListener("keydown",e=>{ if(e.key!=="/"||e.ctrlKey||e.metaKey||e.altKey) return; const t=e.target;
     if(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if($("appPanel").classList.contains("hidden")) return; e.preventDefault(); ls.focus(); }); }
@@ -1560,7 +1562,7 @@ async function loadLibrary() {
   const status=$("libraryStatus"), button=$("refreshLibrary");
   button.disabled=true; status.textContent=tr("library.loading", null, "Загрузка медиатеки…"); status.className="status";
   try {
-    const data=await api("/api/library");
+    const data=await api("/api/library?hls=1"); // только то, что есть на CDN
     cachedLibrary=(data.magnets || []).filter(m=>!isVoiceOverOnly(m));
     aiTitleReadyAt=Number(data.aiTitleReadyAt)||0;
     try { localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); } catch {}
