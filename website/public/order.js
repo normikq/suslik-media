@@ -53,6 +53,13 @@
     ep_few: "{n} серии",
     ep_many: "{n} серий",
     did_you_mean: "Вы имели в виду?",
+    existing_title: "Этот фильм уже заказан",
+    existing_current: "Готовится версия: {label}",
+    switch_btn: "Сменить на эту",
+    switch_confirm: "Сменить версию заказа? Уже скачанное этой раздачи будет удалено, кодирование начнётся заново.",
+    switched: "Версия заказа сменена.",
+    also_wait: "Тоже жду",
+    other_versions: "Другие версии",
     not_found: "Пока не найти: раздач нет или они без нужной озвучки.",
     film_not_found: "Не нашли такой фильм. Попробуйте написать иначе: название, год или режиссёра.",
     notify_me: "Сообщить, когда появится",
@@ -308,15 +315,18 @@
     return out;
   }
 
+  const ACTIVE_ORDER = ["awaiting_approval", "approved", "downloading", "checking_audio", "awaiting_user", "encoding"];
   const ORDERED_STATUSES = ["parsed", "awaiting_approval", "approved", "downloading", "checking_audio", "awaiting_user", "encoding", "failed", "rejected", "cancelled"];
 
   /** Какой экран показать по ответу lookup / order:
-      thinking | ready | partial | proposed | choices | not_found | waiting | search_failed | ordered | error. */
+      thinking | ready | partial | proposed | choices | not_found | waiting | search_failed | ordered | existing | error. */
   function lookupView(resp, nowMs) {
     if (!resp || typeof resp !== "object" || !resp.status) return { view: "error", canOrder: false, reason: null };
     const r = normalizeLookup(resp);
     const s = String(r.status);
     let view;
+    // фильм уже заказан (этим или другим пользователем): показать заказ, а не новое предложение
+    if (r.existing && r.order && ACTIVE_ORDER.includes(String(r.order.status))) return { view: "existing", canOrder: false, reason: null };
     if (s === "searching" || s === "parsed" && !r.film) view = "thinking";
     else if (s === "ready") view = "ready";
     else if (s === "partial") view = r.proposal ? "partial" : "ready";
@@ -762,6 +772,8 @@
       }
     } else if (st.view === "proposed") {
       body.append(proposalBlock(r, st, ""));
+    } else if (st.view === "existing") {
+      renderExisting(body, r);
     } else if (st.view === "not_found") {
       body.append(el("p", "ord-note", T("not_found")));
       const id = r.order_id;
@@ -792,6 +804,57 @@
       renderOrdered(body, r);
     }
     box.replaceChildren(card);
+  }
+
+  /** Уже оформленный заказ того же фильма: статус, какая версия готовится; автор и админ могут сменить версию. */
+  function renderExisting(body, r) {
+    const o = r.order || {};
+    body.append(el("div", "ord-title-sm", T("existing_title")));
+    body.append(el("div", "ord-sub", orderSub(Object.assign({ film: r.film }, o))));
+    const all = [r.proposal].concat(r.alternatives || []).filter(Boolean);
+    const chosen = Number.isInteger(o.chosen) ? o.chosen : 0;
+    const cur = all.find(c => c._idx === chosen);
+    if (cur) body.append(el("div", "ord-sub", T("existing_current", { label: cur.label || cur.title || "" })));
+    const actions = el("div", "ord-actions");
+    if (!o.mine && !o.can_switch) actions.append(btn(T("also_wait"), "sm-btn-primary", () => submitOrder(r, undefined, null)));
+    actions.append(btn(T("to_orders"), "", () => setTab("orders")));
+    body.append(actions);
+    const others = all.filter(c => c._idx !== chosen).slice(0, 3);
+    if (o.can_switch && others.length) {
+      body.append(el("div", "ord-cap", T("other_versions")));
+      const box = el("div", "ord-alts");
+      for (const c of others) {
+        const row = el("div", "ord-alt");
+        const left = el("div", "ord-alt-main");
+        left.append(el("span", "ord-alt-label", c.label || c.title || ""), el("span", "ord-alt-note", altNote(c)));
+        const pick = btn(T("switch_btn"), "sm-btn-sm", () => switchOrderVersion(r, c._idx, pick));
+        row.append(left, pick);
+        box.append(row);
+      }
+      body.append(box);
+    }
+  }
+
+  async function switchOrderVersion(r, idx, button) {
+    const id = (r.order && r.order.id) || r.order_id;
+    if (!id || !Number.isInteger(idx)) return;
+    if (!window.confirm(T("switch_confirm"))) return;
+    if (button) button.disabled = true;
+    const res = await request("POST", "/api/order/" + encodeURIComponent(id) + "/submit", { candidate: idx });
+    if (res.error || !res.body) {
+      if (button) button.disabled = false;
+      return toast(T("error", { reason: res.error || T("error_net") }), true);
+    }
+    toast(T("switched"));
+    const box = resultBox();
+    if (box) {
+      const { card, body } = filmCard(r.film);
+      const o = Object.assign({}, r, r.order || {}, res.body, { eta_at: res.body.eta_s ? Math.floor(Date.now() / 1000) + Number(res.body.eta_s) : null });
+      body.append(el("div", "ord-title-sm", T("switched")));
+      renderOrdered(body, o);
+      box.replaceChildren(card);
+    }
+    refreshOrders();
   }
 
   function renderOrdered(body, o) {

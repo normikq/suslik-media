@@ -381,7 +381,7 @@ describe("find", () => {
   });
 });
 
-describe("scoreCandidate: битрейт между 2× и 3× потолка 1080p (7 Мбит/с)", () => {
+describe("scoreCandidate: битрейт относительно потолка 1080p (7 Мбит/с)", () => {
   const score = (cand, w) => scoreCandidate(cand, film, {}, w, { maxGb: 40 });
   const T = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub";
 
@@ -390,15 +390,17 @@ describe("scoreCandidate: битрейт между 2× и 3× потолка 10
     assert.ok(s.reasons.some(r => /^битрейт 1[4-9]|^битрейт 2[0-1]/.test(r)));
 
     const off = score({ title: T, size: 17.6 * GB, seeders: 20 }, { bitrate_sweet: 0 });
-    assert.equal(Math.round((s.score - off.score) * 10) / 10, 150);
+    assert.equal(Math.round((s.score - off.score) * 10) / 10, 400);
   });
 
-  it("без бонуса ниже окна и выше окна", () => {
+  it("ниже окна — без бонуса, выше окна — меньший бонус", () => {
     const low = score({ title: T, size: 10 * GB, seeders: 20 });
     assert.ok(!low.reasons.some(r => r.startsWith("битрейт")));
 
     const high = score({ title: T, size: 26 * GB, seeders: 20 });
-    assert.ok(!high.reasons.some(r => r.startsWith("битрейт")));
+    assert.ok(high.reasons.some(r => r.startsWith("битрейт")));
+    const highOff = score({ title: T, size: 26 * GB, seeders: 20 }, { bitrate_high: 0 });
+    assert.equal(Math.round((high.score - highOff.score) * 10) / 10, 200);
   });
 
   it("битрейт видео из MediaInfo важнее оценки по размеру", () => {
@@ -415,5 +417,70 @@ describe("scoreCandidate: битрейт между 2× и 3× потолка 10
     const uhd = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, WEB-DL 2160p] Dub";
     const s = score({ title: uhd, size: 17.6 * GB, seeders: 20 });
     assert.ok(!s.reasons.some(r => r.startsWith("битрейт")));
+  });
+});
+
+describe("scoreCandidate: раздачи с битрейтом ×2 вырываются вперёд", () => {
+  const score = (cand) => scoreCandidate(cand, film, {}, undefined, { maxGb: 40 });
+
+  it("BDRip ~17 Мбит/с обходит маленький WEB-DL 6 ГБ с той же озвучкой и большим числом сидов", () => {
+    const big = score({
+      title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub",
+      size: 17.6 * GB,
+      seeders: 10
+    });
+    const small = score({
+      title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, WEB-DL 1080p] Dub",
+      size: 6 * GB,
+      seeders: 100
+    });
+    assert.ok(big.score > small.score);
+  });
+
+  it("нужная озвучка всё ещё важнее битрейта", () => {
+    const want = { audio: ["OnWave"] };
+    const dubBig = scoreCandidate(
+      {
+        title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub",
+        size: 17.6 * GB,
+        seeders: 10
+      },
+      film,
+      want,
+      undefined,
+      { maxGb: 40 }
+    );
+    const onwave = scoreCandidate(
+      {
+        title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, WEB-DL 1080p] MVO (OnWave)",
+        size: 9 * GB,
+        seeders: 10
+      },
+      film,
+      want,
+      undefined,
+      { maxGb: 40 }
+    );
+    assert.ok(onwave.score > dubBig.score, `${onwave.score} > ${dubBig.score}`);
+    assert.ok(onwave.reasons.some(r => /^есть/.test(r) && /OnWave/i.test(r)));
+  });
+
+  it("пережатый 1080p (меньше 7 Мбит/с) получает штраф", () => {
+    const cand = {
+      title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub",
+      size: 4 * GB,
+      seeders: 20
+    };
+    const s = score(cand);
+    const off = scoreCandidate(cand, film, {}, { bitrate_low: 0 }, { maxGb: 40 });
+    assert.equal(Math.round((s.score - off.score) * 10) / 10, -150);
+  });
+
+  it("вес до 3× потолка не штрафуется", () => {
+    const T = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub";
+    const W = { bitrate_sweet: 0, bitrate_high: 0, bitrate_low: 0 };
+    const a = scoreCandidate({ title: T, size: 12 * GB, seeders: 20 }, film, {}, W, { maxGb: 40 });
+    const b = scoreCandidate({ title: T, size: 20 * GB, seeders: 20 }, film, {}, W, { maxGb: 40 });
+    assert.equal(a.score, b.score);
   });
 });

@@ -25,14 +25,17 @@ function settings() {
 const DEFAULT_WEIGHTS = Object.freeze({
   in_library: 400,          // уже в библиотеке AllDebrid
   cached: 300,              // в кэше AllDebrid (только если проверка кэша работает)
-  audio_wanted: 300,        // нужная озвучка
-  audio_ru: 200,            // любая русская, если пожеланий нет
+  audio_wanted: 500,        // нужная озвучка — важнее битрейта
+  audio_ru: 500,            // любая русская, если пожеланий нет (важнее битрейта)
   res_1080: 150, res_720: 40, res_2160: -50,
   hevc_light: 120,          // HEVC 8 бит SDR ≤ hevc_light_mbps
   hevc_light_mbps: 8,
-  // исходник 1080p с битрейтом видео строго между ×from и ×to от нашего потолка 1080p (encoder/src/plan.js, 7 Мбит/с):
-  // запас качества для перекодирования без лишнего веса (ремуксы и тяжёлые BDRip выше окна, «пережатые» — ниже)
-  bitrate_sweet: 150, bitrate_sweet_from: 2, bitrate_sweet_to: 3, top_1080_mbps: 7,
+  // Битрейт видео исходника 1080p относительно нашего потолка 1080p (encoder/src/plan.js, 7 Мбит/с): запас качества
+  // для перекодирования. Окно ×from…×to — главный признак, выше окна — тоже хорошо, ниже потолка — «пережатый».
+  bitrate_sweet: 400, bitrate_sweet_from: 2, bitrate_sweet_to: 3, top_1080_mbps: 7,
+  bitrate_high: 200,        // ≥ ×to
+  bitrate_low: -150,        // < ×1 (меньше, чем получится у нас)
+  audio_track_mbps: 0.5,    // оценка по размеру: вычесть столько на каждую озвучку из названия
   sdr: 60, hdr: -40, dv_no_hdr10: -150,
   webdl_bdrip: 60, remux: -120,
   gb_per_hour_free: 4,      // до стольких ГБ/ч без штрафа
@@ -445,11 +448,14 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   const runtimeMin = Number(film.runtime_min) || (film.type === "tv" ? 45 : 110);
   const hours = Math.max(0.25, (runtimeMin * eps) / 60);
   const mbps = size > 0 ? (size * 8) / (hours * 3600 * 1e6) : 0;
-  // видео — из MediaInfo описания, иначе оценка по размеру (вместе со звуком)
-  const videoMbps = Number(parsed.video_kbps) > 0 ? parsed.video_kbps / 1000 : mbps;
-  if (parsed.res === "1080p" && videoMbps > W.top_1080_mbps * W.bitrate_sweet_from && videoMbps < W.top_1080_mbps * W.bitrate_sweet_to) {
-    score += W.bitrate_sweet;
-    reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`);
+  // видео — из MediaInfo описания, иначе по размеру минус звук (≈ audio_track_mbps на озвучку, хотя бы одна)
+  const tracks = Math.max(1, (parsed.audio || []).filter(a => a.kind !== "sub").length);
+  const videoMbps = Number(parsed.video_kbps) > 0 ? parsed.video_kbps / 1000 : Math.max(0, mbps - tracks * W.audio_track_mbps);
+  const lo = W.top_1080_mbps * W.bitrate_sweet_from, hi = W.top_1080_mbps * W.bitrate_sweet_to;
+  if (parsed.res === "1080p" && videoMbps > 0) {
+    if (videoMbps >= lo && videoMbps < hi) { score += W.bitrate_sweet; reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`); }
+    else if (videoMbps >= hi) { score += W.bitrate_high; reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`); }
+    else if (videoMbps < W.top_1080_mbps) score += W.bitrate_low;
   }
   if (parsed.codec === "HEVC" && !parsed.bit10 && !parsed.hdr && !parsed.dv && mbps > 0 && mbps <= W.hevc_light_mbps) score += W.hevc_light;
 
@@ -462,8 +468,10 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (parsed.source === "WEB-DL" || parsed.source === "BDRip") score += W.webdl_bdrip;
   else if (parsed.source === "Remux") score += W.remux;
 
+  // штраф за вес — только сверх окна битрейта (×to), иначе выигрывают просто самые маленькие раздачи
   const gbph = size / GB / hours;
-  if (gbph > W.gb_per_hour_free) score += W.gb_per_hour * (gbph - W.gb_per_hour_free);
+  const freeGbph = Math.max(W.gb_per_hour_free, (hi + tracks * W.audio_track_mbps) * 1e6 * 3600 / 8 / GB);
+  if (gbph > freeGbph) score += W.gb_per_hour * (gbph - freeGbph);
 
   score += Math.min(W.seed_max, W.seed * seeders);
   if (seeders > 0) reasons.push(seedsText(seeders));

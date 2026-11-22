@@ -546,6 +546,8 @@ function lookupResponse(user, fields) {
     eta_s: fields.eta_s ?? null,
     order_id: fields.order_id || null,
     existing: Boolean(fields.existing),
+    // уже оформленный заказ того же фильма: что готовится и можно ли сменить версию (автор, админ)
+    order: fields.order || null,
     reason_text: fields.reason_text || null,
     providers: (fields.providers || []).map(p => ({ name: p.name, ok: Boolean(p.ok), count: Number(p.count) || 0, error: p.error || null })),
     via: fields.via || null,
@@ -566,6 +568,10 @@ function responseFromOrder(o, user, extra = {}) {
     eta_s: o.eta_s ?? null,
     order_id: o.id,
     existing: extra.existing,
+    order: ACTIVE.has(o.status)
+      ? { id: o.id, status: o.status, status_text: pub.status_text, chosen: o.chosen || 0, progress: pub.progress, eta_at: pub.eta_at ?? null,
+          mine: o.user_id === uidOf(user), can_switch: o.user_id === uidOf(user) || isAdmin(user) }
+      : null,
     reason_text: o.reason_text,
     providers: o.providers,
     via: o.via
@@ -810,9 +816,53 @@ async function lookup(input, user) {
 
 // ---- Заказ, одобрение, загрузка (§2.6) ----
 
+/** Сменить версию уже оформленного заказа (автор или админ): прежняя загрузка и задания HLS снимаются, качается новая. */
+async function switchVersion(o, i, user) {
+  const uid = uidOf(user);
+  const prev = o.status;
+  // раздача прямо сейчас добавляется в AllDebrid — вторая загрузка параллельно не нужна
+  if (prev === "approved") throw new OrderError(409, "busy", "Раздача уже добавляется — сменить версию можно через минуту.");
+  if (["downloading", "checking_audio", "awaiting_user", "encoding"].includes(prev)) {
+    const store = D.hlsStore();
+    const hls = D.hls();
+    for (const f of o.files || []) {
+      if (f.status === "ready") continue; // готовые серии остаются
+      const j = store.jobForFile ? safe(() => store.jobForFile(o.ad_id, f.path)) : null;
+      if (j && j.job_id) {
+        try {
+          hls.cancelJob(j.job_id);
+        } catch {
+          /* уже снято */
+        }
+      }
+    }
+    await dropMagnet(o);
+  }
+  Object.assign(o, { chosen: i, switches: 0, ad_id: null, ad_hash: null, ad_preexisting: false, files: [], download: null, error: null, progress: null, question: null, answer: null });
+  if (prev === "awaiting_approval") {
+    updateEta(o);
+    save(o);
+    return { status: o.status, eta_s: o.eta_s ?? null, order_id: o.id, switched: true };
+  }
+  o.status = "approved";
+  if (!o.approved_by) o.approved_by = uid;
+  save(o);
+  await startDownload(o);
+  updateEta(o);
+  save(o);
+  return { status: o.status, eta_s: o.eta_s ?? null, order_id: o.id, switched: true };
+}
+
 async function submit(id, { candidate } = {}, user) {
   const o = getOrder(id);
   const uid = uidOf(user);
+  const wantIdx = candidate === undefined || candidate === null ? null : Number(candidate);
+  // другая версия у уже оформленного заказа: сменить (автор, админ) или честно отказать (тот, кто ждёт чужой заказ)
+  if (wantIdx !== null && ACTIVE.has(o.status) && wantIdx !== (o.chosen || 0)) {
+    if (!Number.isInteger(wantIdx) || wantIdx < 0 || wantIdx >= (o.candidates || []).length) throw new OrderError(400, "bad_candidate", "Нет такой версии.");
+    if (o.user_id === uid || isAdmin(user)) return switchVersion(o, wantIdx, user);
+    throw new OrderError(409, "other_version", "Этот фильм уже готовится в другой версии по заказу другого пользователя. Можно дождаться его и получить уведомление.");
+  }
   if (o.user_id !== uid) {
     // тот же фильм уже заказан другим — пользователь в watchers (§2.4)
     if (MERGEABLE.has(o.status) || o.status === "ready") {

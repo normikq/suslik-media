@@ -559,3 +559,49 @@ test("answer принимает только вариант из question.choice
   assert.notEqual(res.status, "awaiting_user");
   assert.equal(order(r.order_id).answer, "dub");
 });
+
+test("смена версии оформленного заказа: прежняя раздача удаляется, качается выбранная", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+  assert.equal(order(r.order_id).status, "downloading");
+
+  const res = await orders.submit(r.order_id, { candidate: 2 }, user);
+  assert.equal(res.switched, true);
+  assert.equal(order(r.order_id).chosen, 2);
+  assert.deepEqual(ctx.removed, ["1000"]);
+  assert.equal(ctx.uploads.length, 2);
+  assert.equal(ctx.uploads[1], ctx.candidates[2].magnet);
+  assert.equal(order(r.order_id).ad_id, "1001");
+});
+
+test("ждущий чужой заказ не может сменить его версию", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+
+  await assert.rejects(
+    orders.submit(r.order_id, { candidate: 1 }, user2),
+    e => e.status === 409 && e.code === "other_version"
+  );
+  assert.equal(order(r.order_id).chosen, 0);
+  assert.equal(ctx.uploads.length, 1);
+});
+
+test("lookup уже заказанного фильма отдаёт order с выбранной версией и can_switch", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+
+  const again = await orders.lookup({ query: "бьютифул" }, user);
+  assert.equal(again.existing, true);
+  assert.equal(again.order.id, r.order_id);
+  assert.equal(again.order.chosen, 0);
+  assert.equal(again.order.can_switch, true);
+
+  const other = await orders.lookup({ query: "бьютифул" }, user2);
+  assert.equal(other.order.can_switch, false);
+});

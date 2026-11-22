@@ -371,3 +371,13 @@ test("страницы и скрипты: подключение модулей,
   assert.doesNotMatch(orderSrc, /innerHTML|insertAdjacentHTML|outerHTML/);
   assert.doesNotMatch(adminSrc, /innerHTML|insertAdjacentHTML|outerHTML/);
 });
+
+test("ui.lookupView: уже оформленный заказ того же фильма — экран existing, а не новое предложение", () => {
+  const base = { status: "proposed", existing: true, order_id: "o1", proposal: { label: "A" }, alternatives: [{ label: "B" }] };
+  const st = ui.lookupView({ ...base, order: { id: "o1", status: "downloading", chosen: 1, can_switch: true } });
+  assert.equal(st.view, "existing");
+  assert.equal(st.canOrder, false);
+  // заказ ещё не оформлен (proposed) или уже завершён — обычные экраны
+  assert.equal(ui.lookupView({ ...base, order: null }).view, "proposed");
+  assert.equal(ui.lookupView({ ...base, existing: false, order: { status: "encoding" } }).view, "proposed");
+});
