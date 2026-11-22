@@ -1348,9 +1348,19 @@ function masterPlaylist(id, exp, opts = {}) {
   const audio = man.audio || [];
   const subs = man.subtitles || [];
   const defAudio = audio.findIndex(x => x.default);
+  const usedNames = new Map();
   audio.forEach((x, i) => {
-    const attrs = ["TYPE=AUDIO", 'GROUP-ID="aud"', `NAME="${cleanName(x.name) || x.dir}"`];
-    if (x.language) attrs.push(`LANGUAGE="${x.language}"`);
+    // внешняя озвучка — с текущим названием и языком из ext_audio (переименование не требует перекодирования);
+    // одинаковые NAME в группе запрещены (RFC 8216 §4.3.4.1.1) — «Русская», «Русская 2»
+    const e = x.external && a.ext_audio && typeof a.ext_audio === "object" ? a.ext_audio[x.external.key] : null;
+    const base = cleanName((e && e.name) || x.name) || x.dir;
+    const k = base.toLowerCase();
+    const cnt = (usedNames.get(k) || 0) + 1;
+    usedNames.set(k, cnt);
+    const name = cnt > 1 ? `${base} ${cnt}` : base;
+    const lang = e && e.language !== undefined ? e.language : x.language;
+    const attrs = ["TYPE=AUDIO", 'GROUP-ID="aud"', `NAME="${name}"`];
+    if (lang) attrs.push(`LANGUAGE="${lang}"`);
     attrs.push(`DEFAULT=${yn(defAudio >= 0 ? i === defAudio : i === 0)}`, "AUTOSELECT=YES", `CHANNELS="${x.channels || 2}"`, `URI="${url(x.dir)}"`);
     lines.push(`#EXT-X-MEDIA:${attrs.join(",")}`);
   });

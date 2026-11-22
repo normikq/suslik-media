@@ -83,3 +83,59 @@ test('pickTracks: при 10 озвучках первыми идут русск�
   assert.match(firstFourKeys[2], /LostFilm/);
   assert.match(firstFourKeys[3], /MVO/);
 });
+
+test('названия: файл повторяет имя видео — берётся папка студии, иначе язык; повторы нумеруются', () => {
+  const pick = (v, files) => hlsAudio.pickTracks([{
+    ad_id: '1',
+    path: v,
+    shift_ms: 0,
+    list: [
+      { type: 'file', path: v, size: 1, sourceLink: 'x' },
+      ...files.map((p, i) => ({ type: 'file', path: p, size: 1, sourceLink: 's' + i }))
+    ],
+    custom: []
+  }]).map(t => [t.name, t.language]);
+
+  // Папки студий при совпадении имени файла с видео; для generic-папки берётся язык
+  assert.deepEqual(
+    pick('D/Deadmauvlad Ep 01.mkv', [
+      'D/RUS Sound/AniLibria/Deadmauvlad Ep 01 rus.mka',
+      'D/RUS Sound/AnimeVost/Deadmauvlad Ep 01 rus.mka',
+      'D/Audio/Deadmauvlad Ep 01 eng.mka'
+    ]),
+    [['AniLibria', 'ru'], ['AnimeVost', 'ru'], ['English', 'en']]
+  );
+
+  // Повторяющиеся языковые названия нумеруются
+  assert.deepEqual(
+    pick('D/Deadmauvlad Ep 01.mkv', [
+      'D/Audio/Deadmauvlad Ep 01 rus.mka',
+      'D/Audio/Rus2/Deadmauvlad Ep 01 rus.mka',
+      'D/Audio/Deadmauvlad Ep 01 FRE.mka'
+    ]),
+    [['Русская', 'ru'], ['Русская 2', 'ru'], ['Français', 'fr']]
+  );
+
+  // Обычный фильм не меняется
+  assert.deepEqual(
+    pick('M/Movie.2010.1080p.mkv', ['M/Audio/Movie.2010.LostFilm.mka']),
+    [['LostFilm', null]]
+  );
+});
+
+test('уникальность имён не ломает разные названия', () => {
+  // Однобуквенные папки A и B не считаются generic — сохраняются как названия
+  const picked = hlsAudio.pickTracks([{
+    ad_id: '1',
+    path: 'D/X.mkv',
+    shift_ms: 0,
+    list: [
+      { type: 'file', path: 'D/X.mkv', size: 1, sourceLink: 'x' },
+      { type: 'file', path: 'D/A/X rus.mka', size: 1, sourceLink: 's0' },
+      { type: 'file', path: 'D/B/X rus.mka', size: 1, sourceLink: 's1' }
+    ],
+    custom: []
+  }]).map(t => [t.name, t.language]);
+
+  assert.deepEqual(picked, [['A', 'ru'], ['B', 'ru']]);
+});

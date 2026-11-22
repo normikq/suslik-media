@@ -90,14 +90,75 @@ function fileTrackName(videoPath, audioPath) {
     rest = rest.replace(/[._]+/g, " ").replace(/^[\s-]+|[\s-]+$/g, "");
     name = rest || dirBase(audioPath) || baseName(audioPath);
   }
+  // «Deadmauvlad Ep 01 rus» при видео «Deadmauvlad Ep 01»: имя файла повторяет видео (или это голый код языка) —
+  // озвучку называет папка (RUS Sound/AniLibria/… → «AniLibria»), а если папки общие — язык («Русская»)
+  if (uninformative(name, videoPath, audioPath)) {
+    name = folderLabel(audioPath, videoPath) || langLabel(fileTrackLang(audioPath)) || name;
+  }
   return hls.cleanName(name) || stem(audioPath) || "audio";
 }
+
+// хвост имени файла с кодом языка: «… rus», «…_eng», «… [FRE]»
+const LANG_SUFFIX_RE = /(?:^|[\s._\-[(])(rus|eng|ukr|bel|kaz|deu|ger|fra|fre|spa|ita|jpn|kor|chi|zho|por|pol|tur)[\])]?$/i;
+const normWords = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+const stripLangSuffix = s => String(s || "").replace(LANG_SUFFIX_RE, "").trim();
+// номер серии и сезона — не название озвучки
+const EP_WORDS_RE = /\b(s\d{1,2}e\d{1,3}|s\d{1,2}|e\d{1,3}|ep\s*\d{1,3}|episode\s*\d{1,3}|серия\s*\d{1,3}|\d{1,3})\b/gi;
+const coreWords = s => normWords(s).replace(EP_WORDS_RE, " ").replace(/\s+/g, " ").trim();
+
+/** Название ничего не говорит об озвучке: пусто, голый код языка, имя видео (± серия и язык) или имя файла как у видео. */
+function uninformative(name, videoPath, audioPath) {
+  const raw = stripLangTag(name);
+  const n = normWords(stripLangSuffix(raw));
+  if (!n) return true;
+  const v = normWords(stem(videoPath));
+  const a = normWords(stripLangSuffix(stripLangTag(stem(audioPath))));
+  if (n === v || (v && v.startsWith(n) && n.length >= Math.min(8, v.length))) return true;
+  if (n === a && !!v && (a === v || v.startsWith(a) || a.startsWith(v))) return true;
+  // имя файла озвучки — то же название, что у видео, без учёта серии и тегов релиза: «Deadmauvlad Ep 01 rus»
+  const nc = coreWords(stripLangSuffix(raw)), vc = coreWords(stem(videoPath));
+  return !!nc && !!vc && (nc === vc || vc.includes(nc) || nc.includes(vc));
+}
+
+// общие папки озвучек — не название студии
+const GENERIC_DIR_RE = /^(audio|audios|sound|sounds|звук|звуки|аудио|озвучк[аи]?|voice|voices|dub|dubs|track|tracks|addons?|extras?|(rus|eng|ukr|jpn|ru|en|ua|ger|fre|fra|bel|other)\d*([\s._-]*(sound|sounds|audio|audios|dub|dubs|voice|voices|tracks?))?\d*|[a-z]{2,3}\d*)$/i;
+
+/** Ближайшая к файлу «говорящая» папка (между папкой видео и файлом озвучки). */
+function folderLabel(audioPath, videoPath) {
+  const vDir = normPath(videoPath).split("/").slice(0, -1).join("/");
+  let dirs = normPath(audioPath).split("/").slice(0, -1);
+  if (vDir && dirs.join("/").startsWith(vDir)) dirs = dirs.slice(vDir.split("/").length);
+  for (let i = dirs.length - 1; i >= 0; i--) {
+    const d = dirs[i].replace(/^[[(]+|[\])]+$/g, "").replace(/[._]+/g, " ").trim();
+    if (d && !GENERIC_DIR_RE.test(d) && !uninformative(d, videoPath, audioPath)) return d;
+  }
+  return "";
+}
+
+const LANG_NAMES = { ru: "Русская", en: "English", uk: "Українська", be: "Беларуская", kk: "Қазақша", de: "Deutsch", fr: "Français",
+  es: "Español", it: "Italiano", ja: "日本語", ko: "한국어", zh: "中文", pt: "Português", pl: "Polski", tr: "Türkçe" };
+const langLabel = code => (code ? LANG_NAMES[code] || code.toUpperCase() : "");
 
 /** Язык озвучки из раздачи: тег [rus] в имени, иначе кириллица — ru, иначе неизвестен. */
 function fileTrackLang(audioPath) {
   const tag = ca.langTag(baseName(audioPath));
   if (tag) return hlsLang(tag);
+  const suf = LANG_SUFFIX_RE.exec(stem(audioPath));
+  if (suf) return hlsLang(suf[1]);
   return /[а-яё]/i.test(baseName(audioPath)) ? "ru" : null;
+}
+
+/** Одинаковые названия у дорожек одного видео → «Русская», «Русская 2», … (NAME в группе HLS должен быть уникален). */
+function uniqueNames(list) {
+  const seen = new Map();
+  for (const t of list) {
+    const base = t.name;
+    const k = String(base).toLowerCase();
+    const n = (seen.get(k) || 0) + 1;
+    seen.set(k, n);
+    if (n > 1) t.name = `${base} ${n}`;
+  }
+  return list;
 }
 
 /** Название озвучки пользователя: title без хвоста « [lang]» (язык идёт в LANGUAGE), иначе имя файла. */
@@ -142,7 +203,7 @@ function pickTracks(files) {
         base_offset_ms: base, shift_ms: shift, offset_ms: base + shift, src: { ad_id: String(t.audioMagnetId), path: t.audioPath } });
     }
   }
-  return voiceRank.byRank(out);
+  return uniqueNames(voiceRank.byRank(out));
 }
 
 /** Файлы ассета: источник (если его раздача ещё в медиатеке — есть алиас) и алиасы, со сдвигом shift_ms. */
