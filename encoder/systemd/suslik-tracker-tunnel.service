@@ -1,0 +1,26 @@
+# Шаблон: install.sh (SM_TRACKERS=1) подставляет @…@ и кладёт в /etc/systemd/system/suslik-tracker-tunnel.service.
+# Обратный туннель к главному серверу (docs/AI-ORDER.md §6.3): FlareSolverr воркера и SOCKS-выход в интернет
+# с воркера видны сайту на 127.0.0.1 сервера. Воркер за NAT — соединение открывает он сам.
+[Unit]
+Description=Suslik: трекеры через воркер (FlareSolverr + SOCKS для сайта)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=suslik-tunnel
+Group=suslik-tunnel
+ExecStart=/usr/bin/ssh -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile=@HOME@/.ssh/known_hosts \
+  -i @KEY@ -p @SSH_PORT@ \
+  -R 127.0.0.1:@FLARE_PORT@:127.0.0.1:@FLARE_PORT@ \
+  -R 127.0.0.1:@SOCKS_PORT@ \
+  @TARGET@
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -396,6 +396,13 @@ ai.json(task, { system, user, schema, maxTokens, cacheKey, timeoutMs }) → { da
 Поэтому **с воркера идут все запросы к закрытым трекерам**, а не только FlareSolverr: поиск, вход, страницы
 раздач. Сайт на главном сервере остаётся точкой входа и разбирает ответы своим кодом.
 
+**Установка на воркере** — `sudo /opt/suslik/encoder/install.sh` с `SM_TRACKERS=1` и `SM_TRACKER_TUNNEL_SSH`/`_PORT`
+в `/etc/suslik-encoder.env` (образец — `encoder/suslik-encoder.env.example`). Скрипт ставит Docker (если его нет),
+FlareSolverr из `encoder/trackers/docker-compose.yml` в `/opt/flaresolverr`, пользователя `suslik-tunnel` с ключом и службу
+`suslik-tracker-tunnel` (шаблон `encoder/systemd/suslik-tracker-tunnel.service`, ниже — то же по сути), печатает строку для
+`authorized_keys` сервера. Без `SM_TRACKERS=1` эта часть не выполняется, её сбой — только предупреждение; повторный запуск
+ничего не пересоздаёт без изменений. Настройку сервера (пользователь `tunnel`, `sshd_config`) скрипт не делает.
+
 **Как сайт достаёт до воркера** — обратный SSH-туннель с воркера (воркер за NAT, входящих соединений к нему нет):
 
 ```ini
