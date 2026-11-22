@@ -8,6 +8,8 @@
 //    та же правка, что для «Айда»).
 // 3. Один уверенный — { status: "one", film }; несколько — { status: "many", choices } («Вы имели в виду?»);
 //    ни одного — { status: "none" }.
+// 4. Строгие шаги пусты — мягкие (§2.3 п. 4): «название + год» одним названием, без проверки года, без последних слов.
+//    Их кандидаты помечены loose и сами не выбираются (кроме точного «название + число»).
 // Сведения фильма: длительность, режиссёр, постер, описание; для сериала — число серий сезона (/tv/{id}/season/{n}).
 // HTTP подменяется в тестах (_setHttp). Ключ TMDB в журнал не пишется.
 
@@ -122,11 +124,58 @@ async function searchCandidates(parsed) {
     err.status = 502;
     throw err;
   }
+
+  // Мягкие шаги — только когда строгие ничего не нашли. Их кандидаты «неуверенные» (loose): resolveFilm не выбирает
+  // фильм сам, а спрашивает «Вы имели в виду?». Не больше двух названий — чтобы не тратить лишние запросы TMDB.
+  const few = rawTitles.slice(0, 2);
+  const loose = [];
+  // «Бегущий по лезвию 2049»: число — часть названия, а не год. Точное совпадение здесь — уверенное.
+  if (year) loose.push({ titles: few.map(q => `${q} ${year}`), year: null, sure: true });
+  // год назван неверно («Дюна 2020»)
+  if (year) loose.push({ titles: few, year: null });
+  // лишние слова в конце названия («Интерстеллар Нолана», «Дюна новая»): по одному слову, пока остаётся ≥ 1
+  for (let cut = 1; cut <= 2; cut++) {
+    const shorter = [...new Set(few.map(q => q.split(/\s+/)).filter(w => w.length > cut).map(w => w.slice(0, -cut).join(" ")))]
+      .filter(q => normTitle(q).length >= 3);
+    if (shorter.length) loose.push({ titles: shorter, year: null });
+  }
+  for (const step of loose) {
+    const norm = step.titles.map(normTitle).filter(Boolean);
+    const found = new Map();
+    for (const q of step.titles) {
+      for (const type of typesFor(parsed?.kind)) {
+        let data;
+        try {
+          data = await httpGet(`${TMDB}/search/${type}`, { query: q, include_adult: false, language: "ru-RU" });
+        } catch {
+          continue;
+        }
+        for (const item of tmdbCandidates(data && data.results, { year: step.year, kind, defaultType: type })) {
+          const score = nameScore(item, norm);
+          if (!score) continue;
+          const key = `${item.media_type}:${item.id}`;
+          const old = found.get(key);
+          if (!old || old.score < score) found.set(key, { item, score, loose: !(step.sure && score === 2) });
+        }
+      }
+    }
+    if (found.size) {
+      return [...found.values()].sort((a, b) =>
+        b.score - a.score ||
+        (year ? Math.abs(yearOfTmdb(a.item) - year) - Math.abs(yearOfTmdb(b.item) - year) : 0) ||
+        (Number(b.item.popularity) || 0) - (Number(a.item.popularity) || 0));
+    }
+  }
   return [];
 }
 
 /** Один уверенный кандидат? Один с точным названием; или первый заметно популярнее остальных (×5) при точном названии. */
 function confident(cands) {
+  // мягкий шаг: сам выбирается только единственный «уверенный» (точное «название + число»)
+  if (cands.some(c => c.loose)) {
+    const sure = cands.filter(c => !c.loose);
+    return sure.length === 1 ? sure[0] : null;
+  }
   if (cands.length === 1) return cands[0];
   const exact = cands.filter(c => c.score === 2);
   if (exact.length === 1) return exact[0];

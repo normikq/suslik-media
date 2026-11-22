@@ -605,3 +605,28 @@ test("lookup уже заказанного фильма отдаёт order с в
   const other = await orders.lookup({ query: "бьютифул" }, user2);
   assert.equal(other.order.can_switch, false);
 });
+
+test("lookup: ИИ дал неудачное название — пробуются названия разбора без ИИ", async () => {
+  const ctx = setup();
+  const asked = [];
+  orders._setDeps({
+    orderAi: {
+      parseQuery: async () => ({
+        parsed: { kind: "movie", titles: ["Interstellar Nolan"], year: null, season: null, episodes: null, audio: [], edition: null, hints: null, confidence: 0.6 },
+        via: "ai"
+      }),
+      nameFilm: async () => null
+    },
+    tmdb: {
+      resolveFilm: async p => {
+        asked.push(p.titles);
+        return p.titles.includes("Интерстеллар") ? { status: "one", film: { ...ctx.film } } : { status: "none" };
+      },
+      filmById: async () => ({ ...ctx.film })
+    }
+  });
+  const r = await orders.lookup({ query: "Интерстеллар 1080p" }, user);
+  await orders._wait(r.order_id);
+  assert.notEqual(r.status, "not_found");
+  assert.deepEqual(asked, [["Interstellar Nolan"], ["Интерстеллар"]]);
+});

@@ -67,7 +67,11 @@ const EDITION_RULES = [
 const SERIES_WORD = rx(`${NB}(?:сериал\\p{L}*|мультсериал\\p{L}*)${NE}`);
 const MOVIE_WORD = rx(`${NB}(?:фильм\\p{L}*|мультфильм\\p{L}*|кино)${NE}`);
 const STOP_WORDS = new RegExp(`${NB}(?:фильм\\p{L}*|сериал\\p{L}*|мультфильм\\p{L}*|мультсериал\\p{L}*|мульт|кино|хочу|хотим|посмотреть|смотреть|глянуть|найди|найдите|закажи|закажите|заказать|скачать|пожалуйста|плиз|please|в\\s+хорошем\\s+качестве)${NE}`, "giu");
-const YEAR_RE = new RegExp(`${NB}(?:(?:в|за)\\s+)?((?:19|20)\\d{2})(?:\\s*(?:год\\p{L}*|г\\.?))?${NE}`, "giu");
+// Качество, формат релиза и язык: к названию не относятся («Интерстеллар 1080p», «Аватар 2009 BDRip», «Джокер rus»)
+const TECH_WORDS = new RegExp(`${NB}(?:(?:в|на)\\s+)?(?:\\d{3,4}\\s*[pрi]|[248]\\s*[kк]|uhd|ultra\\s*hd|full\\s*hd|fullhd|hd|sdr|hdr(?:10\\+?)?|dolby\\s*vision|dv|imax\\s*enhanced|` +
+  `bd\\s*-?\\s*rip|blu\\s*-?\\s*ray|bdremux|remux|web\\s*-?\\s*dl|web\\s*-?\\s*rip|hd\\s*-?\\s*rip|dvd\\s*-?\\s*rip|hdtv|hevc|avc|[hx]\\s*\\.?\\s*26[45]|` +
+  `rus|russian|eng|english|ukr|на\\s+русском|по\\s*-?\\s*русски|(?:в\\s+)?(?:хорошем|лучшем|отличном|высоком|максимальном)\\s+качеств\\p{L}*|качеств\\p{L}*)${NE}`, "giu");
+const YEAR_RE =new RegExp(`${NB}(?:(?:в|за)\\s+)?((?:19|20)\\d{2})(?:\\s*(?:год\\p{L}*|г\\.?))?${NE}`, "giu");
 
 function cut(text, m) { return text.slice(0, m.index) + " " + text.slice(m.index + m[0].length); }
 
@@ -112,6 +116,7 @@ function parseQuery(input) {
     while ((m = rule.re.exec(text))) { if (!edition) edition = rule.value; text = cut(text, m); }
   }
 
+  text = text.replace(TECH_WORDS, " ").replace(/[([{]\s*[)\]}]/g, " ").replace(/[()[\]{}]/g, " ");
   const kindText = text;
   // Год: последний из найденных; если кроме года ничего нет («1917») — это название.
   const years = [...text.matchAll(YEAR_RE)];

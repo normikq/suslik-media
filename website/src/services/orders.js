@@ -738,6 +738,18 @@ async function lookup(input, user) {
         res = await tmdb.resolveFilm({ ...parsed, titles: named.titles, year: named.year ?? parsed.year });
       }
     }
+    // ИИ мог исказить название (перевёл, «исправил») — попробовать и названия разбора без ИИ
+    if (res.status === "none" && via !== "rules") {
+      let alt = null;
+      try {
+        alt = lazy("./order-parse", "Разбор запроса").parseQuery(text);
+      } catch {
+        alt = null;
+      }
+      const seen = new Set((parsed.titles || []).map(t => String(t).toLowerCase().trim()));
+      const titles = (alt && Array.isArray(alt.titles) ? alt.titles : []).filter(t => !seen.has(String(t).toLowerCase().trim()));
+      if (titles.length) res = await tmdb.resolveFilm({ ...parsed, titles, year: parsed.year ?? alt.year ?? null });
+    }
     if (res.status === "many") return lookupResponse(user, { status: "ambiguous", choices: res.choices, via });
     if (res.status !== "one" || !res.film) return lookupResponse(user, { status: "not_found", via });
     film = res.film;

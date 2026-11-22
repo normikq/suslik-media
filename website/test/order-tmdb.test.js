@@ -86,7 +86,7 @@ test("(a) известный год: поиск фильма с primary_release_
   assert.equal(calls[0].params.primary_release_year, 2021);
 });
 
-test("(a2) известный год: если везде только другой год, возвращает status none", async () => {
+test("(a2) известный год: если везде только другой год, сам не выбирает — спрашивает «Вы имели в виду?»", async () => {
   t._reset();
   const wrongMovie = [{ id: 841, title: "Дюна", release_date: "1984-12-14" }];
   const { fn } = makeFake({
@@ -97,7 +97,8 @@ test("(a2) известный год: если везде только друг�
   t._setHttp(fn);
 
   const res = await t.resolveFilm({ kind: "movie", titles: ["Дюна"], year: 2021 });
-  assert.equal(res.status, "none");
+  assert.equal(res.status, "many");
+  assert.deepEqual(res.choices.map(c => c.id), [841]);
 });
 
 test("(b) Айда: точное совпадение сериала побеждает частичное совпадение фильма", async () => {
@@ -248,4 +249,40 @@ test("(h) filmById с невалидным id: отклоняется со ст�
     () => t.filmById("movie", 0),
     (err) => err && err.status === 400
   );
+});
+
+test("(i) «Бегущий по лезвию 2049»: число — часть названия, точное совпадение выбирается само", async () => {
+  t._reset();
+  const br = { id: 335984, title: "Бегущий по лезвию 2049", original_title: "Blade Runner 2049", release_date: "2017-10-04", popularity: 40 };
+  const old = { id: 78, title: "Бегущий по лезвию", original_title: "Blade Runner", release_date: "1982-06-25", popularity: 30 };
+  const { fn } = makeFake({
+    searchMovie: (params) => (params.primary_release_year ? [] : params.query.includes("2049") ? [br] : [old, br]),
+    movies: { 335984: { ...br, runtime: 164 } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Бегущий по лезвию"], year: 2049 });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 335984);
+});
+
+test("(j) лишнее слово в конце («Интерстеллар Нолана») — вариант «Вы имели в виду?»", async () => {
+  t._reset();
+  const film = { id: 157336, title: "Интерстеллар", original_title: "Interstellar", release_date: "2014-11-05", popularity: 80 };
+  const { fn, calls } = makeFake({
+    searchMovie: (params) => (params.query === "Интерстеллар" ? [film] : []),
+    movies: { 157336: { ...film, runtime: 169 } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Интерстеллар Нолана"], year: null });
+  assert.equal(res.status, "many");
+  assert.deepEqual(res.choices.map(c => c.id), [157336]);
+  assert.ok(calls.some(c => c.params.query === "Интерстеллар"));
+});
+
+test("(k) ничего похожего — по-прежнему status none", async () => {
+  t._reset();
+  const { fn } = makeFake({ searchMovie: [{ id: 1, title: "Совсем другое", release_date: "2001-01-01" }] });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Несуществующий фильм"], year: 2020 });
+  assert.equal(res.status, "none");
 });
