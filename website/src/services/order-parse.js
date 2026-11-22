@@ -66,12 +66,22 @@ const EDITION_RULES = [
 ];
 const SERIES_WORD = rx(`${NB}(?:сериал\\p{L}*|мультсериал\\p{L}*)${NE}`);
 const MOVIE_WORD = rx(`${NB}(?:фильм\\p{L}*|мультфильм\\p{L}*|кино)${NE}`);
-const STOP_WORDS = new RegExp(`${NB}(?:фильм\\p{L}*|сериал\\p{L}*|мультфильм\\p{L}*|мультсериал\\p{L}*|мульт|кино|хочу|хотим|посмотреть|смотреть|глянуть|найди|найдите|закажи|закажите|заказать|скачать|пожалуйста|плиз|please|в\\s+хорошем\\s+качестве)${NE}`, "giu");
+const STOP_WORDS = new RegExp(`${NB}(?:фильм\\p{L}*|сериал\\p{L}*|мультфильм\\p{L}*|мультсериал\\p{L}*|мульт|мультик\\p{L}*|аниме|дорам\\p{L}*|кино|хочу|хотим|посмотреть|смотреть|глянуть|найди|найдите|закажи|закажите|заказать|скачать|пожалуйста|плиз|please|в\\s+хорошем\\s+качестве)${NE}`, "giu");
 // Качество, формат релиза и язык: к названию не относятся («Интерстеллар 1080p», «Аватар 2009 BDRip», «Джокер rus»)
 const TECH_WORDS = new RegExp(`${NB}(?:(?:в|на)\\s+)?(?:\\d{3,4}\\s*[pрi]|[248]\\s*[kк]|uhd|ultra\\s*hd|full\\s*hd|fullhd|hd|sdr|hdr(?:10\\+?)?|dolby\\s*vision|dv|imax\\s*enhanced|` +
-  `bd\\s*-?\\s*rip|blu\\s*-?\\s*ray|bdremux|remux|web\\s*-?\\s*dl|web\\s*-?\\s*rip|hd\\s*-?\\s*rip|dvd\\s*-?\\s*rip|hdtv|hevc|avc|[hx]\\s*\\.?\\s*26[45]|` +
+  `(?:480|576|720|1080|1440|2160)|bd\\s*-?\\s*rip|blu\\s*-?\\s*ray|bdremux|remux|web\\s*-?\\s*dl|web\\s*-?\\s*rip|hd\\s*-?\\s*rip|dvd\\s*-?\\s*rip|hdtv|hevc|avc|[hx]\\s*\\.?\\s*26[45]|` +
   `rus|russian|eng|english|ukr|на\\s+русском|по\\s*-?\\s*русски|(?:в\\s+)?(?:хорошем|лучшем|отличном|высоком|максимальном)\\s+качеств\\p{L}*|качеств\\p{L}*)${NE}`, "giu");
-const YEAR_RE =new RegExp(`${NB}(?:(?:в|за)\\s+)?((?:19|20)\\d{2})(?:\\s*(?:год\\p{L}*|г\\.?))?${NE}`, "giu");
+// Студия без слова «озвучка» («Дом Дракона 1 сезон HDRezka»): только узнаваемые имена — «Гоблин», «Netflix» бывают в названиях
+const BARE_STUDIOS = [
+  ["LostFilm", "lost\\s*film"], ["HDRezka", "hd\\s*rezka(?:\\s+studio)?"], ["OnWave", "on\\s*wave"], ["Кубик в Кубе", "кубик\\s+в\\s+кубе"],
+  ["NewStudio", "new\\s*studio"], ["Jaskier", "jaskier"], ["AlexFilm", "alex\\s*film"], ["Amedia", "amedia"],
+  ["Кураж-Бамбей", "кураж[\\s-]*бамбей"], ["TVShows", "tv\\s*shows"], ["Red Head Sound", "red\\s*head\\s*sound"],
+  ["BaibaKo", "baibako"], ["ColdFilm", "cold\\s*film"], ["IdeaFilm", "idea\\s*film"], ["Novamedia", "novamedia"],
+  ["SDI Media", "sdi\\s*media"], ["AniLibria", "anilibria"], ["AniDUB", "anidub"], ["Flarrow Films", "flarrow\\s*films?"]
+].map(([name, src]) => ({ name, re: new RegExp(`${NB}(?:(?:с|в|со|от)\\s+)?${src}${NE}`, "iu") }));
+// «корейский сериал», «японский мультфильм» — страна при слове «фильм/сериал», а не часть названия
+const COUNTRY_KIND = new RegExp(`${NB}(?:корейск|японск|американск|российск|русск|советск|французск|британск|английск|турецк|индийск|китайск|испанск|немецк|итальянск)\\p{L}*\\s+(?=(?:фильм|сериал|мультфильм|мультсериал|мультик|аниме|дорам)\\p{L}*${NE})`, "giu");
+const YEAR_RE = new RegExp(`${NB}(?:(?:в|за)\\s+)?((?:19|20)\\d{2})(?:\\s*(?:год\\p{L}*|г\\.?))?${NE}`, "giu");
 
 function cut(text, m) { return text.slice(0, m.index) + " " + text.slice(m.index + m[0].length); }
 
@@ -102,7 +112,7 @@ function parseQuery(input) {
     }
   }
 
-  text = text.replace(TECH_WORDS, " ");
+  text = text.replace(TECH_WORDS, " ").replace(COUNTRY_KIND, " ");
   let m;
   while ((m = AUDIO_STUDIO.exec(text))) {
     let name = m[1].replace(/^[«"]|[»"]$/g, "").trim();
@@ -119,6 +129,9 @@ function parseQuery(input) {
     const kindWord = AUDIO_KIND_WORDS.find(k => k.re.test(name));
     audio.push(kindWord ? kindWord.value : name);
     text = text.slice(0, m.index) + " " + text.slice(end);
+  }
+  for (const st of BARE_STUDIOS) {
+    if ((m = st.re.exec(text))) { audio.push(st.name); text = cut(text, m); }
   }
   for (const rule of AUDIO_KIND_WORDS) {
     while ((m = rule.re.exec(text))) { audio.push(rule.value); text = cut(text, m); }

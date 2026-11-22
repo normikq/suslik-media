@@ -56,6 +56,10 @@ function nameScore(item, titles) {
     for (const n of names) {
       if (n === t) return 2;
       if ((` ${n} `.includes(` ${t} `) || ` ${t} `.includes(` ${n} `)) && Math.min(n.length, t.length) >= 3) best = 1;
+      // все слова запроса есть в названии, но не подряд: «Звёздные войны: Империя наносит ответный удар» —
+      // «Звёздные войны: Эпизод 5 — Империя наносит ответный удар»
+      const tw = t.split(" ");
+      if (tw.length >= 2 && t.length >= 8 && tw.every(w => ` ${n} `.includes(` ${w} `))) best = 1;
     }
   }
   return best;
@@ -247,6 +251,36 @@ function toFilm(d, type, seasonData, season) {
   return film;
 }
 
+const CYR = /[а-яё]/i;
+const LATIN_OR_CYR = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{N}\p{P}\p{Zs}&+'’]+$/u;
+/**
+ * Другие названия фильма (альтернативные и переводы TMDB): film.titles — для сравнения с раздачами (медиатека, трекеры).
+ * Русского перевода нет («Cyberpunk: Edgerunners»), а русское альтернативное есть — оно становится названием.
+ */
+function addNames(film, d) {
+  const alt = (d && d.alternative_titles && (d.alternative_titles.results || d.alternative_titles.titles)) || [];
+  const tr = (d && d.translations && d.translations.translations) || [];
+  const text = v => (typeof v === "string" ? v.trim() : "");
+  const ruAlt = alt.filter(x => x && x.iso_3166_1 === "RU").map(x => text(x.title)).filter(Boolean);
+  const ruTr = tr.filter(x => x && x.iso_639_1 === "ru").map(x => text(x.data && (x.data.title || x.data.name))).filter(Boolean);
+  const others = [
+    ...tr.filter(x => x && x.iso_639_1 === "en").map(x => text(x.data && (x.data.title || x.data.name))),
+    ...alt.filter(x => x && ["US", "GB"].includes(x.iso_3166_1)).map(x => text(x.title))
+  ];
+  if (film.title && !CYR.test(film.title) && (ruTr[0] || ruAlt[0])) film.title = ruTr[0] || ruAlt[0];
+  const seen = new Set([film.title, film.original].filter(Boolean).map(normTitle));
+  film.titles = [];
+  for (const t of [...ruTr, ...ruAlt, ...others]) {
+    const k = normTitle(t);
+    // «BB», «BrBa» — сокращения, а не названия: совпали бы с чем попало
+    const abbr = !/\s/.test(t) && t.length <= 6 && (t.match(/\p{Lu}/gu) || []).length >= 2; // «GoT», «LOTR»
+    if (!t || abbr || k.replace(/[^\p{L}]/gu, "").length < 4 || seen.has(k) || !LATIN_OR_CYR.test(t)) continue;
+    seen.add(k);
+    film.titles.push(t);
+    if (film.titles.length >= 8) break;
+  }
+}
+
 /** Фильм по номеру TMDB: { type, id, title, original, year, runtime_min, director, poster, overview, season, season_episodes }. */
 async function filmById(type, id, { season = null } = {}) {
   if (type !== "movie" && type !== "tv") throw Object.assign(new Error("Неверный тип фильма."), { status: 400 });
@@ -256,12 +290,13 @@ async function filmById(type, id, { season = null } = {}) {
   const key = `${type}:${n}|s${s || 0}`;
   const hit = detailsCache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.film };
-  const extra = type === "tv" ? "credits,content_ratings" : "credits,release_dates";
+  const extra = type === "tv" ? "credits,content_ratings,alternative_titles,translations" : "credits,release_dates,alternative_titles,translations";
   const [d, seasonData] = await Promise.all([
     httpGet(`${TMDB}/${type}/${n}`, { language: "ru-RU", append_to_response: extra }),
     s ? httpGet(`${TMDB}/tv/${n}/season/${s}`, { language: "ru-RU" }).catch(() => null) : null
   ]);
   const film = toFilm(d, type, seasonData, s);
+  addNames(film, d);
   if (type === "tv") {
     film.season_years = (Array.isArray(d && d.seasons) ? d.seasons : [])
       .filter(x => x && Number(x.season_number) > 0)
@@ -286,25 +321,32 @@ async function resolveFilm(parsed) {
     let film = await filmById(one.item.media_type, one.item.id, { season });
     // сериал, сезон не назван, а год — не первого сезона: сезон, вышедший в этом году («Бегущие по краю 2026» → 2)
     const year = Number.isInteger(parsed && parsed.year) ? parsed.year : null;
-    if (film.type === "tv" && season == null && year && film.year && year > film.year) {
+    let yearOk = true;
+    if (film.type === "tv" && year && film.year && Math.abs(year - film.year) > 1) {
+      // год не первого сезона: в этом году у сериала должен выходить сезон, иначе это не он («Слава 2022» — не «Слава» 1982)
       const hit = (film.season_years || []).filter(x => x.year === year).pop();
-      if (hit && hit.season > 1) {
+      yearOk = Boolean(hit) || !(film.season_years || []).length;
+      if (hit && hit.season > 1 && season == null) {
         film = await filmById("tv", film.id, { season: hit.season });
         film.season_from_year = hit.season;
       }
     }
-    return { status: "one", film };
+    if (yearOk) return { status: "one", film };
   }
   const top = cands.slice(0, MAX_CHOICES);
-  const choices = await Promise.all(top.map(async c => {
-    try {
-      const f = await filmById(c.item.media_type, c.item.id, { season });
-      return { type: f.type, id: f.id, title: f.title, year: f.year, director: f.director, genre: f.genre, country: f.country, poster: f.poster };
-    } catch {
-      const p = parseDetails(c.item, c.item.media_type);
-      return { type: c.item.media_type, id: c.item.id, title: p.title, year: p.year, director: null, genre: null, country: null, poster: p.poster };
-    }
-  }));
+  const films = await Promise.all(top.map(c => filmById(c.item.media_type, c.item.id, { season }).catch(() => null)));
+  // назван сезон N > 1 — сериалы, где столько сезонов нет, отпадают («Клиника 2 сезон»: Scrubs, а не «Клиника» 2026 с одним);
+  // остался один и совпал точно — он и есть
+  if (season > 1) {
+    const fit = top.map((c, i) => ({ c, f: films[i] })).filter(x => x.f && x.f.type === "tv" && Number(x.f.seasons) >= season);
+    if (fit.length === 1 && !fit[0].c.loose && (fit[0].c.score === 2 || fit[0].c.subtitle)) return { status: "one", film: fit[0].f };
+  }
+  const choices = top.map((c, i) => {
+    const f = films[i];
+    if (f) return { type: f.type, id: f.id, title: f.title, year: f.year, director: f.director, genre: f.genre, country: f.country, poster: f.poster };
+    const p = parseDetails(c.item, c.item.media_type);
+    return { type: c.item.media_type, id: c.item.id, title: p.title, year: p.year, director: null, genre: null, country: null, poster: p.poster };
+  });
   return { status: "many", choices };
 }
 

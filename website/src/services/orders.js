@@ -271,7 +271,16 @@ async function availableFor(film, want) {
   const index = D.tmdbIndex();
   const ad = D.alldebrid();
   const out = [];
-  for (const adId of index.lookup(film.type, film.id)) {
+  const known = (index.lookup(film.type, film.id) || []).map(String);
+  // раздачи без записи в индексе (фоновое сопоставление не нашло фильм по имени: «Киберпанк Бегущие по краю. Сезон 2»,
+  // а у сериала в TMDB только английское название) — по имени раздачи и всем названиям фильма
+  for (const adId of await libraryByName(film, new Set(known))) {
+    known.push(adId);
+    try {
+      index.add(film.type, film.id, adId);
+    } catch {}
+  }
+  for (const adId of known) {
     let files;
     try {
       files = await ad.files(adId);
@@ -307,6 +316,42 @@ async function availableFor(film, want) {
     }
   }
   out.sort((a, b) => (a.episode || 0) - (b.episode || 0) || (a.status === "ready" ? -1 : 1));
+  return out;
+}
+
+/** «Dune.2021.2160p.UHD.BluRay» → «Dune (2021)», «Cyberpunk.Edgerunners.S02.1080p» → «Cyberpunk Edgerunners»; с пробелами — как есть. */
+function sceneName(raw) {
+  if (/\s/.test(raw)) return raw;
+  const sp = raw.replace(/[._]+/g, " ").trim();
+  const m = /\s((?:19|20)\d{2})(?=\s|$)|\sS\d{1,2}(?:E\d{1,3})?(?=\s|$)|\s\d{3,4}p(?=\s|$)/i.exec(sp);
+  return m ? sp.slice(0, m.index) + (m[1] ? ` (${m[1]})` : "") : sp;
+}
+
+/**
+ * Раздачи медиатеки, чьё имя — одно из названий фильма (film.title, original, film.titles из TMDB), кроме known.
+ * Только точное совпадение названия (order-search.matchFilm); у фильма в имени раздачи нужен год — без него
+ * «Дюна» подошла бы к любой «Дюне». → [ad_id].
+ */
+async function libraryByName(film, known) {
+  const search = safe(() => D.orderSearch());
+  if (!search || typeof search.parseReleaseTitle !== "function" || typeof search.matchFilm !== "function") return [];
+  let magnets;
+  try {
+    magnets = await D.alldebrid().magnets();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const m of Array.isArray(magnets) ? magnets : []) {
+    if (!m || m.statusCode !== 4 || known.has(String(m.id))) continue;
+    const raw = String(m.name || m.filename || "");
+    if (!raw) continue;
+    const name = sceneName(raw);
+    const parsed = safe(() => search.parseReleaseTitle(name));
+    if (!parsed || (film.type === "movie" && !parsed.year)) continue;
+    const r = safe(() => search.matchFilm(parsed, film));
+    if (r && r.ok && /^название совпало/.test(r.why)) out.push(String(m.id));
+  }
   return out;
 }
 

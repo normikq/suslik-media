@@ -17,6 +17,9 @@ const AD_ID = /^\d{1,20}$/;
 const BACKGROUND_MAX = 16;
 const DAY_MS = 24 * 3600 * 1000;
 
+const MISS_MS = 7 * DAY_MS;
+// раздачи, которые фоновый проход не сопоставил: неделю не пробуются, иначе каждый день занимают все места прохода
+const missed = new Map(); // adId → ms
 const index = new Map(); // "movie:45958" → Set<adId>
 const byAd = new Map(); // adId → Set<key>
 
@@ -142,10 +145,13 @@ async function backgroundPass(deps = {}, max = BACKGROUND_MAX) {
     for (const m of magnets) {
       if (looked >= max) break;
       if (m.statusCode !== 4 || has(m.id) || !Array.isArray(m.files) || !m.files.length) continue;
+      const at = missed.get(String(m.id));
+      if (at && Date.now() - at < MISS_MS) continue;
       looked++;
       try {
         const body = await details(m);
         if (body && body.found && add(body.type, body.tmdb_id, m.id)) added++;
+        else if (!(body && body.found)) missed.set(String(m.id), Date.now());
       } catch {
         /* сеть: в следующий раз */
       }
@@ -193,6 +199,7 @@ module.exports = {
   BACKGROUND_MAX,
   _reset() {
     index.clear();
+    missed.clear();
     byAd.clear();
   },
   _file: FILE

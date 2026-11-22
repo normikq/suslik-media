@@ -94,3 +94,29 @@ describe("parseQuery: студия из нескольких слов", () => {
     assert.deepEqual(r.audio, ["LostFilm"]);
   });
 });
+
+// Набор test/fixtures/order-queries-rules.json — 219 вариаций запросов (год, сезоны, серии, озвучки, качество, вводные
+// слова, регистр, знаки), разбор без ИИ. Порог — не ниже достигнутого 22.11: регрессия в правилах заметна сразу.
+describe("parseQuery: широкий набор вариаций (без ИИ)", () => {
+  const set = require("./fixtures/order-queries-rules.json");
+  const n = s => normTitle(s);
+  const has = (list, x) => list.some(g => n(g).includes(n(x)) || n(x).includes(n(g)));
+  const score = { year: 0, season: 0, episodes: 0, audio: 0, edition: 0, title: 0 };
+  const misses = { title: [] };
+  for (const { query, expect: e } of set) {
+    const p = parseQuery(query);
+    if (p.year === e.year) score.year++;
+    if (p.season === e.season) score.season++;
+    if (JSON.stringify(p.episodes) === JSON.stringify(e.episodes)) score.episodes++;
+    if (e.audio.every(a => has(p.audio, a)) && (e.audio.length > 0 || !p.audio.length)) score.audio++;
+    if (e.edition == null ? p.edition == null : n(p.edition || "").slice(0, 5) === n(e.edition).slice(0, 5)) score.edition++;
+    if (e.titles.some(t => p.titles.some(g => n(g) === n(t)))) score.title++;
+    else misses.title.push(query);
+  }
+  const min = { year: 218, season: 219, episodes: 219, audio: 219, edition: 219, title: 215 };
+  for (const k of Object.keys(min)) {
+    it(`${k}: не меньше ${min[k]} из ${set.length}`, () => {
+      assert.ok(score[k] >= min[k], `${k}: ${score[k]} из ${set.length}` + (k === "title" ? ` — ${misses.title.join(" | ")}` : ""));
+    });
+  }
+});

@@ -630,3 +630,208 @@ test("lookup: ИИ дал неудачное название — пробуют
   assert.notEqual(r.status, "not_found");
   assert.deepEqual(asked, [["Interstellar Nolan"], ["Интерстеллар"]]);
 });
+test("libraryByName: находит готовый сериал в медиатеке по имени раздачи и добавляет в tmdbIndex", async () => {
+  const ctx = setup({ tv: true });
+  const { parseReleaseTitle, matchFilm } = require("../src/services/order-search");
+  const film = {
+    type: "tv",
+    id: 105248,
+    title: "Киберпанк: Бегущие по краю",
+    original: "Cyberpunk: Edgerunners",
+    year: 2022,
+    season_episodes: 2,
+    titles: ["Cyberpunk: Edgerunners 2"],
+    directors: []
+  };
+  const added = [];
+  ctx.magnets = [{ id: 777, statusCode: 4, name: "Киберпанк Бегущие по краю. Сезон 2", hash: null }];
+  ctx.filesById[777] = [
+    { path: "Cyberpunk/Cyberpunk.S02E01.mkv", size: 1e9 },
+    { path: "Cyberpunk/Cyberpunk.S02E02.mkv", size: 1e9 }
+  ];
+  ctx.statuses["777|Cyberpunk/Cyberpunk.S02E01.mkv"] = { status: "ready", hls_id: "h1" };
+  ctx.statuses["777|Cyberpunk/Cyberpunk.S02E02.mkv"] = { status: "ready", hls_id: "h1" };
+
+  orders._setDeps({
+    orderAi: {
+      parseQuery: async () => ({
+        parsed: {
+          kind: "series",
+          titles: ["Киберпанк бегущие по краю"],
+          year: null,
+          season: 2,
+          episodes: null,
+          audio: [],
+          edition: null,
+          hints: null,
+          confidence: 0.9
+        },
+        via: "rules"
+      }),
+      nameFilm: async () => null
+    },
+    orderSearch: {
+      parseReleaseTitle,
+      matchFilm,
+      find: async () => ctx.findResult,
+      reasonText: () => "причина"
+    },
+    tmdbIndex: {
+      lookup: () => [],
+      add: (type, id, adId) => added.push([type, id, adId]),
+      remove() {},
+      startBackground() {},
+      stopBackground() {}
+    },
+    tmdb: {
+      resolveFilm: async () => ({ status: "one", film }),
+      filmById: async () => film
+    }
+  });
+
+  const r = await orders.lookup({ query: "киберпанк бегущие по краю 2 сезон" }, user);
+  assert.equal(r.status, "ready");
+  assert.equal(r.available.length, 2);
+  assert.ok(r.available.every(a => a.ad_id === "777"));
+  assert.deepEqual(added, [["tv", 105248, "777"]]);
+});
+
+test("libraryByName: фильм без года в имени раздачи не считается готовым", async () => {
+  const ctx = setup();
+  const { parseReleaseTitle, matchFilm } = require("../src/services/order-search");
+  const film = { type: "movie", id: 438631, title: "Дюна", original: "Dune", year: 2021, directors: [] };
+  const added = [];
+  ctx.magnets = [{ id: 777, statusCode: 4, name: "Дюна", hash: null }];
+  ctx.filesById[777] = [{ path: "Dune.mkv", size: 8e9 }];
+  ctx.statuses["777|Dune.mkv"] = { status: "ready", hls_id: "h1" };
+
+  orders._setDeps({
+    orderSearch: {
+      parseReleaseTitle,
+      matchFilm,
+      find: async () => ctx.findResult,
+      reasonText: () => "причина"
+    },
+    tmdbIndex: {
+      lookup: () => [],
+      add: (type, id, adId) => added.push([type, id, adId]),
+      remove() {},
+      startBackground() {},
+      stopBackground() {}
+    },
+    tmdb: {
+      resolveFilm: async () => ({ status: "one", film }),
+      filmById: async () => film
+    }
+  });
+
+  const r = await orders.lookup({ query: "Дюна 2021" }, user);
+  await orders._wait(r.order_id);
+  assert.notEqual(r.status, "ready");
+  assert.deepEqual(added, []);
+});
+
+test("libraryByName: фильм с релизным именем без пробелов и годом считается готовым", async () => {
+  const ctx = setup();
+  const { parseReleaseTitle, matchFilm } = require("../src/services/order-search");
+  const film = { type: "movie", id: 438631, title: "Дюна", original: "Dune", year: 2021, directors: [] };
+  const added = [];
+  ctx.magnets = [{ id: 777, statusCode: 4, name: "Dune.2021.2160p.UHD.BluRay", hash: null }];
+  ctx.filesById[777] = [{ path: "Dune.2021.mkv", size: 8e9 }];
+  ctx.statuses["777|Dune.2021.mkv"] = { status: "ready", hls_id: "h1" };
+
+  orders._setDeps({
+    orderSearch: {
+      parseReleaseTitle,
+      matchFilm,
+      find: async () => ctx.findResult,
+      reasonText: () => "причина"
+    },
+    tmdbIndex: {
+      lookup: () => [],
+      add: (type, id, adId) => added.push([type, id, adId]),
+      remove() {},
+      startBackground() {},
+      stopBackground() {}
+    },
+    tmdb: {
+      resolveFilm: async () => ({ status: "one", film }),
+      filmById: async () => film
+    }
+  });
+
+  const r = await orders.lookup({ query: "Дюна 2021" }, user);
+  assert.equal(r.status, "ready");
+  assert.deepEqual(added, [["movie", 438631, "777"]]);
+});
+
+test("libraryByName: раздача другого года не подходит к фильму", async () => {
+  const ctx = setup();
+  const { parseReleaseTitle, matchFilm } = require("../src/services/order-search");
+  const film = { type: "movie", id: 438631, title: "Дюна", original: "Dune", year: 2021, directors: [] };
+  const added = [];
+  ctx.magnets = [{ id: 777, statusCode: 4, name: "Дюна (1984)", hash: null }];
+  ctx.filesById[777] = [{ path: "Dune.1984.mkv", size: 8e9 }];
+  ctx.statuses["777|Dune.1984.mkv"] = { status: "ready", hls_id: "h1" };
+
+  orders._setDeps({
+    orderSearch: {
+      parseReleaseTitle,
+      matchFilm,
+      find: async () => ctx.findResult,
+      reasonText: () => "причина"
+    },
+    tmdbIndex: {
+      lookup: () => [],
+      add: (type, id, adId) => added.push([type, id, adId]),
+      remove() {},
+      startBackground() {},
+      stopBackground() {}
+    },
+    tmdb: {
+      resolveFilm: async () => ({ status: "one", film }),
+      filmById: async () => film
+    }
+  });
+
+  const r = await orders.lookup({ query: "Дюна 2021" }, user);
+  await orders._wait(r.order_id);
+  assert.notEqual(r.status, "ready");
+  assert.deepEqual(added, []);
+});
+
+test("libraryByName: раздача из index.lookup не дублируется в available и add не вызывается", async () => {
+  const ctx = setup();
+  const { parseReleaseTitle, matchFilm } = require("../src/services/order-search");
+  const film = { type: "movie", id: 438631, title: "Дюна", original: "Dune", year: 2021, directors: [] };
+  const added = [];
+  ctx.magnets = [{ id: 777, statusCode: 4, name: "Dune.2021.2160p.UHD.BluRay", hash: null }];
+  ctx.filesById[777] = [{ path: "Dune.2021.mkv", size: 8e9 }];
+  ctx.statuses["777|Dune.2021.mkv"] = { status: "ready", hls_id: "h1" };
+
+  orders._setDeps({
+    orderSearch: {
+      parseReleaseTitle,
+      matchFilm,
+      find: async () => ctx.findResult,
+      reasonText: () => "причина"
+    },
+    tmdbIndex: {
+      lookup: () => ["777"],
+      add: (type, id, adId) => added.push([type, id, adId]),
+      remove() {},
+      startBackground() {},
+      stopBackground() {}
+    },
+    tmdb: {
+      resolveFilm: async () => ({ status: "one", film }),
+      filmById: async () => film
+    }
+  });
+
+  const r = await orders.lookup({ query: "Дюна 2021" }, user);
+  assert.equal(r.status, "ready");
+  assert.equal(r.available.length, 1);
+  assert.equal(r.available[0].ad_id, "777");
+  assert.deepEqual(added, []);
+});

@@ -346,3 +346,122 @@ test("(p) шаг с годом нашёл только частичные сов
   assert.equal(res.status, "one");
   assert.equal(res.film.id, 70523);
 });
+test("(q) filmById (tv): если в title нет кириллицы, берётся RU-альтернативное название, а film.titles фильтрует языки и повторы", async () => {
+  t._reset();
+  const { fn } = makeFake({
+    tvs: {
+      105248: {
+        id: 105248,
+        name: "Cyberpunk: Edgerunners",
+        original_name: "Cyberpunk: Edgerunners",
+        first_air_date: "2022-09-13",
+        alternative_titles: {
+          results: [
+            { iso_3166_1: "RU", title: "Киберпанк: Бегущие по краю" },
+            { iso_3166_1: "RU", title: "Киберпанк: Бегущие по краю 2" },
+            { iso_3166_1: "US", title: "Cyberpunk: Edgerunners 2" },
+            { iso_3166_1: "JP", title: "サイバーパンク" },
+            { iso_3166_1: "UA", title: "Кіберпанк" },
+          ],
+        },
+        translations: { translations: [] },
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const film = await t.filmById("tv", 105248, { season: 1 });
+  assert.equal(film.title, "Киберпанк: Бегущие по краю");
+  assert.equal(film.original, "Cyberpunk: Edgerunners");
+  assert.ok(film.titles.includes("Киберпанк: Бегущие по краю 2"));
+  assert.ok(film.titles.includes("Cyberpunk: Edgerunners 2"));
+  assert.ok(!film.titles.includes("サイバーパンク"));
+  assert.ok(!film.titles.includes("Кіберпанк"));
+  assert.ok(!film.titles.includes("Киберпанк: Бегущие по краю"));
+});
+
+test("(r) filmById (movie): кириллический title не меняется, короткие альтернативные названия отбрасываются", async () => {
+  t._reset();
+  const { fn } = makeFake({
+    movies: {
+      1001: {
+        id: 1001,
+        title: "Во все тяжкие",
+        original_title: "Breaking Bad",
+        release_date: "2008-01-20",
+        alternative_titles: {
+          titles: [
+            { iso_3166_1: "RU", title: "BB" },
+            { iso_3166_1: "US", title: "BrBa" },
+            { iso_3166_1: "US", title: "Breaking Bad Extended" },
+          ],
+        },
+        translations: { translations: [] },
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  const film = await t.filmById("movie", 1001);
+  assert.equal(film.title, "Во все тяжкие");
+  assert.ok(!film.titles.includes("BB"));
+  assert.ok(!film.titles.includes("BrBa"));
+  assert.ok(film.titles.includes("Breaking Bad Extended"));
+});
+
+test("(s) filmById: запрос деталей содержит append_to_response с alternative_titles и translations", async () => {
+  t._reset();
+  const { fn, calls } = makeFake({
+    movies: {
+      438631: {
+        id: 438631,
+        title: "Дюна",
+        original_title: "Dune",
+        release_date: "2021-09-15",
+      },
+    },
+  });
+  t._setHttp(fn);
+
+  await t.filmById("movie", 438631);
+  const detailsCall = calls.find((c) => c.url.endsWith("/movie/438631"));
+  assert.ok(detailsCall);
+  assert.ok(detailsCall.params.append_to_response.includes("alternative_titles"));
+  assert.ok(detailsCall.params.append_to_response.includes("translations"));
+});
+
+test("(t) все слова запроса есть в названии не подряд — вариант на выбор («Империя наносит ответный удар»)", async () => {
+  t._reset();
+  const sw = { id: 1891, title: "Звёздные войны: Эпизод 5 — Империя наносит ответный удар", original_title: "The Empire Strikes Back", release_date: "1980-05-20" };
+  const { fn } = makeFake({ searchMovie: [sw], movies: { 1891: sw } });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Звёздные войны: Империя наносит ответный удар"], year: null });
+  assert.equal(res.status, "many");
+  assert.deepEqual(res.choices.map(c => c.id), [1891]);
+});
+
+test("(u) назван сезон N: сериал-тёзка без N сезонов отпадает, оставшийся выбирается сам", async () => {
+  t._reset();
+  const scrubs = { id: 4556, name: "Клиника", original_name: "Scrubs", first_air_date: "2001-10-02", popularity: 30 };
+  const other = { id: 9999, name: "Клиника", original_name: "Klinika", first_air_date: "2026-01-10", popularity: 25 };
+  const { fn } = makeFake({
+    searchTv: [scrubs, other],
+    tvs: { 4556: { ...scrubs, number_of_seasons: 9 }, 9999: { ...other, number_of_seasons: 1 } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "series", titles: ["Клиника"], year: null, season: 2 });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 4556);
+});
+
+test("(v) сериал другого года без сезона в году запроса сам не выбирается («Слава 2022» — не «Слава» 1982)", async () => {
+  t._reset();
+  const old = { id: 50, name: "Слава", original_name: "Fame", first_air_date: "1982-01-07", popularity: 10 };
+  const { fn } = makeFake({
+    searchTv: (params) => (params.first_air_date_year ? [] : [old]),
+    tvs: { 50: { ...old, number_of_seasons: 6, seasons: [1, 2, 3, 4, 5, 6].map(n => ({ season_number: n, air_date: `${1981 + n}-01-01` })) } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "series", titles: ["Слава"], year: 2022 });
+  assert.equal(res.status, "many");
+});
