@@ -265,6 +265,52 @@ function parseEp(code) {
   return m ? { season: Number(m[1]), episode: Number(m[2]) } : null;
 }
 
+const filmNames = film => [...new Set([film.title, film.original, ...(Array.isArray(film.titles) ? film.titles : [])]
+  .filter(Boolean).map(require("./order-parse").normTitle).filter(Boolean))];
+
+/**
+ * Серия файла для заказа → { season, episode } | null. Сначала hls.episodeOf; он не знает названия сериала и не
+ * понимает «Cyberpunk Edgerunners 2 - 03 [WEB-DL].mkv», где сезон — номер после названия. Здесь название известно:
+ * «<название> <season> - <серия>». Общий episodeOf так не расширить: «2» бывает частью названия, а от его ответа
+ * зависят ключи переиспользования и замена ассетов на CDN.
+ */
+function episodeIn(film, path, season) {
+  const known = parseEp(D.hls().episodeOf(path));
+  if (known || !film || !(season > 1)) return known;
+  const base = String(path).split(/[\\/]/).pop().replace(/^(?:\s*\[[^\]]*\])+[\s._]*/, "").toLowerCase().replace(/ё/g, "е");
+  for (const name of filmNames(film)) {
+    const words = name.split(" ").join("[^\\p{L}\\p{N}]+");
+    const m = new RegExp(`^${words}[^\\p{L}\\p{N}]+${season}[\\s._]*[-–—][\\s._]*(\\d{1,3})(?![\\p{L}\\p{N}]|\\s*[-–—]\\s*\\d)`, "u").exec(base);
+    if (m && Number(m[1]) > 0) return { season, episode: Number(m[1]) };
+  }
+  return null;
+}
+
+/** Сезон из «Название N» без слова «сезон» («cyberpunk edgerunners 2»); само название с числом — не сезон. → N | null. */
+function seasonFromTitle(film, titles) {
+  const { normTitle } = require("./order-parse");
+  const own = [film.title, film.original].filter(Boolean).map(normTitle);
+  const names = filmNames(film);
+  for (const t of (Array.isArray(titles) ? titles : []).map(normTitle)) {
+    const m = /^(.+) (\d{1,2})$/.exec(t);
+    if (!m || own.includes(t) || !names.includes(m[1])) continue;
+    const n = Number(m[2]);
+    if (n > 1 && n <= Number(film.seasons)) return n;
+  }
+  return null;
+}
+
+/** [1,2,3,4,7] → «1–4, 7». */
+function episodeRanges(list) {
+  const runs = [];
+  for (const e of [...list].sort((a, b) => a - b)) {
+    const last = runs[runs.length - 1];
+    if (last && e === last[1] + 1) last[1] = e;
+    else runs.push([e, e]);
+  }
+  return runs.map(([a, b]) => (a === b ? String(a) : `${a}–${b}`)).join(", ");
+}
+
 /** Готовое и кодирующееся по фильму: [{ episode|null, ad_id, path, hls_id, status: "ready"|"encoding", eta_s }]. */
 async function availableFor(film, want) {
   const hls = D.hls();
@@ -305,7 +351,7 @@ async function availableFor(film, want) {
       continue;
     }
     for (const f of vids) {
-      const ep = parseEp(hls.episodeOf(f.path));
+      const ep = episodeIn(film, f.path, want.season || 1);
       if (!ep || ep.season !== (want.season || 1)) continue;
       const st = statusOf(f);
       if (!st) continue;
@@ -387,22 +433,36 @@ async function libraryCandidates(o) {
     const vids = hls.videoFiles(files);
     if (!vids.length) continue;
     let have = null;
+    const started = new Set(); // серии этой раздачи, которые уже на CDN или кодируются
     if (film.type === "tv") {
-      have = new Set(vids.map(f => parseEp(hls.episodeOf(f.path))).filter(e => e && e.season === season).map(e => e.episode));
+      have = new Set();
+      for (const f of vids) {
+        const e = episodeIn(film, f.path, season);
+        if (!e || e.season !== season) continue;
+        have.add(e.episode);
+        if (["ready", "cold", "restoring", "encoding"].includes(hls.statusFor(adId, f.path).status)) started.add(e.episode);
+      }
       if (!have.size || (wanted && !wanted.every(e => have.has(e)))) continue;
     }
     const m = byId.get(adId) || {};
     const size = vids.reduce((a, f) => a + (Number(f.size) || 0), 0);
+    const name = String(m.name || m.filename || `Раздача ${adId}`);
+    const why = [];
+    if (film.type === "tv") {
+      if (started.size) why.push(`в этой раздаче уже готовы или кодируются серии ${episodeRanges(started)}`);
+      why.push(`подготовить серии ${episodeRanges((wanted || [...have]).filter(e => !started.has(e)))}`);
+    } else why.push("уже в медиатеке");
     out.push({
       key: `library:${adId}`, ad_id: adId, infoHash: m.hash ? String(m.hash).toLowerCase() : null,
       magnet: m.hash ? `magnet:?xt=urn:btih:${String(m.hash).toLowerCase()}` : null, lazy: null, result_id: null,
-      tracker: "library", sources: ["library"], title: String(m.name || m.filename || `Раздача ${adId}`), size,
+      tracker: "library", sources: ["library"], title: name, size, started: started.size,
       seeders: 0, parsed: null, in_library: true, cached: false, score: 1e9,
-      reasons: [film.type === "tv" ? `уже в медиатеке: серии ${[...have].sort((a, b) => a - b).join(", ")}` : "уже в медиатеке"],
-      confidence: 1, label: "Уже в медиатеке", eta_s: null
+      reasons: why,
+      confidence: 1, label: `Уже в медиатеке · ${name}`, eta_s: null
     });
   }
-  return out;
+  // раздач сезона бывает несколько: продолжать ту, где он уже начат, а не первую попавшуюся (иначе «вторая версия»)
+  return out.sort((a, b) => b.started - a.started);
 }
 
 async function libraryHashes() {
@@ -862,6 +922,13 @@ async function lookup(input, user) {
     if (res.status === "many") return lookupResponse(user, { status: "ambiguous", choices: res.choices, via });
     if (res.status !== "one" || !res.film) return lookupResponse(user, { status: "not_found", via });
     film = res.film;
+    if (film.type === "tv" && !(parsed.season > 0) && !film.season_from_year) {
+      const n = seasonFromTitle(film, parsed.titles);
+      if (n) {
+        film = await tmdb.filmById("tv", film.id, { season: n }); // число серий — этого сезона
+        parsed = { ...parsed, season: n };
+      }
+    }
     want = {
       season: film.type === "tv" ? (Number.isInteger(parsed.season) && parsed.season > 0 ? parsed.season : film.season_from_year || 1) : null,
       episodes: film.type === "tv" ? normEpisodes(parsed.episodes) : null,
@@ -1241,7 +1308,7 @@ async function onFilesReady(o) {
     const wanted = normEpisodes(o.want.episodes);
     const byEp = new Map();
     for (const f of vids) {
-      const ep = parseEp(hls.episodeOf(f.path));
+      const ep = episodeIn({ ...o.film, title: o.tmdb.title, original: o.tmdb.original }, f.path, o.want.season || 1);
       if (!ep || ep.season !== (o.want.season || 1) || (wanted && !wanted.includes(ep.episode))) continue;
       const prev = byEp.get(ep.episode);
       if (!prev || (Number(f.size) || 0) > prev.size) byEp.set(ep.episode, { path: f.path, size: Number(f.size) || 0, episode: ep.episode });

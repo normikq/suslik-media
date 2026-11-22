@@ -465,3 +465,19 @@ test("(v) сериал другого года без сезона в году �
   const res = await t.resolveFilm({ kind: "series", titles: ["Слава"], year: 2022 });
   assert.equal(res.status, "many");
 });
+
+test("(w) пустая запись-дубль «Название 2» уступает сериалу «Название» с сезоном 2", async () => {
+  t._reset();
+  const stub = { id: 342045, name: "Cyberpunk: Edgerunners 2", original_name: "Cyberpunk: Edgerunners 2", first_air_date: "", popularity: 1 };
+  const show = { id: 105248, name: "Cyberpunk: Edgerunners", original_name: "Cyberpunk: Edgerunners", first_air_date: "2022-09-13", popularity: 60 };
+  const { fn } = makeFake({
+    searchTv: (params) => (/2$/.test(params.query) ? [stub] : [show]),
+    tvs: { 342045: { ...stub, number_of_seasons: 1 }, 105248: { ...show, number_of_seasons: 2 } },
+    seasons: { "105248:2": { episodes: Array.from({ length: 10 }, () => ({ runtime: 26 })) } },
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "unknown", titles: ["cyberpunk edgerunners 2"], year: null, season: null });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 105248);
+  assert.equal(res.film.season_episodes, 10);
+});

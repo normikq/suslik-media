@@ -308,6 +308,21 @@ async function filmById(type, id, { season = null } = {}) {
 }
 
 /**
+ * Пустая запись-дубль TMDB «Название N» (без года и постера: tv 342045 «Cyberpunk: Edgerunners 2») — а настоящий
+ * сериал «Название», где есть сезон N (105248). → сериал с этим сезоном | null.
+ */
+async function parentSeries(film, parsed) {
+  if (film.type !== "tv" || film.year || film.poster) return null;
+  const words = normTitle(film.title).split(" ");
+  const n = Number(words[words.length - 1]);
+  if (words.length < 2 || !Number.isInteger(n) || n < 2 || n > 30) return null;
+  if (Number.isInteger(parsed && parsed.season) && parsed.season !== n) return null;
+  const base = words.slice(0, -1).join(" ");
+  const res = await resolveFilm({ ...parsed, titles: [base], kind: "series", season: n, year: null });
+  return res.status === "one" && res.film.year && Number(res.film.seasons) >= n ? res.film : null;
+}
+
+/**
  * Разобранный запрос (§2.2) → { status: "one", film } | { status: "many", choices: [{type,id,title,year,director,genre,country,poster}] }
  * | { status: "none" }. Без ключа TMDB — ошибка 503, TMDB недоступен — 502.
  */
@@ -319,6 +334,8 @@ async function resolveFilm(parsed) {
   const one = confident(cands);
   if (one) {
     let film = await filmById(one.item.media_type, one.item.id, { season });
+    const parent = await parentSeries(film, parsed);
+    if (parent) return { status: "one", film: parent };
     // сериал, сезон не назван, а год — не первого сезона: сезон, вышедший в этом году («Бегущие по краю 2026» → 2)
     const year = Number.isInteger(parsed && parsed.year) ? parsed.year : null;
     let yearOk = true;
