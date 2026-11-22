@@ -61,6 +61,15 @@ function nameScore(item, titles) {
   return best;
 }
 
+/** Запрос — название до подзаголовка («Слово пацана» для «Слово пацана. Кровь на асфальте», «… : На заре справедливости»). */
+function subtitleMatch(item, titles) {
+  const raw = [item.title, item.original_title, item.name, item.original_name].filter(Boolean);
+  return raw.some(r => {
+    const head = String(r).split(/[:.]\s|\s[-–—]\s/)[0];
+    return head !== r && titles.includes(normTitle(head));
+  });
+}
+
 function typesFor(kind) {
   if (kind === "movie") return ["movie"];
   if (kind === "series" || kind === "tv") return ["tv"];
@@ -83,7 +92,7 @@ async function searchCandidates(parsed) {
 
   const collect = (results, defaultType) =>
     tmdbCandidates(results, { year, kind, defaultType })
-      .map(item => ({ item, score: nameScore(item, titles) }))
+      .map(item => ({ item, score: nameScore(item, titles), subtitle: subtitleMatch(item, titles) }))
       .filter(c => c.score > 0);
 
   const steps = [];
@@ -137,8 +146,12 @@ async function searchCandidates(parsed) {
   for (let cut = 1; cut <= 2; cut++) {
     const shorter = [...new Set(few.map(q => q.split(/\s+/)).filter(w => w.length > cut).map(w => w.slice(0, -cut).join(" ")))]
       .filter(q => normTitle(q).length >= 3);
-    if (shorter.length) loose.push({ titles: shorter, year: null });
+    if (shorter.length) loose.push({ titles: shorter, year: null, within: true });
   }
+  // слова исходного запроса: укороченный поиск берёт только фильмы, всё название которых есть в запросе
+  // («Интерстеллар Нолана» → «Интерстеллар»; «зеленая миля» → не «Зелёная комната»)
+  const queryWords = new Set(few.flatMap(q => normTitle(q).split(" ")).filter(Boolean));
+  const inQuery = item => namesOf(item).some(n => n.split(" ").every(w => queryWords.has(w)));
   for (const step of loose) {
     const norm = step.titles.map(normTitle).filter(Boolean);
     const found = new Map();
@@ -152,7 +165,7 @@ async function searchCandidates(parsed) {
         }
         for (const item of tmdbCandidates(data && data.results, { year: step.year, kind, defaultType: type })) {
           const score = nameScore(item, norm);
-          if (!score) continue;
+          if (!score || (step.within && !inQuery(item))) continue;
           const key = `${item.media_type}:${item.id}`;
           const old = found.get(key);
           if (!old || old.score < score) found.set(key, { item, score, loose: !(step.sure && score === 2) });
@@ -176,7 +189,9 @@ function confident(cands) {
     const sure = cands.filter(c => !c.loose);
     return sure.length === 1 ? sure[0] : null;
   }
-  if (cands.length === 1) return cands[0];
+  // единственный, но совпал лишь частью названия («Дюна 2020» → «Ходящий по дюнам», Dune Drifter) — спросить
+  // «Слово пацана» → «Слово пацана. Кровь на асфальте»: запрос — название до подзаголовка — тоже уверенно
+  if (cands.length === 1) return cands[0].score === 2 || cands[0].subtitle ? cands[0] : null;
   const exact = cands.filter(c => c.score === 2);
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) {

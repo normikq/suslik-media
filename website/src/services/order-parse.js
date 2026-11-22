@@ -102,12 +102,23 @@ function parseQuery(input) {
     }
   }
 
+  text = text.replace(TECH_WORDS, " ");
   let m;
   while ((m = AUDIO_STUDIO.exec(text))) {
-    const name = m[1].replace(/^[«"]|[»"]$/g, "").trim();
+    let name = m[1].replace(/^[«"]|[»"]$/g, "").trim();
+    let end = m.index + m[0].length;
+    // студия из нескольких слов («Red Head Sound», «Кураж Бамбей»): ещё до двух слов латиницей или с заглавной
+    if (!/^[«"]/.test(m[1])) {
+      for (let k = 0; k < 2; k++) {
+        const w = /^\s+([A-Za-z][\w.\-]*|[А-ЯЁ][\p{L}\p{N}.\-]*)(?![\p{L}\p{N}])/u.exec(text.slice(end));
+        if (!w) break;
+        name += " " + w[1];
+        end += w[0].length;
+      }
+    }
     const kindWord = AUDIO_KIND_WORDS.find(k => k.re.test(name));
     audio.push(kindWord ? kindWord.value : name);
-    text = cut(text, m);
+    text = text.slice(0, m.index) + " " + text.slice(end);
   }
   for (const rule of AUDIO_KIND_WORDS) {
     while ((m = rule.re.exec(text))) { audio.push(rule.value); text = cut(text, m); }
@@ -116,7 +127,7 @@ function parseQuery(input) {
     while ((m = rule.re.exec(text))) { if (!edition) edition = rule.value; text = cut(text, m); }
   }
 
-  text = text.replace(TECH_WORDS, " ").replace(/[([{]\s*[)\]}]/g, " ").replace(/[()[\]{}]/g, " ");
+  text = text.replace(/[()[\]{}]/g, " ");
   const kindText = text;
   // Год: последний из найденных; если кроме года ничего нет («1917») — это название.
   const years = [...text.matchAll(YEAR_RE)];

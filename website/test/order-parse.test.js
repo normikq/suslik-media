@@ -81,3 +81,16 @@ describe("parseQuery: качество, формат и язык не попад
     });
   }
 });
+
+describe("parseQuery: студия из нескольких слов", () => {
+  it("с озвучкой Red Head Sound", () => {
+    const r = parseQuery("Стражи галактики 3 с озвучкой Red Head Sound");
+    assert.deepEqual(r.titles, ["Стражи галактики 3"]);
+    assert.deepEqual(r.audio, ["Red Head Sound"]);
+  });
+  it("с озвучкой LostFilm в 4к", () => {
+    const r = parseQuery("Дюна с озвучкой LostFilm в 4к");
+    assert.deepEqual(r.titles, ["Дюна"]);
+    assert.deepEqual(r.audio, ["LostFilm"]);
+  });
+});

@@ -286,3 +286,33 @@ test("(k) ничего похожего — по-прежнему status none", 
   const res = await t.resolveFilm({ kind: "movie", titles: ["Несуществующий фильм"], year: 2020 });
   assert.equal(res.status, "none");
 });
+
+test("(l) укороченное название не предлагает чужие фильмы («зеленая миля» — не «Зелёная комната»)", async () => {
+  t._reset();
+  const { fn } = makeFake({
+    searchMovie: (params) => (params.query === "зеленая" ? [{ id: 5, title: "Зелёная комната", original_title: "Green Room", release_date: "2016-04-15" }] : []),
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["зеленая миля"], year: null });
+  assert.equal(res.status, "none");
+});
+
+test("(m) единственный кандидат с частичным совпадением названия сам не выбирается", async () => {
+  t._reset();
+  const { fn } = makeFake({
+    searchMovie: [{ id: 7, title: "Ходящий по дюнам", original_title: "Dune Drifter", release_date: "2020-10-01" }],
+  });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["Dune"], year: 2020 });
+  assert.equal(res.status, "many");
+});
+
+test("(n) запрос — название до подзаголовка: единственный кандидат выбирается сам", async () => {
+  t._reset();
+  const film = { id: 9, name: "Слово пацана. Кровь на асфальте", original_name: "Слово пацана. Кровь на асфальте", first_air_date: "2023-11-09" };
+  const { fn } = makeFake({ searchTv: [film], tvs: { 9: { ...film, number_of_seasons: 1 } } });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "series", titles: ["Слово пацана"], year: null });
+  assert.equal(res.status, "one");
+  assert.equal(res.film.id, 9);
+});
