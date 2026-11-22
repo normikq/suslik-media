@@ -8,7 +8,7 @@
   <title>Suslik Media</title>
   <link rel="icon" type="image/svg+xml" href="../brand-mark.svg">
   <link rel="icon" href="../favicon.ico" sizes="any">
-  <link rel="stylesheet" href="../watch.css?v=3">
+  <link rel="stylesheet" href="../watch.css?v=4">
 </head>
 <body>
 <!-- Страница фильма: /watch/<номер раздачи>. Без встроенных скриптов — CSP пускает только файлы сайта (watch.js).
@@ -40,6 +40,8 @@
         <div class="wp-orig hidden" id="wpOrig"></div>
       </div>
       <div class="wp-head-actions">
+        <button type="button" class="wp-btn hidden" id="wpMine" aria-pressed="false"></button>
+        <button type="button" class="wp-btn hidden" id="wpFav" aria-pressed="false"></button>
         <button type="button" class="wp-btn primary" id="wpPlayNow"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Смотреть</span></button>
       </div>
     </header>
@@ -50,6 +52,7 @@
         <div class="wp-badges" id="wpBadges"></div>
         <table class="wp-table"><tbody id="wpFacts"></tbody></table>
         <p class="wp-muted wp-small hidden" id="wpFactsNote"></p>
+        <div class="wp-ai hidden" id="wpAi"></div>
       </div>
     </section>
 
@@ -81,6 +84,11 @@
         <div class="wp-eps" id="wpEpisodes"></div>
       </div>
 
+      <div class="wp-group hidden" id="wpOthersBox">
+        <div class="wp-label">Другие видео раздачи</div>
+        <div class="wp-chips" id="wpOthers"></div>
+      </div>
+
       <div class="wp-player" id="wpPlayer">
         <div class="wp-screen" id="wpScreen"></div>
         <div class="wp-overlay hidden" id="wpOverlay">
@@ -110,6 +118,6 @@
 </main>
 <script src="../library-model.js?v=1"></script>
 <script src="../hls-player.js" defer></script>
-<script src="../watch.js?v=2" defer></script>
+<script src="../watch.js?v=3" defer></script>
 </body>
 </html>

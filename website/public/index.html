@@ -761,7 +761,6 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
       </div>
     </div>
 
-    <div id="libraryModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="library-modal"><div class="modal-head"><div><h2 id="modalTitle">Файлы</h2><p id="modalMeta"></p></div><div class="actions"><button id="closeLibraryModal" class="secondary" type="button">Закрыть</button></div></div><div id="modalFiles" class="modal-files"></div></div></div>
   </section>
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
@@ -1084,7 +1083,7 @@ $("linkForm").addEventListener("submit", async e=>{
             if (typeof file.sourceUrl === "string" && /^https:\/\//i.test(file.sourceUrl)) {
               const name=String(file.name||"").split("/").pop();
               const watch=document.createElement("button"); watch.type="button"; watch.className="secondary"; watch.textContent="▶ Смотреть";
-              watch.addEventListener("click",()=>openPlaySheet({sourceLink:file.sourceUrl,name},name));
+              watch.addEventListener("click",()=>goWatch(submitted.id,file.name));
               wrap.append(watch);
             } else {
               const unavailable=document.createElement("div"); unavailable.className="file-meta"; unavailable.textContent=file.note || "Файл пока недоступен.";
@@ -1105,7 +1104,6 @@ $("linkForm").addEventListener("submit", async e=>{
   finally {btn.disabled=false;btn.textContent=inputMode==="torrent"?"Загрузить торрент":"Добавить magnet";}
 });
 let cachedLibrary = [];
-let aiTitleReadyAt = 0; // когда снова можно спросить ИИ (мс эпохи, с сервера; 0 — уже можно)
 let libraryDirty = false;
 function setTab(tab) {
   // сайт — только готовое на CDN (docs/AI-ORDER.md, этап 8): «Поиск по трекерам» и «Добавить по ссылке» ведут в «Заказать»
@@ -1564,7 +1562,6 @@ async function loadLibrary() {
   try {
     const data=await api("/api/library?hls=1"); // только то, что есть на CDN
     cachedLibrary=(data.magnets || []).filter(m=>!isVoiceOverOnly(m));
-    aiTitleReadyAt=Number(data.aiTitleReadyAt)||0;
     try { localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); } catch {}
     renderLibrary();
     classifyAnimation();
@@ -1694,7 +1691,7 @@ function collectionTypeLabel(filmCount, name) {
   return "Кинофраншиза";
 }
 // Плейлист раздачи считается один раз на объект медиатеки (плитка, тип, метки спрашивают его по нескольку раз);
-// принятый ответ ИИ меняет его — psSetAi сбрасывает кэш
+// принятый ответ ИИ меняет его (медиатека после этого загружается заново)
 const playlistCache=new WeakMap();
 function buildPlaylist(magnet){
   let pl=playlistCache.get(magnet);
@@ -2032,7 +2029,7 @@ function openVersionPicker(versions){
   const h=document.createElement("h2"); h.className="vp-title"; h.textContent="Какую версию включить?";
   const sub=document.createElement("p"); sub.className="vp-sub"; sub.textContent=tileTitle(versions[0])+" · "+versionsWord(versions.length);
   const list=document.createElement("div"); list.className="vp-list";
-  const close=()=>{ back.remove(); document.removeEventListener("keydown",onKey); if(!document.querySelector(".play-sheet.open")) document.body.style.overflow=""; };
+  const close=()=>{ back.remove(); document.removeEventListener("keydown",onKey); document.body.style.overflow=""; };
   const onKey=e=>{ if(e.key==="Escape") close(); };
   const bars=[];
   for(const section of versionSections(versions)){
@@ -2048,7 +2045,7 @@ function openVersionPicker(versions){
       const nm=document.createElement("div"); nm.className="vp-name"; nm.textContent=m.name; nm.title=m.name;
       const bar=document.createElement("div"); bar.className="vp-bar hidden"; bar.append(document.createElement("i"));
       head.append(line,size); b.append(head,nm,bar); bars.push([m,bar]);
-      b.addEventListener("click",()=>{ close(); openMagnet(m); });
+      b.addEventListener("click",()=>{ close(); goWatch(m.id); });
       list.append(b);
     }
   }
@@ -2067,7 +2064,6 @@ function openVersionPicker(versions){
   });
 }
 function readLastEpisode(id){try{return (JSON.parse(localStorage.getItem(LAST_EP_KEY)||"{}")||{})[id]||null;}catch{return null;}}
-function saveLastEpisode(id,path){try{const c=JSON.parse(localStorage.getItem(LAST_EP_KEY)||"{}")||{};c[id]=path;localStorage.setItem(LAST_EP_KEY,JSON.stringify(c));}catch{}}
 let toastTimer=null;
 function showToast(text,isError){
   let t=document.getElementById("playToast");
@@ -2078,26 +2074,8 @@ function showToast(text,isError){
 }
 const IS_ANDROID=/Android/i.test(navigator.userAgent||"");
 const IS_IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent||"");
-let playSheetToken=0;
-// Browsers on Android/iOS cannot play most .mkv/HEVC files, so hand the URL to a player app.
-function androidIntent(url){
-  const u=new URL(url,location.href);
-  return "intent://"+u.host+u.pathname+u.search+"#Intent;scheme="+u.protocol.replace(":","")+";action=android.intent.action.VIEW;type=video/*;S.browser_fallback_url="+encodeURIComponent(url)+";end";
-}
-function playerHref(url){
-  if(IS_ANDROID) return androidIntent(url);
-  if(IS_IOS) return "vlc-x-callback://x-callback-url/stream?url="+encodeURIComponent(url);
-  return "potplayer://"+url;
-}
-function playerLabel(){return IS_ANDROID?"▶ Плеер":(IS_IOS?"▶ VLC":"▶ PotPlayer");}
-// ---- Окно фильма: как PlayDialog на ПК (desktop/.../PlayDialog.kt), на узком экране — шторка PlaySheet из Android ----
 const PS_ICON_MINE='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>';
 const PS_ICON_FAV='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>';
-const PS_ICON_PLAY='<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a1 1 0 0 0 1.5.86l12.2-7.4a1 1 0 0 0 0-1.72L8.5 3.74A1 1 0 0 0 7 4.6z"/></svg>';
-const PS_ICON_CLOSE='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-const PS_ICON_INFO='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
-/** Пунктов в одном плейлисте сервера не больше (routes/mirror.js PLAYLIST_MAX_ITEMS). */
-const PLAYLIST_MAX=200;
 // Прогресс по аккаунту (/api/sync, только при входе через Discord): «id|путь» -> {pos, len, at}. Не чаще раза в минуту.
 let watchMap=null, watchMapAt=0, watchTask=null;
 function loadWatch(){
@@ -2115,32 +2093,7 @@ function lastWatched(m){
   for(const f of m.files||[]){ if(f.type==="folder") continue; const w=watchOf(m.id,f); if(w&&(!best||w.at>best.w.at)) best={file:f,w}; }
   return best;
 }
-function clockText(ms){ const t=Math.max(0,Math.floor(ms/1000)),h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60,p=n=>String(n).padStart(2,"0"); return h?h+":"+p(m)+":"+p(s):p(m)+":"+p(s); }
-function durationText(ms){ const min=Math.max(1,Math.floor(ms/60000)); return min>=60?Math.floor(min/60)+" ч "+min%60+" мин":min+" мин"; }
 const TRACK_PREFIX=/^\s*(?:\[[^\]]*\]\s*|\([^)]*\)\s*|(?:фильм|серия|часть|part|movie|vol|cd|диск)?\s*\d{1,3}[\s._-]*)+/i;
-// Название и подробности фильма сборника (extractTrilogyFilmInfo на ПК): «Тайная комната», «2002 • 2:41:03»
-function psFilmInfo(magnet,ep,i){
-  const raw=ep.file.name||String(ep.file.path||"").split("/").pop();
-  const noExt=raw.replace(/\.[a-z0-9]{2,5}$/i,"");
-  const cleaned=escapeTitle(noExt.replace(TRACK_PREFIX,"").trim()||noExt);
-  const base=displayTitle(magnet);
-  let title=base&&cleaned.toLowerCase().startsWith(base.toLowerCase())?cleaned.slice(base.length).replace(/^[\s\-:·.–]+|[\s\-:·.–]+$/g,""):"";
-  title=title||cleaned||(ep.title?escapeTitle(String(ep.title).replace(TRACK_PREFIX,"")):"")||"Фильм "+(i+1);
-  const w=watchOf(magnet.id,ep.file);
-  return {title,details:[extractYear(raw),w&&w.len>0?clockText(w.len):formatBytes(Number(ep.file.size)||0)].filter(Boolean).join(" • ")};
-}
-// Что играет файл сериала или сборника: подпись и плейлист с него до конца — через все сезоны (на ПК очередь тоже на весь
-// сериал; внешний плеер начинает с первого пункта, поэтому раньше выбранного в плейлисте ничего нет)
-function psTarget(magnet,pl,file){
-  if(!magnet||!pl||pl.type!=="series"||!file) return null;
-  const all=pl.seasons.flatMap(s=>s.items.map(e=>({s,e})));
-  const at=all.findIndex(x=>x.e.file===file||x.e.file.path===file.path); if(at<0) return null;
-  const {s,e}=all[at];
-  const label=isCollection(pl,magnet)?tileTitle(magnet)+" • "+psFilmInfo(magnet,e,at).title
-    :displayTitle(magnet)+" · "+(s.season===0?"Спец.":"S"+String(s.season).padStart(2,"0"))+"E"+String(e.episode).padStart(2,"0");
-  const items=all.slice(at,at+PLAYLIST_MAX).map(x=>({index:magnet.files.indexOf(x.e.file),link:x.e.file.sourceLink})).filter(x=>x.index>=0&&x.link);
-  return {label,req:{magnetId:magnet.id,items}};
-}
 // Что открывает плитка или выбранная версия (versionTarget на ПК): фильм; сериал и сборник — с того, где остановились
 // (по аккаунту, иначе последнее открытое в этом браузере), иначе с первого
 function startFile(magnet,pl){
@@ -2149,331 +2102,9 @@ function startFile(magnet,pl){
   const lw=lastWatched(magnet), saved=lw?lw.file.path:readLastEpisode(magnet.id);
   return ((saved&&all.find(e=>e.file.path===saved))||all[0]).file;
 }
-async function openMagnet(magnet){
-  let pl; try{ pl=buildPlaylist(magnet); }catch{ return; }
-  await loadWatch();
-  const file=startFile(magnet,pl);
-  if(!file){ openLibraryModal(magnet); return; }
-  const t=psTarget(magnet,pl,file);
-  playFile(file,t?t.label:displayTitle(magnet),t?t.req:null,magnet);
-}
-function psSyncShelf(s){
-  const m=s._magnet;
-  for(const b of s.querySelectorAll(".ps-shelf > .ps-btn[data-act]")){
-    const mine=b.dataset.act==="mine", on=Boolean(m&&(mine?m.mine:m.favorite));
-    b.hidden=!m; b.classList.toggle("on",on); b.setAttribute("aria-pressed",String(on));
-    b.innerHTML=(mine?PS_ICON_MINE:PS_ICON_FAV)+"<span>"+(mine?(on?"Из моей медиатеки":"В мою медиатеку"):(on?"Из избранного":"В избранное"))+"</span>";
-  }
-}
-async function psToggle(s,kind){
-  const m=s._magnet; if(!m) return;
-  const next=!(kind==="mine"?m.mine:m.favorite);
-  try{
-    if(kind==="mine") await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,mine:next})});
-    else await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,favorite:next})});
-    for(const x of cachedLibrary) if(x.id===m.id) x[kind==="mine"?"mine":"favorite"]=next;
-    m[kind==="mine"?"mine":"favorite"]=next;
-    try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
-    renderLibrary(false);
-  }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSyncShelf(s);
-}
-// «Определить через ИИ» (services/aititle.js). Все раздачи плитки (версии и сезоны, слитые по названию) — одним
-// запросом: кнопка, пока у своих раздач плитки нет ответа; потом предложение по каждой — «Принять» / «Отклонить».
-// На ПК это в меню плитки по правой кнопке; у сайта такого меню нет, поэтому строка внизу окна фильма.
-let libraryVersionsOf=new Map(); // id первой раздачи плитки -> все её версии (из groupLibraryVersions)
-function psGroupOf(m){
-  if(!m) return [];
-  for(const g of libraryVersionsOf.values()) if(g.some(x=>x.id===m.id)) return g;
-  return [m];
-}
-const AI_KIND={movie:"фильм",series:"сериал",collection:"сборник"};
-// «Дюна» (Dune, 2021) · фильм — оригинал и год видно до «Принять»: по ним ищется постер
-const aiOrig=a=>{const o=a.original&&a.original!==a.base?a.original:"";return o||a.year?" ("+[o,a.year].filter(Boolean).join(", ")+")":"";};
-const aiWhat=a=>"«"+a.base+"»"+aiOrig(a)+(a.kind&&AI_KIND[a.kind]?" · "+AI_KIND[a.kind]:"")+(a.season!=null?", сезон "+a.season:"");
-function psSyncAi(s){
-  const box=s.querySelector(".ps-ai"), m=s._magnet;
-  box.replaceChildren();
-  const group=psGroupOf(m).map(x=>cachedLibrary.find(y=>y.id===x.id)||x);
-  const btn=(text,fn,cls)=>{const b=document.createElement("button");b.type="button";b.className="ps-ai-btn secondary"+(cls?" "+cls:"");b.textContent=text;b.addEventListener("click",fn);return b;};
-  const note=(t,cls)=>{const p=document.createElement("div");p.className="ps-ai-note"+(cls?" "+cls:"");p.textContent=t;return p;};
-  // stale — ответ до появления типа раздачи: его можно спросить заново
-  // none старше часа сервер спросит заново
-  const ask=group.filter(x=>x.canAiTitle&&(!x.aiTitle||x.aiTitle.stale||(x.aiTitle.status==="none"&&Date.now()-x.aiTitle.at>3600000)));
-  const shown=group.filter(x=>x.aiTitle&&(x.aiTitle.status==="suggested"||x.aiTitle.status==="accepted"||(x.aiTitle.status==="none"&&x.canAiTitle&&!x.aiTitle.stale)));
-  if(!ask.length&&!shown.length){box.classList.add("hidden");return;}
-  box.classList.remove("hidden");
-  const many=group.length>1;
-  for(const x of shown){
-    const a=x.aiTitle, row=document.createElement("div"); row.className="ps-ai-row";
-    const text=document.createElement("div"); text.className="ps-ai-text";
-    if(many) text.append(note(escapeTitle(x.name),"ps-ai-src"));
-    if(a.status==="none") text.append(note("ИИ не смог определить эту раздачу."));
-    else text.append(note((a.status==="accepted"?"Название от ИИ: ":"ИИ предлагает: ")+aiWhat(a)));
-    row.append(text);
-    if(a.status!=="none"&&x.canAiTitle){
-      const bs=document.createElement("div"); bs.className="ps-ai-btns";
-      if(a.status==="suggested") bs.append(btn("Принять",()=>psDecideAi(s,x,true),"on"),btn("Отклонить",()=>psDecideAi(s,x,false)));
-      else bs.append(btn("Отменить",()=>psDecideAi(s,x,false)));
-      row.append(bs);
-    }
-    box.append(row);
-  }
-  const pending=shown.filter(x=>x.canAiTitle&&x.aiTitle.status==="suggested");
-  if(pending.length>1) box.append(btn("Принять все ("+pending.length+")",()=>psDecideAll(s,pending),"on"));
-  if(ask.length){
-    const left=aiTitleReadyAt-Date.now();
-    const b=btn("✨ Определить название через ИИ"+(ask.length>1?" ("+ask.length+" раздачи)":""),()=>psAskAi(s,b,ask),"ps-ai-ask");
-    if(left>0){
-      b.disabled=true;b.textContent="✨ ИИ — через "+Math.ceil(left/60000)+" мин";
-      // пока карточка открыта, кнопка сама оживает по окончании кулдауна
-      clearTimeout(s._aiTimer);
-      s._aiTimer=setTimeout(()=>{ if(s.isConnected&&s._magnet===m) psSyncAi(s); },Math.min(left,60000)+200);
-    }
-    box.append(b);
-  }
-}
-function psSetAi(id,ai){
-  for(const x of cachedLibrary) if(x.id===id){ x.aiTitle=ai; playableKindCache.delete(x); playlistCache.delete(x); } // тип раздачи мог смениться
-}
-function psSaveAi(){
-  try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
-  renderLibrary(false);
-}
-async function psAskAi(s,b,list){
-  b.disabled=true; b.textContent="✨ Спрашиваем ИИ…";
-  try{
-    const r=await fetch(apiUrl("/api/library/ai-title"),{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:list.map(x=>x.id)})});
-    const d=await r.json().catch(()=>({}));
-    if(r.status===429&&d.retryAfterSec){
-      if(d.reason==="cooldown") aiTitleReadyAt=Date.now()+d.retryAfterSec*1000;
-      showToast(d.reason==="cooldown"?"ИИ можно спросить через "+Math.ceil(d.retryAfterSec/60)+" мин":(d.error||"Лимит на сегодня исчерпан"),false);
-    } else if(!r.ok) showToast(d.error||"Не удалось спросить ИИ",true);
-    else {
-      aiTitleReadyAt=Number(d.aiTitleReadyAt)||0; // у админа кулдауна нет: 0
-      const res=Array.isArray(d.results)?d.results:[];
-      for(const x of res) psSetAi(x.id,x.aiTitle);
-      psSaveAi();
-      const ok=res.filter(x=>x.aiTitle&&x.aiTitle.status==="suggested").length;
-      showToast(ok?"ИИ предложил название — проверьте и примите в карточке":"ИИ не смог определить эту раздачу",!ok);
-    }
-  }catch{ showToast("Не удалось спросить ИИ",true); }
-  psSyncAi(s);
-}
-async function psDecideAi(s,x,accept){
-  try{
-    const d=await api("/api/library/"+x.id+"/ai-title/decision",{method:"POST",body:JSON.stringify({accept})});
-    psSetAi(x.id,d.aiTitle); psSaveAi(); psFillTitle(s);
-  }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSyncAi(s);
-}
-async function psDecideAll(s,list){
-  try{
-    const d=await api("/api/library/ai-title/decision",{method:"POST",body:JSON.stringify({decisions:list.map(x=>({id:x.id,accept:true}))})});
-    for(const x of d.results||[]) psSetAi(x.id,x.aiTitle);
-  }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSaveAi(); psFillTitle(s); psSyncAi(s);
-}
-// Заголовок карточки после «Принять»: принятое название ИИ
-function psFillTitle(s){
-  const m=s._magnet; if(!m) return;
-  const cur=cachedLibrary.find(x=>x.id===m.id); if(cur) s._magnet=cur;
-  const t=tileTitle(s._magnet);
-  s.querySelector(".ps-title").textContent=t; s.querySelector(".ps-coll-title").textContent=t;
-}
-const psInfoCache=new Map();
-// Шапка: постер, название, год, тип, длительность, рейтинг, описание; у сборника на ПК — своя (подпись и список фильмов)
-function psHead(s,magnet,label,token){
-  const base=magnet?displayTitle(magnet):label;
-  const title=magnet?tileTitle(magnet):label;
-  s.querySelector(".ps-title").textContent=title; s.querySelector(".ps-coll-title").textContent=title;
-  const chips=s.querySelector(".ps-chips"), over=s.querySelector(".ps-overview");
-  chips.replaceChildren(); over.textContent="";
-  s._poster=null; for(const img of s.querySelectorAll(".ps-poster img")) img.removeAttribute("src");
-  const chip=(t,c)=>{const e=document.createElement("span");e.className=c||"ps-chip";e.textContent=t;if(!t)e.classList.add("hidden");chips.append(e);return e;};
-  const yearChip=chip(magnet?String(releaseYear(magnet)||""):"");
-  let type=""; try{ type=magnet?getItemSpecs(magnet).type:""; }catch{}
-  chip(type);
-  const films=s.dataset.kind==="collection"?s._pl.seasons.flatMap(x=>x.items):[];
-  if(films.length) chip(filmCountRu(films.length),"ps-chip ps-chip-films");
-  s._durChip=chip("");
-  const rating=chip("","ps-rating");
-  if(films.length){
-    const kind=collectionTypeLabel(films.length,magnet.name||"");
-    const years=films.map(e=>extractYear(e.file.name||String(e.file.path||"").split("/").pop())).filter(Boolean);
-    const lo=Math.min(...years), hi=Math.max(...years);
-    s.querySelector(".ps-coll-sub").textContent=kind+" • "+filmCountRu(films.length)+(years.length?" • "+(lo===hi?lo:lo+"–"+hi):"");
-    s.querySelector(".ps-coll-note span").textContent=(kind==="Сборник"?"Найден ":"Найдена ")+kind.toLowerCase()+". Выберите фильм для просмотра.";
-  }
-  const pq=(magnet&&aiPosterQuery(magnet))||base; // постер и описание — по оригиналу с годом, если ИИ его дал
-  getPoster(pq).then(u=>{
-    if(!u||token!==playSheetToken) return;
-    s._poster=apiUrl(u); for(const img of s.querySelectorAll(".ps-poster img, .ps-film-art img")) img.src=s._poster;
-  }).catch(()=>{});
-  if(!psInfoCache.has(pq.toLowerCase())) psInfoCache.set(pq.toLowerCase(),api("/api/poster?hero=1&q="+encodeURIComponent(pq)).then(info=>{
-    if(info && typeof info.animation === "boolean") recordAnimation(base, info.animation);
-    return info;
-  }).catch(()=>null));
-  psInfoCache.get(pq.toLowerCase()).then(info=>{
-    if(!info||token!==playSheetToken) return;
-    if(info.overview) over.textContent=info.overview;
-    if(info.year){yearChip.textContent=info.year;yearChip.classList.remove("hidden");}
-    if(info.rating){rating.textContent="★ "+Number(info.rating).toFixed(1);rating.classList.remove("hidden");}
-  });
-}
-// Сериал: «Сезон» и «Серия»; сборник: на ПК список фильмов, на телефоне поле «Фильм», как в Android
-function psBuildPicker(s,magnet,pl){
-  const box=s.querySelector(".ps-pick"), films=s.querySelector(".ps-films");
-  box.replaceChildren(); films.replaceChildren(); s._selects=null;
-  const kind=s.dataset.kind;
-  if(kind!=="series"&&kind!=="collection"){box.classList.add("hidden");return;}
-  const mk=(title)=>{const l=document.createElement("label");l.className="ps-field";const t=document.createElement("span");t.textContent=title;const sel=document.createElement("select");sel.setAttribute("aria-label",title);l.append(t,sel);box.append(l);return sel;};
-  const opt=(sel,value,text)=>{const o=document.createElement("option");o.value=String(value);o.textContent=text;sel.append(o);};
-  const pick=file=>psPick(s,magnet,pl,file);
-  if(kind==="collection"){
-    const list=pl.seasons.flatMap(x=>x.items), sel=mk("Фильм");
-    list.forEach((ep,i)=>{
-      const info=psFilmInfo(magnet,ep,i);
-      opt(sel,i,(i+1)+". "+info.title);
-      const row=document.createElement("button"); row.type="button"; row.className="ps-film secondary"; row.setAttribute("role","radio"); row._ep=ep; row._i=i;
-      row.innerHTML='<span class="ps-film-art"><img alt="" decoding="async"></span><span class="ps-film-num"></span><span class="ps-film-text"><b></b><small></small></span><span class="ps-film-radio"></span>';
-      row.querySelector(".ps-film-num").textContent=String(i+1);
-      row.querySelector("b").textContent=info.title; row.querySelector("small").textContent=info.details;
-      if(s._poster) row.querySelector("img").src=s._poster;
-      row.addEventListener("click",()=>pick(ep.file));
-      films.append(row);
-    });
-    sel.addEventListener("change",()=>{const ep=list[Number(sel.value)];if(ep)pick(ep.file);});
-    s._selects={film:sel,list};
-  } else {
-    const sf=mk("Сезон"), ef=mk("Серия");
-    for(const x of pl.seasons) opt(sf,x.season,x.season===0?"Спец. материалы":x.season+" сезон");
-    const fill=season=>{ef.replaceChildren();season.items.forEach((e,i)=>opt(ef,i,e.title?e.episode+". "+e.title:e.episode+" серия"));};
-    sf.addEventListener("change",()=>{const season=pl.seasons.find(x=>String(x.season)===sf.value)||pl.seasons[0];fill(season);pick(season.items[0].file);});
-    ef.addEventListener("change",()=>{const season=pl.seasons.find(x=>String(x.season)===sf.value)||pl.seasons[0];const it=season.items[Number(ef.value)];if(it)pick(it.file);});
-    s._selects={season:sf,episode:ef,fill};
-  }
-  box.classList.remove("hidden");
-}
-// Выбранное в полях и в списке фильмов — то, что сейчас откроется
-function psSyncSelection(s){
-  const sel=s._selects, f=s._file; if(!sel||!f) return;
-  if(sel.film){
-    const i=sel.list.findIndex(e=>e.file.path===f.path);
-    sel.film.value=String(Math.max(0,i));
-    for(const row of s.querySelectorAll(".ps-film")){ const on=row._i===i; row.classList.toggle("on",on); row.setAttribute("aria-checked",String(on)); }
-    return;
-  }
-  for(const season of s._pl.seasons){
-    const i=season.items.findIndex(e=>e.file.path===f.path); if(i<0) continue;
-    sel.season.value=String(season.season); sel.fill(season); sel.episode.value=String(i); return;
-  }
-}
-function psPick(s,magnet,pl,file){
-  const t=psTarget(magnet,pl,file); if(!t) return;
-  psLoad(s,file,t.label,t.req,magnet);
-}
-// Где остановились (по аккаунту): карточка «С 10:54» с полосой, длительность в шапке, длительность фильмов сборника
-function psWatchInfo(s){
-  const m=s._magnet, f=s._file, card=s.querySelector(".ps-resume");
-  const w=m&&f?watchOf(m.id,f):null;
-  const resume=Boolean(w&&w.pos>=5000&&!watchDone(w));
-  card.classList.toggle("hidden",!resume);
-  if(resume){
-    const pct=Math.round(watchFraction(w)*100);
-    card.querySelector("b").textContent="С "+clockText(w.pos);
-    card.querySelector(".ps-bar i").style.width=pct+"%"; card.querySelector("em").textContent=pct+"%";
-  }
-  if(s._durChip){ const len=w&&w.len>0?w.len:0; s._durChip.textContent=len?durationText(len):""; s._durChip.classList.toggle("hidden",!len); }
-  if(m) for(const row of s.querySelectorAll(".ps-film")) row.querySelector("small").textContent=psFilmInfo(m,row._ep,row._i).details;
-}
-let psFileToken=0;
-async function psLoad(s,file,label,playlistReq,magnet){
-  const open=playSheetToken, mine=++psFileToken, live=()=>open===playSheetToken&&mine===psFileToken;
-  s._file=file; s._label=label;
-  const pg=s.querySelector(".ps-page"); pg.classList.toggle("hidden",!magnet||nativeApp()); if(magnet) pg.href="watch/"+magnet.id+"?f="+encodeURIComponent(file.path); // страница фильма (watch.html)
-  psSyncShelf(s); psSyncAi(s); psSyncSelection(s); psWatchInfo(s);
-  const sub=s.querySelector(".ps-status"); sub.textContent="Готовим к просмотру…"; sub.classList.remove("err");
-  fillWatch(s,null,"Готовим к просмотру…");
-  const name=file.name||String(file.path||"video").split("/").pop();
-  let mUrl=null,err=null,playlist=null;
-  try{mUrl=await signedMirror(file.sourceLink,name);}catch(e){err=e;}
-  if(!live()) return;
-  // PotPlayer и приложение Android: этот файл и все следующие (серии до конца сериала, фильмы сборника)
-  if(mUrl&&(IS_DESKTOP||nativeApp())&&playlistReq&&playlistReq.items.length>1){
-    sub.textContent="Готовим плейлист…";
-    try{
-      const r=await api("/api/playlist",{method:"POST",body:JSON.stringify({magnetId:playlistReq.magnetId,title:label,items:playlistReq.items})});
-      playlist=r&&r.url||null;
-    }catch{}
-    if(!live()) return;
-  }
-  fillWatch(s,mUrl,"Смотреть",playlist);
-  sub.textContent=mUrl?"Можно смотреть":(err?.message||"Не удалось открыть фильм");
-  sub.classList.toggle("err",!mUrl);
-  if(mUrl&&magnet&&s.dataset.kind!=="movie") saveLastEpisode(magnet.id,file.path);
-  if(window.SuslikHls) SuslikHls.attach({sheet:s,file,magnet,mirrorUrl:mUrl,live,api,watch:magnet?watchOf(magnet.id,file):null}); // встроенный плеер (hls-player.js)
-}
-function ensurePlaySheet(){
-  let s=document.getElementById("playSheet");
-  if(s) return s;
-  s=document.createElement("div");s.id="playSheet";s.className="play-sheet";s.setAttribute("role","dialog");s.setAttribute("aria-modal","true");
-  // One way to watch: through our server. The direct media link stays on the server (security audit 25.10).
-  s.innerHTML='<div class="play-sheet-card ps-card"><div class="ps-grip" aria-hidden="true"></div>'+
-    '<button type="button" class="ps-close secondary sheet-cancel" aria-label="Закрыть">'+PS_ICON_CLOSE+'</button>'+
-    '<div class="ps-top"><div class="ps-poster"><img alt="" decoding="async"></div><div class="ps-info"><div class="play-sheet-title ps-title"></div><div class="ps-chips"></div><p class="ps-overview"></p></div></div>'+
-    '<div class="ps-coll"><div class="ps-poster"><img alt="" decoding="async"></div><div class="ps-coll-main"><div class="ps-coll-title"></div><div class="ps-coll-sub"></div>'+
-      '<div class="ps-coll-note">'+PS_ICON_INFO+'<span></span></div><div class="ps-films" role="radiogroup" aria-label="Фильм"></div></div></div>'+
-    '<div class="play-sheet-sub ps-status"></div>'+
-    '<div class="ps-resume hidden"><div class="ps-resume-top"><span class="ps-resume-ic">'+PS_ICON_PLAY+'</span><span class="ps-resume-text"><b></b><small>здесь вы остановились</small></span></div>'+
-      '<div class="ps-resume-bar"><span class="ps-bar"><i></i></span><em></em></div></div>'+
-    '<a class="sheet-btn ps-watch disabled" data-act="player" rel="noopener noreferrer">'+PS_ICON_PLAY+'<span></span></a>'+
-    '<div class="ps-pick hidden"></div>'+
-    '<a class="ps-page hidden" data-act="page" style="display:block;text-align:center;margin:8px 0;font-weight:600">Страница фильма →</a>'+
-    '<div class="ps-shelf"><button type="button" class="ps-btn secondary" data-act="mine"></button><button type="button" class="ps-btn secondary" data-act="fav"></button></div>'+
-    '<div class="ps-ai hidden"></div>'+
-    '<button type="button" class="ps-close-bottom secondary sheet-cancel">Закрыть</button></div>';
-  const close=()=>{playSheetToken++;s.classList.remove("open");document.body.style.overflow="";};
-  s.addEventListener("click",e=>{if(e.target===s)close();});
-  s.querySelectorAll(".sheet-cancel").forEach(b=>b.addEventListener("click",close));
-  s.querySelectorAll(".ps-shelf .ps-btn").forEach(b=>b.addEventListener("click",()=>psToggle(s,b.dataset.act)));
-  s.querySelectorAll("a.sheet-btn").forEach(a=>a.addEventListener("click",e=>{
-    if(a.classList.contains("disabled")||!a.getAttribute("href")){e.preventDefault();return;}
-    setTimeout(close,400);
-  }));
-  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&s.classList.contains("open"))close();});
-  document.body.append(s);return s;
-}
-function fillWatch(s,url,text,playlist){
-  const player=s.querySelector('[data-act="player"]');
-  player.querySelector("span").textContent=text;
-  delete player.dataset.playlist; delete player.dataset.mediaUrl;
-  if(!url){player.classList.add("disabled");player.removeAttribute("href");return;}
-  player.dataset.mediaUrl=url;
-  if(playlist&&IS_DESKTOP) player.href="potplayer://"+playlist;
-  else { player.href=playerHref(url); if(playlist) player.dataset.playlist=playlist; }
-  player.classList.remove("disabled");
-}
-async function openPlaySheet(file,label,playlistReq,magnet){
-  const s=ensurePlaySheet(), token=++playSheetToken;
-  s.classList.add("open");document.body.style.overflow="hidden";
-  let pl=null; try{ pl=magnet?buildPlaylist(magnet):null; }catch{}
-  // подпись и плейлист сериала или сборника — всегда свои, как их строит выбор серии в окне
-  const t=psTarget(magnet,pl,file);
-  if(t){ label=t.label; playlistReq=t.req; }
-  s.dataset.kind=!magnet?"file":t?(isCollection(pl,magnet)?"collection":"series"):"movie";
-  s._pl=pl; s._magnet=magnet||null; s._file=null;
-  s.querySelector(".ps-card").scrollTop=0;
-  psHead(s,magnet,label,token);
-  psBuildPicker(s,magnet,pl);
-  psLoad(s,file,label,playlistReq,magnet);
-  if(magnet&&!watchMap) loadWatch().then(()=>{ if(token===playSheetToken) psWatchInfo(s); });
-}
-function playFile(file,label,playlistReq,magnet){
-  if(!file||!file.sourceLink){showToast("Ссылка на файл ещё не готова — нажмите «Обновить» в библиотеке.",true);return;}
-  openPlaySheet(file,label,playlistReq,magnet);
-}
-function makeSelect(label){const s=document.createElement("select");s.setAttribute("aria-label",label);return s;}
+// У сайта одно место просмотра — страница фильма /watch/<id> (watch.js). Окон файлов и фильма нет с 22.11.
+// Без пути страница сама открывает то, на чём остановились.
+function goWatch(id,path){ location.href="watch/"+encodeURIComponent(id)+(path?"?f="+encodeURIComponent(path):""); }
 function setupTilePlayback(magnet,tile,art,info){
   const pl=buildPlaylist(magnet);
   if(pl.type==="movie"&&!pl.file) return;
@@ -2483,7 +2114,7 @@ function setupTilePlayback(magnet,tile,art,info){
   playBtn.title="Смотреть";
   // the episode last opened (or the first one) for the media line; the click asks the account where it was left (startFile)
   const current=startFile(magnet,pl);
-  playBtn.addEventListener("click",e=>{e.stopPropagation();openMagnet(magnet);});
+  playBtn.addEventListener("click",e=>{e.stopPropagation();goWatch(magnet.id);});
   playBtn.addEventListener("keydown",e=>e.stopPropagation());
   art.append(playBtn);
   const stEl=info.querySelector(".tile-status"); if(stEl) stEl.after(mediaLine); else info.append(mediaLine);
@@ -2760,7 +2391,6 @@ function renderLibrary(animate=true) {
   if (filterSig !== libraryFilterSig) { libraryFilterSig = filterSig; libraryPage = 0; }
   const grouped = groupLibraryVersions(allMagnets);
   const versionsOf = grouped.versions;
-  libraryVersionsOf = versionsOf;
   const pageCount = Math.max(1, Math.ceil(grouped.shown.length / pageSize));
   libraryPage = Math.min(Math.max(0, libraryPage), pageCount - 1);
   const magnets = grouped.shown.slice(libraryPage * pageSize, (libraryPage + 1) * pageSize);
@@ -2905,7 +2535,7 @@ function renderLibrary(animate=true) {
     }
     tile.append(art,info);
     if(Number(magnet.statusCode)===4 && !versions) setupTilePlayback(magnet,tile,art,info);
-    const openTile=()=>{ if(versions) openVersionPicker(versions); else openLibraryModal(magnet); };
+    const openTile=()=>{ if(versions) openVersionPicker(versions); else goWatch(magnet.id); };
     tile.addEventListener("click",openTile);
     tile.addEventListener("keydown",e=>{if(e.target===tile&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openTile();}});
     nodes.push(tile); libraryTiles.set(magnet.id,{tile,sig});
@@ -2979,103 +2609,8 @@ async function signedMirror(link,name=""){
   if(!r||!r.url) throw new Error("Сервер не подготовил фильм к просмотру. Попробуйте ещё раз.");
   return r.url;
 }
-const IS_DESKTOP=!IS_ANDROID&&!IS_IOS;
-// ---- Contract with the Android app -------------------------------------------------------
-// The app announces itself with window.__suslikApp (>=2) and a SuslikNative bridge, and understands one
-// call: nativePlay({url, title, playlist}). The site decides what is playable; the app does not scrape buttons.
-function nativeApp(){return Number(window.__suslikApp||0)>=2&&!!window.SuslikNative;}
-function nativePlay(payload){
-  const n=window.SuslikNative,msg=JSON.stringify(payload);
-  if(typeof n.postMessage==="function") n.postMessage(msg); else n.playJson(msg);
-}
-function titleForLink(a){
-  if(a.closest(".play-sheet")) return (document.querySelector(".play-sheet-title")||{}).textContent||document.title;
-  const row=a.closest(".file-row,.magnet-card,[data-play-title]");
-  const t=row&&(row.dataset.playTitle||(row.querySelector(".file-path,.result-title")||{}).textContent);
-  return String(t||document.title||"Видео").trim().slice(0,180);
-}
-document.addEventListener("click",e=>{
-  if(!nativeApp()) return;
-  const a=e.target&&e.target.closest?e.target.closest("a"):null;
-  if(!a) return;
-  const isPlay=a.matches('[data-act="player"]');
-  const url=a.dataset.mediaUrl||a.href;
-  if(!isPlay||!/^https?:\/\//i.test(url||"")) return;
-  e.preventDefault();e.stopImmediatePropagation();
-  nativePlay({url,title:titleForLink(a),playlist:a.dataset.playlist||null});
-},true);
-
-function openLibraryModal(magnet) {
-  $("modalTitle").textContent=magnet.name;
-  $("modalMeta").textContent=`${magnet.status} · ID ${magnet.id} · ${formatBytes(magnet.size)} · ${magnet.files.length} file/folder entries`;
-  const target=$("modalFiles"); target.replaceChildren();
-  // Blu-ray main featurette shortcut: largest available M2TS stream.
-  const mainM2ts=(magnet.files||[])
-    .filter(f=>f.type!=="folder" && /\.m2ts$/i.test(String(f.path||f.name||"")) && f.sourceLink)
-    .sort((a,b)=>(Number(b.size)||0)-(Number(a.size)||0))[0];
-  if(mainM2ts){
-    const quickWrap=document.createElement("div");quickWrap.className="file-row";
-    const quickPlay=document.createElement("button");quickPlay.type="button";quickPlay.className="button";
-    quickPlay.textContent="▶ Запустить основной фильм (M2TS · "+formatBytes(mainM2ts.size)+")";
-    quickPlay.title=String(mainM2ts.path||mainM2ts.name||"");
-    const m2tsName=String(mainM2ts.name||String(mainM2ts.path||"main.m2ts").split("/").pop()||"main.m2ts");
-    quickPlay.addEventListener("click",()=>openPlaySheet(mainM2ts,m2tsName));
-    quickWrap.append(quickPlay);target.append(quickWrap);
-  }
-  const query=$("librarySearch").value.trim().toLowerCase();
-  const files=magnet.files.filter(f=>!query||f.path.toLowerCase().includes(query));
-  if(!files.length){const empty=document.createElement("p");empty.className="file-meta";empty.textContent=tr("library.files_pending", null, "Файлы этой раздачи ещё подготавливаются. Пожалуйста, подождите немного.");target.append(empty);}
-  const folderState = new Map();
-  const rows = [];
-  const folderPaths = files.filter(f=>f.type==="folder").map(f=>String(f.path||"").replace(/\/+$/,"")).sort((a,b)=>a.length-b.length);
-  for(const file of files){
-    const filePath=String(file.path||"");
-    const row=document.createElement("div");row.className="file-row mosaic-item";row.style.setProperty("--tile-index", String(target.children.length));
-    row.dataset.filePath=filePath;row.dataset.fileType=file.type==="folder"?"folder":"file";
-    const parentFolders=folderPaths.filter(folder=>folder!==filePath && filePath.startsWith(folder+"/"));
-    const depth=parentFolders.length;
-    row.dataset.depth=String(depth);
-    row.dataset.parentFolders=JSON.stringify(parentFolders);
-    const left=document.createElement("div");left.className="file-path";left.style.paddingLeft=`${depth*18}px`;
-    if(depth>0){const level=document.createElement("span");level.className="file-depth";level.textContent=`L${depth}`;level.title=`Уровень вложенности: ${depth}`;left.append(level);}
-    const icon=document.createElement("span");icon.textContent=file.type==="folder"?"📁 ":(VIDEO_EXT.test(filePath)?"🎬 ":"📄 ");
-    if(file.type==="folder"){
-      const toggle=document.createElement("button");toggle.type="button";toggle.className="folder-toggle secondary";toggle.setAttribute("aria-expanded","false");toggle.textContent="▸";
-      toggle.title="Раскрыть папку";
-      folderState.set(filePath,false);
-      toggle.addEventListener("click",()=>{
-        const expanded=!folderState.get(filePath);folderState.set(filePath,expanded);
-        toggle.textContent=expanded?"▾":"▸";toggle.setAttribute("aria-expanded",String(expanded));toggle.title=expanded?"Свернуть папку":"Раскрыть папку";
-        updateFolderVisibility();
-      });
-      left.append(toggle);
-    }
-    const path=document.createElement("span");path.textContent=filePath;left.append(icon,path);row.append(left);
-    rows.push(row);    const right=document.createElement("div");right.style.cssText="display:flex;align-items:center;gap:8px;flex-wrap:wrap";
-    if(file.size){const size=document.createElement("span");size.className="file-meta";size.textContent=formatBytes(file.size);right.append(size);}
-    if(file.sourceLink){
-      const name=String(file.path||file.name||"").split("/").pop();
-      const watch=document.createElement("button");watch.type="button";watch.className="secondary";watch.textContent="▶ Смотреть";
-      watch.addEventListener("click",()=>openPlaySheet(file,name));right.append(watch);
-    }
-    row.append(right);
-  }
-  function updateFolderVisibility(){
-    for(const row of rows){
-      const parents=JSON.parse(row.dataset.parentFolders||"[]");
-      const visible=parents.every(folder=>folderState.get(folder)===true);
-      row.classList.toggle("folder-collapsed",!visible);
-      row.setAttribute("aria-hidden",String(!visible));
-    }
-  }
-  updateFolderVisibility();
-  for(const row of rows) target.append(row);
-  $("libraryModal").classList.remove("hidden");document.body.style.overflow="hidden";
-}
-function closeLibraryModal(){$("libraryModal").classList.add("hidden");document.body.style.overflow="";}
-$("closeLibraryModal").addEventListener("click",closeLibraryModal);
-$("libraryModal").addEventListener("click",e=>{if(e.target===$("libraryModal"))closeLibraryModal();});
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closeLibraryModal();});
+// «Назад» со страницы фильма может вернуть сохранённую браузером страницу: там старые прогресс и отметки
+window.addEventListener("pageshow",e=>{ if(e.persisted&&webLibraryNeeded()&&cachedLibrary.length) loadLibrary(); });
 try { const snapshot=webLibraryNeeded()?JSON.parse(localStorage.getItem(LIBRARY_SNAPSHOT_KEY)||"null"):null; if(snapshot && Array.isArray(snapshot.magnets)){ cachedLibrary=snapshot.magnets.filter(m=>!isVoiceOverOnly(m)); renderLibrary(); classifyAnimation(); const when=new Date(snapshot.savedAt).toLocaleString(); $("libraryStatus").textContent=tr("library.snapshot_loaded", { when }, `Показана сохранённая копия медиатеки от ${when}. Нажмите «Обновить», чтобы синхронизировать список.`); } } catch {}
 renderHistory();
 // Обновить active magnet entries in the local history automatically. Poll conservatively.
@@ -3151,7 +2686,7 @@ checkSession();
 </script>
 
 <script src="hls-player.js" defer></script>
-<script src="home.js?v=9" defer></script>
+<script src="home.js?v=10" defer></script>
 <script src="order.js?v=1" defer></script>
 </body>
 </html>

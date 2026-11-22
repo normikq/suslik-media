@@ -1,5 +1,7 @@
 /* Страница фильма сайта: /watch/<номер раздачи>?s=<сезон>&e=<серия> | ?f=<путь файла>, &t=<секунды>.
  * Сведения о фильме, выбор озвучки, субтитров, качества, версии, сезона и серии, встроенный плеер (hls-player.js).
+ * Единственное место просмотра сайта (окон файлов и фильма нет): продолжение с места остановки, «В мою медиатеку»,
+ * «В избранное», название от ИИ, прочие видео раздачи.
  * Внешний файл (CSP: только 'self'); модель медиатеки — library-model.js (window.SuslikLibrary).
  * В Node грузится без DOM (module.exports) — чистые функции проверяет website/test/watch.test.js.
  * Устройство и ручная проверка — docs/HLS-CLIENT.md «Страница фильма». */
@@ -77,6 +79,32 @@
     return all[0];
   }
 
+  const VIDEO_FILE = /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|wmv|mpg|mpeg)$/i; // как hls.videoFiles на сервере
+
+  /**
+   * Видео раздачи, которых нет в плейлисте (бонусы, .wmv, которого не знает модель медиатеки): больше их открыть негде.
+   * files — из /api/library?hls=1, то есть только готовое на CDN. → пункты {season:null, episode:null, file, other:true}.
+   */
+  function otherFiles(pl, files) {
+    const known = new Set(flatItems(pl).map(x => x.file.path));
+    return (files || [])
+      .filter(f => f && f.type !== "folder" && VIDEO_FILE.test(f.path || "") && !known.has(f.path))
+      .map(file => ({ season: null, episode: null, file, other: true }));
+  }
+
+  /** С какой секунды продолжить по записи /api/sync {pos, len} (мс); не смотрели или досмотрели — 0. */
+  function resumeSec(w) {
+    if (!w || !(w.pos >= 5000)) return 0;
+    if (w.len > 0 && w.pos >= w.len - 15000) return 0;
+    return Math.floor(w.pos / 1000);
+  }
+
+  function clockText(sec) {
+    const t = Math.max(0, Math.floor(Number(sec) || 0)), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60);
+    const pad = n => String(n).padStart(2, "0");
+    return h ? h + ":" + pad(m) + ":" + pad(t % 60) : pad(m) + ":" + pad(t % 60);
+  }
+
   /** Следующая серия (через границу сезона) или null. */
   function nextItem(pl, item) {
     const all = flatItems(pl);
@@ -86,6 +114,7 @@
 
   /** Строка адреса для пункта: сериал — ?s=&e= (повтор номера в сезоне — ?f=), фильм — пусто. */
   function itemQuery(pl, item) {
+    if (item && item.other) return "?f=" + encodeURIComponent(item.file.path);
     if (!pl || pl.type !== "series" || !item) return "";
     const season = pl.seasons.find(s => s.season === item.season);
     const same = season ? season.items.filter(x => x.episode === item.episode).length : 0;
@@ -106,6 +135,7 @@
 
   /** Заголовок блока просмотра: «Название 2 сезон 5 серия», у сборника — «Название — фильм», у фильма — название. */
   function headingText(title, item, kind) {
+    if (item && item.other) return title + " — " + shortName(item.file.path, 60);
     if (!item || kind === "movie" || kind === "none") return title;
     if (kind === "collection") return title + " — " + (item.title || "Фильм " + item.episode);
     if (item.season === 0) return title + " · спецматериалы, " + item.episode;
@@ -255,7 +285,7 @@
   // ---------- Страница ----------
 
   const hasDom = typeof document !== "undefined" && typeof window !== "undefined";
-  const S = { ctl: null, item: null, pl: null, kind: "none", m: null, watch: new Map(), state: null, tags: [], next: null, mirror: new Map() };
+  const S = { ctl: null, item: null, pl: null, kind: "none", m: null, watch: new Map(), others: [], aiReadyAt: 0, state: null, tags: [], next: null, mirror: new Map() };
   let P = { id: null, siteBase: "", apiRoot: "" };
 
   const $ = id => document.getElementById(id);
@@ -317,36 +347,53 @@
     if (Number(m.statusCode) !== 4) return showMissing("Раздача ещё не готова: " + (m.status || "скачивается") + ". Загляните позже.");
     let pl;
     try { pl = L.buildPlaylist(m); } catch (e) { pl = null; }
+    let others = otherFiles(pl, m.files);
+    if (!flatItems(pl).length && others.length) {
+      const main = others.reduce((a, b) => ((Number(b.file.size) || 0) > (Number(a.file.size) || 0) ? b : a));
+      pl = { type: "movie", file: main.file };
+      others = otherFiles(pl, m.files);
+    }
     const kind = kindOf(pl, pl && L.isCollection(pl, m));
     if (kind === "none") return showMissing("В раздаче нет видео, которое можно открыть.");
-    Object.assign(S, { m, pl, kind, list, L, title: L.tileTitle(m) });
+    Object.assign(S, { m, pl, others, kind, list, L, title: L.tileTitle(m), aiReadyAt: Number(lib.aiTitleReadyAt) || 0 });
 
     only("wpPage");
     renderHead({});
     renderVersions();
+    renderShelf();
+    renderAi();
     loadTags();
     loadDetails();
 
     // Где остановились — до выбора серии (без ?s&e/?f): не дольше 3 с
     const q = parseQuery(location.search);
-    await Promise.race([loadWatch(), new Promise(r => setTimeout(r, 3000))]);
+    let watchLate = false;
+    const watchReady = loadWatch();
+    await Promise.race([watchReady, new Promise(r => setTimeout(() => { watchLate = true; r(); }, 3000))]);
     let saved = null;
     if (kind !== "movie") {
       let best = null;
       for (const it of flatItems(pl)) { const w = S.watch.get(m.id + "|" + it.file.path); if (w && (!best || w.at > best.at)) best = { at: w.at, path: it.file.path }; }
       saved = best ? best.path : readJson(LAST_EP_KEY)[m.id] || null;
     }
-    const item = pickItem(pl, q, saved);
+    const item = pickAny(q, saved);
     if (kind !== "movie" && !location.search.match(/[?&](?:s|e|f)=/)) {
       const t = q.t != null ? "&t=" + q.t : "";
       const qs = itemQuery(pl, item);
       history.replaceState({ path: item.file.path }, "", location.pathname + (qs ? qs + t : t ? "?" + t.slice(1) : ""));
     }
-    renderSeasons(item.season);
+    renderSeasons(item.other ? (pl.type === "series" ? pl.seasons[0].season : null) : item.season);
     select(item, { push: false, startAt: q.t, autoplay: false });
+    // прогресс пришёл позже 3 с: иначе фильм начался бы с нуля и затёр место остановки
+    if (watchLate && q.t == null) watchReady.then(() => {
+      const at = resumeSec(watchEntry(item));
+      if (S.item !== item || S.pos > 5 || !at) return;
+      if (S.ctl) S.ctl.load(String(S.m.id), item.file.path, at);
+      renderResume(at);
+    });
 
     window.addEventListener("popstate", () => {
-      const it = pickItem(S.pl, parseQuery(location.search), null);
+      const it = pickAny(parseQuery(location.search), null);
       if (it && it !== S.item) select(it, { push: false });
     });
     $("wpCopy").addEventListener("click", copyLink);
@@ -473,6 +520,85 @@
     }).catch(() => {}); // вход по паролю — прогресса по аккаунту нет
   }
 
+  // ---------- Медиатека, избранное, название от ИИ ----------
+
+  function renderShelf() {
+    const paint = (b, on, yes, no) => { b.textContent = on ? yes : no; b.setAttribute("aria-pressed", String(on)); };
+    const wire = (b, key, path, yes, no) => {
+      paint(b, Boolean(S.m[key]), yes, no);
+      show(b, true);
+      b.addEventListener("click", async () => {
+        const next = !S.m[key];
+        b.disabled = true;
+        try {
+          await api(path, { method: "POST", body: JSON.stringify({ id: S.m.id, [key]: next }) });
+          S.m[key] = next;
+          paint(b, next, yes, no);
+        } catch (e) { setStatus(e.message, true); }
+        b.disabled = false;
+      });
+    };
+    wire($("wpMine"), "mine", "/api/shelf", "Из моей медиатеки", "В мою медиатеку");
+    wire($("wpFav"), "favorite", "/api/favorites", "Из избранного", "В избранное");
+  }
+
+  // «Определить через ИИ» (services/aititle.js): спрашивает и решает только тот, кому можно (canAiTitle)
+  function renderAi(message) {
+    const box = $("wpAi"), a = S.m.aiTitle;
+    box.replaceChildren();
+    show(box, Boolean(S.m.canAiTitle));
+    if (!S.m.canAiTitle) return;
+    const note = text => box.append(el("span", "wp-ai-text", text));
+    const button = (text, run) => {
+      const b = el("button", "wp-btn wp-small-btn", text);
+      b.type = "button";
+      b.addEventListener("click", () => { b.disabled = true; run(); });
+      box.append(b);
+      return b;
+    };
+    if (a && (a.status === "suggested" || a.status === "accepted")) {
+      const extra = [a.original !== a.base ? a.original : "", a.year].filter(Boolean).join(", ");
+      const kind = { movie: "фильм", series: "сериал", collection: "сборник" }[a.kind];
+      note((a.status === "accepted" ? "Название от ИИ: «" : "ИИ предлагает: «") + a.base + "»" + (extra ? " (" + extra + ")" : "")
+        + (kind ? " · " + kind : "") + (a.season != null ? ", сезон " + a.season : ""));
+      if (a.status === "suggested") {
+        button("Принять", () => decideAi(true));
+        button("Отклонить", () => decideAi(false));
+      } else button("Отменить", () => decideAi(false));
+    } else if (a && a.status === "none" && !a.stale) note("ИИ не смог определить эту раздачу.");
+    const canAsk = !a || a.stale || (a.status === "none" && Date.now() - a.at > 3600000);
+    if (canAsk) {
+      const left = S.aiReadyAt - Date.now();
+      const b = button(left > 0 ? "ИИ — через " + Math.ceil(left / 60000) + " мин" : "Определить название через ИИ", askAi);
+      b.disabled = left > 0;
+    }
+    if (message) note(message);
+  }
+
+  async function askAi() {
+    try {
+      const r = await fetch(apiUrl("/api/library/ai-title"), {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [S.m.id] })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        if (d.reason === "cooldown" && d.retryAfterSec) { S.aiReadyAt = Date.now() + d.retryAfterSec * 1000; return renderAi(); }
+        return renderAi(d.error || "Не удалось спросить ИИ.");
+      }
+      S.aiReadyAt = Number(d.aiTitleReadyAt) || 0;
+      const hit = (Array.isArray(d.results) ? d.results : []).find(x => String(x.id) === String(S.m.id));
+      if (hit) S.m.aiTitle = hit.aiTitle;
+      renderAi();
+    } catch (e) { renderAi("Не удалось спросить ИИ."); }
+  }
+
+  async function decideAi(accept) {
+    try {
+      await api("/api/library/" + encodeURIComponent(S.m.id) + "/ai-title/decision", { method: "POST", body: JSON.stringify({ accept }) });
+      location.reload(); // от ответа зависят название, вид (фильм или сериал) и список серий
+    } catch (e) { renderAi(e.message); }
+  }
+
   // ---------- Версии, сезоны, серии ----------
 
   function renderVersions() {
@@ -546,6 +672,32 @@
 
   // ---------- Плеер ----------
 
+  function pickAny(q, saved) {
+    return (q.f && S.others.find(x => x.file.path === q.f)) || pickItem(S.pl, q, saved);
+  }
+  function watchEntry(item) { return S.watch.get(S.m.id + "|" + item.file.path) || null; }
+
+  function renderResume(sec) {
+    $("wpPlayNow").querySelector("span").textContent = sec ? "Продолжить с " + clockText(sec) : "Смотреть";
+  }
+
+  function renderOthers() {
+    const box = $("wpOthers");
+    box.replaceChildren();
+    show($("wpOthersBox"), S.others.length > 0);
+    if (!S.others.length) return;
+    // у фильма основной файл — тоже пункт: иначе с бонуса к нему не вернуться
+    const list = (S.kind === "movie" ? flatItems(S.pl) : []).concat(S.others);
+    for (const it of list) {
+      const on = Boolean(S.item && it.file.path === S.item.file.path);
+      const b = el("button", "wp-chip" + (on ? " on" : ""), shortName(it.file.path, 60));
+      b.type = "button";
+      b.title = basename(it.file.path);
+      b.addEventListener("click", () => { if (!on) select(it, { push: true, autoplay: true }); });
+      box.append(b);
+    }
+  }
+
   function select(item, opts) {
     opts = opts || {};
     cancelNext();
@@ -554,11 +706,15 @@
     renderControls(null);
     showOverlay(null);
     if (opts.push) history.pushState({ path: item.file.path }, "", location.pathname + itemQuery(S.pl, item));
-    if (S.kind !== "movie") saveLastEpisode(S.m.id, item.file.path);
-    if (S.kind === "series" && item.season !== S.seasonShown) renderSeasons(item.season);
+    if (S.kind !== "movie" && !item.other) saveLastEpisode(S.m.id, item.file.path);
+    if (S.kind === "series" && !item.other && item.season !== S.seasonShown) renderSeasons(item.season);
     else renderEpisodes();
     renderNow();
-    mountPlayer(item, opts.startAt != null ? opts.startAt : undefined, Boolean(opts.autoplay));
+    const startAt = opts.startAt != null ? opts.startAt : resumeSec(watchEntry(item));
+    S.pos = 0;
+    renderOthers();
+    renderResume(startAt);
+    mountPlayer(item, startAt || undefined, Boolean(opts.autoplay));
   }
 
   function mountPlayer(item, startAt, autoplay) {
@@ -571,7 +727,7 @@
       S.ctl = H.mount($("wpScreen"), {
         adId: String(S.m.id), path: item.file.path, title: headingText(S.shownTitle || S.title, item, S.kind),
         startAt, autoplay, api, controls: false,
-        onState, onEnded, onTime: sec => { S.pos = sec; }, onOpenApp: openApp
+        onState, onEnded, onTime, onOpenApp: openApp
       });
       return;
     }
@@ -683,7 +839,19 @@
 
   // ---------- Следующая серия ----------
 
+  // место — и здесь, а не только в /api/sync (его пишет плеер): вернулись к серии — она продолжится с него
+  function onTime(sec) {
+    S.pos = sec;
+    if (!S.item || !(sec >= 5)) return;
+    const w = watchEntry(S.item) || { len: 0 };
+    S.watch.set(S.m.id + "|" + S.item.file.path, Object.assign({}, w, { pos: Math.round(sec * 1000), at: Date.now() }));
+  }
+
   function onEnded() {
+    if (S.item) {
+      const w = watchEntry(S.item);
+      if (w) S.watch.set(S.m.id + "|" + S.item.file.path, Object.assign({}, w, { len: w.pos })); // досмотрели: снова — с начала
+    }
     const n = nextItem(S.pl, S.item);
     if (!n) return;
     let left = NEXT_COUNTDOWN_S;
@@ -726,7 +894,7 @@
   }
 
   return {
-    sitePaths, parseQuery, kindOf, flatItems, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
+    sitePaths, parseQuery, kindOf, flatItems, otherFiles, resumeSec, clockText, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
     watchBadge, trackLabel, qualityOptions, subtitleOptions, overlayFor, playerHref, qualityOf, versionLabel,
     formatBytes, runtimeText, dateText, factRows, aboutTitle
   };

@@ -109,7 +109,11 @@ a { color: var(--primary); }
   padding-bottom: 20px; margin-bottom: 32px; border-bottom: 1px solid var(--border);
 }
 .wp-head-text { min-width: 0; }
-.wp-head-actions { display: flex; gap: 10px; flex-shrink: 0; }
+.wp-head-actions { display: flex; gap: 10px; flex-wrap: wrap; max-width: 100%; }
+.wp-head-actions .wp-btn[aria-pressed="true"] { border-color: var(--primary); }
+.wp-ai { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.wp-ai-text { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+button.wp-chip { cursor: pointer; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .wp-head-actions .wp-btn { min-height: 32px; padding: 6px 16px; }
 .wp-card { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; align-items: start; }
 .wp-poster {

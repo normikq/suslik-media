@@ -271,27 +271,7 @@
   }
 
   function playEntry(e) {
-    var magnet = e.magnet, pl = buildPlaylist(magnet), file = null, baseTitle = e.baseTitle || (typeof displayTitle === "function" ? displayTitle(magnet) : escapeTitle(magnet.name)), label = baseTitle, req = null;
-    if (e.isCollection) {
-      var films = (pl.seasons && pl.seasons[0] && pl.seasons[0].items) || [];
-      var fItem = films.find(function (x) { return x.file.path === e.path; });
-      if (fItem) {
-        file = fItem.file;
-        label = e.filmTitle || escapeTitle(file.name || file.path.split("/").pop());
-      }
-    } else if (pl.type === "series") {
-      pl.seasons.forEach(function (s) {
-        var i = s.items.findIndex(function (x) { return x.file.path === e.path; });
-        if (i < 0 || file) return;
-        file = s.items[i].file;
-        label += " · " + (s.season === 0 ? tr("hero.special_short", null, "Спец.") : "S" + pad2(s.season)) + "E" + pad2(s.items[i].episode);
-        var items = s.items.slice(i).map(function (x) { return { index: magnet.files.indexOf(x.file), link: x.file.sourceLink }; })
-          .filter(function (x) { return x.index >= 0 && x.link; });
-        req = { magnetId: magnet.id, items: items };
-        saveLastEpisode(magnet.id, file.path);
-      });
-    } else file = pl.file;
-    if (file) playFile(file, label, req, magnet);
+    if (typeof goWatch === "function") goWatch(e.magnet.id, e.path);
   }
 
   function renderHero() {
@@ -335,7 +315,7 @@
     play.append(el("span", "", tr("hero.resume", null, "Продолжить")));
     play.addEventListener("click", function () { playEntry(e); });
     var about = el("button", "hb-about sm-btn", tr("hero.about", null, "О фильме")); about.type = "button";
-    about.addEventListener("click", function () { if (typeof openLibraryModal === "function") openLibraryModal(e.magnet); });
+    about.addEventListener("click", function () { if (typeof goWatch === "function") goWatch(e.magnet.id); });
     btns.append(play, about);
     foot.append(prog, btns);
     main.append(top, foot);
