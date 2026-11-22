@@ -69,8 +69,11 @@ const PASSWORD_AUTH_ENABLED = process.env.PASSWORD_AUTH_ENABLED !== "false" && B
 // HLS (docs/HLS.md §13): только из .env, доменов и секретов по умолчанию нет. Выключено — сайт ведёт себя как раньше.
 const HLS_ENABLED = process.env.HLS_ENABLED === "true";
 // «Смотреть» (variant-url с сайта и из приложений) сам ставит файл и следующие серии в очередь кодирования.
-// Выключено: на CDN попадает только заказанное (docs/AI-ORDER.md) и новые раздачи медиатеки (onLibrary).
+// Выключено: на CDN попадает только заказанное (docs/AI-ORDER.md).
 const HLS_ENCODE_ON_WATCH = process.env.HLS_ENCODE_ON_WATCH === "true";
+// Новая раздача медиатеки сама ставит все свои видео в очередь (onLibrary). Выключено: набор из нескольких сезонов,
+// скачанный ради одного, кодировался целиком. Привязка к уже готовой версии работает и без флага.
+const HLS_ENCODE_NEW = process.env.HLS_ENCODE_NEW === "true";
 // Адрес CDN без схемы («cdn.example.org») дал бы в master.m3u8 относительные ссылки — браузер достроил бы их
 // от адреса сайта и получил 404. Поэтому схема по умолчанию https://.
 function normalizeCdnUrl(raw) {
@@ -245,6 +248,7 @@ module.exports = {
   ORDER_TICKER,
   HLS_ENABLED,
   HLS_ENCODE_ON_WATCH,
+  HLS_ENCODE_NEW,
   HLS_CDN_URL,
   normalizeCdnUrl,
   HLS_SIGN_SECRET,

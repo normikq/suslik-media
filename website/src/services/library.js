@@ -80,7 +80,7 @@ async function buildLibrary(gen = libraryGen) {
   }
   if (cacheChanged) persistTreeCache();
 
-  // HLS: раздача впервые стала готовой — её видеофайлы в очередь кодирования (docs/HLS.md §11). Выключено — ничего.
+  // HLS: раздача впервые стала готовой — привязать к готовым версиям; в очередь — только при HLS_ENCODE_NEW (docs/HLS.md §11).
   if (config.HLS_ENABLED && gen === libraryGen) {
     try {
       require("./hls").onLibrary(normalized);

@@ -447,7 +447,11 @@ test("17. forget: удаление привязки раздачи сохран�
   });
 });
 
-test("18. onLibrary: постановка в очередь только готовых видеофайлов", () => {
+test("18. onLibrary: постановка в очередь только готовых видеофайлов", t => {
+  // автопостановка — только с HLS_ENCODE_NEW (по умолчанию выключена: hls-only-ordered.test.js)
+  const config = require("../src/config");
+  config.HLS_ENCODE_NEW = true;
+  t.after(() => { config.HLS_ENCODE_NEW = false; });
   const magnet = { id: 555, hash: null, statusCode: 1, files: [] };
   assert.equal(hls.onLibrary([magnet], NOW), 0);
 

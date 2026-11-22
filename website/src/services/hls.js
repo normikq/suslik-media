@@ -487,12 +487,29 @@ function enqueueMagnet(m, priority = 2, now = Date.now()) {
   return n;
 }
 
+/**
+ * Привязать видеофайлы раздачи к их готовым версиям (та же раздача добавлена снова: другой ad_id, тот же hls_id), чтобы
+ * они были видны на сайте. Только алиас: ничего не кодируется, и v1 после v1-copy тоже (enqueue бы её поставил).
+ */
+function linkReady(m) {
+  for (const f of videoFiles(m.files)) {
+    const path = normPath(f.path);
+    const al = store.getAlias(String(m.id), path);
+    if (al && availableProfile(store.getAsset(al.hls_id))) continue;
+    const id = hlsId({ hash: m.hash, adId: String(m.id), path, size: Number(f.size) || 0 });
+    if (availableProfile(store.getAsset(id))) store.setAlias(String(m.id), path, id, 0);
+  }
+}
+
 // Статусы раздач с прошлой загрузки библиотеки: в очередь — только при переходе в «готова, есть файлы».
 // Первая загрузка после запуска — точка отсчёта (не ставит всю медиатеку разом).
 const lastStatus = new Map();
 let baseline = false;
 
-/** Вызывается из buildLibrary() (только при HLS_ENABLED). Возвращает, сколько заданий поставлено. */
+/**
+ * Вызывается из buildLibrary() (только при HLS_ENABLED). Новая готовая раздача привязывается к готовым версиям;
+ * кодируется сама — только при HLS_ENCODE_NEW (по умолчанию кодируется лишь заказанное). → сколько заданий поставлено.
+ */
 function onLibrary(magnets, now = Date.now()) {
   if (!config.HLS_ENABLED || !Array.isArray(magnets)) return 0;
   const first = !baseline;
@@ -504,7 +521,10 @@ function onLibrary(magnets, now = Date.now()) {
     const readyNow = m.statusCode === 4 && Array.isArray(m.files) && m.files.length > 0;
     const prev = lastStatus.get(key);
     lastStatus.set(key, readyNow ? 4 : (m.statusCode === 4 ? -1 : m.statusCode));
-    if (!first && readyNow && prev !== 4) n += enqueueMagnet(m, 2, now);
+    if (!first && readyNow && prev !== 4) {
+      if (config.HLS_ENCODE_NEW) n += enqueueMagnet(m, 2, now);
+      else linkReady(m);
+    }
   }
   for (const key of [...lastStatus.keys()]) if (!present.has(key)) lastStatus.delete(key);
   baseline = true;
