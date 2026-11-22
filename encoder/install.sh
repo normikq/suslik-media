@@ -268,6 +268,7 @@ fi
 TUN_USER=suslik-tunnel
 TUN_HOME=/var/lib/suslik-tunnel
 TUN_UNIT=/etc/systemd/system/suslik-tracker-tunnel.service
+FW_UNIT=/etc/systemd/system/suslik-flaresolverr-fw.service
 FLARE_DIR=/opt/flaresolverr
 
 # временный $2 встаёт на место $1, только если отличается: 0 — заменён, 1 — без изменений
@@ -281,8 +282,19 @@ trackers_setup() {
   local fport=${SM_FLARESOLVERR_PORT:-8191} sport=${SM_TRACKER_SOCKS_PORT:-1080}
   local target=${SM_TRACKER_TUNNEL_SSH:-} tport=${SM_TRACKER_TUNNEL_PORT:-22}
   local key=$TUN_HOME/.ssh/tracker_tunnel kh=$TUN_HOME/.ssh/known_hosts
+  local subnet=${SM_FLARESOLVERR_SUBNET:-172.31.91.0/24}
+  # куда SOCKS туннеля пускает сайт: только трекеры (TRACKER_PROXY_FOR сайта); «any» — без ограничения (не рекомендуется)
+  local allow=${SM_TRACKER_ALLOW_HOSTS:-rutracker.org:443 kinozal.me:443 kinozal.tv:443 kinozal.guru:443}
+  allow=$(tr ',' ' ' <<<"$allow" | xargs)
   if ! [[ $fport =~ ^[0-9]+$ && $sport =~ ^[0-9]+$ && $tport =~ ^[0-9]+$ ]]; then
     warn "SM_FLARESOLVERR_PORT, SM_TRACKER_SOCKS_PORT, SM_TRACKER_TUNNEL_PORT в $ENV — числа"; return 1
+  fi
+  [[ $subnet =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || { warn "SM_FLARESOLVERR_SUBNET в $ENV — подсеть вида 172.31.91.0/24"; return 1; }
+  local h
+  if [ "$allow" != any ]; then
+    for h in $allow; do
+      [[ $h =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || { warn "SM_TRACKER_ALLOW_HOSTS в $ENV: «$h» — нужно хост:порт через пробел или any"; return 1; }
+    done
   fi
 
   # Docker ставится, только если его нет; уже установленный (docker.io или docker-ce) не трогаем
@@ -307,8 +319,25 @@ trackers_setup() {
     warn "контейнер flaresolverr уже есть, но создан не из $FLARE_DIR — не трогаю. Удалите его (docker rm -f flaresolverr) и запустите install.sh ещё раз"
     return 1
   fi
+  # правила «не в локальную сеть» — до запуска контейнера; служба повторяет их после каждого старта Docker.
+  # Изменилась подсеть — старые правила снимает старая служба (stop до daemon-reload), новые ставит новая.
+  install -m 755 trackers/flaresolverr-fw.sh /usr/local/sbin/suslik-flaresolverr-fw
+  sed -e "s|@SUBNET@|$subnet|g" systemd/suslik-flaresolverr-fw.service > "$FW_UNIT.tmp"
+  if [ -f "$FW_UNIT" ] && cmp -s "$FW_UNIT" "$FW_UNIT.tmp"; then
+    rm -f "$FW_UNIT.tmp"
+  else
+    systemctl stop suslik-flaresolverr-fw 2>/dev/null || true
+    mv "$FW_UNIT.tmp" "$FW_UNIT"; chmod 644 "$FW_UNIT"; systemctl daemon-reload
+  fi
+  systemctl enable suslik-flaresolverr-fw >/dev/null 2>&1 || true
+  if systemctl start suslik-flaresolverr-fw && iptables -C DOCKER-USER -s "$subnet" -d 192.168.0.0/16 -m comment --comment suslik-flaresolverr -j DROP 2>/dev/null; then
+    ok "FlareSolverr ($subnet) не ходит в локальные сети (iptables DOCKER-USER)"
+  else
+    warn "правила iptables для FlareSolverr не встали: systemctl status suslik-flaresolverr-fw"
+  fi
+
   install -d -m 755 "$FLARE_DIR"
-  sed -e "s|@IMAGE@|$image|g" -e "s|@PORT@|$fport|g" trackers/docker-compose.yml > "$FLARE_DIR/docker-compose.yml.tmp"
+  sed -e "s|@IMAGE@|$image|g" -e "s|@PORT@|$fport|g" -e "s|@SUBNET@|$subnet|g" trackers/docker-compose.yml > "$FLARE_DIR/docker-compose.yml.tmp"
   if replace_if_changed "$FLARE_DIR/docker-compose.yml" "$FLARE_DIR/docker-compose.yml.tmp"; then ok "записан $FLARE_DIR/docker-compose.yml"; fi
   docker compose -p flaresolverr -f "$FLARE_DIR/docker-compose.yml" up -d --quiet-pull >/dev/null 2>&1 \
     || { warn "не запустился: docker compose -p flaresolverr -f $FLARE_DIR/docker-compose.yml up -d"; return 1; }
@@ -365,9 +394,18 @@ trackers_setup() {
     ok "вход как ${target%@*} работает"
   fi
 
-  local changed=0
+  local changed=0 permit=""
+  if [ "$allow" = any ]; then
+    warn "SM_TRACKER_ALLOW_HOSTS=any — SOCKS туннеля пускает сервер куда угодно, в том числе в домашнюю сеть"
+  elif ssh -G -o "PermitRemoteOpen=$allow" localhost >/dev/null 2>&1; then
+    permit="-o \"PermitRemoteOpen=$allow\""
+    ok "SOCKS туннеля — только $allow"
+  else
+    warn "этот ssh не знает PermitRemoteOpen (в этой версии нет) — SOCKS без ограничения адресов"
+  fi
   sed -e "s|@HOME@|$TUN_HOME|g" -e "s|@KEY@|$key|g" -e "s|@SSH_PORT@|$tport|g" -e "s|@FLARE_PORT@|$fport|g" \
-      -e "s|@SOCKS_PORT@|$sport|g" -e "s|@TARGET@|$target|g" systemd/suslik-tracker-tunnel.service > "$TUN_UNIT.tmp"
+      -e "s|@SOCKS_PORT@|$sport|g" -e "s|@TARGET@|$target|g" -e "s|@PERMIT_OPEN@|$permit|g" \
+      systemd/suslik-tracker-tunnel.service > "$TUN_UNIT.tmp"
   if replace_if_changed "$TUN_UNIT" "$TUN_UNIT.tmp"; then
     chmod 644 "$TUN_UNIT"; systemctl daemon-reload; changed=1; ok "записана служба suslik-tracker-tunnel"
   fi

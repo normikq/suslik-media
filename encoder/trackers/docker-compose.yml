@@ -1,14 +1,23 @@
-# Шаблон: install.sh (SM_TRACKERS=1) подставляет @IMAGE@ и @PORT@ и кладёт в /opt/flaresolverr/docker-compose.yml.
+# Шаблон: install.sh (SM_TRACKERS=1) подставляет @IMAGE@, @PORT@, @SUBNET@ и кладёт в /opt/flaresolverr/docker-compose.yml.
 # FlareSolverr для поиска заказов (docs/AI-ORDER.md §6.3). Наружу не открывать: авторизации у него нет — порт только на 127.0.0.1,
-# сайт видит его через обратный туннель suslik-tracker-tunnel.
+# сайт видит его через обратный туннель suslik-tracker-tunnel. Своя сеть с постоянной подсетью — на неё вешаются правила
+# suslik-flaresolverr-fw (в домашнюю сеть и к роутеру контейнер не ходит).
 services:
   flaresolverr:
     image: @IMAGE@
     container_name: flaresolverr
     restart: unless-stopped
     ports: ["127.0.0.1:@PORT@:8191"]
+    networks: [flaresolverr]
     environment:
       LOG_LEVEL: info
       TZ: Europe/Moscow
     mem_limit: 1g        # Chromium со временем пухнет
     cpus: "1.5"          # кодированию (NVENC) не мешает: оно на видеокарте
+
+networks:
+  flaresolverr:
+    name: suslik-flaresolverr
+    ipam:
+      config:
+        - subnet: @SUBNET@
