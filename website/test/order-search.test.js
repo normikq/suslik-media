@@ -380,3 +380,40 @@ describe("find", () => {
     assert.ok(events.every(e => typeof e.name === "string" && typeof e.ok === "boolean"));
   });
 });
+
+describe("scoreCandidate: битрейт между 2× и 3× потолка 1080p (7 Мбит/с)", () => {
+  const score = (cand, w) => scoreCandidate(cand, film, {}, w, { maxGb: 40 });
+  const T = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub";
+
+  it("даёт бонус и причину при ~17 Мбит/с по размеру", () => {
+    const s = score({ title: T, size: 17.6 * GB, seeders: 20 });
+    assert.ok(s.reasons.some(r => /^битрейт 1[4-9]|^битрейт 2[0-1]/.test(r)));
+
+    const off = score({ title: T, size: 17.6 * GB, seeders: 20 }, { bitrate_sweet: 0 });
+    assert.equal(Math.round((s.score - off.score) * 10) / 10, 150);
+  });
+
+  it("без бонуса ниже окна и выше окна", () => {
+    const low = score({ title: T, size: 10 * GB, seeders: 20 });
+    assert.ok(!low.reasons.some(r => r.startsWith("битрейт")));
+
+    const high = score({ title: T, size: 26 * GB, seeders: 20 });
+    assert.ok(!high.reasons.some(r => r.startsWith("битрейт")));
+  });
+
+  it("битрейт видео из MediaInfo важнее оценки по размеру", () => {
+    const parsed = { ...parseReleaseTitle(T), video_kbps: 16000 };
+    const s = score({ title: T, size: 8 * GB, seeders: 20, parsed });
+    assert.ok(s.reasons.includes("битрейт 16 Мбит/с"));
+
+    const parsed2 = { ...parseReleaseTitle(T), video_kbps: 9000 };
+    const s2 = score({ title: T, size: 17.6 * GB, seeders: 20, parsed: parsed2 });
+    assert.ok(!s2.reasons.some(r => r.startsWith("битрейт")));
+  });
+
+  it("для 4K бонуса нет", () => {
+    const uhd = "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, WEB-DL 2160p] Dub";
+    const s = score({ title: uhd, size: 17.6 * GB, seeders: 20 });
+    assert.ok(!s.reasons.some(r => r.startsWith("битрейт")));
+  });
+});

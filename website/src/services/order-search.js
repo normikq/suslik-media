@@ -30,6 +30,9 @@ const DEFAULT_WEIGHTS = Object.freeze({
   res_1080: 150, res_720: 40, res_2160: -50,
   hevc_light: 120,          // HEVC 8 бит SDR ≤ hevc_light_mbps
   hevc_light_mbps: 8,
+  // исходник 1080p с битрейтом видео строго между ×from и ×to от нашего потолка 1080p (encoder/src/plan.js, 7 Мбит/с):
+  // запас качества для перекодирования без лишнего веса (ремуксы и тяжёлые BDRip выше окна, «пережатые» — ниже)
+  bitrate_sweet: 150, bitrate_sweet_from: 2, bitrate_sweet_to: 3, top_1080_mbps: 7,
   sdr: 60, hdr: -40, dv_no_hdr10: -150,
   webdl_bdrip: 60, remux: -120,
   gb_per_hour_free: 4,      // до стольких ГБ/ч без штрафа
@@ -442,6 +445,12 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   const runtimeMin = Number(film.runtime_min) || (film.type === "tv" ? 45 : 110);
   const hours = Math.max(0.25, (runtimeMin * eps) / 60);
   const mbps = size > 0 ? (size * 8) / (hours * 3600 * 1e6) : 0;
+  // видео — из MediaInfo описания, иначе оценка по размеру (вместе со звуком)
+  const videoMbps = Number(parsed.video_kbps) > 0 ? parsed.video_kbps / 1000 : mbps;
+  if (parsed.res === "1080p" && videoMbps > W.top_1080_mbps * W.bitrate_sweet_from && videoMbps < W.top_1080_mbps * W.bitrate_sweet_to) {
+    score += W.bitrate_sweet;
+    reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`);
+  }
   if (parsed.codec === "HEVC" && !parsed.bit10 && !parsed.hdr && !parsed.dv && mbps > 0 && mbps <= W.hevc_light_mbps) score += W.hevc_light;
 
   if (parsed.dv && !parsed.hdr) score += W.dv_no_hdr10;
@@ -644,6 +653,7 @@ async function find(film, want, opts = {}) {
                 const v = t.video;
                 if (v.codec) p.codec = v.codec;
                 if (v.bit10) p.bit10 = true;
+                if (v.kbps) p.video_kbps = v.kbps;
                 if (v.hdr) { p.dv = /DV/.test(v.hdr); p.hdr = /HDR|HLG/.test(v.hdr); }
                 if (v.height) p.res = v.height >= 1600 || v.width >= 3000 ? "2160p" : v.height >= 800 || v.width >= 1800 ? "1080p" : v.height >= 576 || v.width >= 1200 ? "720p" : "SD";
                 c.parsed = p;
