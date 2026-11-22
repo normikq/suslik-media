@@ -186,15 +186,20 @@
   flex-direction: column;
   gap: 8px;
 }
+/* карточка «Вы имели в виду?» — кнопка: общее правило redesign.css красит кнопки в белый с !important */
 #appPanel button.ord-choice {
   width: 100%;
   cursor: pointer;
   font: inherit;
   padding: 12px;
+  background: var(--surface) !important;
+  color: var(--primary) !important;
+  border: 1px solid var(--border) !important;
 }
-#appPanel button.ord-choice:hover {
-  background: var(--hover);
-  border-color: var(--border-strong);
+#appPanel button.ord-choice:hover:not(:disabled) {
+  background: var(--hover) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--primary) !important;
 }
 .ord-bar {
   height: 3px;
