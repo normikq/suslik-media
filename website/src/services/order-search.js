@@ -557,127 +557,131 @@ async function find(film, want, opts = {}) {
 
   let timedOut = false;
   let timer;
-  const deadline = new Promise(res => { timer = setTimeout(() => { timedOut = true; res(); }, deadlineMs); if (timer.unref) timer.unref(); });
-  const left = () => deadlineMs - (Date.now() - t0);
+  const deadline = new Promise(res => { timer = setTimeout(() => { timedOut = true; res(); }, deadlineMs); });
+  try {
+    const left = () => deadlineMs - (Date.now() - t0);
 
-  const provRows = new Map(); // trackerKey -> row
-  const raw = new Map();
-  const phrases = phrasesFor(film, want);
+    const provRows = new Map(); // trackerKey -> row
+    const raw = new Map();
+    const phrases = phrasesFor(film, want);
 
-  const takeResponse = (resp) => {
-    for (const p of (resp && resp.providers) || []) {
-      const key = trackerKey(p.name);
-      const prev = provRows.get(key);
-      const row = prev ? { ...prev, ok: prev.ok || !!p.ok, count: prev.count + (Number(p.count) || 0), ms: Math.max(prev.ms || 0, Number(p.ms) || 0), error: prev.ok || p.ok ? null : (p.error || prev.error || null) }
-        : { name: p.name, ok: !!p.ok, count: Number(p.count) || 0, error: p.ok ? null : (p.error || "ошибка"), ms: Number(p.ms) || 0 };
-      provRows.set(key, row);
-      if (opts.onProvider) try { opts.onProvider({ ...row }); } catch {}
-    }
-    for (const r of (resp && resp.results) || []) {
-      if (!r || !r.title) continue;
-      const tracker = r.providerKey || trackerKey(r.provider) || null;
-      const infoHash = hashOf(r);
-      const magnet = typeof r.magnet === "string" && r.magnet.startsWith("magnet:") ? r.magnet : null;
-      const lazyId = r.lazy ? (r.lazy.id ?? r.lazy.topic ?? r.lazy.t ?? JSON.stringify(r.lazy)) : (!infoHash && !magnet ? r.id : null);
-      const lazy = lazyId != null ? { tracker, id: String(lazyId) } : null;
-      const c = {
-        key: null, infoHash, magnet, lazy, result_id: r.id || null, tracker, title: String(r.title),
-        size: Number(r.size) || 0, seeders: Number(r.seeders) || 0, sources: r.sources || (r.provider ? [r.provider] : []),
-        category: typeof r.category === "string" ? r.category : null, in_library: false, cached: false
-      };
-      const key = infoHash ? `h:${infoHash}` : lazy ? `l:${tracker}:${lazy.id}` : `t:${tracker}:${normTitle(r.title)}:${c.size}`;
-      mergeInto(raw, key, c);
-    }
-  };
+    const takeResponse = (resp) => {
+      for (const p of (resp && resp.providers) || []) {
+        const key = trackerKey(p.name);
+        const prev = provRows.get(key);
+        const row = prev ? { ...prev, ok: prev.ok || !!p.ok, count: prev.count + (Number(p.count) || 0), ms: Math.max(prev.ms || 0, Number(p.ms) || 0), error: prev.ok || p.ok ? null : (p.error || prev.error || null) }
+          : { name: p.name, ok: !!p.ok, count: Number(p.count) || 0, error: p.ok ? null : (p.error || "ошибка"), ms: Number(p.ms) || 0 };
+        provRows.set(key, row);
+        if (opts.onProvider) try { opts.onProvider({ ...row }); } catch {}
+      }
+      for (const r of (resp && resp.results) || []) {
+        if (!r || !r.title) continue;
+        const tracker = r.providerKey || trackerKey(r.provider) || null;
+        const infoHash = hashOf(r);
+        const magnet = typeof r.magnet === "string" && r.magnet.startsWith("magnet:") ? r.magnet : null;
+        const lazyId = r.lazy ? (r.lazy.id ?? r.lazy.topic ?? r.lazy.t ?? JSON.stringify(r.lazy)) : (!infoHash && !magnet ? r.id : null);
+        const lazy = lazyId != null ? { tracker, id: String(lazyId) } : null;
+        const c = {
+          key: null, infoHash, magnet, lazy, result_id: r.id || null, tracker, title: String(r.title),
+          size: Number(r.size) || 0, seeders: Number(r.seeders) || 0, sources: r.sources || (r.provider ? [r.provider] : []),
+          category: typeof r.category === "string" ? r.category : null, in_library: false, cached: false
+        };
+        const key = infoHash ? `h:${infoHash}` : lazy ? `l:${tracker}:${lazy.id}` : `t:${tracker}:${normTitle(r.title)}:${c.size}`;
+        mergeInto(raw, key, c);
+      }
+    };
 
-  const work = pool(phrases, 2, async (q) => {
-    try {
-      const resp = await search(q, { providers: providersList });
-      if (!timedOut) takeResponse(resp);
-    } catch (err) {
-      if (!timedOut) takeResponse({ providers: providersList.map(name => ({ name, ok: false, count: 0, error: String(err && err.message || err).slice(0, 160) })) });
-    }
-  }, () => timedOut);
-  await Promise.race([work, deadline]);
-
-  // Оценка: сначала предварительная, по ней — разрешение magnet у 5 лучших «ленивых».
-  const evaluate = (map) => {
-    const acc = [], rej = [];
-    for (const [key, c] of map) {
-      c.key = key;
-      c.in_library = !!(c.infoHash && library.has(c.infoHash));
-      c.parsed = c.parsed || parseReleaseTitle(c.title, c.tracker);
-      const s = scoreCandidate(c, film, want, weights, { maxGb });
-      if (s.rejected) rej.push({ title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size });
-      else acc.push({ ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence });
-    }
-    acc.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
-    return { acc, rej };
-  };
-  let { acc } = evaluate(raw);
-
-  const toResolve = acc.slice(0, 5).filter(c => !c.infoHash && c.lazy);
-  if (toResolve.length && left() > 0) {
-    const resolved = new Map();
-    const resolving = pool(toResolve, 3, async (c) => {
+    const work = pool(phrases, 2, async (q) => {
       try {
-        const x = await resolveLazy(c);
-        const magnet = typeof x === "string" ? x : x && x.magnet;
-        const infoHash = hashOf({ infoHash: x && x.infoHash, magnet });
-        const html = x && typeof x === "object" ? (x.html || x.topic || null) : null;
-        if (infoHash || magnet || html) resolved.set(c.key, { magnet: magnet || null, infoHash, html });
-      } catch {}
+        const resp = await search(q, { providers: providersList });
+        if (!timedOut) takeResponse(resp);
+      } catch (err) {
+        if (!timedOut) takeResponse({ providers: providersList.map(name => ({ name, ok: false, count: 0, error: String(err && err.message || err).slice(0, 160) })) });
+      }
     }, () => timedOut);
-    await Promise.race([resolving, deadline]);
-    if (resolved.size) {
-      const next = new Map();
-      for (const [key, c] of raw) {
-        const r = resolved.get(key);
-        if (r) {
-          c.magnet = r.magnet || c.magnet; c.infoHash = r.infoHash || c.infoHash;
-          if (r.html) {
-            const t = parseRutrackerTopic(r.html);
-            if (t) {
-              const p = { ...c.parsed, audio: [...c.parsed.audio], mediainfo: true };
-              for (const a of t.audio) addAudio(p.audio, a);
-              const v = t.video;
-              if (v.codec) p.codec = v.codec;
-              if (v.bit10) p.bit10 = true;
-              if (v.hdr) { p.dv = /DV/.test(v.hdr); p.hdr = /HDR|HLG/.test(v.hdr); }
-              if (v.height) p.res = v.height >= 1600 || v.width >= 3000 ? "2160p" : v.height >= 800 || v.width >= 1800 ? "1080p" : v.height >= 576 || v.width >= 1200 ? "720p" : "SD";
-              c.parsed = p;
+    await Promise.race([work, deadline]);
+
+    // Оценка: сначала предварительная, по ней — разрешение magnet у 5 лучших «ленивых».
+    const evaluate = (map) => {
+      const acc = [], rej = [];
+      for (const [key, c] of map) {
+        c.key = key;
+        c.in_library = !!(c.infoHash && library.has(c.infoHash));
+        c.parsed = c.parsed || parseReleaseTitle(c.title, c.tracker);
+        const s = scoreCandidate(c, film, want, weights, { maxGb });
+        if (s.rejected) rej.push({ title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size });
+        else acc.push({ ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence });
+      }
+      acc.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+      return { acc, rej };
+    };
+    let { acc } = evaluate(raw);
+
+    const toResolve = acc.slice(0, 5).filter(c => !c.infoHash && c.lazy);
+    if (toResolve.length && left() > 0) {
+      const resolved = new Map();
+      const resolving = pool(toResolve, 3, async (c) => {
+        try {
+          const x = await resolveLazy(c);
+          const magnet = typeof x === "string" ? x : x && x.magnet;
+          const infoHash = hashOf({ infoHash: x && x.infoHash, magnet });
+          const html = x && typeof x === "object" ? (x.html || x.topic || null) : null;
+          if (infoHash || magnet || html) resolved.set(c.key, { magnet: magnet || null, infoHash, html });
+        } catch {}
+      }, () => timedOut);
+      await Promise.race([resolving, deadline]);
+      if (resolved.size) {
+        const next = new Map();
+        for (const [key, c] of raw) {
+          const r = resolved.get(key);
+          if (r) {
+            c.magnet = r.magnet || c.magnet; c.infoHash = r.infoHash || c.infoHash;
+            if (r.html) {
+              const t = parseRutrackerTopic(r.html);
+              if (t) {
+                const p = { ...c.parsed, audio: [...c.parsed.audio], mediainfo: true };
+                for (const a of t.audio) addAudio(p.audio, a);
+                const v = t.video;
+                if (v.codec) p.codec = v.codec;
+                if (v.bit10) p.bit10 = true;
+                if (v.hdr) { p.dv = /DV/.test(v.hdr); p.hdr = /HDR|HLG/.test(v.hdr); }
+                if (v.height) p.res = v.height >= 1600 || v.width >= 3000 ? "2160p" : v.height >= 800 || v.width >= 1800 ? "1080p" : v.height >= 576 || v.width >= 1200 ? "720p" : "SD";
+                c.parsed = p;
+              }
             }
           }
+          mergeInto(next, c.infoHash ? `h:${c.infoHash}` : key, c);
         }
-        mergeInto(next, c.infoHash ? `h:${c.infoHash}` : key, c);
+        raw.clear();
+        for (const [k, v] of next) raw.set(k, v);
       }
-      raw.clear();
-      for (const [k, v] of next) raw.set(k, v);
     }
-  }
-  clearTimeout(timer);
+    clearTimeout(timer);
 
-  const final = evaluate(raw);
-  for (const name of providersList) {
-    const key = trackerKey(name);
-    if (!provRows.has(key)) {
-      const row = { name, ok: false, count: 0, error: timedOut ? "не успел ответить" : "нет ответа", ms: null };
-      provRows.set(key, row);
-      if (opts.onProvider) try { opts.onProvider({ ...row }); } catch {}
+    const final = evaluate(raw);
+    for (const name of providersList) {
+      const key = trackerKey(name);
+      if (!provRows.has(key)) {
+        const row = { name, ok: false, count: 0, error: timedOut ? "не успел ответить" : "нет ответа", ms: null };
+        provRows.set(key, row);
+        if (opts.onProvider) try { opts.onProvider({ ...row }); } catch {}
+      }
     }
+    const providers = [...provRows.values()];
+    const candidates = final.acc.map(c => ({
+      key: c.key, infoHash: c.infoHash || null, magnet: c.magnet || null, lazy: c.lazy || null, result_id: c.result_id || null,
+      tracker: c.tracker, sources: c.sources, title: c.title, size: c.size, seeders: c.seeders, parsed: c.parsed,
+      in_library: !!c.in_library, cached: !!c.cached, score: c.score, reasons: c.reasons, confidence: c.confidence,
+      label: labelOf(c), eta_s: null
+    }));
+    return {
+      candidates, rejected: final.rej, providers, phrases,
+      tookMs: Date.now() - t0, timedOut,
+      allFailed: providers.length === 0 || providers.every(p => !p.ok)
+    };
+  } finally {
+    clearTimeout(timer); // таймер снимается при любом выходе, в том числе по исключению
   }
-  const providers = [...provRows.values()];
-  const candidates = final.acc.map(c => ({
-    key: c.key, infoHash: c.infoHash || null, magnet: c.magnet || null, lazy: c.lazy || null, result_id: c.result_id || null,
-    tracker: c.tracker, sources: c.sources, title: c.title, size: c.size, seeders: c.seeders, parsed: c.parsed,
-    in_library: !!c.in_library, cached: !!c.cached, score: c.score, reasons: c.reasons, confidence: c.confidence,
-    label: labelOf(c), eta_s: null
-  }));
-  return {
-    candidates, rejected: final.rej, providers, phrases,
-    tookMs: Date.now() - t0, timedOut,
-    allFailed: providers.length === 0 || providers.every(p => !p.ok)
-  };
 }
 
 module.exports = {

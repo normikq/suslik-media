@@ -188,7 +188,6 @@ function withTimeout(promise, ms, ctrl) {
       ctrl.abort();
       reject(Object.assign(new Error("timeout"), { code: "timeout" }));
     }, ms);
-    timer.unref?.();
   });
   return Promise.race([promise, t]).finally(() => clearTimeout(timer));
 }
