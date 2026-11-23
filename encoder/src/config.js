@@ -53,6 +53,10 @@ function loadConfig(env = process.env) {
     errorSec: num(env.SM_ERROR_S, 60),         // пауза после сбоя связи с сервером
     // конвейер: пока задание выгружается на CDN, следующее уже кодируется (worker.runLoop)
     pipeline: bool(env.SM_PIPELINE, true),
+    // сколько закодированных заданий может ждать выгрузки (видеокарта не простаивает, пока CDN медленный)
+    uploadQueue: num(env.SM_UPLOAD_QUEUE, 3),
+    // новое задание не берётся, пока закодированное ждёт выгрузки и на диске меньше этого (ГБ)
+    minFreeGb: num(env.SM_MIN_FREE_GB, 30),
     parallelAudio: bool(env.SM_PARALLEL_AUDIO, true), // «звук» (процессор) параллельно с кодированием фильма (видеокарта)
     audioTracksParallel: num(env.SM_AUDIO_TRACKS_PARALLEL, 3), // дорожек одного задания «звук» одновременно
     progressSec: num(env.SM_PROGRESS_S, 2),    // progress продлевает аренду и двигает полосу в админке и окне фильма

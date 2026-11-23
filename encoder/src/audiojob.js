@@ -211,7 +211,9 @@ async function processAudioJob(job, ctx, JobError) {
     state.eta_s = null;
     // общая очередь выгрузок с видео (конвейер, worker.runLoop): rrsync на CDN пускает одного пользователя за раз —
     // второй сеанс сразу обрывается (rsync exit 12)
+    state.stage = 'upload_wait';
     if (ctx.beforeUpload) await ctx.beforeUpload();
+    state.stage = 'upload';
     ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
     try {

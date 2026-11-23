@@ -95,9 +95,9 @@ function cleanWork(workDir) {
 
 /**
  * Главный цикл. Конвейер (cfg.pipeline, по умолчанию да): когда задание дошло до выгрузки на CDN (ctx.beforeUpload),
- * видеокарта свободна — берётся следующее задание и кодируется, пока предыдущее выгружается. Одновременно — не больше
- * одного кодирующегося и одного выгружающегося; выгрузки идут по очереди (закодированное ждёт, пока выгрузится предыдущее,
- * и тогда нового не берём — готовые файлы не копятся на диске). cfg.once — одно задание целиком, без конвейера.
+ * видеокарта свободна — берётся следующее задание и кодируется, пока предыдущие выгружаются. Кодируется одно, выгружается
+ * одно, остальные закодированные ждут своей очереди: их не больше cfg.uploadQueue (3), и новое не берётся, пока на диске
+ * меньше cfg.minFreeGb (30 ГБ) — готовые файлы не переполнят диск. cfg.once — одно задание целиком, без конвейера.
  * processFn — для тестов (по умолчанию processJob).
  */
 async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false, onResult, processFn = processJob }) {
@@ -115,13 +115,33 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
   // Что можно взять сейчас. Фильм: никто не кодирует фильм и не больше одного фильма в работе (второй выгружается).
   // «Звук» (§18, только процессор): одно задание сразу, параллельно с фильмом — если сервер понимает /next?kinds=.
   // Выгрузки на CDN всё равно по одной (uploadTail). → 'any' | 'video' | 'audio' | null (ждать)
+  const queueMax = Math.max(1, Number.isFinite(cfg.uploadQueue) ? cfg.uploadQueue : 3);
+  const minFree = (Number.isFinite(cfg.minFreeGb) ? cfg.minFreeGb : 30) * 1024 ** 3;
+  const freeBytes = () => {
+    try {
+      if (cfg.freeBytes) return cfg.freeBytes(); // для тестов
+      const s = fs.statfsSync(cfg.workDir);
+      return s.bavail * s.bsize;
+    } catch { return Infinity; } // не узнать — не мешаем
+  };
+  // кодировать можно, если видеокарта свободна, а очередь выгрузки не полна; пока что-то выгружается — ещё и место на диске
+  let lowDiskLogged = false;
+  const gpuFree = (list) => {
+    if (list.some((x) => x.gpu)) return false;
+    if (list.length === 0) return true;
+    if (list.length > queueMax) return false;
+    const ok = freeBytes() >= minFree;
+    if (!ok && !lowDiskLogged) log.info(`[loop] на диске меньше ${Math.round(minFree / 1024 ** 3)} ГБ — жду выгрузки на CDN`);
+    lowDiskLogged = !ok;
+    return ok;
+  };
   const wants = () => {
     const list = [...active];
     const video = list.filter((x) => x.kind !== 'audio');
     const audio = list.filter((x) => x.kind === 'audio');
-    // старый сервер или SM_PARALLEL_AUDIO=0 — как раньше: одно кодирование и одна выгрузка, задания любые
-    if (!(cfg.parallelAudio !== false && api.kindsOk)) return active.size === 0 || (active.size === 1 && !list[0].gpu) ? 'any' : null;
-    const takeVideo = video.length === 0 || (video.length === 1 && !video[0].gpu);
+    // старый сервер или SM_PARALLEL_AUDIO=0 — задания любые, кодируется одно
+    if (!(cfg.parallelAudio !== false && api.kindsOk)) return gpuFree(list) ? 'any' : null;
+    const takeVideo = gpuFree(video);
     const takeAudio = audio.length === 0;
     if (takeVideo && takeAudio) return 'any';
     return takeVideo ? 'video' : takeAudio ? 'audio' : null;

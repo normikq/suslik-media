@@ -225,10 +225,11 @@ async function processJob(job, ctx) {
     }
 
     // 6. CDN. Видеокарта свободна — цикл берёт следующее задание (конвейер); выгрузки идут по очереди
-    state.stage = 'upload';
+    state.stage = 'upload_wait'; // ждёт своей очереди на выгрузку
     state.progress = 0;
     state.eta_s = null;
     if (ctx.beforeUpload) await ctx.beforeUpload();
+    state.stage = 'upload';
     ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
     const upT0 = Date.now();
