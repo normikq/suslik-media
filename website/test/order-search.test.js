@@ -309,7 +309,27 @@ describe("find", () => {
     }));
     assert.ok(calls <= 4);
     assert.ok(maxActive <= 2);
-    for (const o of optsSeen) assert.deepEqual(o, { providers: ["rutracker", "kinozal"] });
+    for (const o of optsSeen) assert.deepEqual(o.providers, ["rutracker", "kinozal"]);
+  });
+
+  it("(d0) зависший трекер не отнимает ответы остальных", async () => {
+    const t0 = Date.now();
+    const res = await find(film, {}, baseOpts({
+      providersList: ["rutracker", "kinozal", "rutor"],
+      deadlineMs: 1000,
+      // как search.js: ответ трекера — сразу через onProvider, весь ответ — когда ответят все (Rutor молчит дольше срока)
+      search: (_q, o) => {
+        setTimeout(() => o.onProvider({ results: [row({ id: "r1", title: BD, infoHash: H1 })], providers: [{ name: "RuTracker", ok: true, count: 1, ms: 5 }] }), 20);
+        setTimeout(() => o.onProvider({ results: [], providers: [{ name: "Kinozal", ok: true, count: 0, ms: 5 }] }), 30);
+        return new Promise(r => setTimeout(() => r({ results: [], providers: [] }), 5000).unref());
+      }
+    }));
+    assert.ok(Date.now() - t0 < 1500);
+    assert.equal(res.candidates.length, 1);
+    assert.equal(res.allFailed, false);
+    const rutor = res.providers.find(p => /rutor/i.test(p.name));
+    assert.equal(rutor.ok, false);
+    assert.equal(rutor.error, "не успел ответить");
   });
 
   it("(d) завершается по дедлайну с timedOut и allFailed", async () => {

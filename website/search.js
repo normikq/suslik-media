@@ -237,6 +237,25 @@ function providerSet(list) {
     .filter(n => n && !seen.has(n) && seen.add(n) && providers[n] && providers[n].enabled());
 }
 
+/** Строка трекера → запись поиска или null (без названия и без способа скачать). */
+function toResult(row, name) {
+  if (!row || !row.title) return null;
+  if (!row.infoHash && !row.torrentUrl && !row.magnet && !row.lazy) return null;
+  return { ...row, ru: !!(row.ru || providers[name].ru), providerKey: name,
+    provider: providers[name].label + (row.sub ? ` · ${row.sub}` : ""), sources: [providers[name].label] };
+}
+
+/** Запись поиска → ответ клиенту (с id в кэше результатов для ленивых раздач). */
+function publicResult(r) {
+  const magnet = r.magnet || buildMagnet(r.infoHash, r.title); // RU-трекеры с закрытым доступом получают magnet лениво, при добавлении
+  const id = storeResult({ ...r, magnet });
+  return { id, title: r.title, size: r.size, seeders: r.seeders, leechers: r.leechers, date: r.date,
+    provider: r.provider, ru: !!r.ru, kind: classify(r.title, r.cats), sources: r.sources, infoHash: r.infoHash || null, hasMagnet: !!magnet, magnet: magnet || null,
+    // «ленивая» раздача закрытого трекера: magnet — через resolveLazy(getResult(id)); ключ (трекер, id) для слияния
+    providerKey: r.providerKey,
+    lazy: r.lazy && !magnet ? { tracker: r.lazy.tracker || r.providerKey, id: String(r.lazy.topic || r.lazy.id || "") } : null };
+}
+
 async function search(rawQuery, opts = {}) {
   const q = String(rawQuery || "").replace(/\s+/g, " ").trim().slice(0, 120);
   if (q.length < 2) { const e = new Error("Введите минимум 2 символа."); e.status = 400; throw e; }
@@ -246,11 +265,23 @@ async function search(rawQuery, opts = {}) {
   if (hit && hit.until > Date.now()) return hit.out;
 
   const started = Date.now();
+  // opts.onProvider(ответ одного трекера в том же виде, что весь ответ) — как только трекер ответил: заказ не ждёт
+  // зависший трекер (у него свой срок, меньше SEARCH_TIMEOUT_MS). Сбой обработчика поиску не мешает
+  const partial = s => {
+    if (typeof opts.onProvider !== "function") return;
+    try {
+      opts.onProvider({ results: s.rows.map(row => toResult(row, s.name)).filter(Boolean).map(publicResult),
+        providers: [{ name: providers[s.name].label, ok: s.ok, count: s.rows.length, ms: s.ms, error: s.error || null }] });
+    } catch (err) {
+      console.warn("[поиск] обработчик ответа трекера:", err.message);
+    }
+  };
   const settled = await Promise.all(names.map(async name => {
     const t0 = Date.now();
     try {
       const rows = await providers[name].search(q);
       providerHealth.set(name, { ...(providerHealth.get(name) || {}), last_ok_at: Math.floor(Date.now() / 1000) });
+      partial({ name, ok: true, rows, ms: Date.now() - t0 });
       return { name, ok: true, rows, ms: Date.now() - t0 };
     } catch (err) {
       const raw = searchRu.redact(String(err.message || err));
@@ -260,6 +291,7 @@ async function search(rawQuery, opts = {}) {
       const msg = (hint ? `${hint}: укажите зеркало в .env или уберите «${name}» из SEARCH_PROVIDERS` : raw).slice(0, 160);
       console.warn(`[поиск:${name}] ошибка: ${raw.slice(0, 160)} (${Date.now() - t0} мс)`);
       providerHealth.set(name, { ...(providerHealth.get(name) || {}), last_error: msg, last_error_at: Math.floor(Date.now() / 1000) });
+      partial({ name, ok: false, rows: [], error: msg, ms: Date.now() - t0 });
       return { name, ok: false, rows: [], error: msg, ms: Date.now() - t0 };
     }
   }));
@@ -268,10 +300,8 @@ async function search(rawQuery, opts = {}) {
   const byKey = new Map();
   for (const s of settled) {
     for (const row of s.rows) {
-      if (!row.title) continue;
-      if (!row.infoHash && !row.torrentUrl && !row.magnet && !row.lazy) continue;
-      const r = { ...row, ru: !!(row.ru || providers[s.name].ru), providerKey: s.name,
-        provider: providers[s.name].label + (row.sub ? ` · ${row.sub}` : ""), sources: [providers[s.name].label] };
+      const r = toResult(row, s.name);
+      if (!r) continue;
       const key = r.infoHash ? `h:${r.infoHash}` : `u:${r.providerKey}:${r.lazy ? JSON.stringify(r.lazy) : (r.torrentUrl || r.title)}`;
       const prev = byKey.get(key);
       if (!prev) { byKey.set(key, r); continue; }
@@ -282,15 +312,7 @@ async function search(rawQuery, opts = {}) {
     }
   }
   const tier = r => (r.ru ? 0 : 1) + (r.seeders > 0 ? 0 : 2); // живые RU, живые остальные, мёртвые RU, мёртвые остальные
-  const results = [...byKey.values()].sort((a, b) => tier(a) - tier(b) || b.seeders - a.seeders || b.size - a.size).slice(0, 300).map(r => {
-    const magnet = r.magnet || buildMagnet(r.infoHash, r.title); // RU-трекеры с закрытым доступом получают magnet лениво, при добавлении
-    const id = storeResult({ ...r, magnet });
-    return { id, title: r.title, size: r.size, seeders: r.seeders, leechers: r.leechers, date: r.date,
-      provider: r.provider, ru: !!r.ru, kind: classify(r.title, r.cats), sources: r.sources, infoHash: r.infoHash || null, hasMagnet: !!magnet, magnet: magnet || null,
-      // «ленивая» раздача закрытого трекера: magnet — через resolveLazy(getResult(id)); ключ (трекер, id) для слияния
-      providerKey: r.providerKey,
-      lazy: r.lazy && !magnet ? { tracker: r.lazy.tracker || r.providerKey, id: String(r.lazy.topic || r.lazy.id || "") } : null };
-  });
+  const results = [...byKey.values()].sort((a, b) => tier(a) - tier(b) || b.seeders - a.seeders || b.size - a.size).slice(0, 300).map(publicResult);
   await refineKinds(results).catch(() => {}); // тип по TMDB (мультфильмы и т. п.)
   const out = {
     query: q, total: results.length, tookMs: Date.now() - started, results,

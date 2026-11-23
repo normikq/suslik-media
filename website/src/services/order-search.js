@@ -621,15 +621,31 @@ async function find(film, want, opts = {}) {
       }
     };
 
+    let stageCut = false;
     const work = pool(phrases, 2, async (q) => {
+      // ответ каждого трекера — сразу: зависший (Rutor молчит 10 с) не отнимает ответы остальных
+      let streamed = false;
+      const onProvider = part => {
+        streamed = true;
+        if (!timedOut) takeResponse(part);
+      };
       try {
-        const resp = await search(q, { providers: providersList });
-        if (!timedOut) takeResponse(resp);
+        const resp = await search(q, { providers: providersList, onProvider });
+        if (!timedOut && !streamed) takeResponse(resp); // ответ из кэша поиска приходит целиком
       } catch (err) {
         if (!timedOut) takeResponse({ providers: providersList.map(name => ({ name, ok: false, count: 0, error: String(err && err.message || err).slice(0, 160) })) });
       }
-    }, () => timedOut);
-    await Promise.race([work, deadline]);
+    }, () => timedOut || stageCut);
+    // Ответы уже есть, а кто-то отстаёт: не ждать его до конца срока — время нужно на ссылки RuTracker и MediaInfo.
+    // Ответившие позже, до срока, всё равно войдут в итог
+    let stageTimer;
+    const stage = new Promise(res => { stageTimer = setTimeout(res, Math.max(deadlineMs * 0.6, deadlineMs - 3000)); });
+    await Promise.race([work, deadline, stage.then(() => {
+      if (!raw.size) return Promise.race([work, deadline]);
+      stageCut = true;
+      return null;
+    })]);
+    clearTimeout(stageTimer);
 
     // Оценка: сначала предварительная, по ней — разрешение magnet у 5 лучших «ленивых».
     const evaluate = (map) => {
@@ -693,7 +709,7 @@ async function find(film, want, opts = {}) {
     for (const name of providersList) {
       const key = trackerKey(name);
       if (!provRows.has(key)) {
-        const row = { name, ok: false, count: 0, error: timedOut ? "не успел ответить" : "нет ответа", ms: null };
+        const row = { name, ok: false, count: 0, error: timedOut || stageCut ? "не успел ответить" : "нет ответа", ms: null };
         provRows.set(key, row);
         if (opts.onProvider) try { opts.onProvider({ ...row }); } catch {}
       }
