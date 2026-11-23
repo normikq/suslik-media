@@ -199,25 +199,6 @@ for (const [label, scheme] of Object.entries(SCHEMES)) {
   }
 }
 
-test("комментарии записи: новая раздача и удалённая старая — те же комментарии", async () => {
-  const comments = require("../src/services/comments");
-  comments._reset();
-  const scheme = Object.values(SCHEMES)[0];
-  await readySeason(3, scheme);
-  const page = view.siteList([])[0];
-  comments.add(String(page.id), { text: "до обновления" }, { id: "u_77", name: "Аня", role: "user" }, 1);
-  comments.add("1", { text: "по id раздачи" }, { id: "u_78", name: "Боб", role: "user" }, 1);
-  add(2, "v2", 4, scheme);
-  await refresh();
-  cloud.delete("1");
-  cleanup.forget(1);
-  await refresh();
-  const now = view.siteList([])[0];
-  assert.equal(cards.cardKey(now.id), cards.cardKey("2"));
-  assert.deepEqual(comments.list(String(now.id), null).comments.map(c => c.text).sort(), ["до обновления", "по id раздачи"]);
-  assert.deepEqual(comments.list("2", null).comments.length, 2, "и по id новой раздачи");
-});
-
 const DASH = SCHEMES["Show - 09"];
 
 for (const total of [null, 8, 9, 12]) {

@@ -113,7 +113,6 @@ for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, 
 // Data files
 const OWNERS_FILE = path.join(DATA_DIR, "owners.json");
 const FAVORITES_FILE = path.join(DATA_DIR, "favorites.json");
-const COMMENTS_FILE = path.join(DATA_DIR, "comments.json"); // комментарии на страницах фильмов (services/comments.js)
 const TREE_CACHE_FILE = path.join(DATA_DIR, "library-files-cache.json");
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
 const MEDIA_CACHE_FILE = path.join(DATA_DIR, "media-metadata-cache.json");
@@ -217,7 +216,6 @@ module.exports = {
   POSTER_DIR,
   OWNERS_FILE,
   FAVORITES_FILE,
-  COMMENTS_FILE,
   TREE_CACHE_FILE,
   SESSIONS_FILE,
   MEDIA_CACHE_FILE,

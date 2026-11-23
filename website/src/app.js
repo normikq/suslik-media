@@ -13,7 +13,6 @@ const authRoutes = require("./routes/auth");
 const libraryRoutes = require("./routes/library");
 const cardsRoutes = require("./routes/cards");
 const favoritesRoutes = require("./routes/favorites");
-const commentsRoutes = require("./routes/comments");
 const magnetsRoutes = require("./routes/magnets");
 const searchRoutes = require("./routes/search");
 const mirrorRoutes = require("./routes/mirror");
@@ -117,7 +116,6 @@ function createApp() {
   app.use(libraryRoutes);
   app.use(cardsRoutes);
   app.use(favoritesRoutes);
-  app.use(commentsRoutes);
   app.use(magnetsRoutes);
   app.use(searchRoutes);
   app.use(mirrorRoutes);

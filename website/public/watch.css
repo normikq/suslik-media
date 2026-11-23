@@ -216,34 +216,6 @@ button.wp-chip { cursor: pointer; max-width: 100%; text-align: left; overflow-wr
 .wp-next span { flex: 1 1 160px; font-size: 13px; }
 .wp-under { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
 
-/* Комментарии */
-.wp-comments { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); max-width: 760px; }
-.wp-comments .wp-h2 .wp-muted { font-weight: 400; margin-left: 4px; }
-.wp-cform textarea {
-  width: 100%; box-sizing: border-box; resize: vertical; min-height: 72px; padding: 10px 12px; border-radius: 6px;
-  background: var(--surface); border: 1px solid var(--border); color: var(--primary); font: 13.5px/1.55 var(--ui);
-}
-.wp-cform textarea:focus { outline: none; border-color: var(--border-strong); }
-.wp-cform-row { display: flex; align-items: center; gap: 12px; margin-top: 8px; flex-wrap: wrap; }
-.wp-cform-row .wp-btn { margin-left: auto; }
-.wp-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary); cursor: pointer; }
-.wp-cerr { color: var(--bad); }
-.wp-clist { margin-top: 16px; display: flex; flex-direction: column; }
-.wp-c { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; padding: 14px 0; border-top: 1px solid var(--border); }
-.wp-c:first-child { border-top: 0; }
-.wp-c-ava { width: 32px; height: 32px; border-radius: 50%; background: var(--elevated); border: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: center; font: 600 13px/1 var(--ui); color: var(--secondary); overflow: hidden; }
-.wp-c-ava img { width: 100%; height: 100%; object-fit: cover; }
-.wp-c-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.wp-c-name { font-size: 13px; font-weight: 600; }
-.wp-c-time { font-size: 12px; color: var(--muted); }
-.wp-c-del { margin-left: auto; background: none; border: 0; padding: 0; font-size: 12px; color: var(--muted); cursor: pointer; }
-.wp-c-del:hover { color: var(--bad); }
-.wp-c-text { margin: 4px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.wp-c-text.spoiler { filter: blur(5px); cursor: pointer; user-select: none; transition: filter 0.2s ease; }
-.wp-c-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
-.wp-cempty { margin: 8px 0 0; }
-
 /* «Смотрите также» */
 .wp-related { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); }
 .wp-related-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
