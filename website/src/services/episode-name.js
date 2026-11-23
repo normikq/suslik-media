@@ -92,6 +92,11 @@ function episodeByName(film, path, names = []) {
 
   let season = L.nameSeason(mark.title) || L.seasonOf(path);
   for (let i = dirs.length - 1; !season && i >= 0; i--) season = L.nameSeason(dirs[i]);
+  // папка сезона «Мистер Робот 2» в наборе сезонов: число после названия самого сериала
+  for (let i = dirs.length - 1; !season && i >= 0; i--) {
+    const d = sequelN(plainTitle(L.escapeTitle(dirs[i])));
+    if (d && known.has(d.base)) season = d.n;
+  }
   if (!season && numbered) season = numbered.n;
   if (!season) {
     if (releases.some(r => SEASON_RANGE.test(r))) return null; // несколько сезонов, а в файле его нет

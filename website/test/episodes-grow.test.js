@@ -342,6 +342,44 @@ test("фильм не слипается со сборником, где он е
   assert.equal(view.siteList([]).length, 2);
 });
 
+// ---- раздача из нескольких сезонов: кодируется только заказанный
+
+const PACKS = {
+  "S02E01": (s, e) => `Show.S01-S03/Show.S0${s}E${nn(e)}.mkv`,
+  "Season 2/01": (s, e) => `Show Complete/Season ${s}/${nn(e)}.mkv`,
+  "2 сезон/1 серия": (s, e) => `Шоу 1-3 сезон/${s} сезон/${e} серия.mkv`,
+  "Сезон 2/Серия 1": (s, e) => `Шоу/Сезон ${s}/Серия ${e}.mkv`
+};
+for (const [label, file] of Object.entries(PACKS)) {
+  test(`набор сезонов 1–3 («${label}»): заказ 2-го — качается набор, кодируется только 2-й`, async () => {
+    Object.assign(film, { seasons: 3, season: 2, season_episodes: 4 });
+    orders._setDeps({
+      orderAi: { parseQuery: async () => ({ parsed: { kind: "tv", titles: ["Show"], season: 2, episodes: null, audio: [], confidence: 1 }, via: "rules" }), nameFilm: async () => null }
+    });
+    found = [{ ...candidate(btih("pack")), title: "Show / Шоу / Сезоны: 1-3 / Серии: 1-12 из 12 [2026, WEB-DL 1080p] MVO", size: 30e9, parsed: undefined }];
+    const r = await order();
+    assert.equal(r.stored.status, "proposed", r.stored.reason_text || "");
+    const files = [];
+    for (let s = 1; s <= 3; s++) for (let e = 1; e <= 4; e++) files.push([s, e]);
+    add(2, "pack", 0, [() => "", () => "Show Сезоны 1-3"]);
+    const m = cloud.get("2");
+    m.files = files.map(([s, e], i) => {
+      const link = `https://alldebrid.com/f/2x${i}`;
+      contents.set(link, `pack/${s}/${e}`);
+      return { n: file(s, e), s: 400e6 + i * 1000, l: link };
+    });
+    m.hash = btih("pack");
+    library.libraryChanged();
+    await orders.submit(r.order_id, {}, USER);
+    const o = orders._orders.get(r.order_id);
+    assert.deepEqual(o.files.map(f => f.episode), [1, 2, 3, 4], o.error ? o.error.reason : "");
+    assert.ok(o.files.every(f => /2/.test(f.path)), o.files.map(f => f.path).join(", "));
+    assert.equal(worker(), 4);
+    await refresh();
+    assert.deepEqual(siteShows(), ["2:1 2:2 2:3 2:4"]);
+  });
+}
+
 // ---- разбор имён: лишнего серией не считать
 
 const FILMS = [
@@ -379,7 +417,9 @@ const NAMED = [
   ["Show - 05.mkv", ["Show S01-S03"], null],
   ["Other Show - 09.mkv", ["Show"], null],
   ["Show - 1080p.mkv", [], null],
-  ["Show - 01-02.mkv", [], null]
+  ["Show - 01-02.mkv", [], null],
+  ["Шоу/Шоу 2/03.mkv", ["Шоу / Show / Сезоны: 1-3"], { season: 2, episode: 3 }],
+  ["Show/Other 2/03.mkv", ["Show / Сезоны: 1-3"], null]
 ];
 for (const [file, names, want] of NAMED) {
   test(`серия заказа: ${file}${names.length ? ` в «${names[0]}»` : ""}`, () => {

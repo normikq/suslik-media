@@ -17,6 +17,8 @@ function settings() {
   return {
     providers: envList("ORDER_SEARCH_PROVIDERS", "rutracker,kinozal,rutor,nnmclub"),
     maxGb: envNum("ORDER_MAX_GB", 40),
+    // раздача из нескольких сезонов: ORDER_MAX_GB — на нужный сезон, а это — на всю (AllDebrid качает её целиком)
+    maxPackGb: envNum("ORDER_PACK_MAX_GB", 300),
     deadlineMs: envNum("ORDER_SEARCH_DEADLINE_MS", 8000)
   };
 }
@@ -395,7 +397,24 @@ function seedsText(n) {
 }
 function episodesInRelease(parsed, film) {
   if (parsed.episodes) return parsed.episodes.to - parsed.episodes.from + 1;
-  return film.season_episodes || 10;
+  return (film.season_episodes || 10) * seasonsInRelease(parsed);
+}
+
+/** Сколько сезонов в раздаче («Сезоны: 1-4» → 4). */
+function seasonsInRelease(parsed) {
+  return parsed.season != null && parsed.season_to > parsed.season ? parsed.season_to - parsed.season + 1 : 1;
+}
+
+/**
+ * Доля нужного сезона в раздаче из нескольких сезонов (для ORDER_MAX_GB): по сериям, если известно их число всего,
+ * иначе поровну на сезон. Один сезон — 1.
+ */
+function seasonShare(parsed, film) {
+  const n = seasonsInRelease(parsed);
+  if (n <= 1) return 1;
+  const all = parsed.episodes ? parsed.episodes.to - parsed.episodes.from + 1 : 0;
+  const one = Number(film.season_episodes) || 0;
+  return all > 0 && one > 0 && one < all ? one / all : 1 / n;
 }
 function shortLabel(parsed) {
   const src = parsed.source === "Remux" ? "ремукс" : parsed.source === "CAM" ? "экранка" : parsed.source || "раздача";
@@ -419,6 +438,7 @@ function epsText(list) { return list.length > 1 && list[list.length - 1] - list[
 function scoreCandidate(cand, film, want, weights, opts = {}) {
   const W = { ...DEFAULT_WEIGHTS, ...(weights || {}) };
   const maxGb = opts.maxGb || settings().maxGb;
+  const maxPackGb = opts.maxPackGb || settings().maxPackGb;
   const parsed = cand.parsed || parseReleaseTitle(cand.title, cand.tracker);
   const title = String(cand.title || "");
   const size = Number(cand.size) || 0, seeders = Number(cand.seeders) || 0;
@@ -443,13 +463,18 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
     const missing = episodesMissing(parsed, want && want.episodes);
     if (missing.length) return reject(`нет серий ${epsText(missing)}`);
   }
-  if (size > maxGb * GB) return reject(`больше ${maxGb} ГБ — ${gbText(size)}`, gbText(size));
+  // из раздачи нескольких сезонов кодируется только нужный: ORDER_MAX_GB — на его долю, вся раздача — до ORDER_PACK_MAX_GB
+  const share = film.type === "tv" && want && want.season ? seasonShare(parsed, film) : 1;
+  if (share < 1) {
+    if (size > maxPackGb * GB) return reject(`набор сезонов больше ${maxPackGb} ГБ — ${gbText(size)}`, gbText(size));
+    if (size * share > maxGb * GB) return reject(`сезон из набора больше ${maxGb} ГБ — ~${gbText(size * share)}`, gbText(size));
+  } else if (size > maxGb * GB) return reject(`больше ${maxGb} ГБ — ${gbText(size)}`, gbText(size));
 
   let score = 0;
   const reasons = [];
   if (film.type === "tv" && want && want.season && parsed.season_to && parsed.season_to > parsed.season) {
     score += W.season_pack;
-    reasons.push(`сезоны ${parsed.season}–${parsed.season_to} одной раздачей`);
+    reasons.push(`сезон ${want.season} из раздачи сезонов ${parsed.season}–${parsed.season_to} (~${gbText(size * share)} из ${gbText(size)})`);
   }
   if (cand.in_library) { score += W.in_library; reasons.push("уже в AllDebrid"); }
   if (cand.cached) { score += W.cached; reasons.push("в кэше AllDebrid"); }
@@ -674,7 +699,7 @@ async function find(film, want, opts = {}) {
         c.key = key;
         c.in_library = !!(c.infoHash && library.has(c.infoHash));
         c.parsed = c.parsed || parseReleaseTitle(c.title, c.tracker);
-        const s = scoreCandidate(c, film, want, weights, { maxGb });
+        const s = scoreCandidate(c, film, want, weights, { maxGb, maxPackGb: opts.maxPackGb || cfg.maxPackGb });
         if (s.rejected) rej.push({ title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size });
         else acc.push({ ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence });
       }

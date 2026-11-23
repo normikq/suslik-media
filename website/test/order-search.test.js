@@ -512,6 +512,22 @@ describe("scoreCandidate: раздачи с битрейтом ×2 вырыва�
     assert.ok(lowSeedsFull > sd, `1080p без сезона в названии ${lowSeedsFull} > SD ${sd}`);
   });
 
+  it("раздача из нескольких сезонов: лимит — на нужный сезон, ниже отдельного сезона, выше отдельного 720p", () => {
+    const robot = { type: "tv", id: 62560, title: "Мистер Робот", original: "Mr. Robot", year: 2015, runtime_min: 49, season_episodes: 10, seasons: 4, directors: [] };
+    const sc = (title, gb, seeders = 20) => scoreCandidate({ title, size: gb * GB, seeders }, robot, { season: 2 }, undefined, { maxGb: 40, maxPackGb: 300 });
+    const pack = sc("Мистер Робот / Mr. Robot / Сезоны: 1-4 / Серии: 1-45 из 45 [2015-2019, США, драма, WEB-DL 1080p] MVO (LostFilm) + Original", 110);
+    assert.equal(pack.rejected, null);
+    assert.ok(pack.reasons.some(r => /сезон 2 из раздачи сезонов 1–4/.test(r)), pack.reasons.join("; "));
+    const single = sc("Мистер Робот / Mr. Robot / Сезон: 2 / Серии: 1-12 из 12 [2016, США, драма, WEB-DL 1080p] MVO (LostFilm) + Original", 28);
+    const hd = sc("Мистер Робот (2 сезон: 1-12 серии из 12) / Mr. Robot / 2016 / ПМ (LostFilm) / WEB-DL (720p)", 16, 100);
+    assert.ok(single.score > pack.score && pack.score > hd.score, `сезон ${single.score} > набор ${pack.score} > 720p ${hd.score}`);
+    // доля сезона больше лимита или весь набор больше ORDER_PACK_MAX_GB
+    assert.match(sc("Мистер Робот / Mr. Robot / Сезоны: 1-2 [2015-2016, США, драма, BDRemux 1080p] MVO", 120).rejected, /сезон из набора больше 40/);
+    assert.match(sc("Мистер Робот / Mr. Robot / Сезоны: 1-4 / Серии: 1-45 из 45 [2015-2019, США, драма, BDRip 1080p] MVO", 310).rejected, /набор сезонов больше 300/);
+    // нужного сезона в наборе нет
+    assert.match(sc("Мистер Робот / Mr. Robot / Сезоны: 3-4 [2017-2019, США, драма, WEB-DL 1080p] MVO", 60).rejected, /другой сезон/);
+  });
+
   it("пережатый 1080p (меньше 7 Мбит/с) получает штраф", () => {
     const cand = {
       title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub",
