@@ -72,15 +72,19 @@ function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAge
   const root = readyRoot(cfg);
   let entries;
   try { entries = fs.readdirSync(root); } catch { return 0; }
-  const list = entries.map((name) => {
+  let keepLeft = keep;
+  const list = [];
+  for (const name of entries) {
+    if (busy.has(name)) continue;
+    if (name === keepKey) { keepLeft--; continue; }
     let at = 0;
     try { at = Number(JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8')).at) || 0; } catch { /* битая запись */ }
-    return { name, at };
-  }).filter((e) => !busy.has(e.name)).sort((a, b) => b.at - a.at);
+    list.push({ name, at });
+  }
+  list.sort((a, b) => b.at - a.at);
   let n = 0;
   list.forEach((e, i) => {
-    if (e.name === keepKey) return;
-    if (!KEY_RE.test(e.name) || !e.at || now - e.at > maxAgeMs || i >= keep) {
+    if (!KEY_RE.test(e.name) || !e.at || now - e.at > maxAgeMs || i >= keepLeft) {
       fs.rmSync(path.join(root, e.name), { recursive: true, force: true });
       n++;
     }

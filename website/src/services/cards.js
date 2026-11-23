@@ -24,6 +24,9 @@ const B32 = "abcdefghijklmnopqrstuvwxyz234567";
 let ready = false;
 let useDisk = true;
 let settledRev = -1;
+let settledHlsRev = -1;
+let verifiedRev = -1;
+let verifiedHlsRev = -1;
 let settleSoon = null;
 let seenFiles = new Map(); // ref → файлы последнего списка облака (ссылки для сверки, только в памяти)
 let migration = null;
@@ -71,7 +74,7 @@ const isFileItem = f => f && typeof f.path === "string" && f.path && f.path.leng
 /** Видео и .mka раздачи (остальное карточке не нужно). */
 function relevantFiles(files) {
   if (!Array.isArray(files)) return [];
-  return files.filter(f => isFileItem(f) && (hls.videoFiles([f]).length || MKA_RE.test(f.path)))
+  return files.filter(f => isFileItem(f) && ((hls.isVideoPath ? hls.isVideoPath(f.path) : hls.videoFiles([f]).length > 0) || MKA_RE.test(f.path)))
     .map(f => ({ p: db.normPath(f.path), s: Number.isSafeInteger(Number(f.size)) && Number(f.size) > 0 ? Number(f.size) : 0 }));
 }
 
@@ -98,16 +101,22 @@ function addFiles(r, list, ref = null) {
       touched = true;
     }
   }
+  let existingPaths = null;
   const added = [];
+  const prepared = rest.length ? updates.prepareMatchFiles(r.files) : null;
   for (const x of rest) {
-    const f = updates.matchFile(r.files, x.p, x.s, taken);
+    const f = updates.matchFile(r.files, x.p, x.s, taken, prepared);
     if (f) {
       taken.add(f);
       if (ref !== null && db.pathAt(f, ref) !== x.p) (f.at ||= {})[ref] = x.p;
       if (!f.s && x.s) f.s = x.s;
       touched = true;
-    } else if (!r.files.some(y => y.p === x.p) && !added.some(y => y.p === x.p)) {
-      added.push({ p: x.p, s: x.s });
+    } else {
+      if (!existingPaths) existingPaths = new Set(r.files.map(y => y.p));
+      if (!existingPaths.has(x.p)) {
+        existingPaths.add(x.p);
+        added.push({ p: x.p, s: x.s });
+      }
     }
   }
   if (!added.length) {
@@ -376,12 +385,19 @@ function isOtherTorrent(r, hash, files) {
 
 /** Раздача без infohash, чей ассет мог получить свой hls_id только от этого infohash, — та же раздача. */
 function releaseByFormula(hash, files, except = null) {
+  let unhashed = null;
   for (const x of files) {
-    if (!hls.videoFiles([{ path: x.p }]).length) continue;
+    if (!(hls.isVideoPath ? hls.isVideoPath(x.p) : hls.videoFiles([{ path: x.p }]).length > 0)) continue;
     const id = hls.hlsId({ hash, adId: "", path: x.p, size: x.s });
     if (!assets.getAsset(id)) continue;
-    for (const r of db.allReleases().values()) {
-      if (r !== except && !r.hash && r.files.some(f => f.h === id && f.p === x.p)) return r;
+    if (!unhashed) {
+      unhashed = [];
+      for (const r of db.allReleases().values()) {
+        if (r !== except && !r.hash) unhashed.push(r);
+      }
+    }
+    for (const r of unhashed) {
+      if (r.files.some(f => f.h === id && f.p === x.p)) return r;
     }
   }
   return null;
@@ -548,7 +564,9 @@ function observe(magnets, { provider = AD, present = null, now = Date.now() } = 
   }
   for (const [ref, list] of files) seenFiles.set(ref, list);
   for (const ref of [...seenFiles.keys()]) if (isPresent(ref) === false) seenFiles.delete(ref);
-  settle();
+  if (typeof assets.rev !== "function" || verifiedRev !== db.rev() || verifiedHlsRev !== assets.rev()) {
+    settle();
+  }
   if (back.length) afterReturn(back);
   return refs;
 }
@@ -557,12 +575,17 @@ function settle(opts) {
   init();
   updates.settle(opts);
   settledRev = db.rev();
+  if (typeof assets.rev === "function") settledHlsRev = assets.rev();
+  if (!opts || opts.verify !== false) {
+    verifiedRev = settledRev;
+    verifiedHlsRev = settledHlsRev;
+  }
 }
 
 /** Досчитать подтверждённое к этому моменту (список сайта, заказ). */
 function catchUp() {
   init();
-  if (settledRev !== db.rev()) settle({ verify: false });
+  if (settledRev !== db.rev() || (typeof assets.rev === "function" && settledHlsRev !== assets.rev())) settle({ verify: false });
 }
 
 function schedule() {
@@ -828,6 +851,9 @@ function _reset({ reload = false } = {}) {
   updates.reset();
   seenFiles = new Map();
   settledRev = -1;
+  settledHlsRev = -1;
+  verifiedRev = -1;
+  verifiedHlsRev = -1;
   migration = null;
   ready = false;
   useDisk = reload;

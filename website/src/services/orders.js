@@ -213,12 +213,14 @@ function limitsFor(user) {
   const activeMax = role === "admin" ? null : role === "trusted" ? config.ORDER_TRUSTED_ACTIVE_MAX : config.ORDER_ACTIVE_MAX;
   let dayUsed = 0;
   let active = 0;
+  let q = 0;
   for (const o of orders.values()) {
+    const isActive = ACTIVE.has(o.status);
+    if (isActive) q++;
     if (o.user_id !== uid) continue;
     if (o.submitted_at && t - o.submitted_at < DAY) dayUsed++;
-    if (ACTIVE.has(o.status)) active++;
+    if (isActive) active++;
   }
-  const q = queueLength();
   let reason = null;
   if (role !== "admin" && q >= config.ORDER_QUEUE_MAX) reason = "Очередь заполнена, попробуйте позже.";
   else if (dayMax !== null && dayUsed >= dayMax) reason = `Не больше ${dayMax} заказов в сутки.`;
@@ -242,17 +244,22 @@ function normEpisodes(list) {
   return out.length ? out.slice(0, 500) : null;
 }
 
-function sameKey(o, tmdb, want) {
+function sameKey(o, tmdb, want, wantAudioKey = normAudio(want.audio).join(",")) {
   if (!o.tmdb || o.tmdb.type !== tmdb.type || Number(o.tmdb.id) !== Number(tmdb.id)) return false;
   if (tmdb.type === "tv" && (o.want.season || 1) !== (want.season || 1)) return false;
   // режиссёрская версия — не тот же заказ, что обычная
   if (!!o.want.edition !== !!want.edition || (want.edition && !editionOk(want.edition, o.want.edition))) return false;
-  return normAudio(o.want.audio).join(",") === normAudio(want.audio).join(",");
+  return normAudio(o.want.audio).join(",") === wantAudioKey;
 }
 
 /** Заказы в работе (и ждущие раздачу) того же фильма, сезона и озвучки. */
 function findSame(tmdb, want, exceptId = null) {
-  return [...orders.values()].filter(o => o.id !== exceptId && MERGEABLE.has(o.status) && sameKey(o, tmdb, want));
+  const wantAudioKey = normAudio(want.audio).join(",");
+  const out = [];
+  for (const o of orders.values()) {
+    if (o.id !== exceptId && MERGEABLE.has(o.status) && sameKey(o, tmdb, want, wantAudioKey)) out.push(o);
+  }
+  return out;
 }
 
 /** Какие серии уже покрыты заказами: { all: bool, episodes: Set, orders }. */
@@ -309,13 +316,30 @@ function episodeIn(film, path, season, names = []) {
   return sequelIn(film, path, season) || require("./episode-name").episodeByName(film, path, names);
 }
 
+const sequelReCache = new WeakMap(); // film → Map(season → RegExp[])
+function sequelRegexes(film, season) {
+  let bySeason = sequelReCache.get(film);
+  if (!bySeason) {
+    bySeason = new Map();
+    sequelReCache.set(film, bySeason);
+  }
+  let list = bySeason.get(season);
+  if (!list) {
+    list = filmNames(film).map(name => {
+      const words = name.split(" ").join("[^\\p{L}\\p{N}]+");
+      return new RegExp(`^${words}[^\\p{L}\\p{N}]+${season}[\\s._]*[-–—][\\s._]*(\\d{1,3})(?![\\p{L}\\p{N}]|\\s*[-–—]\\s*\\d)`, "u");
+    });
+    bySeason.set(season, list);
+  }
+  return list;
+}
+
 /** «<название> <season> - <серия>» при заказе второго и следующих сезонов. */
 function sequelIn(film, path, season) {
   if (!(season > 1)) return null;
   const base = String(path).split(/[\\/]/).pop().replace(/^(?:\s*\[[^\]]*\])+[\s._]*/, "").toLowerCase().replace(/ё/g, "е");
-  for (const name of filmNames(film)) {
-    const words = name.split(" ").join("[^\\p{L}\\p{N}]+");
-    const m = new RegExp(`^${words}[^\\p{L}\\p{N}]+${season}[\\s._]*[-–—][\\s._]*(\\d{1,3})(?![\\p{L}\\p{N}]|\\s*[-–—]\\s*\\d)`, "u").exec(base);
+  for (const re of sequelRegexes(film, season)) {
+    const m = re.exec(base);
     if (m && Number(m[1]) > 0) return { season, episode: Number(m[1]) };
   }
   return null;
@@ -346,41 +370,76 @@ function episodeRanges(list) {
   return runs.map(([a, b]) => (a === b ? String(a) : `${a}–${b}`)).join(", ");
 }
 
+function makeLookupCtx() {
+  return { magnets: undefined, byId: null, filesByAdId: new Map(), matchedLibIds: null };
+}
+
+async function getMagnets(ctx) {
+  if (ctx && ctx.magnets !== undefined) return ctx.magnets;
+  let list = [];
+  try {
+    const res = await D.alldebrid().magnets();
+    list = Array.isArray(res) ? res : [];
+  } catch {
+    list = [];
+  }
+  if (ctx) {
+    ctx.magnets = list;
+    ctx.byId = new Map();
+    for (const m of list) if (m) ctx.byId.set(String(m.id), m);
+  }
+  return list;
+}
+
+async function getFiles(adId, ctx) {
+  const key = String(adId);
+  if (ctx && ctx.filesByAdId.has(key)) return ctx.filesByAdId.get(key);
+  let res;
+  try {
+    res = { ok: true, files: await D.alldebrid().files(key) };
+  } catch {
+    res = { ok: false, files: null };
+  }
+  if (ctx) ctx.filesByAdId.set(key, res);
+  return res;
+}
+
 /** Готовое и кодирующееся по фильму: [{ episode|null, ad_id, path, hls_id, status: "ready"|"encoding", eta_s }]. */
-async function availableFor(film, want) {
+async function availableFor(film, want, ctx = null) {
   const hls = D.hls();
   const index = D.tmdbIndex();
-  const ad = D.alldebrid();
   const out = [];
+  const byEp = film.type === "tv" ? new Map() : null;
   const known = (index.lookup(film.type, film.id) || []).map(String);
+  const knownSet = new Set(known);
   const cards = catalogue();
   // сначала записи каталога: готовое есть и тогда, когда раздачу из облака удалили
-  const covered = cards ? readyInCatalogue(film, want, new Set(known), out) : new Set();
+  const covered = cards ? readyInCatalogue(film, want, knownSet, out, byEp) : new Set();
   // раздачи без записи в индексе (фоновое сопоставление не нашло фильм по имени: «Киберпанк Бегущие по краю. Сезон 2»,
   // а у сериала в TMDB только английское название) — по имени раздачи и всем названиям фильма
-  for (const adId of await libraryByName(film, new Set(known))) {
+  for (const adId of await libraryByName(film, knownSet, ctx)) {
     known.push(adId);
+    knownSet.add(adId);
     try {
       index.add(film.type, film.id, adId);
     } catch {}
   }
   const releaseName = new Map(); // id → имя раздачи: в нём бывает сезон
   if ((film.type === "tv" || want.edition) && known.length) {
-    try {
-      for (const m of (await ad.magnets()) || []) if (m) releaseName.set(String(m.id), String(m.name || m.filename || ""));
-    } catch {
-      /* без имён — только по файлам */
-    }
+    for (const m of await getMagnets(ctx)) if (m) releaseName.set(String(m.id), String(m.name || m.filename || ""));
   }
+  const toFetch = [];
   for (const adId of known) {
     if (cards && cards.isPresent(adId) === false) continue; // в облаке её нет, готовое уже взято из записи
     if (film.type === "movie" && covered.has(adId)) continue;
-    let files;
-    try {
-      files = await ad.files(adId);
-    } catch {
-      continue; // сеть — в следующий раз
-    }
+    toFetch.push(adId);
+  }
+  const fetched = await Promise.all(toFetch.map(adId => getFiles(adId, ctx)));
+  for (let i = 0; i < toFetch.length; i++) {
+    const adId = toFetch[i];
+    const res = fetched[i];
+    if (!res.ok) continue; // сеть — в следующий раз
+    const files = res.files;
     if (!files) {
       if (!cards?.retains(adId)) index.remove(adId); // раздачи больше нет в AllDebrid
       continue;
@@ -399,26 +458,28 @@ async function availableFor(film, want) {
       if (st) out.push({ episode: null, ad_id: String(adId), path: f.path, ...st });
       continue;
     }
+    const season = want.season || 1;
+    const relNames = [releaseName.get(String(adId))];
     for (const f of vids) {
-      const ep = episodeIn(film, f.path, want.season || 1, [releaseName.get(String(adId))]);
-      if (!ep || ep.season !== (want.season || 1)) continue;
+      const ep = episodeIn(film, f.path, season, relNames);
+      if (!ep || ep.season !== season) continue;
       const st = statusOf(f);
       if (!st) continue;
-      const prev = out.find(x => x.episode === ep.episode);
+      const prev = byEp.get(ep.episode);
       if (prev && (prev.status === "ready" || st.status !== "ready")) continue;
-      if (prev) out.splice(out.indexOf(prev), 1);
-      out.push({ episode: ep.episode, ad_id: String(adId), path: f.path, ...st });
+      byEp.set(ep.episode, { episode: ep.episode, ad_id: String(adId), path: f.path, ...st });
     }
   }
+  if (byEp) out.push(...byEp.values());
   out.sort((a, b) => (a.episode || 0) - (b.episode || 0) || (a.status === "ready" ? -1 : 1));
   return out;
 }
 
 /**
  * Готовое по фильму из записей каталога: запись известна индексу под любым своим id либо называется как фильм
- * (правила libraryByName). Дописывает out. → id записей, давших готовое.
+ * (правила libraryByName). Дописывает out (или byEp для сериалов). → id записей, давших готовое.
  */
-function readyInCatalogue(film, want, known, out) {
+function readyInCatalogue(film, want, known, out, byEp = null) {
   const view = require("./card-view");
   const named = nameMatcher(film);
   const covered = new Set();
@@ -427,7 +488,9 @@ function readyInCatalogue(film, want, known, out) {
     const { movie, files } = view.readyFiles(card.id);
     if (want.edition && !editionOk(want.edition, editionIn([...card.names, ...files.flatMap(f => f.paths)]))) continue;
     const add = (episode, f) => {
-      out.push({ episode, ad_id: card.id, path: f.path, hls_id: f.hls_id, status: "ready", eta_s: null });
+      const entry = { episode, ad_id: card.id, path: f.path, hls_id: f.hls_id, status: "ready", eta_s: null };
+      if (byEp && episode !== null) byEp.set(episode, entry);
+      else out.push(entry);
       for (const id of card.ids) covered.add(id);
     };
     if (film.type === "movie") {
@@ -440,7 +503,7 @@ function readyInCatalogue(film, want, known, out) {
       // у записи сериала сезон файла знает запись: по именам всех её раздач «Show - 05» стал бы чужим сезоном
       const ep = (f.ep && { season: f.ep[0], episode: f.ep[1] }) || placed || f.paths.map(p => episodeIn(film, p, season, card.names)).find(Boolean) ||
         (f.at && f.at.sure && Number.isFinite(f.at.e) ? { season: f.at.s, episode: f.at.e } : null);
-      if (!ep || ep.season !== season || out.some(x => x.episode === ep.episode)) continue;
+      if (!ep || ep.season !== season || (byEp ? byEp.has(ep.episode) : out.some(x => x.episode === ep.episode))) continue;
       add(ep.episode, f);
     }
   }
@@ -478,17 +541,27 @@ function sceneName(raw) {
  * Только точное совпадение названия (order-search.matchFilm); у фильма в имени раздачи нужен год — без него
  * «Дюна» подошла бы к любой «Дюне». → [ad_id].
  */
-async function libraryByName(film, known) {
+async function libraryByName(film, known, ctx = null) {
+  if (ctx && ctx.matchedLibIds !== null) {
+    return ctx.matchedLibIds.filter(id => !known.has(id));
+  }
   const named = nameMatcher(film);
-  if (!named) return [];
-  let magnets;
-  try {
-    magnets = await D.alldebrid().magnets();
-  } catch {
+  if (!named) {
+    if (ctx) ctx.matchedLibIds = [];
     return [];
   }
+  const magnets = await getMagnets(ctx);
+  if (ctx) {
+    const matched = [];
+    for (const m of magnets) {
+      if (!m || m.statusCode !== 4) continue;
+      if (named(String(m.name || m.filename || ""))) matched.push(String(m.id));
+    }
+    ctx.matchedLibIds = matched;
+    return matched.filter(id => !known.has(id));
+  }
   const out = [];
-  for (const m of Array.isArray(magnets) ? magnets : []) {
+  for (const m of magnets) {
     if (!m || m.statusCode !== 4 || known.has(String(m.id))) continue;
     if (named(String(m.name || m.filename || ""))) out.push(String(m.id));
   }
@@ -516,17 +589,14 @@ function nameMatcher(film) {
  * Серии не названы пользователем, а в облаке лишь часть недостающих (вышло 9 из 12) — кандидат с partial: true и
  * episodes — что из него можно подготовить сейчас.
  */
-async function libraryCandidates(o) {
+async function libraryCandidates(o, ctx = null) {
   const film = { ...(o.film || {}), type: o.tmdb.type, id: o.tmdb.id, title: o.tmdb.title, original: o.tmdb.original, year: o.tmdb.year };
   const index = safe(() => D.tmdbIndex());
   const ids = new Set(((index && safe(() => index.lookup(film.type, film.id))) || []).map(String));
-  for (const id of await libraryByName(film, ids)) ids.add(id);
+  for (const id of await libraryByName(film, ids, ctx)) ids.add(id);
   if (!ids.size) return [];
-  let magnets = [];
-  try {
-    magnets = (await D.alldebrid().magnets()) || [];
-  } catch {}
-  const byId = new Map(magnets.filter(Boolean).map(m => [String(m.id), m]));
+  const magnets = await getMagnets(ctx);
+  const byId = (ctx && ctx.byId) || new Map(magnets.filter(Boolean).map(m => [String(m.id), m]));
   const hls = D.hls();
   const season = o.want.season || 1;
   const wanted = normEpisodes(o.want.episodes) ||
@@ -534,28 +604,29 @@ async function libraryCandidates(o) {
   const out = [];
   const cards = catalogue();
   const done = new Set((o.available || []).map(a => a.episode));
+  const toFetch = [];
   for (const adId of ids) {
     if (cards && cards.isPresent(adId) === false) continue; // докодировать можно только то, что есть в облаке
-    let files;
-    try {
-      files = await D.alldebrid().files(adId);
-    } catch {
-      continue;
-    }
-    if (!files) continue;
-    const vids = hls.videoFiles(files);
+    toFetch.push(adId);
+  }
+  const fetched = await Promise.all(toFetch.map(adId => getFiles(adId, ctx)));
+  for (let i = 0; i < toFetch.length; i++) {
+    const adId = toFetch[i];
+    const res = fetched[i];
+    if (!res.ok || !res.files) continue;
+    const vids = hls.videoFiles(res.files);
     if (!vids.length) continue;
-    const m0 = byId.get(adId) || {};
-    if (o.want.edition && !editionOk(o.want.edition, editionIn([m0.name || m0.filename, ...vids.map(f => f.path)]))) continue;
+    const m = byId.get(adId) || {};
+    if (o.want.edition && !editionOk(o.want.edition, editionIn([m.name || m.filename, ...vids.map(f => f.path)]))) continue;
     let have = null;
     let fresh = null;
     let partial = false;
-    const m = byId.get(adId) || {};
     const started = new Set(); // серии этой раздачи, которые уже на CDN или кодируются
     if (film.type === "tv") {
       have = new Set();
+      const relNames = [m.name || m.filename];
       for (const f of vids) {
-        const e = episodeIn(film, f.path, season, [m.name || m.filename]);
+        const e = episodeIn(film, f.path, season, relNames);
         if (!e || e.season !== season) continue;
         have.add(e.episode);
         if (["ready", "cold", "restoring", "encoding"].includes(hls.statusFor(adId, f.path).status)) started.add(e.episode);
@@ -590,9 +661,9 @@ async function libraryCandidates(o) {
 }
 
 /** Серии сезона, которые лежат в облаке, а на сайте их нет и в заказах тоже. */
-async function waitingInCloud(film, want, available, covered) {
+async function waitingInCloud(film, want, available, covered, ctx = null) {
   const probe = { film: { ...film, season_episodes: null }, tmdb: film, want: { ...want, episodes: null }, available };
-  const list = await libraryCandidates(probe).catch(() => []);
+  const list = await libraryCandidates(probe, ctx).catch(() => []);
   const eps = new Set();
   for (const c of list) for (const e of c.fresh_episodes || []) if (!covered.has(e)) eps.add(e);
   return [...eps].sort((a, b) => a - b);
@@ -640,13 +711,9 @@ function withPartial(o, partial, found) {
   return noMore ? [...partial, ...others] : [others[0], ...partial, ...others.slice(1)];
 }
 
-async function libraryHashes() {
-  try {
-    const magnets = await D.alldebrid().magnets();
-    return new Set((magnets || []).map(m => m && m.hash).filter(Boolean).map(h => String(h).toLowerCase()));
-  } catch {
-    return new Set();
-  }
+async function libraryHashes(ctx = null) {
+  const magnets = await getMagnets(ctx);
+  return new Set(magnets.map(m => m && m.hash).filter(Boolean).map(h => String(h).toLowerCase()));
 }
 
 const hashFromMagnet = m => {
@@ -667,28 +734,39 @@ function guessProfile(cand) {
   return "v1";
 }
 
-/** Задания HLS впереди: приоритет меньше или тот же и раньше. → [секунды]. */
-function queueAhead(priority, seq = Infinity, exclude = new Set()) {
+function snapshotQueue() {
   let store;
   try {
     store = D.hlsStore();
   } catch {
-    return [];
+    return null;
   }
   const jobs = store && typeof store.allJobs === "function" ? [...store.allJobs().values()] : [];
   const eta = D.eta();
-  const out = [];
+  const entries = [];
   for (const j of jobs) {
     if (!j || j.type === "audio" || (store.isAudioJob && store.isAudioJob(j)) || j.state === "failed") continue;
-    if (exclude.has(`${j.ad_id}|${j.path}`)) continue;
-    const p = Number(j.priority);
-    if (!(p < priority || (p === priority && (Number(j.seq) || 0) < seq))) continue;
+    let secs;
     if (j.state === "running" && Number.isFinite(j.eta_s) && j.eta_s > 0) {
-      out.push(j.eta_s);
-      continue;
+      secs = j.eta_s;
+    } else {
+      const asset = typeof store.getAsset === "function" ? store.getAsset(j.hls_id) : null;
+      secs = eta.fileSeconds({ duration_s: asset && asset.duration_ms ? asset.duration_ms / 1000 : 0, size: j.size, profile: j.profile || "v1", progress: j.progress || 0 });
     }
-    const asset = typeof store.getAsset === "function" ? store.getAsset(j.hls_id) : null;
-    out.push(eta.fileSeconds({ duration_s: asset && asset.duration_ms ? asset.duration_ms / 1000 : 0, size: j.size, profile: j.profile || "v1", progress: j.progress || 0 }));
+    entries.push({ key: `${j.ad_id}|${j.path}`, priority: Number(j.priority), seq: Number(j.seq) || 0, secs });
+  }
+  return entries;
+}
+
+/** Задания HLS впереди: приоритет меньше или тот же и раньше. → [секунды]. */
+function queueAhead(priority, seq = Infinity, exclude = new Set(), snap = null) {
+  const entries = snap || snapshotQueue();
+  if (!entries) return [];
+  const out = [];
+  for (const e of entries) {
+    if (exclude.has(e.key)) continue;
+    if (!(e.priority < priority || (e.priority === priority && e.seq < seq))) continue;
+    out.push(e.secs);
   }
   return out;
 }
@@ -698,7 +776,7 @@ function ownPriority(o) {
 }
 
 /** Прогноз заказа в секундах (округлён до 5 мин) или null. */
-function etaOf(o) {
+function etaOf(o, snap = null) {
   try {
     const eta = D.eta();
     const cand = o.candidates && o.candidates[o.chosen || 0];
@@ -723,7 +801,7 @@ function etaOf(o) {
         }
         own.push({ duration_s: dur, size: f.size, profile: (j && j.profile) || profile, progress: f.progress || 0 });
       }
-      return eta.estimate({ ahead: queueAhead(minPrio, minSeq, exclude), own });
+      return eta.estimate({ ahead: queueAhead(minPrio, minSeq, exclude, snap), own });
     }
     if (!cand) return null;
     const size = Number(cand.size) || 0;
@@ -733,20 +811,23 @@ function etaOf(o) {
     const perFile = count > 1 ? size / count : size;
     const own = [];
     for (let i = 0; i < count; i++) own.push({ duration_s: dur, size: perFile, profile, download_left: i === 0 ? left : 0 });
-    return eta.estimate({ ahead: queueAhead(ownPriority(o)), own });
+    return eta.estimate({ ahead: queueAhead(ownPriority(o), Infinity, new Set(), snap), own });
   } catch (err) {
     console.warn("[orders] прогноз:", err.message);
     return null;
   }
 }
 
-function updateEta(o) {
-  const s = etaOf(o);
+function updateEta(o, snap = null) {
+  const s = etaOf(o, snap);
+  const changed = o.eta_s !== s || (s !== null && o.eta_at === null);
   o.eta_s = s;
-  o.eta_at = s === null ? null : nowS() + s;
+  if (s === null) o.eta_at = null;
+  else if (changed) o.eta_at = nowS() + s;
+  return changed;
 }
 
-function queueInfo() {
+function queueInfo(length = queueLength()) {
   let s = null;
   try {
     const list = queueAhead(4, Infinity);
@@ -754,7 +835,6 @@ function queueInfo() {
   } catch {
     s = null;
   }
-  const length = queueLength();
   return { length, full: length >= config.ORDER_QUEUE_MAX, eta_at: s === null ? null : nowS() + s };
 }
 
@@ -931,9 +1011,10 @@ function searchFailed(o, reason) {
   }
 }
 
-function runSearch(o) {
+function runSearch(o, ctx = null) {
   if (inflightSearch.has(o.id)) return inflightSearch.get(o.id);
   const job = (async () => {
+    const lctx = ctx || makeLookupCtx();
     o.status = "searching";
     o.providers = [];
     save(o);
@@ -959,14 +1040,14 @@ function runSearch(o) {
     try {
       // раздача медиатеки, из которой сезон уже начат, — продолжаем её без трекеров (одна версия сезона, §2.4);
       // остальные раздачи медиатеки — наравне с трекерами: решают качество и прочее, а не то, что она уже в облаке
-      const lib = await libraryCandidates(o).catch(() => []);
+      const lib = await libraryCandidates(o, lctx).catch(() => []);
       if (!orders.has(o.id) || o.status !== "searching") return;
       partial = lib.filter(c => c.partial);
       const full = lib.filter(c => !c.partial);
       const going = full.filter(c => c.started > 0);
       if (going.length) return proposeFromCloud(going);
       const search = D.orderSearch();
-      const libHashes = await libraryHashes();
+      const libHashes = await libraryHashes(lctx);
       const film = {
         type: o.tmdb.type,
         id: o.tmdb.id,
@@ -1128,7 +1209,8 @@ async function lookup(input, user) {
     };
   }
 
-  const available = await availableFor(film, want);
+  const ctx = makeLookupCtx();
+  const available = await availableFor(film, want, ctx);
   const tmdbRef = { type: film.type, id: film.id, title: film.title, original: film.original, year: film.year, runtime_min: film.runtime_min };
   let missing = null;
   let explicit = false; // серии назвал пользователь: их частью не подменяем
@@ -1145,7 +1227,7 @@ async function lookup(input, user) {
     const cov = coveredBy(sameList);
     // TMDB не знает числа серий или отстал: «всё готово» — только если и в облаке нет новой серии
     if (!explicit && available.length && !cov.all && (!wanted || wanted.every(e => have.has(e)))) {
-      const waiting = await waitingInCloud(film, want, available, cov.episodes);
+      const waiting = await waitingInCloud(film, want, available, cov.episodes, ctx);
       if (waiting.length) wanted = waiting;
     }
     if (!wanted) {
@@ -1155,7 +1237,10 @@ async function lookup(input, user) {
       missing = wanted.filter(e => !have.has(e) && !cov.all && !cov.episodes.has(e));
       if (!missing.length) {
         if (wanted.every(e => have.has(e))) return lookupResponse(user, { status: "ready", film, available, missing_episodes: [], via });
-        const cover = sameList.find(o => !episodesOf(o) || wanted.some(e => !have.has(e) && episodesOf(o).includes(e)));
+        const cover = sameList.find(o => {
+          const eps = episodesOf(o);
+          return !eps || wanted.some(e => !have.has(e) && eps.includes(e));
+        });
         if (cover) return responseFromOrder(cover, user, { existing: true, available });
       }
       // заказываются только недостающие серии
@@ -1196,7 +1281,7 @@ async function lookup(input, user) {
   };
   orders.set(o.id, o);
   save(o);
-  const job = runSearch(o);
+  const job = runSearch(o, ctx);
   await Promise.race([job, sleep(config.ORDER_LOOKUP_WAIT_MS)]);
   return responseFromOrder(o, user, { available });
 }
@@ -1508,10 +1593,13 @@ async function onFilesReady(o) {
   } else {
     const wanted = normEpisodes(o.want.episodes);
     const byEp = new Map();
+    const tvFilm = { ...o.film, title: o.tmdb.title, original: o.tmdb.original };
+    const season = o.want.season || 1;
+    const candNames = [(o.candidates || [])[o.chosen || 0]?.title];
     for (const f of vids) {
-      const ep = episodeIn({ ...o.film, title: o.tmdb.title, original: o.tmdb.original }, f.path, o.want.season || 1, [(o.candidates || [])[o.chosen || 0]?.title]);
+      const ep = episodeIn(tvFilm, f.path, season, candNames);
       if (ep) recognized++;
-      if (!ep || ep.season !== (o.want.season || 1) || (wanted && !wanted.includes(ep.episode))) continue;
+      if (!ep || ep.season !== season || (wanted && !wanted.includes(ep.episode))) continue;
       const prev = byEp.get(ep.episode);
       if (!prev || (Number(f.size) || 0) > prev.size) byEp.set(ep.episode, { path: f.path, size: Number(f.size) || 0, episode: ep.episode });
     }
@@ -1558,7 +1646,10 @@ function startEncoding(o) {
     try {
       const r = hls.enqueue({ ad_id: o.ad_id, path: f.path, size: f.size, hash: o.ad_hash || undefined, priority: i === 0 ? base : Math.max(base, 2) });
       f.hls_id = (r && (r.hls_id || (r.job && r.job.hls_id))) || f.hls_id || null;
-      if (r && r.skipped === "ready") f.status = "ready";
+      if (r && r.skipped === "ready") {
+        f.status = "ready";
+        f.progress = 1;
+      }
     } catch (err) {
       f.status = "failed";
       f.error = err.message;
@@ -1566,19 +1657,28 @@ function startEncoding(o) {
   });
   o.status = "encoding";
   o.encoding_started_at = nowS();
-  refreshEncoding(o);
+  refreshEncoding(o, { forceSave: true });
 }
 
-function refreshEncoding(o) {
+function refreshEncoding(o, { snap = null, forceSave = false } = {}) {
   const hls = D.hls();
   let ready = 0;
   let failed = 0;
   let sum = 0;
+  let changed = forceSave;
   for (const f of o.files || []) {
+    if (f.status === "ready") {
+      ready++;
+      sum += 1;
+      continue;
+    }
     if (f.status === "failed" && f.error) {
       failed++;
       continue;
     }
+    const prevStatus = f.status;
+    const prevProgress = f.progress;
+    const prevHlsId = f.hls_id;
     const st = hls.statusFor(o.ad_id, f.path);
     if (st.hls_id) f.hls_id = st.hls_id;
     if (st.status === "ready" || st.status === "cold" || st.status === "restoring") {
@@ -1589,7 +1689,7 @@ function refreshEncoding(o) {
       f.progress = Number(st.progress) || 0;
     } else if (st.state === "failed") {
       f.status = "failed";
-    } else if (f.status !== "ready" && nowS() - (o.encoding_started_at || 0) > 2 * MIN &&
+    } else if (nowS() - (o.encoding_started_at || 0) > 2 * MIN &&
       !safe(() => D.hlsStore().jobForFile(o.ad_id, f.path))) {
       // задания нет (раздачу забыли, очередь очистили) — поставить снова
       try {
@@ -1599,12 +1699,17 @@ function refreshEncoding(o) {
         f.status = "failed";
       }
     }
+    if (f.status !== prevStatus || f.progress !== prevProgress || f.hls_id !== prevHlsId) changed = true;
     if (f.status === "ready") ready++;
     else if (f.status === "failed") failed++;
     sum += f.status === "ready" ? 1 : f.progress || 0;
   }
   const total = (o.files || []).length;
-  o.progress = total ? Math.round((sum / total) * 1000) / 1000 : null;
+  const nextProgress = total ? Math.round((sum / total) * 1000) / 1000 : null;
+  if (o.progress !== nextProgress) {
+    o.progress = nextProgress;
+    changed = true;
+  }
   if (o.status === "encoding") {
     if (total && ready === total) {
       o.status = "ready";
@@ -1612,17 +1717,22 @@ function refreshEncoding(o) {
       o.seen_by = [];
       o.eta_at = null;
       o.eta_s = null;
+      changed = true;
     } else if (total && failed && ready + failed === total && (o.files || []).every(f => f.status === "ready" || f.error === REMOVED_REASON)) {
       o.status = "failed";
       o.error = { stage: "encoding", reason: total > 1 && ready ? `кодирование ${failed} из ${total} серий снято в админке` : "кодирование снято в админке", at: nowS() };
       o.eta_at = null;
       o.eta_s = null;
+      changed = true;
     } else if (total && failed && ready + failed === total) {
       o.status = "failed";
       o.error = { stage: "encoding", reason: total > 1 ? `не закодировано ${failed} из ${total} серий` : "не удалось закодировать", at: nowS() };
-    } else updateEta(o);
+      changed = true;
+    } else if (updateEta(o, snap)) {
+      changed = true;
+    }
   }
-  save(o);
+  if (changed) save(o);
 }
 
 // ---- Пользователь: отмена, ответ, уведомления ----
@@ -1699,7 +1809,7 @@ function onJobRemoved(ev) {
       f.error = REMOVED_REASON;
       hit = true;
     }
-    if (hit) refreshEncoding(o);
+    if (hit) refreshEncoding(o, { forceSave: true });
   }
 }
 
@@ -1776,17 +1886,24 @@ const ADMIN_GROUPS = {
   done: new Set(["ready", "cancelled"])
 };
 
+const ADMIN_HIDDEN = new Set(["parsed", "proposed", "not_found"]);
+
 function adminList({ status } = {}, user) {
   requireAdminUser(user);
   const group = ADMIN_GROUPS[status] || null;
-  const items = [...orders.values()]
-    .filter(o => (group ? group.has(o.status) : !["parsed", "proposed", "not_found"].includes(o.status)))
-    .sort((a, b) => b.created_at - a.created_at);
+  const items = [];
   const counts = { awaiting: 0, active: 0, failed: 0 };
+  let qLen = 0;
   for (const o of orders.values()) {
-    for (const k of Object.keys(counts)) if (ADMIN_GROUPS[k].has(o.status)) counts[k]++;
+    const st = o.status;
+    if (ACTIVE.has(st)) qLen++;
+    if (ADMIN_GROUPS.awaiting.has(st)) counts.awaiting++;
+    if (ADMIN_GROUPS.active.has(st)) counts.active++;
+    if (ADMIN_GROUPS.failed.has(st)) counts.failed++;
+    if (group ? group.has(st) : !ADMIN_HIDDEN.has(st)) items.push(o);
   }
-  const q = queueInfo();
+  items.sort((a, b) => b.created_at - a.created_at);
+  const q = queueInfo(qLen);
   return {
     orders: items.map(o => publicOrder(o, user, { admin: true })),
     counts,
@@ -1806,7 +1923,7 @@ function protectedAdIds() {
 
 // ---- Фон: опрос AllDebrid, кодирование, сроки ----
 
-async function pollDownloads(list) {
+async function pollDownloads(list, getSnap = null) {
   if (!list.length) return;
   let magnets;
   try {
@@ -1816,10 +1933,12 @@ async function pollDownloads(list) {
     return; // облако не ответило — ничего не решаем
   }
   if (!Array.isArray(magnets)) return;
+  const magnetById = new Map();
+  for (const m of magnets) if (m) magnetById.set(String(m.id), m);
   const t = nowS();
   for (const o of list) {
     if (o.status !== "downloading") continue;
-    const m = magnets.find(x => String(x.id) === String(o.ad_id));
+    const m = magnetById.get(String(o.ad_id));
     if (!m) {
       const d = o.download || {};
       d.missing = (Number(d.missing) || 0) + 1;
@@ -1832,7 +1951,11 @@ async function pollDownloads(list) {
       await nextCandidate(o, "Раздача пропала из облака");
       continue;
     }
-    if (o.download) o.download.missing = 0;
+    let changed = false;
+    if (o.download && o.download.missing) {
+      o.download.missing = 0;
+      changed = true;
+    }
     if (m.statusCode === 4) {
       await onFilesReady(o);
       continue;
@@ -1841,10 +1964,15 @@ async function pollDownloads(list) {
       await nextCandidate(o, m.status ? `AllDebrid: ${m.status}` : "раздача не качается");
       continue;
     }
+    if (!o.download) changed = true;
     const d = o.download || (o.download = { started_at: t, last_progress_at: t, sample_at: t, downloaded: 0, size: 0 });
     const downloaded = Number(m.downloaded) || 0;
     const code = Number(m.statusCode) || 0;
-    if (Number(m.size) > 0) d.size = Number(m.size);
+    const mSize = Number(m.size) || 0;
+    if (mSize > 0 && d.size !== mSize) {
+      d.size = mSize;
+      changed = true;
+    }
     if (downloaded > d.downloaded) {
       const dt = t - (d.sample_at || t);
       if (dt > 0 && d.downloaded > 0) {
@@ -1854,14 +1982,20 @@ async function pollDownloads(list) {
       }
       d.downloaded = downloaded;
       d.last_progress_at = t;
+      changed = true;
     }
     // очередь → загрузка → упаковка → выгрузка у AllDebrid — тоже движение
     if (d.code !== code) {
       d.code = code;
       d.last_progress_at = t;
+      changed = true;
     }
     d.sample_at = t;
-    o.progress = d.size ? Math.min(1, downloaded / d.size) : null;
+    const nextProgress = d.size ? Math.min(1, downloaded / d.size) : null;
+    if (o.progress !== nextProgress) {
+      o.progress = nextProgress;
+      changed = true;
+    }
     const stallFor = code === 2 || code === 3 ? DL_PACK_STALL : DL_STALL;
     const finishes = d.bps > 0 && d.size > downloaded && (d.size - downloaded) / d.bps <= DL_MAX;
     const why = t - d.last_progress_at > stallFor ? `раздача не качается ${Math.round((t - d.last_progress_at) / MIN)} мин`
@@ -1872,8 +2006,8 @@ async function pollDownloads(list) {
       await nextCandidate(o, why);
       continue;
     }
-    updateEta(o);
-    save(o);
+    if (updateEta(o, getSnap ? getSnap() : null)) changed = true;
+    if (changed) save(o);
   }
 }
 
@@ -1885,6 +2019,8 @@ async function tick() {
   try {
     const t = nowS();
     const downloading = [];
+    let qSnap = undefined;
+    const getSnap = () => (qSnap === undefined ? (qSnap = snapshotQueue()) : qSnap);
     for (const o of [...orders.values()]) {
       switch (o.status) {
         case "proposed":
@@ -1917,7 +2053,7 @@ async function tick() {
           downloading.push(o);
           break;
         case "encoding":
-          refreshEncoding(o);
+          refreshEncoding(o, { snap: getSnap(), forceSave: false });
           break;
         case "parsed":
           if (t - o.created_at > PROPOSED_TTL) {
@@ -1935,7 +2071,7 @@ async function tick() {
           }
       }
     }
-    await pollDownloads(downloading);
+    await pollDownloads(downloading, getSnap);
   } catch (err) {
     console.warn("[orders] фон:", err.message);
   } finally {

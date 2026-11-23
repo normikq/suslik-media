@@ -6,6 +6,7 @@ const { run, lastLine } = require('./proc');
 
 const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 const HDR_TRC = new Set(['smpte2084', 'arib-std-b67']);
+const COPY_MAX_KEYINT_S = 11; // совпадает с website/src/services/hls.js (§5)
 
 function isUrl(src) { return /^https?:\/\//i.test(src); }
 
@@ -138,28 +139,58 @@ async function firstFrameColor(cfg, src, streamIndex, { signal } = {}) {
 /**
  * Наибольший интервал между ключевыми кадрами за первые windowSec секунд (по пакетам, без декодирования).
  * Один ключевой кадр в окне → возвращаем длину окна (заведомо > 10 с).
+ * Если задан maxAllowedS — останавливает ffprobe досрочно, как только интервал превысил порог.
  */
-async function keyframeIntervalMax(cfg, src, streamIndex, windowSec, { signal } = {}) {
+async function keyframeIntervalMax(cfg, src, streamIndex, windowSec, { signal, maxAllowedS } = {}) {
   const args = ['-v', 'error', ...inputNetArgs(src, cfg), '-select_streams', String(streamIndex),
     '-show_entries', 'packet=pts_time,dts_time,flags', '-read_intervals', `%+${windowSec}`, '-of', 'csv=p=0', src];
   let prev = null;
   let first = null;
   let max = 0;
   let last = null;
-  const r = await run(cfg.ffprobe, args, {
-    signal,
-    timeoutMs: 30 * 60 * 1000,
-    onLine(line) {
-      const [pts, dts, flags] = line.split(',');
-      const t = numOrNull(pts) ?? numOrNull(dts);
-      if (t === null) return;
-      last = t;
-      if (!flags || !flags.includes('K')) return;
-      if (first === null) first = t;
-      if (prev !== null && t - prev > max) max = t - prev;
-      prev = t;
-    },
-  });
+  let exceeded = false;
+  const limit = Number(maxAllowedS) > 0 ? Number(maxAllowedS) : null;
+  const ac = limit !== null ? new AbortController() : null;
+  const onAbort = ac ? () => ac.abort() : null;
+  if (ac && signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  let r;
+  try {
+    r = await run(cfg.ffprobe, args, {
+      signal: ac ? ac.signal : signal,
+      timeoutMs: 30 * 60 * 1000,
+      onLine(line) {
+        if (exceeded) return;
+        const [pts, dts, flags] = line.split(',');
+        const t = numOrNull(pts) ?? numOrNull(dts);
+        if (t === null) return;
+        last = t;
+        if (!flags || !flags.includes('K')) {
+          if (limit !== null) {
+            const ref = prev ?? first;
+            if (ref !== null && last - ref > limit) {
+              max = Math.max(max, last - ref);
+              exceeded = true;
+              ac.abort();
+            }
+          }
+          return;
+        }
+        if (first === null) first = t;
+        if (prev !== null && t - prev > max) max = t - prev;
+        prev = t;
+        if (limit !== null && max > limit) {
+          exceeded = true;
+          ac.abort();
+        }
+      },
+    });
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+  if (exceeded) return Math.round(max * 1000) / 1000;
   if (r.code !== 0) throw new ProbeError(`ffprobe keyframes: ${lastLine(r.stderr) || r.code}`, true);
   if (prev === null) return null;
   if (max === 0) max = Math.max(windowSec, (last ?? 0) - first);
@@ -168,5 +199,5 @@ async function keyframeIntervalMax(cfg, src, streamIndex, windowSec, { signal } 
 
 module.exports = {
   ffprobeJson, normalizeProbe, mainVideo, copyCandidate, isHdr, keyframeIntervalMax, firstFrameColor, inputNetArgs,
-  parseRate, TEXT_SUBS, ProbeError, isUrl,
+  parseRate, TEXT_SUBS, COPY_MAX_KEYINT_S, ProbeError, isUrl,
 };

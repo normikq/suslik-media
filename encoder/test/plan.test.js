@@ -210,7 +210,7 @@ test('масштаб на видеокарте (gpuScale): scale_cuda, кадр�
   const retry = { ...plan, gpu: false };
   const r = buildFfmpegArgs(g, retry, '/src.mkv', '/w');
   assert.ok(!r.includes('-hwaccel_output_format'));
-  assert.match(r[r.indexOf('-filter_complex') + 1], /^\[0:0\]format=yuv420p,split=2/);
+  assert.match(r[r.indexOf('-filter_complex') + 1], /^\[0:0\]scale=1920:1080,format=yuv420p,split=2/);
 });
 
 test('самопроверка scale_cuda: без ffmpeg — причина, а не исключение', async () => {
@@ -235,10 +235,10 @@ test('v1 в 10 битах: main10, p010le, у 720p свои cq и пресет; 
   assert.match(s, /-preset p2 -tune hq -profile:v main10 -rc vbr -cq 25 .*-maxrate \d+/);
   // на CPU (повтор после сбоя) — тот же формат
   const c = buildFfmpegArgs(t, { ...sdr, gpu: false }, '/src.mkv', '/w');
-  assert.ok(c[c.indexOf('-filter_complex') + 1].startsWith('[0:0]format=p010le,split=2'));
+  assert.ok(c[c.indexOf('-filter_complex') + 1].startsWith('[0:0]scale=1920:1080,format=p010le,split=2'));
   // HDR: libplacebo сразу в p010le
   const h = buildFfmpegArgs({ ...t, tonemapPath: { mode: 'libplacebo', device: { index: 0 } } }, { ...buildPlan(probeReq, 'v1'), tonemapPath: 'libplacebo' }, '/src.mkv', '/w');
-  assert.match(h[h.indexOf('-filter_complex') + 1], /libplacebo=w=1920:h=\d+:format=p010le:.*,format=p010le,split=2/);
+  assert.match(h[h.indexOf('-filter_complex') + 1], /libplacebo=w=1920:h=\d+:format=p010le:.*,split=2/);
   // единственная ступень (исходник 720p) — настройки верхней
   const one = buildFfmpegArgs(t, buildPlan(copyProbe(1280, 720), 'v1'), '/src.mkv', '/w').join(' ');
   assert.match(one, /-preset p4 -tune hq -profile:v main10 -rc vbr -cq 23 /);

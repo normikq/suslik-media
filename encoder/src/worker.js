@@ -41,16 +41,18 @@ async function gpuScaleSelfTest(cfg) {
 
 /** Проверки при старте: ffmpeg ≥ 6.1, нужный кодировщик и фильтры есть. */
 async function checkTools(cfg, log) {
-  const ver = await run(cfg.ffmpeg, ['-hide_banner', '-version']).catch((e) => ({ code: -1, stdout: '', stderr: e.message }));
+  const [ver, enc, flt, pr] = await Promise.all([
+    run(cfg.ffmpeg, ['-hide_banner', '-version']).catch((e) => ({ code: -1, stdout: '', stderr: e.message })),
+    run(cfg.ffmpeg, ['-hide_banner', '-encoders']).catch((e) => ({ code: -1, stdout: '', stderr: e.message })),
+    run(cfg.ffmpeg, ['-hide_banner', '-filters']).catch((e) => ({ code: -1, stdout: '', stderr: e.message })),
+    run(cfg.ffprobe, ['-hide_banner', '-version']).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+  ]);
   if (ver.code !== 0) throw new Error(`ffmpeg не запускается (${cfg.ffmpeg}): ${ver.stderr}`);
   const v = parseFfmpegVersion(ver.stdout);
   if (!v) throw new Error('не удалось разобрать версию ffmpeg');
   if (!versionOk(v)) throw new Error(`нужен ffmpeg ≥ 6.1, найден ${v.full}`);
-  const enc = await run(cfg.ffmpeg, ['-hide_banner', '-encoders']);
   if (!enc.stdout.includes(ENCODER_NAME[cfg.encoder])) throw new Error(`в ffmpeg нет кодировщика ${ENCODER_NAME[cfg.encoder]}`);
-  const flt = await run(cfg.ffmpeg, ['-hide_banner', '-filters']);
   if (!/\bzscale\b/.test(flt.stdout) || !/\btonemap\b/.test(flt.stdout)) log.warn('[start] в ffmpeg нет zscale/tonemap — запасной тонмаппинг cpu не сработает');
-  const pr = await run(cfg.ffprobe, ['-hide_banner', '-version']).catch(() => ({ code: -1 }));
   if (pr.code !== 0) throw new Error(`ffprobe не запускается (${cfg.ffprobe})`);
   log.info(`[start] ffmpeg ${v.full}, кодировщик ${ENCODER_NAME[cfg.encoder]}`);
   if (cfg.gpuScale && (cfg.encoder !== 'nvenc' || !cfg.hwdec)) cfg.gpuScale = false;
@@ -109,9 +111,30 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
   let wake = null;
   const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
   const changed = () => new Promise((resolve) => {
-    wake = resolve;
-    signal?.addEventListener('abort', resolve, { once: true });
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      if (wake === done) wake = null;
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    wake = done;
+    signal?.addEventListener('abort', done, { once: true });
   });
+  const wait = (ms) => {
+    if (!active.size) return sleep(ms, signal);
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve();
+      const done = () => {
+        clearTimeout(t);
+        if (wake === done) wake = null;
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      const t = setTimeout(done, ms);
+      wake = done;
+      signal?.addEventListener('abort', done, { once: true });
+    });
+  };
   // Что можно взять сейчас. Фильм: никто не кодирует фильм и не больше одного фильма в работе (второй выгружается).
   // «Звук» (§18, только процессор): одно задание сразу, параллельно с фильмом — если сервер понимает /next?kinds=.
   // Выгрузки на CDN всё равно по одной (uploadTail). → 'any' | 'video' | 'audio' | null (ждать)
@@ -146,7 +169,6 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     if (takeVideo && takeAudio) return 'any';
     return takeVideo ? 'video' : takeAudio ? 'audio' : null;
   };
-  const canTake = () => wants() !== null;
   const drain = () => Promise.all([...active].map((x) => x.promise));
 
   for (;;) {
@@ -160,20 +182,20 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
       log.info('[loop] метка .restart — выходим для перезапуска с новым кодом');
       return 'restart';
     }
-    if (!canTake()) { await changed(); continue; }
-    let job = null;
     const want = wants();
+    if (!want) { await changed(); continue; }
+    let job = null;
     try {
       job = await api.next(want === 'any' ? undefined : want);
     } catch (e) {
       log.warn(`[next] ${e.message}`);
-      await Promise.race([sleep(cfg.errorSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
+      await wait(cfg.errorSec * 1000);
       continue;
     }
     if (!job) {
       if (cfg.once) break;
       // занято другое задание — ждём его конца или паузу, что раньше (освободился слот — сразу спрашиваем снова)
-      await Promise.race([sleep(cfg.idleSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
+      await wait(cfg.idleSec * 1000);
       continue;
     }
     const kind = job.type === 'audio' ? 'audio' : 'video';

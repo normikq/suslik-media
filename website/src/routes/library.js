@@ -25,15 +25,17 @@ router.get("/api/library", requireLogin, apiLimiter, async (req, res) => {
     const site = req.query.hls === "1";
     let raw;
     let stale;
+    let fallbackData = null;
     try {
       ({ data: raw, stale } = await getLibrary());
     } catch (err) {
       // облако недоступно, а сайту оно и не нужно: каталог хранится у нас
-      if (!site || !config.HLS_ENABLED || !onlyOnCdn({ magnets: [] }).total) throw err;
-      raw = { ok: true, magnets: [] };
+      if (!site || !config.HLS_ENABLED) throw err;
+      fallbackData = onlyOnCdn({ ok: true, magnets: [] });
+      if (!fallbackData.total) throw err;
       stale = true;
     }
-    const data = site ? onlyOnCdn(raw) : raw;
+    const data = fallbackData || (site ? onlyOnCdn(raw) : raw);
     if (stale) {
       res.setHeader("Cache-Control", "no-store");
       return res.json({ ...withRemovable(data, req), stale: true });

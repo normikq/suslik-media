@@ -56,24 +56,51 @@ function bindFile(r, f, hlsId, shift = 0) {
 const noRoot = segs => (segs.length > 1 ? segs.slice(1) : segs);
 const endsWith = (long, short) => short.length <= long.length && short.every((s, i) => long[long.length - short.length + i] === s);
 
+function prepareMatchFile(f) {
+  const segs = f.p.split("/").filter(Boolean);
+  const nr = noRoot(segs);
+  return { f, segs, joined: segs.join("/"), noRootJoined: nr.join("/"), noRootLen: nr.length };
+}
+
+function prepareMatchFiles(files) {
+  return files.map(prepareMatchFile);
+}
+
 /**
  * Тот же файл той же раздачи при другом виде пути (другой провайдер: ведущий «/», без корневой папки): тот же размер
  * и хвост пути, единственный. Размера нет — только полное совпадение без ведущего «/».
  */
-function matchFile(files, path, size, taken = null) {
+function matchFile(files, path, size, taken = null, prepared = null) {
   const want = db.normPath(path).split("/").filter(Boolean);
+  const wantJoined = want.join("/");
+  const wantNoRootJoined = noRoot(want).join("/");
   let best = [];
   let bestScore = 0;
-  for (const f of files) {
+  const items = prepared || files;
+  for (let i = 0; i < items.length; i++) {
+    const entry = prepared ? items[i] : null;
+    const f = entry ? entry.f : items[i];
     if (taken && taken.has(f)) continue;
     if (!compatibleSize(f.s, size)) continue;
-    const have = f.p.split("/").filter(Boolean);
+    let have, haveJoined, haveNoRootJoined, haveNoRootLen;
+    if (entry) {
+      have = entry.segs;
+      haveJoined = entry.joined;
+      haveNoRootJoined = entry.noRootJoined;
+      haveNoRootLen = entry.noRootLen;
+    } else {
+      have = f.p.split("/").filter(Boolean);
+      haveJoined = have.join("/");
+      const nr = noRoot(have);
+      haveNoRootJoined = nr.join("/");
+      haveNoRootLen = nr.length;
+    }
     let score = 0;
-    if (have.join("/") === want.join("/")) score = 1000;
+    if (haveJoined === wantJoined) score = 1000;
     else if (f.s && size) {
       if (endsWith(have, want)) score = want.length;
       else if (endsWith(want, have)) score = have.length;
-      else if (noRoot(have).join("/") === noRoot(want).join("/")) score = noRoot(have).length;
+      else if (haveNoRootJoined === wantNoRootJoined) score = haveNoRootLen;
     }
     if (!score || score < bestScore) continue;
     if (score > bestScore) best = [];
@@ -87,6 +114,11 @@ function matchFile(files, path, size, taken = null) {
 
 /** Вид карточки и номера её мест: { type, at: Map(путь места → подсказка) }. */
 function shape(c) {
+  const ai = db.acceptedAi(c);
+  const aiKey = ai ? `${ai.kind}|${ai.season}` : "";
+  const box = db.cached(c, "shape", () => ({ aiKey: null, value: null }));
+  if (box.value && box.aiKey === aiKey) return box.value;
+
   const rels = db.ordered(c);
   const lays = new Map(rels.map(r => [r, db.layout(r)]));
   const type = rels.some(r => lays.get(r).type === "series") ? "series" : rels.length ? lays.get(rels[0]).type : "none";
@@ -117,7 +149,9 @@ function shape(c) {
     if (season !== null && !hint.sure) hint = { ...hint, s: season };
     at.set(slot.path, hint);
   }
-  return { type, at };
+  box.aiKey = aiKey;
+  box.value = { type, at };
+  return box.value;
 }
 
 /** Места карточки для сопоставления. */
@@ -140,24 +174,71 @@ function pairPlaces(target, incoming, { strict = false, reserved = new Map() } =
     used.add(a);
     out.set(b.path, a.path);
   };
-  for (const b of incoming) {
-    const a = target.find(x => !used.has(x) && [...b.fps].some(v => x.fps.has(v)));
-    if (a) take(b, a);
+
+  const fpToTargets = new Map();
+  const targetKeyCount = new Map();
+  const targetByKey = new Map();
+  const targetByPath = new Map();
+  const targetKeys = new Map();
+  for (let i = 0; i < target.length; i++) {
+    const x = target[i];
+    if (!targetByPath.has(x.path)) targetByPath.set(x.path, x);
+    for (const fp of x.fps) {
+      let list = fpToTargets.get(fp);
+      if (!list) fpToTargets.set(fp, (list = []));
+      list.push({ item: x, idx: i });
+    }
+    const k = match.episodeKey(x.at, loose);
+    if (k) {
+      targetKeys.set(x, k);
+      targetKeyCount.set(k, (targetKeyCount.get(k) || 0) + 1);
+      if (!targetByKey.has(k)) targetByKey.set(k, x);
+    }
   }
-  const count = (list, key) => list.filter(x => match.episodeKey(x.at, loose) === key).length;
+
   for (const b of incoming) {
+    if (!b.fps.size) continue;
+    let bestA = null;
+    let bestIdx = Infinity;
+    for (const fp of b.fps) {
+      const list = fpToTargets.get(fp);
+      if (!list) continue;
+      for (const cand of list) {
+        if (cand.idx >= bestIdx) break;
+        if (!used.has(cand.item)) {
+          bestA = cand.item;
+          bestIdx = cand.idx;
+          break;
+        }
+      }
+    }
+    if (bestA) take(b, bestA);
+  }
+
+  const incomingKeyCount = new Map();
+  const incomingKeys = new Array(incoming.length);
+  for (let i = 0; i < incoming.length; i++) {
+    const k = match.episodeKey(incoming[i].at, loose);
+    incomingKeys[i] = k;
+    if (k) incomingKeyCount.set(k, (incomingKeyCount.get(k) || 0) + 1);
+  }
+
+  for (let i = 0; i < incoming.length; i++) {
+    const b = incoming[i];
     if (out.has(b.path)) continue;
-    const key = match.episodeKey(b.at, loose);
-    if (!key || count(incoming, key) !== 1 || count(target, key) !== 1) continue;
-    const a = target.find(x => match.episodeKey(x.at, loose) === key);
+    const key = incomingKeys[i];
+    if (!key || incomingKeyCount.get(key) !== 1 || targetKeyCount.get(key) !== 1) continue;
+    const a = targetByKey.get(key);
     if (!used.has(a)) take(b, a);
   }
-  for (const b of incoming) {
+
+  for (let i = 0; i < incoming.length; i++) {
+    const b = incoming[i];
     if (out.has(b.path)) continue;
-    const a = target.find(x => x.path === b.path);
+    const a = targetByPath.get(b.path);
     if (!a || used.has(a)) continue;
-    const ka = match.episodeKey(a.at, loose);
-    const kb = match.episodeKey(b.at, loose);
+    const ka = targetKeys.get(a) || null;
+    const kb = incomingKeys[i];
     // strict — запись сериала: одинаковый путь у сезонов («01.mkv», «NCOP.mkv») — не одно место
     if (strict ? ka && ka === kb : !ka || !kb || ka === kb) take(b, a);
   }
@@ -246,12 +327,15 @@ function audioLinked(c) {
 
 /** Сезон, которым в записи other названы совпавшие по содержимому файлы раздачи; нет или разные → null. */
 function seasonByContent(r, other) {
-  const there = places(other);
+  const fpToAt = new Map();
+  for (const x of places(other)) {
+    for (const fp of x.fps) if (!fpToAt.has(fp)) fpToAt.set(fp, x.at);
+  }
   const found = new Set();
   for (const f of r.files) {
     if (!db.isVideo(f)) continue;
     const fp = db.fingerprintOf(r, f);
-    const at = fp && there.find(x => x.fps.has(fp))?.at;
+    const at = fp ? fpToAt.get(fp) : null;
     if (at && at.sure) found.add(at.s);
   }
   return found.size === 1 ? [...found][0] : null;
@@ -348,8 +432,9 @@ function absorbRelease(into, from) {
   }
   const taken = new Set();
   const mapped = [];
+  const prepared = prepareMatchFiles(into.files);
   for (const f of from.files) {
-    const g = matchFile(into.files, f.p, f.s, taken);
+    const g = matchFile(into.files, f.p, f.s, taken, prepared);
     if (g) {
       taken.add(g);
       if (f.h && (!g.h || !db.playsFile(g))) {
@@ -363,6 +448,7 @@ function absorbRelease(into, from) {
       mapped.push([f, g]);
     } else {
       into.files.push(f);
+      prepared.push(prepareMatchFile(f));
     }
   }
   for (const link of from.links) {
@@ -412,7 +498,7 @@ function unmerge(n) {
   }
   if (entry.into_hidden) into.hidden = entry.into_hidden;
   for (const a of moved) for (const b of stay) db.keepApart(a.k, b.k);
-  entry.undone = deps.now();
+  db.markMergeUndone(entry, deps.now());
   const otherParts = db.allMerges().some(m => !m.undone && m.into === into.id && m.pinned);
   for (const k of entry.pinned || []) {
     const r = db.allReleases().get(k);
@@ -504,13 +590,24 @@ function cardSide(c) {
   const files = [];
   for (const slot of db.slots(c).list) {
     if (!at.has(slot.path)) continue;
+    const fps = new Set();
+    const sizes = new Set();
+    let ready = false;
+    for (const { r, f } of slot.files) {
+      if (!ready && db.playsFile(f)) ready = true;
+      const fp = db.fingerprintOf(r, f);
+      if (fp) {
+        fps.add(fp);
+        sizes.add(f.s);
+      }
+    }
     files.push({
       p: slot.path,
       n: markOf(slot.path)?.e,
       at: at.get(slot.path),
-      ready: slot.files.some(x => db.playsFile(x.f)),
-      fps: new Set(slot.files.map(({ r, f }) => db.fingerprintOf(r, f)).filter(Boolean)),
-      sizes: new Set(slot.files.filter(({ r, f }) => db.fingerprintOf(r, f)).map(({ f }) => f.s))
+      ready,
+      fps,
+      sizes
     });
   }
   return {
@@ -677,8 +774,8 @@ function joinShows() {
     }
     return out;
   };
-  const index = (side, at) => {
-    for (const key of keysOf(side)) {
+  const indexKeys = (keys, at) => {
+    for (const key of keys) {
       if (!byKey.has(key)) byKey.set(key, new Set());
       byKey.get(key).add(at);
     }
@@ -688,19 +785,20 @@ function joinShows() {
   const current = [];
   const grown = [];
   for (const side of sides) {
+    const keys = keysOf(side);
     const near = new Set();
-    for (const key of keysOf(side)) for (const i of byKey.get(key) || []) near.add(i);
+    for (const key of keys) for (const i of byKey.get(key) || []) near.add(i);
     const older = [...near].sort((a, b) => a - b).map(i => current[i]).filter(x => x && !separated(x.c, side.c));
     const hit = older.length ? shows.choose(side, older) : null;
     if (!hit) {
-      index(side, current.length);
+      indexKeys(keys, current.length);
       current.push(side);
       continue;
     }
     const into = mergeCards(hit.into.c, side.c, { reason: hit.reason });
     const i = current.indexOf(hit.into);
     current[i] = showSide(into) || hit.into;
-    index(current[i], i);
+    indexKeys(keysOf(current[i]), i);
     grown.push(into);
   }
   return grown;
@@ -855,6 +953,6 @@ function reset() {
 }
 
 module.exports = {
-  deps, setHooks, bindFile, matchFile, shape, places, placeNewFiles, setSlot, unifyProgress, audioLinked,
+  deps, setHooks, bindFile, prepareMatchFiles, matchFile, shape, places, placeNewFiles, setSlot, unifyProgress, audioLinked,
   mergeCards, absorbRelease, unmerge, settle, idle, reset
 };

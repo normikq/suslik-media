@@ -112,6 +112,8 @@ function probeTags(url) {
 const mainFileMemo = new WeakMap();
 const linkHashMemo = new Map();
 const profileCache = new Map();
+let storeRev = 0;
+let snapshotMemo = null;
 
 function getMainFileMemoized(m) {
   if (!m || !Array.isArray(m.files)) return null;
@@ -141,8 +143,10 @@ async function work() {
         const direct = await resolveDirectUrl(parsed);
         const res = await withFfprobeSlot(() => probeTags(direct.toString()), { background: true });
         store.set(job.id, { t: res.tags, meta: res.meta, at: Date.now() });
+        storeRev++;
       } catch (err) {
         store.set(job.id, { f: Date.now(), n: ((prev && prev.n) || 0) + 1 });
+        storeRev++;
         console.warn(`[tags] раздача ${job.id}: ${err.userMessage || err.message}`.slice(0, 200));
       }
       persist();
@@ -158,6 +162,18 @@ async function work() {
  * известные метки. [prune] — только когда список настоящий (не устаревшая копия и не пустой).
  */
 function snapshot(magnets, prune) {
+  const pendingNow = queue.length + (running ? 1 : 0);
+  if (
+    snapshotMemo &&
+    snapshotMemo.magnets === magnets &&
+    snapshotMemo.storeRev === storeRev &&
+    snapshotMemo.storeSize === store.size &&
+    snapshotMemo.metaSize === mediaMetadataCache.size &&
+    snapshotMemo.pending === pendingNow &&
+    (!prune || snapshotMemo.pruned)
+  ) {
+    return snapshotMemo.result;
+  }
   if (prune) {
     // раздача пропала из списка — запись удаляется, только если её нет дольше GONE_MS (сбой AllDebrid не стирает разбор)
     const present = new Set(magnets.map(m => String(m.id)));
@@ -168,7 +184,13 @@ function snapshot(magnets, prune) {
       if (!missingSince.has(id)) missingSince.set(id, now);
       else if (now - missingSince.get(id) > GONE_MS) { store.delete(id); profileCache.delete(id); missingSince.delete(id); dropped = true; }
     }
-    if (dropped) persist();
+    for (const id of [...profileCache.keys()]) {
+      if (!present.has(id)) profileCache.delete(id);
+    }
+    if (dropped) {
+      storeRev++;
+      persist();
+    }
   }
   for (const m of magnets) {
     if (Number(m.statusCode) !== 4) continue;
@@ -235,12 +257,24 @@ function snapshot(magnets, prune) {
           streams,
           tags: tagList
         });
+        if (profileCache.size >= 5000) profileCache.delete(profileCache.keys().next().value);
         profileCache.set(idStr, { sig, profile: prof });
         profiles[m.id] = prof;
       }
     }
   }
-  return { tags, profiles, pending: queue.length + (running ? 1 : 0) };
+  const finalPending = queue.length + (running ? 1 : 0);
+  const result = { tags, profiles, pending: finalPending };
+  snapshotMemo = {
+    magnets,
+    storeRev,
+    storeSize: store.size,
+    metaSize: mediaMetadataCache.size,
+    pending: finalPending,
+    pruned: Boolean(prune),
+    result
+  };
+  return result;
 }
 
 const RESOLUTION_SCORES = {

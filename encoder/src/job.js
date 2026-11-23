@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { ffprobeJson, normalizeProbe, mainVideo, copyCandidate, keyframeIntervalMax, firstFrameColor } = require('./probe');
+const { ffprobeJson, normalizeProbe, mainVideo, copyCandidate, keyframeIntervalMax, firstFrameColor, COPY_MAX_KEYINT_S } = require('./probe');
 const { fingerprintUrl } = require('./fingerprint');
 const { buildPlan, buildFfmpegArgs, planDirs } = require('./plan');
 const { tonemapPathFor } = require('./tonemap');
@@ -23,8 +23,9 @@ class JobError extends Error {
 
 const sleep = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) return resolve();
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+  const onAbort = () => { clearTimeout(t); resolve(); };
+  const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  signal?.addEventListener('abort', onAbort, { once: true });
 });
 
 /**
@@ -88,7 +89,7 @@ async function processJob(job, ctx) {
     }
     if (copyCandidate(probe)) {
       try {
-        v.keyframe_interval_max_s = await keyframeIntervalMax(cfg, job.mirror_url, v.index, cfg.keyframeProbeSec, { signal: jsig });
+        v.keyframe_interval_max_s = await keyframeIntervalMax(cfg, job.mirror_url, v.index, cfg.keyframeProbeSec, { signal: jsig, maxAllowedS: COPY_MAX_KEYINT_S });
       } catch (e) { log.warn(`[probe] ключевые кадры: ${e.message}`); }
     }
     ctl.check();

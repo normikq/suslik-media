@@ -226,35 +226,58 @@ function releaseSeason(m, ai) {
   return videoEpisode(m?.files?.[0]?.path || "")?.season ?? null;
 }
 
-function isSameMovieRelease(m1, m2) {
-  if (!m1 || !m2) return false;
-  if (m1.id === m2.id) return true;
+function prepareReleaseMatch(m1) {
   const aiSvc = getAiTitleService();
   const rawAi1 = m1.aiTitle || (aiSvc && aiSvc.resultFor ? aiSvc.resultFor(m1) : null);
-  const rawAi2 = m2.aiTitle || (aiSvc && aiSvc.resultFor ? aiSvc.resultFor(m2) : null);
   const ai1 = rawAi1 && (!rawAi1.status || rawAi1.status === "accepted") ? rawAi1 : null;
-  const ai2 = rawAi2 && (!rawAi2.status || rawAi2.status === "accepted") ? rawAi2 : null;
   const canonicalIdOf = aiSvc?.canonicalIdOf || null;
   const c1 = ai1?.canonical_id || (canonicalIdOf && ai1 ? canonicalIdOf(ai1) : null);
-  const c2 = ai2?.canonical_id || (canonicalIdOf && ai2 ? canonicalIdOf(ai2) : null);
-  if (c1 && c2) return c1 === c2;
-
   const ed1 = ai1?.edition || (aiSvc?.parseEdition ? aiSvc.parseEdition(m1.name) : "default");
-  const ed2 = ai2?.edition || (aiSvc?.parseEdition ? aiSvc.parseEdition(m2.name) : "default");
-  if (ed1 && ed2 && ed1 !== ed2) return false;
+  let cands1 = null;
+  let cands1NoSpace = null;
+  let y1 = null;
+  let s1 = undefined;
+  return m2 => {
+    if (!m2) return false;
+    if (m1.id === m2.id) return true;
+    const rawAi2 = m2.aiTitle || (aiSvc && aiSvc.resultFor ? aiSvc.resultFor(m2) : null);
+    const ai2 = rawAi2 && (!rawAi2.status || rawAi2.status === "accepted") ? rawAi2 : null;
+    const c2 = ai2?.canonical_id || (canonicalIdOf && ai2 ? canonicalIdOf(ai2) : null);
+    if (c1 && c2) return c1 === c2;
 
-  const cands1 = releaseTitleCandidates(m1, ai1);
-  const cands2 = releaseTitleCandidates(m2, ai2);
-  if (cands1.length && cands2.length && cands1.some(t1 => cands2.some(t2 => t1 === t2 || t1.replace(/ /g, "") === t2.replace(/ /g, "")))) {
-    const y1 = ai1?.year || Number(lastYear(m1.name)?.[1] || 0);
+    const ed2 = ai2?.edition || (aiSvc?.parseEdition ? aiSvc.parseEdition(m2.name) : "default");
+    if (ed1 && ed2 && ed1 !== ed2) return false;
+
+    if (cands1 === null) {
+      cands1 = releaseTitleCandidates(m1, ai1);
+      cands1NoSpace = cands1.map(t => t.replace(/ /g, ""));
+    }
+    if (!cands1.length) return false;
+    const cands2 = releaseTitleCandidates(m2, ai2);
+    if (!cands2.length) return false;
+    let matched = false;
+    for (let i = 0; i < cands1.length && !matched; i++) {
+      const t1 = cands1[i];
+      const t1ns = cands1NoSpace[i];
+      for (const t2 of cands2) {
+        if (t1 === t2 || t1ns === t2.replace(/ /g, "")) { matched = true; break; }
+      }
+    }
+    if (!matched) return false;
+    if (y1 === null) y1 = ai1?.year || Number(lastYear(m1.name)?.[1] || 0);
     const y2 = ai2?.year || Number(lastYear(m2.name)?.[1] || 0);
     if (y1 && y2 && y1 !== y2) return false;
-    const s1 = releaseSeason(m1, ai1);
+    if (s1 === undefined) s1 = releaseSeason(m1, ai1);
     const s2 = releaseSeason(m2, ai2);
     if (s1 != null && s2 != null && s1 !== s2) return false;
     return true;
-  }
-  return false;
+  };
+}
+
+function isSameMovieRelease(m1, m2) {
+  if (!m1 || !m2) return false;
+  if (m1.id === m2.id) return true;
+  return prepareReleaseMatch(m1)(m2);
 }
 
 const epLabel = (s, e) => `S${String(s).padStart(2, "0")}E${String(e).padStart(2, "0")}`;
@@ -452,6 +475,7 @@ function emit(name, payload) {
 const store = new Map(); // "magnetId|videoPath" -> [запись]
 const keyById = new Map(); // id дорожки -> ключ store
 const keysByAudioMagnet = new Map(); // audioMagnetId -> Set<key>
+const keysByMovieMagnet = new Map(); // movieMagnetId -> Set<key>
 let total = 0;
 
 function indexAudioMagnet(audioMagnetId, key) {
@@ -469,6 +493,22 @@ function unindexAudioMagnet(audioMagnetId, key, remainingList) {
   }
 }
 
+function indexMovieMagnet(movieMagnetId, key) {
+  const id = Number(movieMagnetId);
+  let set = keysByMovieMagnet.get(id);
+  if (!set) { set = new Set(); keysByMovieMagnet.set(id, set); }
+  set.add(key);
+}
+
+function unindexMovieMagnet(movieMagnetId, key) {
+  const id = Number(movieMagnetId);
+  const set = keysByMovieMagnet.get(id);
+  if (set) {
+    set.delete(key);
+    if (set.size === 0) keysByMovieMagnet.delete(id);
+  }
+}
+
 function load() {
   try {
     for (const [key, list] of Object.entries(JSON.parse(fs.readFileSync(config.AUDIO_TRACKS_FILE, "utf8")) || {})) {
@@ -480,7 +520,11 @@ function load() {
         indexAudioMagnet(t.audioMagnetId, key);
         ok.push(t);
       }
-      if (ok.length) { store.set(key, ok); total += ok.length; }
+      if (ok.length) {
+        store.set(key, ok);
+        indexMovieMagnet(key.slice(0, key.indexOf("|")), key);
+        total += ok.length;
+      }
     }
   } catch {}
 }
@@ -496,9 +540,13 @@ function view(key, t) {
 }
 
 function forMovie(movieMagnetId) {
-  const prefix = `${movieMagnetId}|`;
+  const keys = keysByMovieMagnet.get(Number(movieMagnetId));
+  if (!keys || !keys.size) return [];
   const out = [];
-  for (const [key, list] of store) if (key.startsWith(prefix)) for (const t of list) out.push(view(key, t));
+  for (const key of keys) {
+    const list = store.get(key);
+    if (list) for (const t of list) out.push(view(key, t));
+  }
   return out.sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -578,6 +626,7 @@ function addTracks({ movieMagnetId, audioMagnetId, pairs, author, override = {} 
     store.set(key, list);
     keyById.set(track.id, key);
     indexAudioMagnet(track.audioMagnetId, key);
+    indexMovieMagnet(movieMagnetId, key);
     total++;
     created.push(view(key, track));
   }
@@ -616,7 +665,10 @@ function removeTrack(id) {
   hit.list.splice(hit.list.indexOf(hit.t), 1);
   keyById.delete(hit.t.id);
   total = Math.max(0, total - 1);
-  if (hit.list.length === 0) store.delete(hit.key);
+  if (hit.list.length === 0) {
+    store.delete(hit.key);
+    unindexMovieMagnet(hit.key.slice(0, hit.key.indexOf("|")), hit.key);
+  }
   unindexAudioMagnet(hit.t.audioMagnetId, hit.key, hit.list);
   persist();
   const removed = view(hit.key, hit.t);
@@ -648,7 +700,9 @@ function rekeyMagnet(from, to) {
   if (!changed) return false;
   keyById.clear();
   keysByAudioMagnet.clear();
+  keysByMovieMagnet.clear();
   for (const [key, list] of store) {
+    indexMovieMagnet(key.slice(0, key.indexOf("|")), key);
     for (const t of list) {
       keyById.set(t.id, key);
       indexAudioMagnet(t.audioMagnetId, key);
@@ -662,11 +716,13 @@ function rekeyMagnet(from, to) {
 // keep(дорожка) — её не трогать: она уже закодирована у видео записи каталога (docs/HLS.md §21)
 function dropMagnet(magnetId, { keep: held = () => false } = {}) {
   const targetId = Number(magnetId);
-  const prefix = `${magnetId}|`;
   let n = 0;
   const removed = [];
-  for (const [key, list] of store) {
-    if (key.startsWith(prefix)) {
+  const movieKeys = keysByMovieMagnet.get(targetId);
+  if (movieKeys) {
+    for (const key of [...movieKeys]) {
+      const list = store.get(key);
+      if (!list) continue;
       n += list.length;
       store.delete(key);
       for (const t of list) {
@@ -675,6 +731,7 @@ function dropMagnet(magnetId, { keep: held = () => false } = {}) {
         unindexAudioMagnet(t.audioMagnetId, key, null);
       }
     }
+    keysByMovieMagnet.delete(targetId);
   }
   const affectedKeys = keysByAudioMagnet.get(targetId);
   if (affectedKeys) {
@@ -690,7 +747,10 @@ function dropMagnet(magnetId, { keep: held = () => false } = {}) {
           keyById.delete(t.id);
         }
         if (keep.length) store.set(key, keep);
-        else store.delete(key);
+        else {
+          store.delete(key);
+          unindexMovieMagnet(key.slice(0, key.indexOf("|")), key);
+        }
       }
     }
     for (const key of [...affectedKeys]) {
@@ -712,11 +772,16 @@ async function trackLinks(movieMagnetId, videoPath) {
   const { fetchMagnetTrees, treeCache } = require("./alldebrid");
   const { safeHttpsUrl } = require("../utils/helpers");
   const { isAllDebridFileLink } = require("./mirror");
-  let directTracks = forMovie(movieMagnetId);
+  let directTracks;
   if (videoPath != null) {
-    directTracks = directTracks.filter(t => t.videoPath === videoPath);
+    const key = keyOf(movieMagnetId, videoPath);
+    const list = store.get(key);
+    directTracks = list ? list.map(t => view(key, t)).sort((a, b) => a.createdAt - b.createdAt) : [];
+  } else {
+    directTracks = forMovie(movieMagnetId);
   }
   const tracks = [...directTracks];
+  const seenTracks = new Set(tracks.map(t => `${t.videoPath}|${t.audioMagnetId}|${t.audioPath}`));
 
   try {
     const { getLibrary } = require("./library");
@@ -724,21 +789,28 @@ async function trackLinks(movieMagnetId, videoPath) {
     const magnets = data?.magnets || [];
     const mSelf = magnets.find(m => m.id === movieMagnetId);
     if (mSelf) {
-      const selfVideos = (mSelf.files || []).filter(f => f && f.type === "file" && VIDEO_EXT.has(extOf(f.path)));
-      const selfEps = selfVideos.map(v => ({ path: v.path, ep: videoEpisode(v.path) }));
-      const bySize = [...selfVideos].sort((a, b) => (b.size || 0) - (a.size || 0));
-      const top = bySize[0]?.size || 0;
-      const selfMainVideo = selfVideos.length === 1 ? selfVideos[0].path : (top > 0 && top >= (bySize[1]?.size || 0) * 1.5 ? bySize[0].path : null);
+      let selfVideos = null;
+      let selfEps = null;
+      let selfMainVideo = null;
+      if (videoPath == null) {
+        selfVideos = (mSelf.files || []).filter(f => f && f.type === "file" && VIDEO_EXT.has(extOf(f.path)));
+        selfEps = selfVideos.map(v => ({ path: v.path, ep: videoEpisode(v.path) }));
+        const bySize = [...selfVideos].sort((a, b) => (b.size || 0) - (a.size || 0));
+        const top = bySize[0]?.size || 0;
+        selfMainVideo = selfVideos.length === 1 ? selfVideos[0].path : (top > 0 && top >= (bySize[1]?.size || 0) * 1.5 ? bySize[0].path : null);
+      }
+      const targetEp = videoPath != null ? videoEpisode(videoPath) : null;
+      const isCompanion = prepareReleaseMatch(mSelf);
 
-      const companions = magnets.filter(m => m.statusCode === 4 && m.id !== movieMagnetId && isSameMovieRelease(m, mSelf));
-      for (const comp of companions) {
+      for (const comp of magnets) {
+        if (comp.statusCode !== 4 || comp.id === movieMagnetId || !keysByMovieMagnet.has(comp.id)) continue;
+        if (!isCompanion(comp)) continue;
         const compTracks = forMovie(comp.id);
         if (!compTracks.length) continue;
         for (const ct of compTracks) {
           let resolvedVideoPath = videoPath;
           const compEp = videoEpisode(ct.videoPath);
           if (videoPath != null) {
-            const targetEp = videoEpisode(videoPath);
             if (targetEp && compEp) {
               if (targetEp.season !== compEp.season || targetEp.episode !== compEp.episode) continue;
             } else if (targetEp || compEp) {
@@ -757,9 +829,9 @@ async function trackLinks(movieMagnetId, videoPath) {
           } else {
             resolvedVideoPath = ct.videoPath;
           }
-          if (tracks.some(t => t.videoPath === resolvedVideoPath && t.audioMagnetId === ct.audioMagnetId && t.audioPath === ct.audioPath)) {
-            continue;
-          }
+          const dedupKey = `${resolvedVideoPath}|${ct.audioMagnetId}|${ct.audioPath}`;
+          if (seenTracks.has(dedupKey)) continue;
+          seenTracks.add(dedupKey);
           tracks.push({
             ...ct,
             movieMagnetId,
@@ -777,14 +849,23 @@ async function trackLinks(movieMagnetId, videoPath) {
   let upstreamFailed = false;
   if (rest.length) {
     try {
-      for (const [id, list] of await fetchMagnetTrees(rest)) lists.set(id, list);
+      for (const [id, list] of await fetchMagnetTrees(rest)) {
+        lists.set(id, list);
+        if (Array.isArray(list) && list.length > 0) treeCache.set(id, list);
+      }
     } catch {
       upstreamFailed = true;
     }
   }
+  const fileMaps = new Map();
+  for (const [id, list] of lists) {
+    const m = new Map();
+    for (const x of list || []) if (x && x.type === "file" && !m.has(x.path)) m.set(x.path, x);
+    fileMaps.set(id, m);
+  }
   const items = [];
   for (const t of tracks) {
-    const f = (lists.get(t.audioMagnetId) || []).find(x => x.type === "file" && x.path === t.audioPath);
+    const f = fileMaps.get(t.audioMagnetId)?.get(t.audioPath);
     const parsed = f ? safeHttpsUrl(f.sourceLink || "") : null;
     if (isAllDebridFileLink(parsed)) items.push({ track: t, link: parsed.toString() });
   }
@@ -795,6 +876,7 @@ function _reset() {
   store.clear();
   keyById.clear();
   keysByAudioMagnet.clear();
+  keysByMovieMagnet.clear();
   total = 0;
 }
 

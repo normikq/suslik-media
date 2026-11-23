@@ -46,8 +46,9 @@ let httpGet = async (url, params) => {
   return r.data;
 };
 
-/** Что искать для раздачи: { query, year, kind: "movie"|"tv"|null }. Как aiPosterQuery / displayTitle на сайте. */
-function lookupOf(m) {
+const lookupMemo = new WeakMap();
+
+function computeLookupOf(m) {
   const ai = m && m.aiTitle;
   const accepted = ai && ai.status === "accepted";
   let kind = null;
@@ -65,6 +66,20 @@ function lookupOf(m) {
     }
   }
   return { query: base.trim(), year: year || null, kind };
+}
+
+/** Что искать для раздачи: { query, year, kind: "movie"|"tv"|null }. Как aiPosterQuery / displayTitle на сайте. */
+function lookupOf(m) {
+  if (!m || typeof m !== "object") return computeLookupOf(m);
+  const ai = m.aiTitle;
+  const aiKey = ai && ai.status === "accepted"
+    ? `1|${ai.kind || ""}|${ai.original || ""}|${ai.base || ""}|${ai.year || ""}`
+    : "0";
+  const hit = lookupMemo.get(m);
+  if (hit && hit.aiKey === aiKey && hit.name === m.name && hit.files === m.files) return hit.value;
+  const value = computeLookupOf(m);
+  lookupMemo.set(m, { aiKey, name: m.name, files: m.files, value });
+  return value;
 }
 
 // Свой поиск (постер не нашёлся): тот же выбор, что у постера (posters.pickTmdb) — год известен, другой год не берём;

@@ -10,6 +10,8 @@ const { posterQueryVariants } = require("../../poster-query");
 const posterLookupCache = new Map(); // query -> { at, body }
 const POSTER_SIZES = new Set(["w185", "w342", "w500", "w1280"]);
 const posterInflight = new Map();
+const searchInflight = new Map();
+const heroInflight = new Map();
 
 const IMG_FILE = /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
 
@@ -123,13 +125,23 @@ async function searchPoster(rawQuery, opts = {}) {
   const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
   const key = season ? `${base.ck}|s${season}` : base.ck;
   const hit = heroCache.get(key);
-  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return hit.body;
-  const body = { ...base.body };
-  const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref), season ? fetchSeason(base.ref, season) : null]);
-  applySeason(body, seasonData, season);
-  heroCache.set(key, { at: Date.now(), body });
-  if (heroCache.size > 300) heroCache.delete(heroCache.keys().next().value);
-  return body;
+  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+    heroCache.delete(key);
+    heroCache.set(key, hit);
+    return hit.body;
+  }
+  if (heroInflight.has(key)) return heroInflight.get(key);
+  const job = (async () => {
+    const body = { ...base.body };
+    const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref), season ? fetchSeason(base.ref, season) : null]);
+    applySeason(body, seasonData, season);
+    heroCache.delete(key);
+    heroCache.set(key, { at: Date.now(), body });
+    if (heroCache.size > 300) heroCache.delete(heroCache.keys().next().value);
+    return body;
+  })().finally(() => heroInflight.delete(key));
+  heroInflight.set(key, job);
+  return job;
 }
 
 async function searchBase(rawQuery) {
@@ -148,101 +160,111 @@ async function searchBase(rawQuery) {
   const ck = query.toLowerCase();
   const hit = posterLookupCache.get(ck);
   if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+    posterLookupCache.delete(ck);
+    posterLookupCache.set(ck, hit);
     return { ck, body: hit.body, ref: hit.ref };
   }
+  if (searchInflight.has(ck)) return searchInflight.get(ck);
 
-  // Название из библиотеки — имя раздачи: «Severance Season 1», «Show - S01-10», «Фильм TrueHD Atmos», «Erai-raws Show - 01 ~ 10».
-  // Если по самому названию постера нет, пробуем очищенное и без дефисов.
-  // «Dune (2021)» — название и год (так ищут по названию от ИИ, services/aititle.js): TMDB ищет год как часть
-  // названия, поэтому ищем без него и берём результат того же года (±1: премьера на фестивале, сериал под Новый год).
-  // Без совпадения по году в search/multi — search/movie и search/tv с годом (multi отдаёт первые 20 по популярности,
-  // нужный фильм может не попасть). Фильм другого года не берётся (pickTmdb, «Айда»): лучше без постера, чем чужой.
-  let match = null;
-  let failed = 0;
-  const ym = /^(.*\S)\s*\((\d{4})\)$/.exec(query);
-  const year = ym ? Number(ym[2]) : null;
-  const variants = posterQueryVariants(ym ? ym[1] : query);
+  const job = (async () => {
+    // Название из библиотеки — имя раздачи: «Severance Season 1», «Show - S01-10», «Фильм TrueHD Atmos», «Erai-raws Show - 01 ~ 10».
+    // Если по самому названию постера нет, пробуем очищенное и без дефисов.
+    // «Dune (2021)» — название и год (так ищут по названию от ИИ, services/aititle.js): TMDB ищет год как часть
+    // названия, поэтому ищем без него и берём результат того же года (±1: премьера на фестивале, сериал под Новый год).
+    // Без совпадения по году в search/multi — search/movie и search/tv с годом (multi отдаёт первые 20 по популярности,
+    // нужный фильм может не попасть). Фильм другого года не берётся (pickTmdb, «Айда»): лучше без постера, чем чужой.
+    let match = null;
+    let failed = 0;
+    const ym = /^(.*\S)\s*\((\d{4})\)$/.exec(query);
+    const year = ym ? Number(ym[2]) : null;
+    const variants = posterQueryVariants(ym ? ym[1] : query);
 
-  for (const q of variants) {
-    try {
-      const response = await axios.get("https://api.themoviedb.org/3/search/multi", {
-        params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
-        timeout: 5000
-      });
-      match = pickTmdb(response.data?.results, { year, needPoster: true });
-    } catch {
-      failed++;
-    }
-    if (match) break;
-  }
-  if (!match && year && variants.length) {
-    for (const [type, yearParam] of [["movie", "primary_release_year"], ["tv", "first_air_date_year"]]) {
+    for (const q of variants) {
       try {
-        const response = await axios.get(`https://api.themoviedb.org/3/search/${type}`, {
-          params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, [yearParam]: year },
+        const response = await axios.get("https://api.themoviedb.org/3/search/multi", {
+          params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
           timeout: 5000
         });
-        match = pickTmdb(response.data?.results, { year, defaultType: type, needPoster: true });
+        match = pickTmdb(response.data?.results, { year, needPoster: true });
       } catch {
         failed++;
       }
       if (match) break;
     }
-  }
+    if (!match && year && variants.length) {
+      for (const [type, yearParam] of [["movie", "primary_release_year"], ["tv", "first_air_date_year"]]) {
+        try {
+          const response = await axios.get(`https://api.themoviedb.org/3/search/${type}`, {
+            params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, [yearParam]: year },
+            timeout: 5000
+          });
+          match = pickTmdb(response.data?.results, { year, defaultType: type, needPoster: true });
+        } catch {
+          failed++;
+        }
+        if (match) break;
+      }
+    }
 
-  // Название по-русски: поиск идёт без языка (с ru-RU TMDB отдал бы и другие постеры, а клиенты 30 дней помнят путь
-  // постера и по нему сливают версии), поэтому переводы — отдельным запросом. Сбой — ответ не запоминается.
-  let ruTitle = "";
-  let trFailed = false;
-  if (match) {
-    const tr = await axios.get(`https://api.themoviedb.org/3/${match.media_type}/${match.id}/translations`, {
-      params: { api_key: config.TMDB_API_KEY }, timeout: 5000
-    }).then(r => r.data).catch(() => null);
-    trFailed = !tr;
-    ruTitle = russianTitle(tr, match);
-  }
+    // Название по-русски: поиск идёт без языка (с ru-RU TMDB отдал бы и другие постеры, а клиенты 30 дней помнят путь
+    // постера и по нему сливают версии), поэтому переводы — отдельным запросом. Сбой — ответ не запоминается.
+    let ruTitle = "";
+    let trFailed = false;
+    if (match) {
+      const tr = await axios.get(`https://api.themoviedb.org/3/${match.media_type}/${match.id}/translations`, {
+        params: { api_key: config.TMDB_API_KEY }, timeout: 5000
+      }).then(r => r.data).catch(() => null);
+      trFailed = !tr;
+      ruTitle = russianTitle(tr, match);
+    }
 
-  const file = match ? String(match.poster_path).replace(/^\//, "") : "";
-  const backdropFile = match && match.backdrop_path ? String(match.backdrop_path).replace(/^\//, "") : "";
-  const body = {
-    poster: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `/api/poster/img/w500/${file}` : null,
-    poster_url: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `https://image.tmdb.org/t/p/w500/${file}` : null,
-    title: ruTitle || match?.title || match?.name || null,
-    // только русское название (или null): подпись плитки, когда пользователь не принял название от ИИ
-    title_ru: ruTitle || null,
-    type: match ? match.media_type : null,
-    animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16), // 16 = Animation в TMDB
-    // Для баннера «Продолжить просмотр» на ПК: широкая картинка, описание, год и рейтинг (у старых клиентов поля игнорируются)
-    backdrop: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(backdropFile) ? `/api/poster/img/w1280/${backdropFile}` : null,
-    overview: match && typeof match.overview === "string" && match.overview.trim() ? match.overview.trim().slice(0, 600) : null,
-    year: match ? String(match.release_date || match.first_air_date || "").slice(0, 4) || null : null,
-    rating: match && Number(match.vote_average) > 0 ? Math.round(Number(match.vote_average) * 10) / 10 : null,
-    // Для категорий и карточки фильма в Discord Activity: оригинальное название, язык оригинала (аниме — ja), жанры
-    original: match ? String(match.original_title || match.original_name || "").trim().slice(0, 200) || null : null,
-    lang: match && typeof match.original_language === "string" ? match.original_language.slice(0, 8) : null,
-    genres: match ? genresOf(match.genre_ids) : []
-  };
+    const file = match ? String(match.poster_path).replace(/^\//, "") : "";
+    const backdropFile = match && match.backdrop_path ? String(match.backdrop_path).replace(/^\//, "") : "";
+    const body = {
+      poster: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `/api/poster/img/w500/${file}` : null,
+      poster_url: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `https://image.tmdb.org/t/p/w500/${file}` : null,
+      title: ruTitle || match?.title || match?.name || null,
+      // только русское название (или null): подпись плитки, когда пользователь не принял название от ИИ
+      title_ru: ruTitle || null,
+      type: match ? match.media_type : null,
+      animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16), // 16 = Animation в TMDB
+      // Для баннера «Продолжить просмотр» на ПК: широкая картинка, описание, год и рейтинг (у старых клиентов поля игнорируются)
+      backdrop: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(backdropFile) ? `/api/poster/img/w1280/${backdropFile}` : null,
+      overview: match && typeof match.overview === "string" && match.overview.trim() ? match.overview.trim().slice(0, 600) : null,
+      year: match ? String(match.release_date || match.first_air_date || "").slice(0, 4) || null : null,
+      rating: match && Number(match.vote_average) > 0 ? Math.round(Number(match.vote_average) * 10) / 10 : null,
+      // Для категорий и карточки фильма в Discord Activity: оригинальное название, язык оригинала (аниме — ja), жанры
+      original: match ? String(match.original_title || match.original_name || "").trim().slice(0, 200) || null : null,
+      lang: match && typeof match.original_language === "string" ? match.original_language.slice(0, 8) : null,
+      genres: match ? genresOf(match.genre_ids) : []
+    };
 
-  const ref = match && match.id ? {
-    id: match.id,
-    media_type: match.media_type,
-    original_language: match.original_language || null,
-    animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16)
-  } : null;
+    const ref = match && match.id ? {
+      id: match.id,
+      media_type: match.media_type,
+      original_language: match.original_language || null,
+      animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16)
+    } : null;
 
-  // «Постера нет» после сбоя сети по части вариантов — не окончательный ответ: не запоминаем, клиент спросит снова.
-  if (!match && failed) {
-    const err = new Error("Не удалось найти постер.");
-    err.status = 502;
-    throw err;
-  }
+    // «Постера нет» после сбоя сети по части вариантов — не окончательный ответ: не запоминаем, клиент спросит снова.
+    if (!match && failed) {
+      const err = new Error("Не удалось найти постер.");
+      err.status = 502;
+      throw err;
+    }
 
-  if (!trFailed) posterLookupCache.set(ck, { at: Date.now(), body, ref });
-  if (posterLookupCache.size > 3000) {
-    posterLookupCache.delete(posterLookupCache.keys().next().value);
-  }
+    if (!trFailed) {
+      posterLookupCache.delete(ck);
+      posterLookupCache.set(ck, { at: Date.now(), body, ref });
+      if (posterLookupCache.size > 3000) {
+        posterLookupCache.delete(posterLookupCache.keys().next().value);
+      }
+    }
 
-  return { ck, body, ref };
+    return { ck, body, ref };
+  })().finally(() => searchInflight.delete(ck));
+  searchInflight.set(ck, job);
+  return job;
 }
 
 function getPosterImagePath(size, file) {
@@ -257,7 +279,10 @@ async function fetchPosterImage(size, file) {
   }
 
   const cached = getPosterImagePath(size, file);
-  if (fs.existsSync(cached)) return cached;
+  try {
+    await fs.promises.access(cached);
+    return cached;
+  } catch {}
 
   const key = `${size}/${file}`;
   if (!posterInflight.has(key)) {
@@ -274,8 +299,8 @@ async function fetchPosterImage(size, file) {
           throw new Error("HTTP " + r.status);
         }
         const tmp = cached + "." + process.pid + ".tmp";
-        fs.writeFileSync(tmp, r.data);
-        fs.renameSync(tmp, cached);
+        await fs.promises.writeFile(tmp, r.data);
+        await fs.promises.rename(tmp, cached);
       })().finally(() => posterInflight.delete(key))
     );
   }

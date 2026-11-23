@@ -63,6 +63,7 @@ const STUDIOS = [
   ["Сыендук", /сыендук/i], ["AniLibria", /anilibria/i], ["AniDUB", /anidub/i], ["Netflix", /netflix/i]
 ];
 const AUTHORS = ["Гаврилов", "Володарский", "Михалёв", "Живов", "Сербин", "Горчаков", "Карцев", "Визгунов", "Дольский", "Яроцкий"];
+const AUTHORS_NORM = AUTHORS.map(a => [a, normTitle(a)]);
 const AUDIO_KINDS = [
   ["dub", /^(?:dub|d|дб|дубляж|дублированный|лицензия|полное\s+дублирование)$/i],
   ["mvo", /^(?:mvo|пм|p|многоголосый|профессиональный\s*\(?многоголосый\)?|закадровый\s+многоголосый)$/i],
@@ -79,7 +80,7 @@ const RU_KINDS = new Set(["dub", "mvo", "dvo", "avo", "studio"]);
 const KIND_LABEL = { dub: "дубляж", mvo: "многоголосый", dvo: "двухголосый", avo: "авторский", original: "оригинал", sub: "субтитры" };
 
 function studioOf(text) { const hit = STUDIOS.find(([, re]) => re.test(text)); return hit ? hit[0] : null; }
-function authorOf(text) { const t = normTitle(text); return AUTHORS.find(a => t.includes(normTitle(a))) || null; }
+function authorOf(text) { const t = normTitle(text); const hit = AUTHORS_NORM.find(([, na]) => t.includes(na)); return hit ? hit[0] : null; }
 
 /** Одна запись озвучки из куска «MVO (LostFilm)», «ДБ», «AVO Гаврилов», «HDRezka». */
 function audioToken(raw) {
@@ -147,9 +148,11 @@ const EDITIONS = [
  * Версия раздачи подходит к запрошенной? Режиссёрская и расширенная — одна «длинная версия»: «Властелин колец»
  * расширенной зовут режиссёрской, а на трекерах пишут Extended. Не просили — подходит любая.
  */
+const ED_DIRECTOR = normTitle("режиссёрская").slice(0, 5);
+const ED_EXTENDED = normTitle("расширенная").slice(0, 5);
 function editionGroup(edition) {
   const k = normTitle(edition || "").slice(0, 5);
-  return k === normTitle("режиссёрская").slice(0, 5) || k === normTitle("расширенная").slice(0, 5) ? "длинная" : k;
+  return k === ED_DIRECTOR || k === ED_EXTENDED ? "длинная" : k;
 }
 function editionFits(wanted, found) {
   if (!wanted) return true;
@@ -273,12 +276,14 @@ function parseReleaseTitle(title, tracker) {
   const bit10 = /10[\s-]?bit|10бит|hi10p/i.test(s);
   const se = seasonEpisodes(s);
   const ed = EDITIONS.find(([, re]) => re.test(s));
-  return {
+  const out = {
     titles, director, year, year_to,
     source: SOURCE[p.ripType] || null, res: RES[p.resolution] || null, codec: p.codec || null,
     hdr, dv, bit10, audio, season: se.season, season_to: se.season_to, episodes: se.episodes,
     edition: ed ? ed[0] : null, tracker: tracker || null
   };
+  Object.defineProperty(out, "_sc", { value: p });
+  return out;
 }
 
 // ---- описание раздачи RuTracker (MediaInfo) -----------------------------------------------------
@@ -345,26 +350,55 @@ function levenshtein(a, b, max) {
   }
   return prev[b.length];
 }
-/** 1 — точно, 0.8 — с опечаткой (одна на 8 букв), 0.6 — по транслиту, 0 — нет. */
-function nameSimilarity(a, b) {
-  const x = normTitle(a), y = normTitle(b);
+function nameSimilarityNorm(x, lx, y, ly) {
   if (!x || !y) return 0;
   if (x === y) return 1;
   const allow = Math.floor(Math.max(x.length, y.length) / 8);
   if (allow > 0 && levenshtein(x, y, allow) <= allow) return 0.8;
-  const lx = latin(x), ly = latin(y);
-  if (lx === ly) return 0.7;
-  const la = Math.floor(Math.max(lx.length, ly.length) / 8);
-  if (la > 0 && levenshtein(lx, ly, la) <= la) return 0.6;
+  const a = lx ?? latin(x), b = ly ?? latin(y);
+  if (a === b) return 0.7;
+  const la = Math.floor(Math.max(a.length, b.length) / 8);
+  if (la > 0 && levenshtein(a, b, la) <= la) return 0.6;
   return 0;
+}
+/** 1 — точно, 0.8 — с опечаткой (одна на 8 букв), 0.6 — по транслиту, 0 — нет. */
+function nameSimilarity(a, b) {
+  return nameSimilarityNorm(normTitle(a), null, normTitle(b), null);
 }
 function surname(name) { const w = normTitle(String(name || "").normalize("NFD").replace(/\p{M}+/gu, "")).split(" "); return w[w.length - 1] || ""; }
 
+function prepareFilm(film) {
+  const rawNames = [film.title, film.original, ...(Array.isArray(film.titles) ? film.titles : [])].filter(Boolean);
+  const normNames = rawNames.map(normTitle).filter(Boolean);
+  const latinNames = normNames.map(latin);
+  const dirSurnames = (film.directors || []).filter(Boolean).map(surname).filter(Boolean);
+  const dirLatin = dirSurnames.map(latin);
+  const seqNames = [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean);
+  const relQueries = [film.title, film.original].filter(Boolean).map(name => (film.year ? `${name} ${film.year}` : name));
+  return { normNames, latinNames, dirSurnames, dirLatin, seqNames, relQueries };
+}
+
 /** Подходит ли разобранная раздача к фильму TMDB → { ok, confidence, why, director:"match"|"mismatch"|null }. */
-function matchFilm(parsed, film) {
-  const filmNames = [film.title, film.original, ...(Array.isArray(film.titles) ? film.titles : [])].filter(Boolean);
+function matchFilm(parsed, film, prep) {
+  const pf = prep || prepareFilm(film);
   let best = 0;
-  for (const t of parsed.titles || []) for (const f of filmNames) best = Math.max(best, nameSimilarity(t, f));
+  for (const t of parsed.titles || []) {
+    const nt = normTitle(t);
+    if (!nt) continue;
+    let lt = null;
+    for (let i = 0; i < pf.normNames.length; i++) {
+      const nf = pf.normNames[i];
+      if (nt === nf) { best = 1; break; }
+      const allow = Math.floor(Math.max(nt.length, nf.length) / 8);
+      if (allow > 0 && levenshtein(nt, nf, allow) <= allow) { if (0.8 > best) best = 0.8; continue; }
+      if (lt === null) lt = latin(nt);
+      const lf = pf.latinNames[i];
+      if (lt === lf) { if (0.7 > best) best = 0.7; continue; }
+      const la = Math.floor(Math.max(lt.length, lf.length) / 8);
+      if (la > 0 && levenshtein(lt, lf, la) <= la && 0.6 > best) best = 0.6;
+    }
+    if (best === 1) break;
+  }
   if (!best) return { ok: false, confidence: 0, why: "другое название", director: null };
   let confidence = best >= 1 ? 0.6 : best * 0.6;
   let why = best >= 1 ? "название совпало" : best >= 0.8 ? "название с опечаткой" : "название по транслиту";
@@ -379,10 +413,16 @@ function matchFilm(parsed, film) {
   }
 
   let director = null;
-  const dirs = (film.directors || []).filter(Boolean);
-  if (dirs.length && parsed.director) {
+  if (pf.dirSurnames.length && parsed.director) {
     const rel = normTitle(parsed.director).split(" ").filter(w => w.length >= 3);
-    const hit = dirs.some(d => { const sn = surname(d); return sn && rel.some(w => nameSimilarity(w, sn) > 0); });
+    const relLatin = rel.map(latin);
+    let hit = false;
+    for (let i = 0; i < pf.dirSurnames.length && !hit; i++) {
+      const sn = pf.dirSurnames[i], sl = pf.dirLatin[i];
+      for (let j = 0; j < rel.length; j++) {
+        if (nameSimilarityNorm(rel[j], relLatin[j], sn, sl) > 0) { hit = true; break; }
+      }
+    }
     director = hit ? "match" : "mismatch";
     if (hit) { confidence += 0.2; why += ", режиссёр совпал"; } else { confidence -= 0.3; why += ", другой режиссёр"; }
   }
@@ -394,11 +434,15 @@ function matchFilm(parsed, film) {
 function audioMatches(audio, wish) {
   const w = String(wish || "").trim();
   if (!w) return false;
-  const kind = Object.keys(KIND_WORDS).find(k => KIND_WORDS[k].test(w));
-  if (kind && !studioOf(w)) return audio.some(a => a.kind === kind);
   const studio = studioOf(w);
+  const kind = !studio && Object.keys(KIND_WORDS).find(k => KIND_WORDS[k].test(w));
+  if (kind) return audio.some(a => a.kind === kind);
   const nw = normTitle(studio || w);
-  return audio.some(a => a.name && (normTitle(a.name) === nw || normTitle(a.name).includes(nw) || nw.includes(normTitle(a.name))));
+  return audio.some(a => {
+    if (!a.name) return false;
+    const na = normTitle(a.name);
+    return na === nw || na.includes(nw) || nw.includes(na);
+  });
 }
 function audioLabel(a) { return a.name || KIND_LABEL[a.kind] || a.kind; }
 function bestRuAudio(audio) {
@@ -454,9 +498,10 @@ function epsText(list) { return list.length > 1 && list[list.length - 1] - list[
 
 /** Жёсткие фильтры и баллы → { score, reasons, rejected, short, match }. cand: { title, size, seeders, parsed?, in_library, cached }. */
 function scoreCandidate(cand, film, want, weights, opts = {}) {
-  const W = { ...DEFAULT_WEIGHTS, ...(weights || {}) };
-  const maxGb = opts.maxGb || settings().maxGb;
-  const maxPackGb = opts.maxPackGb || settings().maxPackGb;
+  const W = opts._W || { ...DEFAULT_WEIGHTS, ...(weights || {}) };
+  const cfg = (!opts.maxGb || !opts.maxPackGb) ? settings() : null;
+  const maxGb = opts.maxGb || cfg.maxGb;
+  const maxPackGb = opts.maxPackGb || cfg.maxPackGb;
   const parsed = cand.parsed || parseReleaseTitle(cand.title, cand.tracker);
   const title = String(cand.title || "");
   const size = Number(cand.size) || 0, seeders = Number(cand.seeders) || 0;
@@ -466,7 +511,7 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (sc.isNonVideo(title, cand.category)) return reject("не видео");
   if (parsed.source === "CAM") return reject("экранка (CAM/TS)", "экранка");
   // раздача медиатеки уже опознана (индекс TMDB): название не сверяем — «LOTR the Fellowship…» это тот же фильм
-  const match = opts.known ? { ok: true, confidence: 1, director: null } : matchFilm(parsed, film);
+  const match = opts.known ? { ok: true, confidence: 1, director: null } : matchFilm(parsed, film, opts._filmPrep);
   if (!match.ok) return reject(match.why);
   if (want && want.edition) {
     if (!editionFits(want.edition, parsed.edition)) return reject(`не та версия (нужна ${want.edition})`, "не та версия");
@@ -475,7 +520,7 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (film.type === "tv") {
     const ws = want && want.season;
     if (ws) {
-      if (parsed.season == null) { if (ws !== 1 && !sequelSeason(title, film, ws)) return reject("сезон не указан"); }
+      if (parsed.season == null) { if (ws !== 1 && !sequelSeason(title, film, ws, opts._filmPrep)) return reject("сезон не указан"); }
       else if (ws < parsed.season || ws > (parsed.season_to || parsed.season)) return reject(`другой сезон (${parsed.season})`, "другой сезон");
     }
     const missing = episodesMissing(parsed, want && want.episodes);
@@ -546,9 +591,11 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (seeders > 0) reasons.push(seedsText(seeders));
 
   const kind = film.type === "tv" ? "series" : "movie";
-  const hit = { title, seeders, release: sc.parse(title, size, kind) };
+  const hit = { title, seeders, release: parsed._sc || sc.parse(title, size, kind) };
+  const relQueries = (opts._filmPrep && opts._filmPrep.relQueries) ||
+    [film.title, film.original].filter(Boolean).map(name => (film.year ? `${name} ${film.year}` : name));
   let rel = 0;
-  for (const name of [film.title, film.original].filter(Boolean)) rel = Math.max(rel, sc.relevance(hit, film.year ? `${name} ${film.year}` : name));
+  for (const q of relQueries) rel = Math.max(rel, sc.relevance(hit, q));
   score += rel / W.relevance_div;
 
   if (match.director === "match") score += W.director;
@@ -578,10 +625,10 @@ function hashOf(r) {
 }
 
 /** «Бегущие по краю 2 / Edgerunners 2» — второй сезон без слова «сезон»: сразу после названия стоит номер ws. */
-function sequelSeason(title, film, ws) {
+function sequelSeason(title, film, ws, prep) {
   const t = ` ${normTitle(title)} `;
-  return [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean)
-    .some(n => t.includes(` ${n} ${ws} `));
+  const names = prep ? prep.seqNames : [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean);
+  return names.some(n => t.includes(` ${n} ${ws} `));
 }
 
 /** Фразы поиска: русское, оригинальное, оригинальное + год; для сериала — с «сезон N» / «S0N». Не больше 4, без повторов. */
@@ -656,6 +703,7 @@ async function find(film, want, opts = {}) {
 
     const provRows = new Map(); // trackerKey -> row
     const raw = new Map();
+    let rawGen = 0;
     const phrases = phrasesFor(film, want);
 
     const takeResponse = (resp) => {
@@ -681,6 +729,7 @@ async function find(film, want, opts = {}) {
         };
         const key = infoHash ? `h:${infoHash}` : lazy ? `l:${tracker}:${lazy.id}` : `t:${tracker}:${normTitle(r.title)}:${c.size}`;
         mergeInto(raw, key, c);
+        rawGen++;
       }
     };
 
@@ -711,21 +760,42 @@ async function find(film, want, opts = {}) {
     clearTimeout(stageTimer);
 
     // Оценка: сначала предварительная, по ней — разрешение magnet у 5 лучших «ленивых».
-    const evaluate = (map) => {
+    const W = { ...DEFAULT_WEIGHTS, ...(weights || {}) };
+    const filmPrep = prepareFilm(film);
+    const scoreOpts = { maxGb, maxPackGb: opts.maxPackGb || cfg.maxPackGb, _W: W, _filmPrep: filmPrep };
+    const evalCache = new Map(); // key → { c, accItem, rejItem }
+    const evaluate = (map, dirtyKeys = null) => {
       const acc = [], rej = [];
       for (const [key, c] of map) {
+        const cached = dirtyKeys && !dirtyKeys.has(key) ? evalCache.get(key) : null;
+        if (cached && cached.c === c) {
+          if (cached.rejItem) rej.push(cached.rejItem);
+          else acc.push(cached.accItem);
+          continue;
+        }
         c.key = key;
         c.in_library = !!(c.infoHash && library.has(c.infoHash));
         c.parsed = c.parsed || parseReleaseTitle(c.title, c.tracker);
-        const s = scoreCandidate(c, film, want, weights, { maxGb, maxPackGb: opts.maxPackGb || cfg.maxPackGb });
-        if (s.rejected) rej.push({ title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size });
-        else acc.push({ ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence });
+        const s = scoreCandidate(c, film, want, weights, scoreOpts);
+        if (s.rejected) {
+          const rejItem = { title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size };
+          rej.push(rejItem);
+          evalCache.set(key, { c, accItem: null, rejItem });
+        } else {
+          const accItem = { ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence };
+          acc.push(accItem);
+          evalCache.set(key, { c, accItem, rejItem: null });
+        }
       }
       acc.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
       return { acc, rej };
     };
-    let { acc } = evaluate(raw);
+    const genBefore = rawGen;
+    const initial = evaluate(raw);
+    const { acc } = initial;
 
+    let resolvedCount = 0;
+    const dirtyKeys = new Set();
     const toResolve = acc.slice(0, 5).filter(c => !c.infoHash && c.lazy);
     if (toResolve.length && left() > 0) {
       const resolved = new Map();
@@ -739,6 +809,7 @@ async function find(film, want, opts = {}) {
         } catch {}
       }, () => timedOut);
       await Promise.race([resolving, deadline]);
+      resolvedCount = resolved.size;
       if (resolved.size) {
         const next = new Map();
         for (const [key, c] of raw) {
@@ -749,6 +820,7 @@ async function find(film, want, opts = {}) {
               const t = parseRutrackerTopic(r.html);
               if (t) {
                 const p = { ...c.parsed, audio: [...c.parsed.audio], mediainfo: true };
+                if (c.parsed._sc) Object.defineProperty(p, "_sc", { value: c.parsed._sc });
                 for (const a of t.audio) addAudio(p.audio, a);
                 const v = t.video;
                 if (v.codec) p.codec = v.codec;
@@ -760,7 +832,9 @@ async function find(film, want, opts = {}) {
               }
             }
           }
-          mergeInto(next, c.infoHash ? `h:${c.infoHash}` : key, c);
+          const targetKey = c.infoHash ? `h:${c.infoHash}` : key;
+          if (r || targetKey !== key || next.has(targetKey)) dirtyKeys.add(targetKey);
+          mergeInto(next, targetKey, c);
         }
         raw.clear();
         for (const [k, v] of next) raw.set(k, v);
@@ -768,7 +842,7 @@ async function find(film, want, opts = {}) {
     }
     clearTimeout(timer);
 
-    const final = evaluate(raw);
+    const final = resolvedCount === 0 && rawGen === genBefore ? initial : evaluate(raw, dirtyKeys);
     for (const name of providersList) {
       const key = trackerKey(name);
       if (!provRows.has(key)) {

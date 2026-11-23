@@ -32,7 +32,26 @@ let httpGet = async (url, params) => {
   return r.data;
 };
 
-const detailsCache = new Map(); // "movie:1|s2" → { at, film }
+const baseCache = new Map(); // "movie:1" / "tv:1" → { at, baseFilm }
+const seasonCache = new Map(); // "tv:1:s2" → { at, seasonData }
+
+function cacheSet(map, key, val) {
+  map.set(key, val);
+  if (map.size > 500) map.delete(map.keys().next().value);
+}
+
+async function mapPool(items, concurrency, fn) {
+  const out = new Array(items.length);
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (idx < items.length) {
+      const i = idx++;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
 
 /** Нормализация названия: нижний регистр, ё→е, без знаков, схлопнутые пробелы (как order-parse.normTitle). */
 function normTitle(s) {
@@ -125,23 +144,40 @@ async function searchCandidates(parsed) {
     (Number(b.item.popularity) || 0) - (Number(a.item.popularity) || 0));
   let failed = 0;
   let asked = 0;
+  const types = typesFor(parsed?.kind);
+  const noYearCache = new Map(); // "${type}:${q}" → { ok, data }
   for (const step of steps) {
     const found = new Map();
+    const reqs = step(types);
+    const tasks = [];
     for (const q of rawTitles) {
-      for (const r of step(typesFor(parsed?.kind))) {
-        asked++;
-        let data;
-        try {
-          data = await httpGet(r.url, { query: q, include_adult: false, language: "ru-RU", ...r.params });
-        } catch {
-          failed++;
-          continue;
-        }
-        for (const c of collect(data && data.results, r.type)) {
-          const key = `${c.item.media_type}:${c.item.id}`;
-          const old = found.get(key);
-          if (!old || old.score < c.score) found.set(key, c);
-        }
+      for (const r of reqs) tasks.push({ q, r });
+    }
+    const responses = await mapPool(tasks, 4, async ({ q, r }) => {
+      const cacheable = r.type && Object.keys(r.params).length === 0;
+      const cacheKey = cacheable ? `${r.type}:${q}` : null;
+      try {
+        const data = await httpGet(r.url, { query: q, include_adult: false, language: "ru-RU", ...r.params });
+        const res = { ok: true, data };
+        if (cacheKey) noYearCache.set(cacheKey, res);
+        return res;
+      } catch {
+        const res = { ok: false, data: null };
+        if (cacheKey) noYearCache.set(cacheKey, res);
+        return res;
+      }
+    });
+    for (let i = 0; i < tasks.length; i++) {
+      asked++;
+      const res = responses[i];
+      if (!res.ok) {
+        failed++;
+        continue;
+      }
+      for (const c of collect(res.data && res.data.results, tasks[i].r.type)) {
+        const key = `${c.item.media_type}:${c.item.id}`;
+        const old = found.get(key);
+        if (!old || old.score < c.score) found.set(key, c);
       }
     }
     // только частичные совпадения («Тьма: Вторжение» на «Тьма 2019») — дальше: следующий шаг может найти точное
@@ -177,21 +213,33 @@ async function searchCandidates(parsed) {
   for (const step of loose) {
     const norm = step.titles.map(normTitle).filter(Boolean);
     const found = new Map();
+    const tasks = [];
     for (const q of step.titles) {
-      for (const type of typesFor(parsed?.kind)) {
-        let data;
-        try {
-          data = await httpGet(`${TMDB}/search/${type}`, { query: q, include_adult: false, language: "ru-RU" });
-        } catch {
-          continue;
-        }
-        for (const item of byYear(data && data.results, { year: step.year, kind, defaultType: type })) {
-          const score = nameScore(item, norm);
-          if (!score || (step.within && !inQuery(item))) continue;
-          const key = `${item.media_type}:${item.id}`;
-          const old = found.get(key);
-          if (!old || old.score < score) found.set(key, { item, score, loose: !(step.sure && score === 2) });
-        }
+      for (const type of types) tasks.push({ q, type });
+    }
+    const responses = await mapPool(tasks, 4, async ({ q, type }) => {
+      const cacheKey = `${type}:${q}`;
+      if (noYearCache.has(cacheKey)) return noYearCache.get(cacheKey);
+      try {
+        const data = await httpGet(`${TMDB}/search/${type}`, { query: q, include_adult: false, language: "ru-RU" });
+        const res = { ok: true, data };
+        noYearCache.set(cacheKey, res);
+        return res;
+      } catch {
+        const res = { ok: false, data: null };
+        noYearCache.set(cacheKey, res);
+        return res;
+      }
+    });
+    for (let i = 0; i < tasks.length; i++) {
+      const res = responses[i];
+      if (!res.ok) continue;
+      for (const item of byYear(res.data && res.data.results, { year: step.year, kind, defaultType: tasks[i].type })) {
+        const score = nameScore(item, norm);
+        if (!score || (step.within && !inQuery(item))) continue;
+        const key = `${item.media_type}:${item.id}`;
+        const old = found.get(key);
+        if (!old || old.score < score) found.set(key, { item, score, loose: !(step.sure && score === 2) });
       }
     }
     if (found.size) {
@@ -291,24 +339,54 @@ async function filmById(type, id, { season = null } = {}) {
   const n = Number(id);
   if (!Number.isSafeInteger(n) || n <= 0) throw Object.assign(new Error("Неверный номер фильма."), { status: 400 });
   const s = type === "tv" ? (Number.isInteger(season) && season > 0 && season < 100 ? season : 1) : null;
-  const key = `${type}:${n}|s${s || 0}`;
-  const hit = detailsCache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.film };
+  const now = Date.now();
+  const baseKey = `${type}:${n}`;
+  const seasonKey = s ? `tv:${n}:s${s}` : null;
+  const baseHit = baseCache.get(baseKey);
+  const seasonHit = seasonKey ? seasonCache.get(seasonKey) : null;
+  const hasBase = Boolean(baseHit && now - baseHit.at < CACHE_MS);
+  const hasSeason = !seasonKey || Boolean(seasonHit && now - seasonHit.at < CACHE_MS);
+
   const extra = type === "tv" ? "credits,content_ratings,alternative_titles,translations" : "credits,release_dates,alternative_titles,translations";
-  const [d, seasonData] = await Promise.all([
-    httpGet(`${TMDB}/${type}/${n}`, { language: "ru-RU", append_to_response: extra }),
-    s ? httpGet(`${TMDB}/tv/${n}/season/${s}`, { language: "ru-RU" }).catch(() => null) : null
+  const [d, fetchedSeason] = await Promise.all([
+    hasBase ? null : httpGet(`${TMDB}/${type}/${n}`, { language: "ru-RU", append_to_response: extra }),
+    hasSeason ? null : httpGet(`${TMDB}/tv/${n}/season/${s}`, { language: "ru-RU" }).catch(() => null)
   ]);
-  const film = toFilm(d, type, seasonData, s);
-  addNames(film, d);
-  if (type === "tv") {
-    film.season_years = (Array.isArray(d && d.seasons) ? d.seasons : [])
-      .filter(x => x && Number(x.season_number) > 0)
-      .map(x => ({ season: Number(x.season_number), year: Number(String(x.air_date || "").slice(0, 4)) || null }));
+
+  let baseFilm;
+  if (hasBase) {
+    baseFilm = baseHit.baseFilm;
+  } else {
+    baseFilm = toFilm(d, type, null, null);
+    addNames(baseFilm, d);
+    if (type === "tv") {
+      baseFilm.season_years = (Array.isArray(d && d.seasons) ? d.seasons : [])
+        .filter(x => x && Number(x.season_number) > 0)
+        .map(x => ({ season: Number(x.season_number), year: Number(String(x.air_date || "").slice(0, 4)) || null }));
+    }
+    cacheSet(baseCache, baseKey, { at: Date.now(), baseFilm });
   }
-  detailsCache.set(key, { at: Date.now(), film });
-  if (detailsCache.size > 500) detailsCache.delete(detailsCache.keys().next().value);
-  return { ...film };
+
+  let seasonData = null;
+  if (seasonKey) {
+    if (hasSeason) {
+      seasonData = seasonHit.seasonData;
+    } else {
+      seasonData = fetchedSeason;
+      cacheSet(seasonCache, seasonKey, { at: Date.now(), seasonData });
+    }
+  }
+
+  const film = { ...baseFilm, titles: [...baseFilm.titles], directors: [...baseFilm.directors] };
+  if (type === "tv") {
+    film.season = s;
+    if (seasonData && Array.isArray(seasonData.episodes)) {
+      film.season_episodes = seasonData.episodes.length || null;
+      const runs = seasonData.episodes.map(e => Number(e && e.runtime)).filter(r => r > 0 && r < 600);
+      if (runs.length && !film.runtime_min) film.runtime_min = Math.round(runs.reduce((a, b) => a + b, 0) / runs.length);
+    }
+  }
+  return film;
 }
 
 /**
@@ -381,6 +459,7 @@ module.exports = {
     httpGet = fn;
   },
   _reset() {
-    detailsCache.clear();
+    baseCache.clear();
+    seasonCache.clear();
   }
 };

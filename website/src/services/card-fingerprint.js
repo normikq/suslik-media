@@ -74,8 +74,8 @@ async function fingerprintLink(rawLink, size, { open = mirror.openUpstream, allo
   const parsed = safeHttpsUrl(rawLink || "");
   if (!allowed(parsed)) throw new Error("ссылка не от провайдера");
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error("размер неизвестен");
-  const chunks = [];
-  for (const [from, to] of ranges(size)) chunks.push(await readChunk(parsed.toString(), from, to, size, open));
+  const url = parsed.toString();
+  const chunks = await Promise.all(ranges(size).map(([from, to]) => readChunk(url, from, to, size, open)));
   return fromChunks(size, chunks);
 }
 

@@ -287,23 +287,25 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
       args.push('-map', label, ...videoEncoderArgs(cfg, t, plan.fps, false, tenBit), ...commonOut, ...hlsOut(dir, 'video.m4s'));
     }
   } else if (plan.profile === 'v1') {
-    const top = plan.video[0];
+    const [top, ...rest] = plan.video;
     const pre = [];
     if (plan.interlaced) pre.push('bwdif=mode=send_frame:deint=interlaced');
     if (tm === 'libplacebo') {
-      // HDR (PQ/HLG, DV с RPU) → SDR bt709, уже в размере верхней ступени, yuv420p
+      // HDR (PQ/HLG, DV с RPU) → SDR bt709, уже в размере верхней ступени и нужном pixFmt
       pre.push(libplaceboFilter(top.width, top.height, pixFmt));
     } else if (tm === 'cpu') {
       // HDR (PQ/HLG, DV с базой HDR10) → SDR bt709; уменьшаем до тонмаппинга, чтобы float32 считался не на 4K
       pre.push(`scale=${top.width}:${top.height}`, 'format=yuv420p10le',
         'zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=hable:desat=0',
-        'zscale=t=bt709:m=bt709:r=tv');
+        'zscale=t=bt709:m=bt709:r=tv', `format=${pixFmt}`);
+    } else {
+      // сначала уменьшаем до верхней ступени (чтобы 720p сжималась с 1080p, а не с 4K), потом формат
+      pre.push(`scale=${top.width}:${top.height}`, `format=${pixFmt}`);
     }
-    pre.push(`format=${pixFmt}`);
     const n = plan.video.length;
     let graph = `[0:${plan.srcVideoIndex}]${pre.join(',')}`;
-    graph += n > 1 ? `,split=${n}${plan.video.map((_, i) => `[s${i}]`).join('')};` : '[s0];';
-    graph += plan.video.map((t, i) => `[s${i}]scale=${t.width}:${t.height},setsar=1[v${i}]`).join(';');
+    graph += n > 1 ? `,split=${n}${plan.video.map((_, i) => `[s${i}]`).join('')};[s0]setsar=1[v0]` : ',setsar=1[v0]';
+    rest.forEach((t, k) => { graph += `;[s${k + 1}]scale=${t.width}:${t.height},setsar=1[v${k + 1}]`; });
     args.push('-filter_complex', graph);
     plan.video.forEach((t, i) => {
       const dir = path.join(outDir, t.dir);

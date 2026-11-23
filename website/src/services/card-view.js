@@ -3,6 +3,7 @@
 // Что сайт показывает и играет по карточкам (docs/HLS.md §21.3): список ?hls=1, одна карточка, файл для variant-url,
 // готовое для заказа. Облако не нужно: список облака лишь добавляет ссылки, размер и статус.
 
+const assets = require("./hls-store");
 const hls = require("./hls");
 const db = require("./card-store");
 const cards = require("./cards");
@@ -10,7 +11,8 @@ const updates = require("./card-updates");
 const L = require("../../public/library-model.js");
 
 const baseName = p => String(p).split("/").pop();
-const isVideoItem = f => hls.videoFiles([f]).length > 0;
+const isVideoItem = f => !!f && typeof f.path === "string" && (f.type === undefined || f.type === "file") &&
+  (hls.isVideoPath ? hls.isVideoPath(f.path) : hls.videoFiles([f]).length > 0);
 
 /** Версия места, которой играть: готовая важнее архивной, из равных — главной раздачи (обновление). */
 function best(slot) {
@@ -37,11 +39,12 @@ function cardOf(id) {
 const SEASON_TOKEN = /[\s._-]*(?:[([]\s*)?(?<![\p{L}\p{N}])(?:s\d{1,2}(?:e\d{1,3})?|season[\s._:]*\d{1,2}|сезон[\s._:]*\d{1,2}|\d{1,2}(?:[\s._-]*й)?[\s._]*сезон)(?![\p{L}\p{N}])(?:\s*[)\]])?/giu;
 
 /** Имя записи сериала: раздача первого сезона без пометки сезона и серии («Show.S01.1080p» → «Show.1080p»). */
-function showName(c, at) {
+function showName(shown, at) {
   let first = null;
-  for (const slot of db.slots(c).list) {
+  for (const x of shown) {
+    const slot = x.slot || x;
     const h = at.get(slot.path);
-    if (!h || !best(slot)) continue;
+    if (!h || (!x.slot && !best(slot))) continue;
     const order = [h.s > 0 ? h.s : 999, h.e];
     if (!first || order[0] < first.order[0] || (order[0] === first.order[0] && order[1] < first.order[1])) first = { order, r: slot.files.at(-1).r };
   }
@@ -144,7 +147,7 @@ function siteItem(c, cloud) {
   const out = {
     ...(box ? box.m : { status: "Ready", hash: null, gone: true }),
     id: Number(c.id),
-    name: (show && showName(c, at)) || first.name || (box && box.m.name) || baseName(files.find(isVideoItem).path),
+    name: (show && showName(shown.values(), at)) || first.name || (box && box.m.name) || baseName(files.find(isVideoItem).path),
     statusCode: 4,
     size,
     downloaded: box ? box.m.downloaded : size,
@@ -157,16 +160,25 @@ function siteItem(c, cloud) {
   return out;
 }
 
+let siteListMemo = null;
+
 /** Список сайта: всё готовое на CDN и в архиве. magnets — список облака ([] — облако недоступно). */
 function siteList(magnets) {
   cards.init();
   const list = Array.isArray(magnets) ? magnets : [];
+  const canMemo = typeof assets.rev === "function";
+  if (canMemo && siteListMemo && siteListMemo.magnets === magnets && siteListMemo.dbRev === db.rev() && siteListMemo.hlsRev === assets.rev()) {
+    return siteListMemo.result;
+  }
   for (const m of list) {
     if (!m || m.id === undefined) continue;
     const r = db.releaseOfRef(m.id);
     if (!r || (!r.full && Array.isArray(m.files) && m.files.length)) cards.learn(m);
   }
   cards.catchUp();
+  if (canMemo && siteListMemo && siteListMemo.magnets === magnets && siteListMemo.dbRev === db.rev() && siteListMemo.hlsRev === assets.rev()) {
+    return siteListMemo.result;
+  }
   const byRef = new Map();
   for (const m of list) if (m && Number(m.statusCode) === 4 && Array.isArray(m.files)) byRef.set(String(m.id), { m, files: null });
   const cloud = ref => {
@@ -190,6 +202,7 @@ function siteList(magnets) {
     if (r) add(db.card(r.card));
   }
   for (const c of [...db.allCards().values()].sort((a, b) => b.seq - a.seq)) add(c);
+  if (canMemo) siteListMemo = { magnets, dbRev: db.rev(), hlsRev: assets.rev(), result: out };
   return out;
 }
 
@@ -202,7 +215,7 @@ function item(id) {
   if (!shows(c)) return null;
   const r = db.ordered(c)[0];
   const files = r.files.filter(db.isVideo).map(f => ({ name: baseName(f.p), path: f.p, size: f.s || null, type: "file" }));
-  const name = db.isShow(c) ? showName(c, updates.shape(c).at) : "";
+  const name = db.isShow(c) ? showName(db.slots(c).list, updates.shape(c).at) : "";
   return { id: Number(c.id), name: name || r.name || baseName(r.files[0]?.p || ""), size: r.size || 0, statusCode: 4, files };
 }
 

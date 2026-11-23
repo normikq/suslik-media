@@ -40,6 +40,7 @@ const byRef = new Map(); // ref → { r, link }
 const byLink = new Map(); // "провайдер|id" → { r, link }
 const byHash = new Map(); // infohash → раздача
 const members = new Map(); // id карточки → Set(k)
+const byMergeFromId = new Map(); // from.id → последняя активная запись в merges
 
 // производное; сбрасывается при изменениях
 let cardCache = new Map();
@@ -50,7 +51,7 @@ let rev = 0;
 const normPath = p => String(p ?? "").replace(/\\/g, "/");
 const pathAt = (f, ref) => (f.at && Object.prototype.hasOwnProperty.call(f.at, ref) ? f.at[ref] : f.p);
 const slotOf = f => f.slot || f.p;
-const isVideo = f => hls.videoFiles([{ path: f.p }]).length > 0;
+const isVideo = f => (hls.isVideoPath ? hls.isVideoPath(f.p) : hls.videoFiles([{ path: f.p }]).length > 0);
 
 const persist = makeJsonWriter(config.CARDS_FILE, () => ({
   v: VERSION,
@@ -64,7 +65,11 @@ const persist = makeJsonWriter(config.CARDS_FILE, () => ({
 /** Записи изменились. release — у которой менялись файлы или название (её строение считается заново). */
 function changed(release = null) {
   rev++;
-  cardCache = new Map();
+  if (release && release.card) {
+    cardCache.delete(release.card);
+  } else {
+    cardCache = new Map();
+  }
   if (release) {
     fileIndex.delete(release.k);
     layouts.delete(release.k);
@@ -81,8 +86,15 @@ function indexLink(r, link) {
   byLink.set(`${link.p}|${link.id}`, { r, link });
 }
 
+function rebuildMerges() {
+  byMergeFromId.clear();
+  for (const m of merges) {
+    if (!m.undone && m.from && m.from.id) byMergeFromId.set(m.from.id, m);
+  }
+}
+
 function rebuild() {
-  for (const m of [byWas, byRef, byLink, byHash, members]) m.clear();
+  for (const m of [byWas, byRef, byLink, byHash, members, byMergeFromId]) m.clear();
   for (const c of cards.values()) {
     members.set(c.id, new Set());
     for (const old of c.was) if (!cards.has(old)) byWas.set(old, c.id);
@@ -92,6 +104,7 @@ function rebuild() {
     if (r.hash) byHash.set(r.hash, r);
     for (const l of r.links) indexLink(r, l);
   }
+  rebuildMerges();
   cardCache = new Map();
   fileIndex = new Map();
   layouts = new Map();
@@ -199,8 +212,27 @@ function reviveCard(c, from) {
 
 function logMerge(entry) {
   merges.push(entry);
-  if (merges.length > MERGES_MAX) merges = merges.slice(-MERGES_MAX);
+  if (merges.length > MERGES_MAX) {
+    merges = merges.slice(-MERGES_MAX);
+    rebuildMerges();
+  } else if (!entry.undone && entry.from && entry.from.id) {
+    byMergeFromId.set(entry.from.id, entry);
+  }
   changed();
+}
+
+function markMergeUndone(entry, at) {
+  entry.undone = at;
+  if (entry.from && entry.from.id && byMergeFromId.get(entry.from.id) === entry) {
+    byMergeFromId.delete(entry.from.id);
+    for (let i = merges.length - 1; i >= 0; i--) {
+      const m = merges[i];
+      if (!m.undone && m.from && m.from.id === entry.from.id) {
+        byMergeFromId.set(entry.from.id, m);
+        break;
+      }
+    }
+  }
 }
 
 function keepApart(a, b) {
@@ -262,15 +294,22 @@ function fingerprintOf(r, f) {
 
 // ---- Строение ----
 
+let aiMod = null;
+function getAi() {
+  if (aiMod === null) {
+    try { aiMod = require("./aititle"); } catch { aiMod = false; }
+  }
+  return aiMod;
+}
+
 /** Принятое название ИИ карточки: по id её самой, её прежних id и её раздач. */
 function acceptedAi(c) {
-  try {
-    const ai = require("./aititle");
-    for (const id of idsOf(c)) {
-      const r = ai.resultFor(id);
-      if (r) return r.status === "accepted" ? r : null;
-    }
-  } catch { /* ИИ нет */ }
+  const ai = getAi();
+  if (!ai) return null;
+  for (const id of idsOf(c)) {
+    const r = ai.resultFor(id);
+    if (r) return r.status === "accepted" ? r : null;
+  }
   return null;
 }
 
@@ -355,7 +394,7 @@ function formerReleases(c, id) {
   const own = releaseOfRef(key);
   if (own && own.card === c.id) return [own];
   if (!c.was.includes(key)) return [];
-  const entry = merges.filter(m => !m.undone && m.from && m.from.id === key).at(-1);
+  const entry = byMergeFromId.get(key);
   return entry ? entry.releases.map(k => releases.get(k)).filter(r => r && r.card === c.id) : [];
 }
 
@@ -437,7 +476,7 @@ module.exports = {
   allApart: () => apart,
   rev: () => rev,
   card, byRef: byRefEntry, releaseOfRef, releaseOfLink, releaseOfHash, releasesOf,
-  mint, createRelease, setHash, addLink, relinkLink, moveRelease, deleteRelease, retireCard, reviveCard, logMerge, keepApart,
+  mint, createRelease, setHash, addLink, relinkLink, moveRelease, deleteRelease, retireCard, reviveCard, logMerge, markMergeUndone, keepApart,
   fileOf, keptAsset, rankOf, assetOf, rankFile, playsFile, fingerprintOf,
-  acceptedAi, layout, idsOf, ordered, slots, isShow, formerReleases, slotAt
+  acceptedAi, layout, cached, idsOf, ordered, slots, isShow, formerReleases, slotAt
 };
