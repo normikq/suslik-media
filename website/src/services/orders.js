@@ -30,7 +30,11 @@ const WAIT_RELEASE_TTL = 30 * DAY;
 const KEEP_FINAL = 30 * DAY; // готовые, отменённые, отклонённые, неудачные
 const SEARCH_RETRY_MIN = [10, 30, 60]; // трекеры недоступны: повторы
 const DL_STALL = 30 * MIN; // нет прогресса скачивания
-const DL_MAX = 3 * HOUR; // не готово за 3 ч
+const DL_PACK_STALL = 2 * HOUR; // AllDebrid упаковывает или выгружает (статус 2–3): байты не растут, но раздача жива
+const DL_MAX = 3 * HOUR; // не готово за 3 ч — если и при нынешней скорости не успеет ещё за столько же
+const DL_HARD = 24 * HOUR; // не готово за сутки — в любом случае
+const DL_GONE_GRACE = 5 * MIN; // только что добавленной раздачи может ещё не быть в списке
+const DL_GONE_POLLS = 3; // нет в стольких свежих списках подряд — пропала
 const MAX_SWITCHES = 2; // следующий кандидат — не больше 2 раз
 const MAX_CANDIDATES = 4; // лучший + 3 запасных
 const TICK_MS = 60 * 1000;
@@ -103,10 +107,21 @@ const D = {
   alldebrid() {
     if (deps.alldebrid) return deps.alldebrid;
     return {
-      upload: magnet => require("./alldebrid").adUploadMagnet(magnet),
+      upload: async magnet => {
+        const item = await require("./alldebrid").adUploadMagnet(magnet);
+        // список облака помнится 20 с: без сброса опрос заказа не нашёл бы в нём только что добавленную раздачу
+        require("./library").libraryChanged();
+        return item;
+      },
       files: id => require("./alldebrid").getMagnetFileList(Number(id)),
       remove: id => require("./cleanup").deleteMagnet(id),
-      magnets: async () => (await require("./library").getLibrary()).data.magnets
+      magnets: async () => (await require("./library").getLibrary()).data.magnets,
+      // для опроса загрузки: устаревший список (облако не ответило) — не ответ, по нему раздача «пропала» бы
+      freshMagnets: async () => {
+        const r = await require("./library").getLibrary();
+        if (r.stale) throw new Error("список облака устарел");
+        return r.data.magnets;
+      }
     };
   },
   // Кандидат без magnet (страница раздачи трекера): как в order-search.find — search.resolveLazy по result_id
@@ -1416,8 +1431,8 @@ async function nextCandidate(o, reason) {
     save(o);
     return startDownload(o);
   }
-  // причина в самих файлах — её и называем; сбой загрузки — общими словами
-  return fail(o, "download", reason && /не качается|^В раздаче|^Не удалось определить/.test(reason) ? reason : "раздача не качается");
+  // настоящая причина: «пропала из облака», ошибка AllDebrid, стоит без движения, не те файлы
+  return fail(o, "download", reason || "раздача не качается");
 }
 
 /** Раздача готова в AllDebrid: выбрать файлы (§2.6) и поставить в очередь HLS. */
@@ -1705,19 +1720,29 @@ async function pollDownloads(list) {
   if (!list.length) return;
   let magnets;
   try {
-    magnets = await D.alldebrid().magnets();
+    const ad = D.alldebrid();
+    magnets = await (ad.freshMagnets || ad.magnets)();
   } catch {
-    return;
+    return; // облако не ответило — ничего не решаем
   }
+  if (!Array.isArray(magnets)) return;
   const t = nowS();
   for (const o of list) {
     if (o.status !== "downloading") continue;
-    const m = (magnets || []).find(x => String(x.id) === String(o.ad_id));
+    const m = magnets.find(x => String(x.id) === String(o.ad_id));
     if (!m) {
+      const d = o.download || {};
+      d.missing = (Number(d.missing) || 0) + 1;
+      if (t - (Number(d.started_at) || t) < DL_GONE_GRACE || d.missing < DL_GONE_POLLS) {
+        o.download = d;
+        save(o);
+        continue;
+      }
       o.ad_preexisting = true; // её уже нет — удалять нечего
       await nextCandidate(o, "Раздача пропала из облака");
       continue;
     }
+    if (o.download) o.download.missing = 0;
     if (m.statusCode === 4) {
       await onFilesReady(o);
       continue;
@@ -1728,17 +1753,33 @@ async function pollDownloads(list) {
     }
     const d = o.download || (o.download = { started_at: t, last_progress_at: t, sample_at: t, downloaded: 0, size: 0 });
     const downloaded = Number(m.downloaded) || 0;
+    const code = Number(m.statusCode) || 0;
     if (Number(m.size) > 0) d.size = Number(m.size);
     if (downloaded > d.downloaded) {
       const dt = t - (d.sample_at || t);
-      if (dt > 0 && d.downloaded > 0) safe(() => D.eta().recordDownloadBps((downloaded - d.downloaded) / dt));
+      if (dt > 0 && d.downloaded > 0) {
+        const bps = (downloaded - d.downloaded) / dt;
+        safe(() => D.eta().recordDownloadBps(bps));
+        d.bps = d.bps > 0 ? Math.round(d.bps * 0.6 + bps * 0.4) : Math.round(bps); // скорость сейчас, сглаженная
+      }
       d.downloaded = downloaded;
+      d.last_progress_at = t;
+    }
+    // очередь → загрузка → упаковка → выгрузка у AllDebrid — тоже движение
+    if (d.code !== code) {
+      d.code = code;
       d.last_progress_at = t;
     }
     d.sample_at = t;
     o.progress = d.size ? Math.min(1, downloaded / d.size) : null;
-    if (t - d.last_progress_at > DL_STALL || t - d.started_at > DL_MAX) {
-      await nextCandidate(o, "раздача не качается");
+    const stallFor = code === 2 || code === 3 ? DL_PACK_STALL : DL_STALL;
+    const finishes = d.bps > 0 && d.size > downloaded && (d.size - downloaded) / d.bps <= DL_MAX;
+    const why = t - d.last_progress_at > stallFor ? `раздача не качается ${Math.round((t - d.last_progress_at) / MIN)} мин`
+      : t - d.started_at > DL_HARD ? "раздача не докачалась за сутки"
+      : t - d.started_at > DL_MAX && !finishes ? "раздача качается слишком медленно"
+      : null;
+    if (why) {
+      await nextCandidate(o, why);
       continue;
     }
     updateEta(o);

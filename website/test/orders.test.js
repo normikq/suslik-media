@@ -412,6 +412,80 @@ test("отмена не удаляет раздачу, если она уже б
   assert.deepEqual(ctx.removed, []);
 });
 
+// (g5) загрузка: живая раздача не снимается, мёртвая — снимается с настоящей причиной
+async function downloadingOrder({ single = false } = {}) {
+  const ctx = setup();
+  if (single) ctx.candidates.length = 1; // других версий нет
+  const r = await proposed(ctx, owner);
+  await orders.submit(r.order_id, {}, owner);
+  assert.equal(order(r.order_id).status, "downloading");
+  return { ctx, id: r.order_id };
+}
+const MIN_MS = 60 * 1000;
+
+test("загрузка: раздачи нет в списке сразу после добавления — заказ ждёт, а не отменяется", async () => {
+  const { ctx, id } = await downloadingOrder();
+  ctx.magnets = []; // список ещё старый
+  for (let i = 0; i < 4; i++) {
+    ctx.clock += MIN_MS;
+    await orders.tick();
+    assert.equal(order(id).status, "downloading", `опрос ${i + 1}`);
+  }
+  ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: 1e9, size: 8e9 }];
+  ctx.clock += MIN_MS;
+  await orders.tick();
+  assert.equal(order(id).status, "downloading");
+});
+
+test("загрузка: раздача правда пропала — отмена с причиной «пропала из облака»", async () => {
+  const { ctx, id } = await downloadingOrder({ single: true });
+  ctx.magnets = [];
+  for (let i = 0; i < 8; i++) {
+    ctx.clock += MIN_MS;
+    await orders.tick();
+  }
+  assert.equal(order(id).status, "failed");
+  assert.equal(order(id).error.reason, "Раздача пропала из облака");
+});
+
+test("загрузка: качается дольше 3 часов, но успевает — не отменяется; стоит 30 минут — отменяется", async () => {
+  const { ctx, id } = await downloadingOrder({ single: true });
+  const size = 300e9;
+  let got = 0;
+  for (let m = 0; m <= 4 * 60; m += 5) { // 4 часа по 18 МБ/с: 300 ГБ качаются ~4,6 ч
+    got = Math.min(size, got + 18e6 * 300);
+    ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: got, size }];
+    ctx.clock += 5 * MIN_MS;
+    await orders.tick();
+    assert.equal(order(id).status, "downloading", `минута ${m}`);
+  }
+  ctx.clock += 31 * MIN_MS;
+  await orders.tick();
+  assert.equal(order(id).status, "failed");
+  assert.match(order(id).error.reason, /не качается 3\d мин/);
+});
+
+test("загрузка: AllDebrid упаковывает (статус 2–3) час без роста байт — заказ ждёт", async () => {
+  const { ctx, id } = await downloadingOrder();
+  ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: 8e9, size: 8e9 }];
+  await orders.tick();
+  ctx.magnets = [{ id: 1000, statusCode: 3, downloaded: 8e9, size: 8e9 }];
+  for (let i = 0; i < 12; i++) {
+    ctx.clock += 5 * MIN_MS;
+    await orders.tick();
+  }
+  assert.equal(order(id).status, "downloading");
+});
+
+test("загрузка: ошибка AllDebrid — причина его словами", async () => {
+  const { ctx, id } = await downloadingOrder({ single: true });
+  ctx.magnets = [{ id: 1000, statusCode: 7, status: "Upload fail", downloaded: 0, size: 8e9 }];
+  ctx.clock += MIN_MS;
+  await orders.tick();
+  assert.equal(order(id).status, "failed");
+  assert.equal(order(id).error.reason, "AllDebrid: Upload fail");
+});
+
 // (h1) истечение срока обычного предложения
 test("предложение без оформления удаляется через 30 минут", async () => {
   const ctx = setup();
