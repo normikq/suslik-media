@@ -100,6 +100,7 @@ function checkConfig(cfg) {
   if (!cfg.siteUrl) errs.push('SM_SITE_URL не задан');
   if (!cfg.token) errs.push('HLS_WORKER_TOKEN не задан');
   if (cfg.upload.mode === 'rsync' && !cfg.upload.ssh) errs.push('SM_CDN_SSH не задан (или SM_UPLOAD_MODE=local)');
+  if (cfg.upload.ssh && cfg.upload.ssh.startsWith('-')) errs.push('SM_CDN_SSH не может начинаться с «-»');
   if (cfg.upload.mode === 'local' && !cfg.upload.localDir) errs.push('SM_UPLOAD_LOCAL_DIR не задан');
   if (!['rsync', 'local'].includes(cfg.upload.mode)) errs.push(`SM_UPLOAD_MODE: rsync|local, получено «${cfg.upload.mode}»`);
   return errs;

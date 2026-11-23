@@ -10,10 +10,24 @@ const COPY_MAX_KEYINT_S = 11; // совпадает с website/src/services/hls.
 
 function isUrl(src) { return /^https?:\/\//i.test(src); }
 
-/** Опции чтения по HTTP: переподключение и таймаут, чтобы не висеть вечно. */
+/**
+ * Адрес исходника от сервера — только зеркало своего сайта (SM_SITE_URL): подменённый ответ /internal/hls/next не
+ * должен отдать ffmpeg локальный файл воркера, адрес в его домашней сети или «-флаг» вместо входа.
+ * → null или текст ошибки.
+ */
+function badSourceUrl(src, cfg) {
+  if (typeof src !== 'string' || !isUrl(src)) return 'адрес исходника не http(s)';
+  const site = String(cfg && cfg.siteUrl || '').replace(/\/+$/, '');
+  if (site && !src.startsWith(`${site}/`)) return 'адрес исходника не на сайте (SM_SITE_URL)';
+  return null;
+}
+
+/** Опции чтения по HTTP: переподключение и таймаут, чтобы не висеть вечно; только сетевые протоколы. */
 function inputNetArgs(src, cfg) {
   if (!isUrl(src)) return [];
   return [
+    // плейлист или контейнер со ссылками внутри не уведут ffmpeg к file:, concat: и т. п.
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto',
     '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_on_network_error', '1',
     '-reconnect_on_http_error', '5xx', '-reconnect_delay_max', String(cfg.reconnectDelayMax ?? 30),
     '-rw_timeout', String(60 * 1e6),
@@ -199,5 +213,5 @@ async function keyframeIntervalMax(cfg, src, streamIndex, windowSec, { signal, m
 
 module.exports = {
   ffprobeJson, normalizeProbe, mainVideo, copyCandidate, isHdr, keyframeIntervalMax, firstFrameColor, inputNetArgs,
-  parseRate, TEXT_SUBS, COPY_MAX_KEYINT_S, ProbeError, isUrl,
+  parseRate, TEXT_SUBS, COPY_MAX_KEYINT_S, ProbeError, isUrl, badSourceUrl,
 };

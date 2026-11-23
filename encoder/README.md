@@ -135,6 +135,8 @@ POST /internal/hls/audio-done {job_id, hls_id, profile, tracks:[{key, dir, codec
 | `SM_CDN_SSH` | — | `hls-upload@cdn.example.org` |
 | `SM_CDN_SSH_KEY` | — | путь к закрытому ключу (пусто — ssh ищет сам) |
 | `SM_CDN_SSH_PORT` | — | порт ssh |
+| `SM_CDN_HOSTKEY_FP` | — | отпечаток ключа хоста CDN (`SHA256:…`, на CDN: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`): `install.sh` не запишет ключ, полученный по сети, если он другой |
+| `SM_TRACKER_HOSTKEY_FP` | — | то же для главного сервера в туннеле трекеров |
 | `SM_CDN_TMP_DIR` | пусто | подпапка для rsync внутри корня rrsync у `hls-upload` (корень на CDN уже `/srv/hls/.tmp/`); обычно не задаётся |
 | `SM_CDN_FINALIZE_CMD` | `finalize {name}` (так принимает `infra/cdn/bin/hls-upload-shell`, ответ `ok <hls_id>/<profile> <байт>`) | команда по ssh после rsync; подстановки `{name}` (имя папки в `.tmp`), `{tmp}` (`.tmp/<name>`), `{hls_id}`, `{profile}` |
 | `SM_CDN_FINALIZE_AUDIO_CMD` | `finalize-audio {name}` | то же для задания «звук» (папка `<hls_id>.<profile>.a<rand>` только с `xN/`); те же подстановки |

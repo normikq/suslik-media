@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { ffprobeJson, normalizeProbe, mainVideo, copyCandidate, keyframeIntervalMax, firstFrameColor, COPY_MAX_KEYINT_S } = require('./probe');
+const { ffprobeJson, normalizeProbe, mainVideo, copyCandidate, keyframeIntervalMax, firstFrameColor, COPY_MAX_KEYINT_S, badSourceUrl } = require('./probe');
 const { fingerprintUrl } = require('./fingerprint');
 const { buildPlan, buildFfmpegArgs, planDirs } = require('./plan');
 const { tonemapPathFor } = require('./tonemap');
@@ -66,6 +66,8 @@ async function processJob(job, ctx) {
     if (!job.job_id || !job.mirror_url || !Number.isSafeInteger(job.size)) {
       throw new JobError('probe', 'задание без job_id/mirror_url/size', false);
     }
+    const badSrc = badSourceUrl(job.mirror_url, cfg);
+    if (badSrc) throw new JobError('probe', badSrc, false);
     log.info(`[job] ${job.job_id} ${job.path} (${(job.size / 1024 ** 3).toFixed(2)} ГБ, приоритет ${job.priority})`);
     if (job.size > cfg.maxSourceBytes) {
       throw new JobError('probe', `исходник ${(job.size / 1024 ** 3).toFixed(1)} ГБ больше SM_MAX_SOURCE_GB=${cfg.maxSourceBytes / 1024 ** 3}`, false);

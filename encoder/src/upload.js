@@ -11,7 +11,8 @@ const crypto = require('node:crypto');
 const { run, lastLine } = require('./proc');
 
 function sshOpts(u) {
-  const o = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=30'];
+  // ключ CDN — только из known_hosts (его кладёт install.sh): незнакомый или сменившийся хост — отказ, а не доверие
+  const o = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=30'];
   if (u.sshKey) o.push('-i', u.sshKey);
   if (u.sshPort) o.push('-p', String(u.sshPort));
   return o;
@@ -96,7 +97,7 @@ async function rsyncFinalize(cfg, srcDir, name, cmdTpl, hlsId, profile, { signal
   }
   const cmd = fill(cmdTpl, { tmp, name, hls_id: hlsId, profile });
   log?.info(`[upload] ssh ${u.ssh} ${cmd}`);
-  const f = await runImpl(u.sshBin, [...sshOpts(u), u.ssh, cmd], { signal, timeoutMs: 10 * 60 * 1000 });
+  const f = await runImpl(u.sshBin, [...sshOpts(u), '--', u.ssh, cmd], { signal, timeoutMs: 10 * 60 * 1000 });
   if (f.code !== 0) throw new Error(`finalize exit ${f.code}: ${lastLine(f.stderr)}`);
   // CDN (infra/cdn/bin/hls-finalize) отвечает «ok <hls_id>/<profile> <байт>»
   const answer = lastLine(f.stdout);
@@ -182,4 +183,4 @@ function uploadAudio(cfg, srcDir, hlsId, profile, dirs, opts = {}) {
   return uploadAudioRsync(cfg, srcDir, hlsId, profile, opts);
 }
 
-module.exports = { upload, uploadAudio, fill, tmpName, audioTmpName, rsyncTarget, checkAnswer, parseRsyncProgress, RSYNC_NET_CODES, _setRun };
+module.exports = { sshOpts, upload, uploadAudio, fill, tmpName, audioTmpName, rsyncTarget, checkAnswer, parseRsyncProgress, RSYNC_NET_CODES, _setRun };

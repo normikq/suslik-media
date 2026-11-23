@@ -8,7 +8,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { inputNetArgs } = require('./probe');
+const { inputNetArgs, badSourceUrl } = require('./probe');
 const { SEG } = require('./plan');
 const { readPlaylist, dirBytes } = require('./manifest');
 const { totalDuration } = require('./playlist');
@@ -24,10 +24,11 @@ const DURATION_TOLERANCE_MS = 1000;
 const sec = (ms) => (ms / 1000).toFixed(3);
 
 /** Проверка задания; ошибка — строка (задание битое, повтор не поможет). */
-function checkAudioJob(job) {
+function checkAudioJob(job, cfg = null) {
   if (!job.job_id) return 'задание без job_id';
   if (!/^[0-9a-f]{16}$/.test(job.hls_id || '')) return `плохой hls_id ${job.hls_id}`;
-  if (!/^[\w.-]+$/.test(job.profile || '')) return `плохой profile ${job.profile}`;
+  // только настоящие профили: «..» и подобное в path.join вывели бы папку за пределы задания и ассета
+  if (!/^(v1|v1-copy)$/.test(job.profile || '')) return `плохой profile ${job.profile}`;
   if (!Number.isSafeInteger(job.duration_ms) || job.duration_ms <= 0) return `плохой duration_ms ${job.duration_ms}`;
   if (!Array.isArray(job.tracks) || !job.tracks.length) return 'задание без tracks';
   if (job.tracks.length > MAX_TRACKS) return `дорожек ${job.tracks.length} > ${MAX_TRACKS}`;
@@ -38,6 +39,8 @@ function checkAudioJob(job) {
     if (dirs.has(t.dir)) return `${t.key}: dir ${t.dir} повторяется`;
     dirs.add(t.dir);
     if (typeof t.mirror_url !== 'string' || !t.mirror_url) return `${t.key}: нет mirror_url`;
+    const badSrc = badSourceUrl(t.mirror_url, cfg);
+    if (badSrc) return `${t.key}: ${badSrc}`;
     if (t.offset_ms !== undefined && t.offset_ms !== null && !Number.isSafeInteger(t.offset_ms)) return `${t.key}: плохой offset_ms ${t.offset_ms}`;
   }
   return null;
@@ -114,7 +117,7 @@ async function processAudioJob(job, ctx, JobError) {
   };
 
   try {
-    const bad = checkAudioJob(job);
+    const bad = checkAudioJob(job, cfg);
     if (bad) throw new JobError('encode', bad, false);
     const { hls_id: hlsId, profile, duration_ms: durationMs, tracks } = job;
     log.info(`[job] ${job.job_id} звук → ${hlsId}/${profile}: ${tracks.map((t) => `${t.dir} ${t.key} (${t.offset_ms || 0} мс)`).join(', ')}`);

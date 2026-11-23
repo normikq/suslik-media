@@ -31,12 +31,17 @@ function fingerprintBuffer(buf) {
 }
 
 /** Читает [start, end) по HTTP Range; проверяет 206 и длину. */
-async function fetchRange(url, start, end, { signal, retries = 3, headers = {} } = {}) {
+// Одна попытка чтения куска — не дольше этого: зеркало, приславшее заголовки без тела, иначе держало бы задание вечно
+// (опрос progress продлевал бы аренду, воркер не брал бы ничего другого)
+const RANGE_TIMEOUT_MS = 60 * 1000;
+
+async function fetchRange(url, start, end, { signal, retries = 3, headers = {}, timeoutMs = RANGE_TIMEOUT_MS } = {}) {
   if (end <= start) return Buffer.alloc(0);
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const sig = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean));
     try {
-      const res = await fetch(url, { headers: { ...headers, Range: `bytes=${start}-${end - 1}` }, signal, redirect: 'follow' });
+      const res = await fetch(url, { headers: { ...headers, Range: `bytes=${start}-${end - 1}` }, signal: sig, redirect: 'follow' });
       if (res.status !== 206 && !(res.status === 200 && start === 0)) {
         const err = new Error(`Range ${start}-${end - 1}: HTTP ${res.status}`);
         err.status = res.status;
