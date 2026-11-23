@@ -215,10 +215,14 @@ function confident(cands) {
   // «Слово пацана» → «Слово пацана. Кровь на асфальте»: запрос — название до подзаголовка — тоже уверенно
   if (cands.length === 1) return cands[0].score === 2 || cands[0].subtitle ? cands[0] : null;
   const exact = cands.filter(c => c.score === 2);
-  if (exact.length === 1) return exact[0];
+  const pop = c => Number(c.item.popularity) || 0;
+  // «Властелин колец» дословно — мультфильм 1978, а ищут трилогию «Властелин колец: …»: фильм с подзаголовком намного
+  // популярнее точного совпадения — спросить, а не брать точное
+  const outshone = c => cands.some(x => x !== c && x.subtitle && pop(x) > 2 * Math.max(pop(c), 0.5));
+  if (exact.length === 1) return outshone(exact[0]) ? null : exact[0];
   if (exact.length > 1) {
-    const [a, b] = exact.map(c => Number(c.item.popularity) || 0);
-    if (a >= 5 * Math.max(b, 0.5)) return exact[0];
+    const [a, b] = exact.map(pop);
+    if (a >= 5 * Math.max(b, 0.5) && !outshone(exact[0])) return exact[0];
   }
   return null;
 }
