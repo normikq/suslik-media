@@ -17,6 +17,16 @@ const KEY_RE = /^[0-9a-f]{16}\.(v1|v1-copy)\.[0-9a-f]{16}$/;
 
 const readyRoot = (cfg) => path.join(cfg.workDir, READY_DIR);
 
+// Записи заданий, которые сейчас в работе (выгружаются или ждут очереди на выгрузку, worker.runLoop): подрезка их не
+// трогает. Без этого четвёртое закодированное задание удаляло папку того, что грузилось на CDN (rsync exit 24
+// «files vanished»), и повтор кодировал фильм с нуля.
+const busy = new Set();
+
+/** Задание закончило с записью (done, ошибка, отмена): она снова подчиняется KEEP и сроку. */
+function releaseReady(key) {
+  busy.delete(String(key || ''));
+}
+
 /** Ключ записи: аргументы ffmpeg с подставленными SRC/OUT вместо адреса зеркала и папки. */
 function readyKey(hlsId, profile, fingerprint, sigArgs) {
   const h = crypto.createHash('sha1').update(`${fingerprint}\n${JSON.stringify(sigArgs)}`).digest('hex').slice(0, 16);
@@ -31,6 +41,7 @@ function loadReady(cfg, key) {
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
     const outDir = path.join(dir, meta.profile);
     if (meta.key !== key || !fs.existsSync(path.join(outDir, 'manifest.json')) || !meta.out || !meta.tmpName) return null;
+    busy.add(key); // повтор задания выгружает её — пока он идёт, не подрезать
     return { ...meta, outDir };
   } catch {
     return null;
@@ -46,15 +57,17 @@ function saveReady(cfg, key, outDir, meta) {
   fs.renameSync(outDir, target);
   const full = { ...meta, key, at: Date.now() };
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(full));
+  busy.add(key);
   pruneReady(cfg, { keepKey: key });
   return { ...full, outDir: target };
 }
 
 function dropReady(cfg, key) {
+  releaseReady(key);
   if (KEY_RE.test(String(key || ''))) fs.rmSync(path.join(readyRoot(cfg), key), { recursive: true, force: true });
 }
 
-/** Старше MAX_AGE_MS и сверх KEEP (самые старые) — удалить; keepKey не трогать. → сколько удалено. */
+/** Старше MAX_AGE_MS и сверх KEEP (самые старые) — удалить; keepKey и записи заданий в работе не трогать. → сколько удалено. */
 function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAgeMs = MAX_AGE_MS } = {}) {
   const root = readyRoot(cfg);
   let entries;
@@ -63,7 +76,7 @@ function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAge
     let at = 0;
     try { at = Number(JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8')).at) || 0; } catch { /* битая запись */ }
     return { name, at };
-  }).sort((a, b) => b.at - a.at);
+  }).filter((e) => !busy.has(e.name)).sort((a, b) => b.at - a.at);
   let n = 0;
   list.forEach((e, i) => {
     if (e.name === keepKey) return;
@@ -75,4 +88,4 @@ function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAge
   return n;
 }
 
-module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, pruneReady, KEEP, MAX_AGE_MS };
+module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, releaseReady, pruneReady, KEEP, MAX_AGE_MS, _busy: busy };

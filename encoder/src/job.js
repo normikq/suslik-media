@@ -12,7 +12,7 @@ const { buildPlan, buildFfmpegArgs, planDirs } = require('./plan');
 const { tonemapPathFor } = require('./tonemap');
 const { finalizeOutput } = require('./manifest');
 const { upload, tmpName } = require('./upload');
-const { readyKey, loadReady, saveReady, dropReady } = require('./ready');
+const { readyKey, loadReady, saveReady, dropReady, releaseReady } = require('./ready');
 const { run, lastLine } = require('./proc');
 const { processAudioJob } = require('./audiojob');
 const { createJobControl, cancelledResult, reportFailed } = require('./cancel');
@@ -266,6 +266,7 @@ async function processJob(job, ctx) {
   } finally {
     if (timer) clearInterval(timer);
     ctl.dispose();
+    if (readyId) releaseReady(readyId); // упало — запись остаётся для повтора, но уже не «в работе»
     // после отмены папку чистим всегда (keepWork — для разбора ошибок, снятое задание разбирать нечего)
     if (!ctx.keepWork || ctl.cancelled) fs.rmSync(jobDir, { recursive: true, force: true });
   }
