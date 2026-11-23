@@ -62,8 +62,9 @@ const RSYNC_NET_CODES = new Set([10, 12, 30, 35, 255]);
 
 const pause = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) return resolve();
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+  const onAbort = () => { clearTimeout(t); resolve(); };
+  const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  signal?.addEventListener('abort', onAbort, { once: true });
 });
 
 /** rsync содержимого srcDir в <name>/ и ssh-команда cmdTpl; ответ CDN — «ok <hls_id>/<profile> <байт>». */
@@ -73,7 +74,10 @@ async function rsyncFinalize(cfg, srcDir, name, cmdTpl, hlsId, profile, { signal
   const e = [u.sshBin, ...sshOpts(u)].map(q).join(' ');
   // cwd = папка профиля, источник «./»: без букв дисков (cwRsync/MSYS иначе принимают «C:» за хост).
   // --info=progress2 — общий прогресс по всем файлам (для админки); --no-inc-recursive — общий объём известен сразу.
-  const args = ['-a', '--partial', '--chmod=D755,F644', '--info=progress2', '--no-inc-recursive', '-e', e, './', `${u.ssh}:${tmp}/`];
+  // --timeout: без данных дольше этого обе стороны выходят. Без него приёмник на CDN после оборванной выгрузки (перезапуск
+  // воркера, обрыв сети) ждал вечно и держал место: все следующие подключения падали с exit 12 (23.11, до kill на CDN)
+  const io = Math.max(30, Number(u.ioTimeoutS ?? 120));
+  const args = ['-a', '--partial', `--timeout=${io}`, '--chmod=D755,F644', '--info=progress2', '--no-inc-recursive', '-e', e, './', `${u.ssh}:${tmp}/`];
   // Сетевой сбой (обрыв, тайм-аут, ssh, занятый rrsync) — повтор в ту же папку: --partial докачивает с места обрыва,
   // закодированное не пропадает (раньше задание падало и фильм кодировался заново)
   const attempts = Math.max(1, Number(u.retries ?? 3) + 1);

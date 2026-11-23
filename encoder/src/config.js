@@ -77,6 +77,7 @@ function loadConfig(env = process.env) {
       ssh: env.SM_CDN_SSH || '',                 // hls-upload@cdn.example.org
       sshKey: env.SM_CDN_SSH_KEY || '',          // путь к закрытому ключу; пусто — ssh сам ищет
       sshPort: env.SM_CDN_SSH_PORT || '',
+      ioTimeoutS: num(env.SM_UPLOAD_IO_TIMEOUT_S, 120), // rsync --timeout: без данных дольше — обе стороны выходят
       retries: num(env.SM_UPLOAD_RETRIES, 3),   // повторы rsync после сетевого сбоя (докачка в ту же папку)
       retryDelayS: num(env.SM_UPLOAD_RETRY_S, 15), // пауза перед повтором: 15, 30, 45 с
       sshBin: env.SM_SSH || 'ssh',
