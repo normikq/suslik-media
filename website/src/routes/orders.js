@@ -5,7 +5,7 @@
 
 const express = require("express");
 const { apiLimiter } = require("../middleware/rate-limit");
-const { requireLogin } = require("../middleware/auth");
+const { requireLogin, deviceId } = require("../middleware/auth");
 const { isLibraryAdmin } = require("../services/downloads");
 const orders = require("../services/orders");
 
@@ -36,7 +36,13 @@ function wrap(fn) {
 
 const checkId = (req, res, next) => (ID.test(req.params.id) ? next() : res.status(404).json({ error: "Заказ не найден.", code: "unknown_order" }));
 const admin = (req, res, next) => (isLibraryAdmin(req) ? next() : res.status(403).json({ error: "Недостаточно прав администратора.", code: "forbidden" }));
-const user = [requireLogin, apiLimiter];
+// Вошедшие по общему паролю — один пользователь "shared" на всех: заказы, лимиты и отмена разводятся по устройству
+// (подписанная cookie sdev, как у избранного и «Моих фильмов»), иначе каждый видел бы и отменял чужие заказы
+function ownDevice(req, res, next) {
+  if (req.user && req.user.id === "shared") req.user = { ...req.user, id: `shared:${deviceId(req, res)}` };
+  next();
+}
+const user = [requireLogin, apiLimiter, ownDevice];
 
 router.post("/api/order/lookup", ...user, wrap(req => {
   const b = body(req);

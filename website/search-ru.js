@@ -13,6 +13,7 @@ const net = require("net");
 const path = require("path");
 const crypto = require("crypto");
 const { makeJsonWriter } = require("./src/utils/json-writer");
+const { isSafeRedirect } = require("./src/utils/net-guard");
 
 // Firefox по умолчанию: с ним прошёл тест 21.11. Cookie из браузера с его cf_clearance работают только с UA того же
 // браузера — тогда UA задаётся в .env (SEARCH_UA общий, RUTRACKER_UA / KINOZAL_UA / NNMCLUB_UA поверх него).
@@ -197,6 +198,8 @@ async function getFollow(url, opts = {}) {
     const r = await request(cur, opts);
     if (r.status >= 300 && r.status < 400 && r.headers.location) {
       const next = new URL(String(r.headers.location), cur).toString();
+      // зеркало трекера не уведёт сервер на его же службы (FlareSolverr, rclone RC) и во внутреннюю сеть (SSRF)
+      if (!isSafeRedirect(next)) throw new Error("перенаправление на внутренний адрес");
       if (siteOf(next) !== siteOf(cur)) opts = withoutCookie(opts);
       cur = next;
       continue;
