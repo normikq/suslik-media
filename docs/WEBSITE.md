@@ -246,7 +246,7 @@ website/
 - `devices.json` — привязанные устройства: **хеш** токена → пользователь, имя устройства, даты.
 - `owners.json` — привязка добавленных раздач к уникальным идентификаторам устройств (`sdev` cookie).
 - `library-files-cache.json` — деревья файлов готовых раздач (меньше запросов к AllDebrid).
-- `shelf.json` («Мои фильмы»), `favorites.json`, `sync.json` (прогресс по аккаунту), `ai-titles.json`, `markers-cache.json`,
+- `shelf.json` («Мои фильмы»), `favorites.json`, `comments.json` (комментарии на страницах фильмов), `sync.json` (прогресс по аккаунту), `ai-titles.json`, `markers-cache.json`,
   `audio-tracks.json` (внешние озвучки), `media-metadata-cache.json`, `usage.json`.
 - `poster-cache/` — локальные изображения постеров фильмов (и широкие кадры `w1280_…`, логотипы).
 - `media-tags.json` — метки Dolby Vision / HDR / DTS по ffprobe (`services/mediatags.js`), до удаления раздачи.
