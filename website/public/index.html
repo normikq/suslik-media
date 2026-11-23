@@ -2089,18 +2089,6 @@ function renderLibraryNow(animate=true) {
       libraryTiles.set(magnet.id,old);
       continue;
     }
-    // Плитка ещё проявляется (снимок из браузера), а свежий ответ сервера её изменил (у сериала с заказом добавились
-    // серии): замена посреди анимации мигает — новая сразу чёткая среди проявляющихся. Меняем после анимации.
-    if(old && old.tile.isConnected && old.tile.classList.contains("tile-enter")){
-      nodes.push(old.tile);
-      libraryTiles.set(magnet.id,{tile:old.tile,sig:"stale"});
-      if(!old.tile.__waitRender){
-        old.tile.__waitRender=true;
-        const done=e=>{ if(e.target!==old.tile) return; old.tile.removeEventListener("animationend",done); renderLibrary(false); };
-        old.tile.addEventListener("animationend",done);
-      }
-      continue;
-    }
     const tile=document.createElement("div"); tile.setAttribute("role","button"); tile.tabIndex=0;
     // Анимация только у действительно новых плиток; при первом показе — каскадом, потом — сразу.
     const shouldAnimate=Boolean(animate&&!before.size);
