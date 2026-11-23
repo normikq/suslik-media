@@ -602,6 +602,33 @@ async function waitingInCloud(film, want, available, covered) {
  * Часть недостающего из облака и найденное трекерами. Найденная раздача главнее (§2.4), часть — вторым вариантом; первая
  * она, только если трекер не нашёл ничего, нашёл её же или прямо называет не больше серий, чем уже есть в облаке.
  */
+/**
+ * Раздачи медиатеки по тем же правилам, что раздачи трекеров (качество, битрейт, версия, размер): отклонённые отпадают,
+ * у остальных — баллы и причины. Модуль поиска без scoreCandidate — как есть, в конец.
+ */
+function scoreLibrary(list, film, want, search) {
+  if (!list.length) return [];
+  if (!search || typeof search.scoreCandidate !== "function") return list.map(c => ({ ...c, score: -1e9 }));
+  const out = [];
+  for (const c of list) {
+    let s = null;
+    try {
+      s = search.scoreCandidate({ title: c.title, size: c.size, seeders: 0, in_library: true }, film, want || {}, undefined, { known: true });
+    } catch {}
+    if (!s || s.rejected) continue;
+    out.push({ ...c, score: s.score, reasons: [...c.reasons, ...(s.reasons || []).filter(x => x !== "уже в AllDebrid")] });
+  }
+  return out;
+}
+
+/** Раздачи медиатеки и трекеров одним списком по баллам; та же раздача (infohash) с трекера — уже есть в медиатеке. */
+function mergeLibrary(lib, found) {
+  if (!lib.length) return found;
+  const hashes = new Set(lib.map(c => c.infoHash).filter(Boolean));
+  const rest = found.filter(c => !hashes.has(String(c.infoHash || "").toLowerCase()));
+  return [...lib, ...rest].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
+}
+
 function withPartial(o, partial, found) {
   if (!partial.length) return found;
   const hashes = new Set(partial.map(c => c.infoHash).filter(Boolean));
@@ -930,12 +957,14 @@ function runSearch(o) {
       updateEta(o);
     };
     try {
-      // всё нужное уже есть в раздаче медиатеки — без трекеров: только докодировать (§2.4)
+      // раздача медиатеки, из которой сезон уже начат, — продолжаем её без трекеров (одна версия сезона, §2.4);
+      // остальные раздачи медиатеки — наравне с трекерами: решают качество и прочее, а не то, что она уже в облаке
       const lib = await libraryCandidates(o).catch(() => []);
       if (!orders.has(o.id) || o.status !== "searching") return;
       partial = lib.filter(c => c.partial);
       const full = lib.filter(c => !c.partial);
-      if (full.length) return proposeFromCloud(full);
+      const going = full.filter(c => c.started > 0);
+      if (going.length) return proposeFromCloud(going);
       const search = D.orderSearch();
       const libHashes = await libraryHashes();
       const film = {
@@ -959,8 +988,9 @@ function runSearch(o) {
       });
       if (!orders.has(o.id) || o.status !== "searching") return; // отменили во время поиска
       o.providers = Array.isArray(r && r.providers) ? r.providers.map(p => ({ name: p.name, ok: Boolean(p.ok), count: Number(p.count) || 0, error: p.error || null, ms: p.ms ?? null })) : [];
-      const cands = withPartial(o, partial, Array.isArray(r && r.candidates) ? r.candidates : []).slice(0, MAX_CANDIDATES);
-      if (cands.length && cands[0].partial) return proposeFromCloud(cands);
+      const found = mergeLibrary(scoreLibrary(full, film, o.want, search), Array.isArray(r && r.candidates) ? r.candidates : []);
+      const cands = withPartial(o, partial, found).slice(0, MAX_CANDIDATES);
+      if (cands.length && (cands[0].partial || cands[0].tracker === "library")) return proposeFromCloud(cands);
       if (cands.length) {
         o.candidates = cands;
         o.chosen = 0;

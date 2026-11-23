@@ -521,6 +521,33 @@ test("версия: «режиссёрская» не берёт обычную 
   assert.equal((await orders.lookup({ query: "властелин колец 2001" }, owner)).status, "ready");
 });
 
+// (e2) раздача медиатеки — не преимущество: тяжёлая 4K Dolby Vision из медиатеки не перебивает 1080p с трекера
+test("медиатека: 4K Dolby Vision из облака оценивается наравне с трекерами и уступает 1080p; чужое название не мешает", async () => {
+  const ctx = setup();
+  const S = require("../src/services/order-search");
+  const film = { type: "movie", id: 120, title: "Властелин колец: Братство кольца", original: "The Lord of the Rings: The Fellowship of the Ring", year: 2001, runtime_min: 178, directors: [] };
+  const dv = "LOTR the Fellowship of the Ring (2001) 2160p UHD BluRay DV HDR10 HEVC.mkv";
+  ctx.magnets = [{ id: 900, statusCode: 4, name: dv, hash: "9".repeat(40) }];
+  ctx.filesById[900] = [{ path: dv, size: 38e9 }];
+  ctx.index.set("movie:120", ["900"]);
+  const hd = { ...makeCandidate(5), title: "Властелин колец: Братство кольца / The Lord of the Rings (2001) BDRip 1080p | Дубляж", size: 16e9, score: 0 };
+  hd.score = S.scoreCandidate(hd, film, {}, undefined, { maxGb: 40 }).score;
+  ctx.findResult = { ...ctx.findResult, candidates: [hd] };
+  orders._setDeps({
+    orderSearch: { ...S, find: async (f, w) => { ctx.findCalls.push({ film: f, want: w }); return ctx.findResult; } },
+    orderAi: { parseQuery: async () => ({ parsed: { kind: "movie", titles: ["властелин колец"], year: 2001, audio: [], edition: null, confidence: 1 }, via: "rules" }), nameFilm: async () => null },
+    tmdb: { resolveFilm: async () => ({ status: "one", film }), filmById: async () => film }
+  });
+  const r = await orders.lookup({ query: "властелин колец 2001" }, owner);
+  await orders._wait(r.order_id);
+  const o = orders._orders.get(r.order_id);
+  assert.equal(ctx.findCalls.length, 1, "трекеры спрашиваются, даже если фильм есть в облаке");
+  assert.equal(o.candidates[0].title, hd.title, o.candidates.map(c => c.title + " " + c.score).join("; "));
+  const lib = o.candidates.find(c => c.tracker === "library");
+  assert.ok(lib, "раздача медиатеки с другим названием осталась вариантом");
+  assert.ok(lib.score < o.candidates[0].score);
+});
+
 // (h1) истечение срока обычного предложения
 test("предложение без оформления удаляется через 30 минут", async () => {
   const ctx = setup();

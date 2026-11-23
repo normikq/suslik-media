@@ -25,7 +25,7 @@ function settings() {
 
 // ---- веса оценки (§2.5), переопределяются через weights ---------------------------------------
 const DEFAULT_WEIGHTS = Object.freeze({
-  in_library: 400,          // уже в библиотеке AllDebrid
+  in_library: 0,            // уже в библиотеке AllDebrid: не преимущество — решают качество и остальное
   cached: 300,              // в кэше AllDebrid (только если проверка кэша работает)
   audio_wanted: 500,        // нужная озвучка — важнее битрейта
   audio_ru: 500,            // любая русская, если пожеланий нет (важнее битрейта)
@@ -465,7 +465,8 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (sc.isTrailerOrTeaser(title)) return reject("трейлер");
   if (sc.isNonVideo(title, cand.category)) return reject("не видео");
   if (parsed.source === "CAM") return reject("экранка (CAM/TS)", "экранка");
-  const match = matchFilm(parsed, film);
+  // раздача медиатеки уже опознана (индекс TMDB): название не сверяем — «LOTR the Fellowship…» это тот же фильм
+  const match = opts.known ? { ok: true, confidence: 1, director: null } : matchFilm(parsed, film);
   if (!match.ok) return reject(match.why);
   if (want && want.edition) {
     if (!editionFits(want.edition, parsed.edition)) return reject(`не та версия (нужна ${want.edition})`, "не та версия");

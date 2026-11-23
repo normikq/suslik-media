@@ -372,7 +372,7 @@ describe("find", () => {
     assert.deepEqual(err.candidates, []);
   });
 
-  it("(f) поднимает раздачу из libraryHashes и сортирует по score", async () => {
+  it("(f) отмечает раздачу из libraryHashes, но не поднимает её: порядок — по score", async () => {
     const res = await find(film, {}, baseOpts({
       libraryHashes: new Set([H2]),
       search: async () => ({
@@ -383,8 +383,9 @@ describe("find", () => {
         providers: prov()
       })
     }));
-    assert.equal(res.candidates[0].infoHash, H2);
-    assert.equal(res.candidates[0].in_library, true);
+    const lib = res.candidates.find(c => c.infoHash === H2);
+    assert.equal(lib && lib.in_library, true);
+    assert.equal(res.candidates.find(c => c.infoHash === H1).in_library, false);
     for (let i = 1; i < res.candidates.length; i++) {
       assert.ok(res.candidates[i - 1].score >= res.candidates[i].score);
     }
