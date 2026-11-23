@@ -385,7 +385,7 @@ function getItemTags(m) {
 
 // Категория плитки (getItemCategory в index.html): аниме, мультфильм (по названию или по ответам сервера о постерах —
 // animDb из localStorage "animCacheV1", её заполняет главная), сборник и фильм, сериал, прочее
-const CARTOON_REGEX=/мульт(?!сериал)|анимаци|cartoons?|animation|pixar|dreamworks|disney/i;
+const CARTOON_REGEX=/мульт(?!сериал)|анимаци|\bcartoons?\b|\banimation\b|\bpixar\b|\bdreamworks\b|\bdisney\b/i;
 function isAnimeName(m){
   const t=((m.name||"")+" "+escapeTitle(m.name||"")).toLowerCase();
   return ["anime","аниме","[horriblesubs]","[erai-raws]","[subsplease]","[judas]","[anilibria]","anilibria"].some(w=>t.includes(w));

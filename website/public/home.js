@@ -449,6 +449,7 @@
       setCategory(savedCat, false);
     }
   } catch (e) {}
+  window.smLibraryLoaded = sideNavSync;
   sideNavSync();
   heroRefresh();
 })();

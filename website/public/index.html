@@ -1121,6 +1121,7 @@ if ($("clearLibrarySearch")) {
     $("librarySearch").value = "";
     $("clearLibrarySearch").classList.add("hidden");
     $("librarySearch").focus();
+    clearTimeout(searchTimer); // отложенная перерисовка от последней буквы больше не нужна
     renderLibrary(false);
   });
 }
@@ -1187,6 +1188,8 @@ async function loadLibraryOnce() {
     cachedLibrary=(data.magnets || []).filter(m=>!isVoiceOverOnly(m));
     saveLibrarySnapshot();
     renderLibrary();
+    // счётчики боковой панели (home.js): медиатека могла загрузиться на другой вкладке, где перерисовка отложена
+    if (typeof window.smLibraryLoaded === "function") { try { window.smLibraryLoaded(); } catch {} }
     classifyAnimation();
     status.textContent=tr("library.loaded", { count: data.total }, `Загружено раздач: ${data.total}. Список сохранён в браузере.`); status.className="status success";
   } catch(err) { status.textContent=err.message; status.className="status error"; }
@@ -1815,7 +1818,10 @@ function recordAnimation(query, isAnim) {
   const key = String(query || "").trim().toLowerCase();
   if (!key) return;
   const db = getAnimDb();
-  if (!db[key] || db[key].a !== isAnim) animVersion++;
+  const old = db[key];
+  // то же и не старше месяца — ничего не менять: иначе каждый старт переписывал бы весь animCacheV1
+  if (old && old.a === isAnim && Date.now() - old.t < 30 * 864e5) return;
+  if (!old || old.a !== isAnim) animVersion++;
   db[key] = { a: isAnim, t: Date.now() };
   // до 80 ответов подряд — одна запись, а не 80 сериализаций
   clearTimeout(animSaveTimer);
@@ -1894,7 +1900,8 @@ async function classifyAnimation() {
     // ответы о постерах уже говорят, мультфильм ли это: не спрашивать сервер дважды о том же
     await fillPosterPaths();
     const pdb = posterDb();
-    for (const [q, h] of Object.entries(pdb)) if (h && typeof h.a === "boolean") recordAnimation(q, h.a);
+    const known = getAnimDb();
+    for (const [q, h] of Object.entries(pdb)) if (h && typeof h.a === "boolean" && !known[q]) recordAnimation(q, h.a); // только новое
     const db = getAnimDb();
     const now = Date.now();
     const todo = [];
@@ -2268,7 +2275,7 @@ checkSession();
 })();
 </script>
 
-<script src="home.js?v=11" defer></script>
+<script src="home.js?v=12" defer></script>
 <script src="order.js?v=2" defer></script>
 </body>
 </html>
