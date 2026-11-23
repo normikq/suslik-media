@@ -284,7 +284,9 @@
     var displayTitleText = e.isCollection ? (e.filmTitle || baseTitle) : baseTitle;
 
     // Левая часть: что смотрели, сведения, описание, прогресс и кнопки
-    var main = el("div", "hb-main"), top = el("div");
+    var main = el("div", "hb-main"), top = el("div", "hb-content");
+    // фон — широкий кадр фильма (TMDB) под затемнением, приходит вместе с описанием
+    var bg = el("div", "hb-bg"), shade = el("div", "hb-shade");
     var head = el("div", "hb-head");
     head.append(el("span", "hb-eyebrow", tr("hero.eyebrow", null, "Продолжить просмотр")), el("span", "hb-left", timeLeft(e)));
     var title = el("h1", "hb-title", displayTitleText);
@@ -318,7 +320,8 @@
     about.addEventListener("click", function () { if (typeof goWatch === "function") goWatch(e.magnet.id); });
     btns.append(play, about);
     foot.append(prog, btns);
-    main.append(top, foot);
+    foot.classList.add("hb-content");
+    main.append(bg, shade, top, foot);
 
     // Правая часть: «Недавно смотрели» — переключатель между начатыми фильмами
     var side = el("div", "hb-side"), sideHead = el("div", "hb-side-head");
@@ -353,6 +356,17 @@
       if (!info || (hero.entries[hero.idx] || hero.entries[0]) !== token) return;
       if (!box.contains(main)) return;
       if (info.title && e.isCollection) title.textContent = info.title;
+      if (info.backdrop && /^\/api\/poster\/img\//.test(info.backdrop)) {
+        var im = new Image();
+        im.onload = function () { bg.style.backgroundImage = "url(" + apiUrl(info.backdrop) + ")"; main.classList.add("has-bg"); };
+        im.src = apiUrl(info.backdrop);
+      }
+      // логотип названия: русский, иначе на языке оригинала (сервер); не загрузился — остаётся текст
+      if (info.logo && /^\/api\/poster\/img\//.test(info.logo)) {
+        var logo = el("img", "hb-logo"); logo.alt = title.textContent; logo.decoding = "async";
+        logo.onload = function () { if (box.contains(title)) { title.replaceChildren(logo); title.classList.add("has-logo"); } };
+        logo.src = apiUrl(info.logo);
+      }
       if (info.overview) overview.textContent = info.overview;
       if (info.year) { yearSpan.textContent = info.year; yearSpan.classList.remove("hidden"); }
       if (info.rating) { ratingSpan.textContent = "★ " + Number(info.rating).toFixed(1); ratingSpan.classList.remove("hidden"); }

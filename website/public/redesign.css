@@ -1155,12 +1155,53 @@ body.authenticated > main > .foot {
   display: none !important;
 }
 .hb-main {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   min-width: 0;
   padding: 28px;
   border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+/* фон — кадр фильма; слева затемнён сильнее, чтобы текст читался */
+.hb-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: center 25% / cover no-repeat;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+.hb-main.has-bg .hb-bg {
+  opacity: 1;
+}
+.hb-shade {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+  background:
+    linear-gradient(90deg, rgba(10, 10, 12, 0.94) 0%, rgba(10, 10, 12, 0.82) 45%, rgba(10, 10, 12, 0.45) 100%),
+    linear-gradient(0deg, rgba(10, 10, 12, 0.9) 0%, rgba(10, 10, 12, 0) 45%);
+}
+.hb-main.has-bg .hb-shade {
+  opacity: 1;
+}
+#appPanel .hb-title.has-logo {
+  line-height: 0;
+}
+.hb-logo {
+  display: block;
+  max-width: min(360px, 80%);
+  max-height: 84px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  object-position: left center;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6));
 }
 .hb-head {
   display: flex;

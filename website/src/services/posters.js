@@ -63,12 +63,19 @@ function genresOf(ids) {
   return (Array.isArray(ids) ? ids : []).map(id => GENRES_RU[id]).filter(Boolean).slice(0, 4);
 }
 
-// Для баннера: лучший широкий кадр БЕЗ текста на нём (iso_639_1 = null), логотип названия (русский, иначе английский),
-// описание по-русски. Любая ошибка — баннер остаётся с тем, что нашёл поиск.
+// Для баннера: лучший широкий кадр БЕЗ текста на нём (iso_639_1 = null), логотип названия (русский, иначе на языке
+// оригинала; другого нет — без логотипа, страница пишет название), описание по-русски. Любая ошибка — баннер остаётся
+// с тем, что нашёл поиск.
+function logoLang(match) {
+  const l = typeof match.original_language === "string" ? match.original_language.toLowerCase() : "";
+  return /^[a-z]{2}$/.test(l) && l !== "ru" ? l : null;
+}
 async function addBannerExtras(body, match) {
   const base = `https://api.themoviedb.org/3/${match.media_type}/${match.id}`;
+  const orig = logoLang(match);
+  const langs = ["ru", orig, "null"].filter(Boolean).join(",");
   const [images, details] = await Promise.all([
-    axios.get(`${base}/images`, { params: { api_key: config.TMDB_API_KEY, include_image_language: "ru,en,null" }, timeout: 5000 }).then(r => r.data).catch(() => null),
+    axios.get(`${base}/images`, { params: { api_key: config.TMDB_API_KEY, include_image_language: langs }, timeout: 5000 }).then(r => r.data).catch(() => null),
     axios.get(base, { params: { api_key: config.TMDB_API_KEY, language: "ru-RU" }, timeout: 5000 }).then(r => r.data).catch(() => null)
   ]);
   const name = f => (f && f.file_path ? String(f.file_path).replace(/^\//, "") : "");
@@ -76,8 +83,8 @@ async function addBannerExtras(body, match) {
   const wide = (images?.backdrops || []).filter(f => !f.iso_639_1 && f.width >= 1280 && IMG_FILE.test(name(f))).sort((x, y) => score(y) - score(x));
   if (wide.length) body.backdrop = `/api/poster/img/w1280/${name(wide[0])}`;
   const logos = (images?.logos || []).filter(f => IMG_FILE.test(name(f)) && !name(f).endsWith(".svg"));
-  const logo = logos.filter(f => f.iso_639_1 === "ru").sort((x, y) => score(y) - score(x))[0]
-    || logos.filter(f => f.iso_639_1 === "en").sort((x, y) => score(y) - score(x))[0];
+  const best = lang => logos.filter(f => f.iso_639_1 === lang).sort((x, y) => score(y) - score(x))[0];
+  const logo = best("ru") || (orig && best(orig));
   if (logo) body.logo = `/api/poster/img/w500/${name(logo)}`;
   const ov = typeof details?.overview === "string" ? details.overview.trim() : "";
   if (ov) body.overview = ov.slice(0, 600);
