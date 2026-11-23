@@ -245,6 +245,8 @@ function normEpisodes(list) {
 function sameKey(o, tmdb, want) {
   if (!o.tmdb || o.tmdb.type !== tmdb.type || Number(o.tmdb.id) !== Number(tmdb.id)) return false;
   if (tmdb.type === "tv" && (o.want.season || 1) !== (want.season || 1)) return false;
+  // режиссёрская версия — не тот же заказ, что обычная
+  if (!!o.want.edition !== !!want.edition || (want.edition && !editionOk(want.edition, o.want.edition))) return false;
   return normAudio(o.want.audio).join(",") === normAudio(want.audio).join(",");
 }
 
@@ -363,7 +365,7 @@ async function availableFor(film, want) {
     } catch {}
   }
   const releaseName = new Map(); // id → имя раздачи: в нём бывает сезон
-  if (film.type === "tv" && known.length) {
+  if ((film.type === "tv" || want.edition) && known.length) {
     try {
       for (const m of (await ad.magnets()) || []) if (m) releaseName.set(String(m.id), String(m.name || m.filename || ""));
     } catch {
@@ -392,6 +394,7 @@ async function availableFor(film, want) {
     };
     if (film.type === "movie") {
       const f = vids.slice().sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))[0];
+      if (want.edition && !editionOk(want.edition, editionIn([releaseName.get(String(adId)), f && f.path]))) continue;
       const st = f && statusOf(f);
       if (st) out.push({ episode: null, ad_id: String(adId), path: f.path, ...st });
       continue;
@@ -422,6 +425,7 @@ function readyInCatalogue(film, want, known, out) {
   for (const card of view.readyCards()) {
     if (!card.ids.some(id => known.has(id)) && !(named && card.names.some(named))) continue;
     const { movie, files } = view.readyFiles(card.id);
+    if (want.edition && !editionOk(want.edition, editionIn([...card.names, ...files.flatMap(f => f.paths)]))) continue;
     const add = (episode, f) => {
       out.push({ episode, ad_id: card.id, path: f.path, hls_id: f.hls_id, status: "ready", eta_s: null });
       for (const id of card.ids) covered.add(id);
@@ -441,6 +445,24 @@ function readyInCatalogue(film, want, known, out) {
     }
   }
   return covered;
+}
+
+/** Версия подходит к запрошенной (правило order-search.editionFits). Модуля поиска нет — только без версии. */
+function editionOk(wanted, found) {
+  if (!wanted) return true;
+  const search = safe(() => D.orderSearch());
+  return search && typeof search.editionFits === "function" ? search.editionFits(wanted, found) : false;
+}
+
+/** Версия раздачи по её имени и именам видео; нашлось несколько разных — первая. */
+function editionIn(names) {
+  const search = safe(() => D.orderSearch());
+  if (!search || typeof search.editionOfName !== "function") return null;
+  for (const n of names) {
+    const e = search.editionOfName(n);
+    if (e) return e;
+  }
+  return null;
 }
 
 /** «Dune.2021.2160p.UHD.BluRay» → «Dune (2021)», «Cyberpunk.Edgerunners.S02.1080p» → «Cyberpunk Edgerunners»; с пробелами — как есть. */
@@ -523,6 +545,8 @@ async function libraryCandidates(o) {
     if (!files) continue;
     const vids = hls.videoFiles(files);
     if (!vids.length) continue;
+    const m0 = byId.get(adId) || {};
+    if (o.want.edition && !editionOk(o.want.edition, editionIn([m0.name || m0.filename, ...vids.map(f => f.path)]))) continue;
     let have = null;
     let fresh = null;
     let partial = false;

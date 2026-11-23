@@ -486,6 +486,41 @@ test("загрузка: ошибка AllDebrid — причина его сло�
   assert.equal(order(id).error.reason, "AllDebrid: Upload fail");
 });
 
+// (e1) версия фильма: медиатека, готовое и повторные заказы сверяют её, как трекеры
+test("версия: «режиссёрская» не берёт обычную из медиатеки, а Extended с трекера подходит", async () => {
+  const ctx = setup();
+  const { parseReleaseTitle, matchFilm, scoreCandidate, editionFits, editionOfName } = require("../src/services/order-search");
+  const film = { type: "movie", id: 120, title: "Властелин колец: Братство кольца", original: "The Lord of the Rings: The Fellowship of the Ring", year: 2001, runtime_min: 178, directors: [] };
+  const lotr = "The Lord of the Rings The Fellowship of the Ring (2001) BDRip 2160p-NVENC 10 bit [HDR].mkv";
+  ctx.magnets = [{ id: 900, statusCode: 4, name: lotr, hash: "9".repeat(40) }];
+  ctx.filesById[900] = [{ path: lotr, size: 3e10 }];
+  ctx.statuses["900|" + lotr] = { status: "ready", hls_id: "h900" };
+  ctx.index.set("movie:120", ["900"]);
+  const ext = { ...makeCandidate(5), title: "Властелин колец: Братство кольца / The Lord of the Rings (2001) BDRip 1080p Extended Edition | Дубляж", size: 2e10 };
+  ctx.findResult = { ...ctx.findResult, candidates: [ext] };
+  orders._setDeps({
+    orderSearch: { parseReleaseTitle, matchFilm, scoreCandidate, editionFits, editionOfName, find: async (f, w) => { ctx.findCalls.push({ film: f, want: w }); return ctx.findResult; }, reasonText: () => "" },
+    orderAi: { parseQuery: async () => ({ parsed: { kind: "movie", titles: ["властелин колец"], year: 2001, audio: [], edition: "режиссёрская", confidence: 1 }, via: "rules" }), nameFilm: async () => null },
+    tmdb: { resolveFilm: async () => ({ status: "one", film }), filmById: async () => film }
+  });
+  const r = await orders.lookup({ query: "властелин колец 2001 режиссерская версия" }, owner);
+  await orders._wait(r.order_id);
+  assert.notEqual(r.status, "ready", "обычная версия не считается готовой режиссёрской");
+  const o = orders._orders.get(r.order_id);
+  assert.ok(!o.candidates.some(c => c.in_library), "обычная из медиатеки не предлагается");
+  assert.equal(ctx.findCalls.length, 1, "ищется на трекерах");
+
+  // Extended с трекера проходит правило версии, «театральная» — нет
+  const want = { edition: "режиссёрская" };
+  const sc = t => scoreCandidate({ title: t, size: 2e10, seeders: 10 }, film, want, undefined, { maxGb: 40 });
+  assert.equal(sc(ext.title).rejected, null);
+  assert.match(sc("Властелин колец: Братство кольца / The Lord of the Rings (2001) BDRip 1080p Theatrical | Дубляж").rejected, /не та версия/);
+
+  // без версии в запросе обычная из медиатеки — готова, и заказ версии с ней не сливается
+  orders._setDeps({ orderAi: { parseQuery: async () => ({ parsed: { kind: "movie", titles: ["властелин колец"], year: 2001, audio: [], edition: null, confidence: 1 }, via: "rules" }), nameFilm: async () => null } });
+  assert.equal((await orders.lookup({ query: "властелин колец 2001" }, owner)).status, "ready");
+});
+
 // (h1) истечение срока обычного предложения
 test("предложение без оформления удаляется через 30 минут", async () => {
   const ctx = setup();

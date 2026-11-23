@@ -143,6 +143,24 @@ const EDITIONS = [
   ["режиссёрская", /режисс[её]рск|director'?s\s*cut/i], ["расширенная", /расширенн|extended/i],
   ["театральная", /театральн|theatrical/i], ["unrated", /unrated|без\s+цензуры/i], ["imax", /\bimax\b/i]
 ];
+/**
+ * Версия раздачи подходит к запрошенной? Режиссёрская и расширенная — одна «длинная версия»: «Властелин колец»
+ * расширенной зовут режиссёрской, а на трекерах пишут Extended. Не просили — подходит любая.
+ */
+function editionGroup(edition) {
+  const k = normTitle(edition || "").slice(0, 5);
+  return k === normTitle("режиссёрская").slice(0, 5) || k === normTitle("расширенная").slice(0, 5) ? "длинная" : k;
+}
+function editionFits(wanted, found) {
+  if (!wanted) return true;
+  return !!found && editionGroup(found) === editionGroup(wanted);
+}
+/** Версия по названию раздачи или файла (как у раздач трекеров). */
+function editionOfName(name) {
+  const ed = EDITIONS.find(([, re]) => re.test(String(name || "")));
+  return ed ? ed[0] : null;
+}
+
 const SOURCE = { REMUX: "Remux", BDRIP: "BDRip", BLURAY: "Blu-ray", WEBDL: "WEB-DL", WEBRIP: "WEBRip", HDTV: "HDTV", DVDRIP: "DVDRip", CAM: "CAM" };
 const RES = { "4K": "2160p", "1080p": "1080p", "720p": "720p", SD: "SD" };
 
@@ -450,8 +468,7 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   const match = matchFilm(parsed, film);
   if (!match.ok) return reject(match.why);
   if (want && want.edition) {
-    const we = normTitle(want.edition).slice(0, 5);
-    if (!parsed.edition || normTitle(parsed.edition).slice(0, 5) !== we) return reject(`не та версия (нужна ${want.edition})`, "не та версия");
+    if (!editionFits(want.edition, parsed.edition)) return reject(`не та версия (нужна ${want.edition})`, "не та версия");
   }
   if (seeders <= 0 && !cand.in_library && !cand.cached) return reject("нет сидов");
   if (film.type === "tv") {
@@ -778,5 +795,5 @@ async function find(film, want, opts = {}) {
 
 module.exports = {
   parseReleaseTitle, parseRutrackerTopic, matchFilm, scoreCandidate, find, reasonText,
-  audioMatches, phrasesFor, nameSimilarity, settings, DEFAULT_WEIGHTS, STUDIOS, normTitle
+  audioMatches, phrasesFor, nameSimilarity, settings, DEFAULT_WEIGHTS, STUDIOS, normTitle, editionFits, editionOfName
 };
