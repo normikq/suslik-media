@@ -156,9 +156,15 @@ function createApp() {
     })
   );
 
-  // SPA fallback
+  // Страница привязки устройства /link — та же главная. Остальные неизвестные адреса — на главную: по чужому пути
+  // («/ api/…» с пробелом) её скрипты и запросы «api/…» уходили не туда, и оставалась пустая заставка.
+  // Относительный адрес: сайт может стоять под путём (/media/, docs/MIGRATION.md)
   app.get("*path", (req, res, next) => {
     if (req.path.startsWith("/api/")) return res.status(404).json({ error: "Не найдено." });
+    if (!/^\/link\/?$/.test(req.path)) {
+      const depth = (req.path.match(/\//g) || []).length - 1;
+      return res.redirect(302, "../".repeat(depth) || "./");
+    }
     if (sendPrecompressed(req, res, "index.html")) return;
     const page = precompressed("index.html");
     if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);
