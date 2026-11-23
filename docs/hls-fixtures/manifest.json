@@ -32,21 +32,21 @@
   "audio": [
     {
       "dir": "a0",
-      "src_index": 1,
-      "codec": "mp4a.40.2",
-      "channels": 2,
-      "language": "ru",
-      "name": "Русский (Дубляж)",
-      "default": true
-    },
-    {
-      "dir": "a1",
       "src_index": 2,
       "codec": "mp4a.40.2",
       "channels": 2,
       "language": "en",
       "name": "English",
       "default": false
+    },
+    {
+      "dir": "a1",
+      "src_index": 1,
+      "codec": "mp4a.40.2",
+      "channels": 2,
+      "language": "ru",
+      "name": "Русский (Дубляж)",
+      "default": true
     }
   ],
   "subtitles": [

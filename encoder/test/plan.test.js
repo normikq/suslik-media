@@ -279,3 +279,23 @@ test('потолок битрейта по исходнику: 1080p ≤ 70 % в
   assert.match(a, /-maxrate 2510200 -bufsize 5020400/);
   assert.match(a, /-maxrate 1004080 -bufsize 2008160/);
 });
+
+test('звук: до 8 дорожек — оригинал, дубляж, русские студии, прочие, комментарии; по умолчанию — как в файле', () => {
+  const t = (index, language, title, d = false) => ({ index, codec_type: 'audio', language, title, default: d, channels: 6 });
+  const audio = [
+    t(1, 'rus', 'Dub | DD 5.1 @ 640 kbps - Blu-ray EUR', true), t(2, 'rus', 'Dub | DTS 5.1 - Custom'),
+    t(3, 'rus', 'AVO | DTS 5.1 - Yu.Serbin'), t(4, 'rus', 'MVO | LostFilm'), t(5, 'rus', 'AVO | V.Nazarov'),
+    t(6, 'ukr', 'Дубляж'), t(7, 'rus', 'Комментарии режиссёра'), t(8, 'eng', 'Original | TrueHD Atmos 7.1'),
+    t(9, 'eng', 'Commentary'), t(10, 'rus', 'P | Jaskier'),
+  ];
+  const probe = JSON.parse(JSON.stringify(probeReq));
+  probe.streams = [probe.streams.find((s) => s.codec_type === 'video'), ...audio];
+  const plan = buildPlan(probe, 'v1');
+  assert.deepEqual(plan.audio.map((a) => a.src_index), [8, 1, 2, 3, 4, 5, 10, 6], 'оригинал не теряется, комментарии — за пределом');
+  assert.deepEqual(plan.audio.map((a) => a.dir), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
+  assert.equal(plan.audio.find((a) => a.default).src_index, 1, 'по умолчанию — дубляж, как отмечено в файле');
+  assert.deepEqual(plan.skipped.filter((s) => s.reason === 'limit').map((s) => s.src_index), [7, 9]);
+  // без пометки «Original»: оригинал — первая не русская дорожка
+  probe.streams = [probe.streams[0], t(1, 'rus', 'Дубляж', true), t(2, 'rus', 'MVO'), t(3, 'eng', '')];
+  assert.deepEqual(buildPlan(probe, 'v1').audio.map((a) => a.src_index), [3, 1, 2]);
+});

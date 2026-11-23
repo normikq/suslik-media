@@ -280,9 +280,9 @@ test("GET /api/hls/:id/master.m3u8: подпись, срок, 404 и содер�
     assert.match(line, /VIDEO-RANGE=SDR/);
     assert.match(line, /AUDIO="aud",SUBTITLES="sub"/);
   }
-  // в манифесте «Русский (Дубляж)», плееру — коротко (services/track-name.js)
-  assert.match(audLines[0], /NAME="Дубляж",LANGUAGE="ru",DEFAULT=YES/);
-  assert.match(audLines[1], /NAME="English",LANGUAGE="en",DEFAULT=NO/);
+  // оригинал первым, дубляж — по умолчанию; в манифесте «Русский (Дубляж)», плееру — коротко (services/track-name.js)
+  assert.match(audLines[0], /NAME="English",LANGUAGE="en",DEFAULT=NO/);
+  assert.match(audLines[1], /NAME="Дубляж",LANGUAGE="ru",DEFAULT=YES/);
   assert.match(
     rOk.text,
     new RegExp(`https://cdn\\.example\\.org/some/path/hls/${hls.signCdn(exp, hlsId)}/${exp}/${hlsId}/v1/1080p/index\\.m3u8`)

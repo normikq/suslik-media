@@ -1366,7 +1366,7 @@ const cleanName = v => String(v ?? "").replace(/[\u0000-\u001f"\u007f]/g, " ").r
 
 /**
  * manifest.json профиля (воркер присылает его целиком в done) → только поля, нужные master.m3u8. Без видео → null.
- * Видео до 4 (у исходника ≤720p — только 720p/, у v1-copy — одна дорожка, кодек может быть avc1), звук до 4, субтитры до 6.
+ * Видео до 4 (у исходника ≤720p — только 720p/, у v1-copy — одна дорожка, кодек может быть avc1), звук до 8, субтитры до 6.
  */
 function cleanManifest(m) {
   if (!m || typeof m !== "object") return null;
@@ -1386,7 +1386,7 @@ function cleanManifest(m) {
   const lang = v => (LANG_RE.test(String(v ?? "")) ? String(v).toLowerCase() : null);
   const audio = (Array.isArray(m.audio) ? m.audio : [])
     .filter(a => a && DIR_RE.test(String(a.dir)))
-    .slice(0, 4)
+    .slice(0, 8) // кодировщик: до 8 дорожек исходника (encoder/src/plan.js MAX_AUDIO)
     .map(a => ({
       dir: String(a.dir),
       codec: CODEC_RE.test(String(a.codec)) ? String(a.codec) : "mp4a.40.2",
