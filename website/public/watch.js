@@ -248,12 +248,10 @@
     return (i === 0 ? String(Math.round(n)) : n.toFixed(1).replace(".", ",")) + " " + units[i];
   }
 
-  /** Подпись версии: «4K · HDR · 58,2 ГБ». */
-  function versionLabel(m, tags) {
-    const parts = [qualityOf(m)].concat(tags || []).filter(Boolean);
-    const size = formatBytes(m && m.size);
-    if (size) parts.push(size);
-    return parts.length ? parts.join(" · ") : String((m && m.name) || "Версия");
+  /** Подпись версии: «4K» (без веса и меток звука); одинаковые различает номер. */
+  function versionLabel(m, tags, n) {
+    const q = qualityOf(m);
+    return (q || "Версия") + (n ? " " + n : "");
   }
 
   const groupDigits = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
@@ -453,10 +451,8 @@
     $("wpOrig").textContent = orig && orig.toLowerCase() !== title.toLowerCase() ? orig : "";
     show($("wpOrig"), $("wpOrig").textContent !== "");
     S.shownTitle = title;
-    const tags = S.L.collapseTags(S.L.getItemTags(S.m));
-    const quality = [qualityOf(S.m)].concat(tags).filter(Boolean).join(", ");
     const rows = factRows(d && d.found ? d : {}, {
-      year: S.L.releaseYear(S.m), quality, sizeText: formatBytes(S.m.size), kind: S.kind
+      year: S.L.releaseYear(S.m), kind: S.kind
     });
     const tb = $("wpFacts");
     tb.replaceChildren();
@@ -467,7 +463,7 @@
     }
     const badges = $("wpBadges");
     badges.replaceChildren();
-    for (const b of [qualityOf(S.m)].concat(tags).filter(Boolean)) badges.append(el("span", "wp-badge", b));
+    show(badges, false); // качество и метки звука на странице не показываем
     if (d && d.overview) {
       $("wpAboutTitle").textContent = aboutTitle(title, S.kind);
       $("wpOverview").textContent = d.overview;
@@ -499,7 +495,7 @@
       }
       art.append(img);
       const year = L.releaseYear ? L.releaseYear(x) : null;
-      a.append(art, el("span", "wp-rel-title", L.tileTitle(x)), el("span", "wp-rel-sub", [year, formatBytes(x.size)].filter(Boolean).join(" · ")));
+      a.append(art, el("span", "wp-rel-title", L.tileTitle(x)), el("span", "wp-rel-sub", year ? String(year) : ""));
       grid.append(a);
     }
     show($("wpRelated"), true);
@@ -643,9 +639,13 @@
     box.replaceChildren();
     show($("wpVersionsBox"), Boolean(group && group.length > 1));
     if (!group || group.length < 2) return;
+    const seen = new Map();
+    const sameQ = new Map();
+    for (const v of group) sameQ.set(qualityOf(v), (sameQ.get(qualityOf(v)) || 0) + 1);
     for (const v of group) {
-      const tags = S.L.collapseTags(S.L.getItemTags(v));
-      const a = el("a", "wp-chip" + (v.id === S.m.id ? " on" : ""), versionLabel(v, tags));
+      const q = qualityOf(v);
+      const n = sameQ.get(q) > 1 ? (seen.set(q, (seen.get(q) || 0) + 1), seen.get(q)) : 0;
+      const a = el("a", "wp-chip" + (v.id === S.m.id ? " on" : ""), versionLabel(v, null, n));
       a.href = "./" + encodeURIComponent(v.id);
       a.title = v.name || "";
       if (v.id === S.m.id) a.setAttribute("aria-current", "page");
