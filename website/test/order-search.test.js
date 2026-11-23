@@ -207,7 +207,7 @@ describe("scoreCandidate", () => {
     assert.ok(onwave.score > lost.score);
 
     const cand = { title: RT_TITLE, size: 8 * GB, seeders: 20 };
-    assert.equal(score(cand, film, {}, { res_1080: 0 }).score, score(cand, film, {}).score - 250);
+    assert.equal(score(cand, film, {}, { res_1080: 0 }).score, score(cand, film, {}).score - 300);
   });
 
   it("проверяет сезон и серии для сериалов", () => {
@@ -504,6 +504,10 @@ describe("scoreCandidate: раздачи с битрейтом ×2 вырыва�
     const sd = sc("Мистер Робот / Mr. Robot / Сезон: 1 / Серии: 1-10 из 10 [2015, США, драма, BDRip] MVO (Кубик в Кубе)", 9.8, 83);
     const hd = sc("Мистер Робот (1 сезон: 1-10 серии из 10) / Mr. Robot / 2015 / ПМ (NewStudio) / WEB-DL (720p)", 16, 4);
     assert.ok(full > hd && hd > sd, `1080p ${full} > 720p ${hd} > SD ${sd}`);
+    // kinozal.me/details.php?id=1374845: 1080p ~5 Мбит/с, пять озвучек, 1 сид — выше 720p со 100 сидами
+    const kinozal = sc("Мистер Робот (1 сезон: 1-10 серии из 10) / Mr. Robot / 2015 / ПМ (LostFilm, NewStudio, BaibaKo), ПД (Кубик в кубе, Gears Media), СТ / WEB-DL (1080p)", 24.08, 1);
+    const popular720 = sc("Мистер Робот (1 сезон: 1-10 серии из 10) / Mr. Robot / 2015 / ПМ (NewStudio) / WEB-DL (720p)", 16, 100);
+    assert.ok(kinozal > popular720, `1080p с 1 сидом ${kinozal} > 720p со 100 сидами ${popular720}`);
     const lowSeedsFull = sc("Мистер Робот / Mr. Robot [01x01-10 из 10] (2015) WEB-DL 1080p | NewStudio", 19, 5);
     assert.ok(lowSeedsFull > sd, `1080p без сезона в названии ${lowSeedsFull} > SD ${sd}`);
   });
@@ -516,7 +520,7 @@ describe("scoreCandidate: раздачи с битрейтом ×2 вырыва�
     };
     const s = score(cand);
     const off = scoreCandidate(cand, film, {}, { bitrate_low: 0 }, { maxGb: 40 });
-    assert.equal(Math.round((s.score - off.score) * 10) / 10, -150);
+    assert.equal(Math.round((s.score - off.score) * 10) / 10, -80);
   });
 
   it("вес до 3× потолка не штрафуется", () => {
