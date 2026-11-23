@@ -109,23 +109,29 @@ function unindexAsset(id, a) {
 
 const isAudioJob = j => !!j && j.type === "audio";
 
+// Под какими ключами задание стоит в индексах: putJob получает тот же объект, уже изменённый на месте (startEncode
+// меняет hls_id), и снимать его надо по прежним ключам, иначе старая запись остаётся и jobsForHls отдаёт чужое задание
+const jobKeys = new Map(); // id → { hls, fk }
+
 function indexJob(id, j) {
-  if (j.hls_id) addTo(jobsByHls, j.hls_id, id);
+  const keys = { hls: j.hls_id || null, fk: isAudioJob(j) ? null : fileKey(j.ad_id, j.path) };
+  jobKeys.set(id, keys);
+  if (keys.hls) addTo(jobsByHls, keys.hls, id);
   if (isAudioJob(j)) return;
-  jobByFile.set(fileKey(j.ad_id, j.path), id);
-  if (j.hls_id) jobByHls.set(j.hls_id, id);
+  jobByFile.set(keys.fk, id);
+  if (keys.hls) jobByHls.set(keys.hls, id);
 }
 
 function unindexJob(id, j) {
-  if (j.hls_id) removeFrom(jobsByHls, j.hls_id, id);
-  if (isAudioJob(j)) return;
-  const fk = fileKey(j.ad_id, j.path);
-  if (jobByFile.get(fk) === id) jobByFile.delete(fk);
-  if (j.hls_id && jobByHls.get(j.hls_id) === id) jobByHls.delete(j.hls_id);
+  const keys = jobKeys.get(id) || { hls: j.hls_id || null, fk: isAudioJob(j) ? null : fileKey(j.ad_id, j.path) };
+  jobKeys.delete(id);
+  if (keys.hls) removeFrom(jobsByHls, keys.hls, id);
+  if (keys.fk && jobByFile.get(keys.fk) === id) jobByFile.delete(keys.fk);
+  if (keys.hls && jobByHls.get(keys.hls) === id) jobByHls.delete(keys.hls);
 }
 
 function rebuildIndexes() {
-  for (const m of [byFingerprint, byReuseKey, byAlias, aliasesByAdId, jobByFile, jobByHls, jobsByHls, pendingRestoreAssets, pendingDeleteAssets]) m.clear();
+  for (const m of [byFingerprint, byReuseKey, byAlias, aliasesByAdId, jobByFile, jobByHls, jobsByHls, jobKeys, pendingRestoreAssets, pendingDeleteAssets]) m.clear();
   for (const [id, a] of assets) indexAsset(id, a);
   for (const [key, al] of aliases) {
     if (al && al.hls_id) addTo(byAlias, al.hls_id, key);
@@ -295,7 +301,7 @@ function jobsForHls(hlsId) {
   const out = [];
   for (const id of ids) {
     const j = jobs.get(id);
-    if (j) out.push(j);
+    if (j && j.hls_id === String(hlsId)) out.push(j); // страховка: только задания этого ассета
   }
   return out;
 }

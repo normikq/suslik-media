@@ -199,6 +199,16 @@ for (const [label, scheme] of Object.entries(SCHEMES)) {
   }
 }
 
+test("список сайта запоминается, но ответ ИИ (принят, отклонён) его сбрасывает", async () => {
+  const scheme = Object.values(SCHEMES)[0];
+  await readySeason(2, scheme);
+  const cloudList = [...cloud.values()];
+  const a = view.siteList(cloudList);
+  assert.equal(view.siteList(cloudList), a, "без изменений — тот же список");
+  require("../src/services/aititle")._reset(); // любое изменение ответов ИИ
+  assert.notEqual(view.siteList(cloudList), a, "после ответа ИИ — считается заново");
+});
+
 const DASH = SCHEMES["Show - 09"];
 
 for (const total of [null, 8, 9, 12]) {

@@ -4,6 +4,7 @@
 // готовое для заказа. Облако не нужно: список облака лишь добавляет ссылки, размер и статус.
 
 const assets = require("./hls-store");
+const aiRev = () => { try { return require("./aititle").rev(); } catch { return 0; } };
 const hls = require("./hls");
 const db = require("./card-store");
 const cards = require("./cards");
@@ -167,18 +168,17 @@ function siteList(magnets) {
   cards.init();
   const list = Array.isArray(magnets) ? magnets : [];
   const canMemo = typeof assets.rev === "function";
-  if (canMemo && siteListMemo && siteListMemo.magnets === magnets && siteListMemo.dbRev === db.rev() && siteListMemo.hlsRev === assets.rev()) {
-    return siteListMemo.result;
-  }
+  // запомненный список годен, пока те же облако, записи, ассеты и ответы ИИ (принятое название меняет вид записи)
+  const fresh = () => canMemo && siteListMemo && siteListMemo.magnets === magnets && siteListMemo.dbRev === db.rev() &&
+    siteListMemo.hlsRev === assets.rev() && siteListMemo.aiRev === aiRev();
+  if (fresh()) return siteListMemo.result;
   for (const m of list) {
     if (!m || m.id === undefined) continue;
     const r = db.releaseOfRef(m.id);
     if (!r || (!r.full && Array.isArray(m.files) && m.files.length)) cards.learn(m);
   }
   cards.catchUp();
-  if (canMemo && siteListMemo && siteListMemo.magnets === magnets && siteListMemo.dbRev === db.rev() && siteListMemo.hlsRev === assets.rev()) {
-    return siteListMemo.result;
-  }
+  if (fresh()) return siteListMemo.result;
   const byRef = new Map();
   for (const m of list) if (m && Number(m.statusCode) === 4 && Array.isArray(m.files)) byRef.set(String(m.id), { m, files: null });
   const cloud = ref => {
@@ -202,7 +202,7 @@ function siteList(magnets) {
     if (r) add(db.card(r.card));
   }
   for (const c of [...db.allCards().values()].sort((a, b) => b.seq - a.seq)) add(c);
-  if (canMemo) siteListMemo = { magnets, dbRev: db.rev(), hlsRev: assets.rev(), result: out };
+  if (canMemo) siteListMemo = { magnets, dbRev: db.rev(), hlsRev: assets.rev(), aiRev: aiRev(), result: out };
   return out;
 }
 
