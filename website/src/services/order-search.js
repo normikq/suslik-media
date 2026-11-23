@@ -27,14 +27,16 @@ const DEFAULT_WEIGHTS = Object.freeze({
   cached: 300,              // в кэше AllDebrid (только если проверка кэша работает)
   audio_wanted: 500,        // нужная озвучка — важнее битрейта
   audio_ru: 500,            // любая русская, если пожеланий нет (важнее битрейта)
-  res_1080: 150, res_720: 40, res_2160: -50,
+  // Full HD важнее любого перевеса в сидах (seed_max), но не русской озвучки; SD — заметно хуже 720p
+  res_1080: 250, res_720: 100, res_2160: -50, res_sd: -150, // разница соседних больше seed_max: сиды порядок не меняют
   hevc_light: 120,          // HEVC 8 бит SDR ≤ hevc_light_mbps
   hevc_light_mbps: 8,
   // Битрейт видео исходника 1080p относительно нашего потолка 1080p (encoder/src/plan.js, 7 Мбит/с): запас качества
   // для перекодирования. Окно ×from…×to — главный признак, выше окна — тоже хорошо, ниже потолка — «пережатый».
   bitrate_sweet: 400, bitrate_sweet_from: 2, bitrate_sweet_to: 3, top_1080_mbps: 7,
   bitrate_high: 200,        // ≥ ×to
-  bitrate_low: -150,        // < ×1 (меньше, чем получится у нас)
+  bitrate_low: -150,        // меньше bitrate_low_share нашего потолка: действительно пережатый
+  bitrate_low_share: 0.75,  // обычный WEB-DL 1080p (6–7 Мбит/с) — не пережатый: иначе SD без штрафа его обходил
   audio_track_mbps: 0.5,    // оценка по размеру: вычесть столько на каждую озвучку из названия
   sdr: 60, hdr: -40, dv_no_hdr10: -150,
   webdl_bdrip: 60, remux: -120,
@@ -158,8 +160,23 @@ function seasonEpisodes(s) {
   return { season, season_to, episodes };
 }
 
+// техническая пометка, с которой в имени сцены кончается название: S01, S01E02, 1080p, WEB-DL, x264…
+const SCENE_TECH = /(?<![\p{L}\p{N}])(?:s\d{1,2}(?:e\d{1,3})?|\d{3,4}p|4k|uhd|web[ -]?dl|web[ -]?rip|blu[ -]?ray|bd[ -]?rip|br[ -]?rip|bd[ -]?remux|remux|hdtv|hd[ -]?rip|dvd[ -]?rip|[xh][ .]?26[45]|hevc|avc)(?![\p{L}\p{N}])/iu;
+
+/**
+ * «Mr.Robot.S01.1080p.WEB-DL», «Dune.2021.1080p.BluRay» → «Mr Robot», «Dune»: название — до первой технической пометки
+ * без года перед ней. Без пометок («Blade Runner 2049», русские названия) — как было.
+ */
+function sceneTitle(n) {
+  const spaced = String(n || "").replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  const m = SCENE_TECH.exec(spaced);
+  if (!m) return n;
+  const head = spaced.slice(0, m.index).replace(/[\s(\[-]*(?:19|20)\d{2}[\s)\]-]*$/u, "").trim();
+  return /\p{L}{2}/u.test(head) ? head : n;
+}
+
 function cleanName(n) {
-  return String(n || "").replace(SEASON_IN_NAME, " ").replace(/\([^)]*\)/g, " ").replace(/\[[^\]]*\]/g, " ")
+  return String(sceneTitle(n) || "").replace(SEASON_IN_NAME, " ").replace(/\([^)]*\)/g, " ").replace(/\[[^\]]*\]/g, " ")
     .replace(/\s+/g, " ").replace(/^[\s:,.\-–—|]+|[\s:,.\-–—|]+$/g, "").trim();
 }
 
@@ -449,6 +466,8 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (parsed.res === "1080p") score += W.res_1080;
   else if (parsed.res === "720p") score += W.res_720;
   else if (parsed.res === "2160p") score += W.res_2160;
+  // разрешение не указано — на трекерах так пишут только SD (сайт и подписывает такие «SD»)
+  else if (parsed.res === "SD" || !parsed.res) score += W.res_sd;
 
   const eps = film.type === "tv" ? episodesInRelease(parsed, film) : 1;
   const runtimeMin = Number(film.runtime_min) || (film.type === "tv" ? 45 : 110);
@@ -461,7 +480,7 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (parsed.res === "1080p" && videoMbps > 0) {
     if (videoMbps >= lo && videoMbps < hi) { score += W.bitrate_sweet; reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`); }
     else if (videoMbps >= hi) { score += W.bitrate_high; reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`); }
-    else if (videoMbps < W.top_1080_mbps) score += W.bitrate_low;
+    else if (videoMbps < W.top_1080_mbps * W.bitrate_low_share) score += W.bitrate_low;
   }
   if (parsed.codec === "HEVC" && !parsed.bit10 && !parsed.hdr && !parsed.dv && mbps > 0 && mbps <= W.hevc_light_mbps) score += W.hevc_light;
 
