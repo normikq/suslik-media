@@ -171,7 +171,7 @@ test("library-model: функции совпадают с index.html слово 
   for (const name of ["escapeTitle", "pickMainVideo", "nameSeason", "parseEpisode", "filmsByYear", "namedCollection", "isCollection",
     "collectionTypeLabel", "buildPlaylist", "applyAiTitle", "buildPlaylistByFiles", "numberedEpisodesOf", "displayTitle",
     "aiPosterQuery", "titleKey", "playableKind", "groupLibraryVersions", "tileTitle", "posterPathOf", "extractYear",
-    "releaseYear", "getPosterQueries", "collapseTags", "getItemTags"]) {
+    "releaseYear", "getPosterQueries", "computePosterQueries", "collapseTags", "getItemTags"]) {
     assert.equal(body(mod, name), body(page, name), name);
   }
   for (const re of ["NAME_SEASON_RANGE", "NAME_SEASON", "COLLECTION_STRONG", "COLLECTION_WEAK", "SERIES_HINT", "NUM_NOISE", "SEASON_NOISE", "VIDEO_EXT"]) {

@@ -57,7 +57,8 @@
   if (sideApps) sideApps.addEventListener("click", function () { setTab("apps"); });
 
   // ---- Баннер «Продолжить просмотр» ---------------------------------------------------------------
-  var hero = { entries: [], sig: "", idx: 0, timer: null, hover: false, fetchedAt: 0, fetching: false, info: new Map() };
+  // fracSig "" — прогресса нет: пустой ответ /api/sync не вызывает лишнюю перерисовку
+  var hero = { entries: [], sig: "", idx: 0, timer: null, hover: false, fetchedAt: 0, fetching: false, info: new Map(), fracSig: "", side: null, sideSig: "" };
   var LIMIT = 3, ROTATE_MS = 9000, MAX_AGE = 60 * 864e5;
   var pad2 = function (n) { return String(n).padStart(2, "0"); };
 
@@ -71,9 +72,11 @@
     if (hero.fetching || Date.now() - hero.fetchedAt < 60000) return;
     hero.fetching = true;
     try {
-      var d = await api("/api/sync?since=0");
+      // тот же запрос и кэш, что у окна выбора версии (loadWatch в index.html): /api/sync один раз в минуту
+      var map = typeof loadWatch === "function" ? await loadWatch() : null;
+      var list = map ? Array.from(map.values()) : ((await api("/api/sync?since=0")).watch || []);
       hero.fetchedAt = Date.now();
-      hero.rawSync = d.watch || [];
+      hero.rawSync = list;
       var best = new Map();
       hero.rawSync.forEach(function (w) {
         var id = String(w.key).split("|")[0];
@@ -324,30 +327,39 @@
     main.append(bg, shade, top, foot);
 
     // Правая часть: «Недавно смотрели» — переключатель между начатыми фильмами
-    var side = el("div", "hb-side"), sideHead = el("div", "hb-side-head");
-    sideHead.append(el("span", "hb-eyebrow", tr("hero.recent", null, "Недавно смотрели")),
-      el("span", "hb-side-count", plural(hero.entries.length, "фильм", "фильма", "фильмов")));
-    var thumbs = el("div", "hb-thumbs");
-    hero.entries.forEach(function (x, i) {
-      var thumbTitle = x.isCollection ? (x.filmTitle || x.baseTitle) : x.baseTitle;
-      var b = el("button", "hb-thumb" + (x === e ? " on" : "")); b.type = "button"; b.title = thumbTitle;
-      var art = el("span", "hb-thumb-art");
-      var img = el("img"); img.alt = ""; img.decoding = "async";
-      (async function () {
-        for (var q of x.queries) {
-          var u = await getPoster(q);
-          if (u) { img.src = apiUrl(u); img.onload = function () { img.classList.add("loaded"); }; break; }
-        }
-      })();
-      var p = el("span", "hb-thumb-bar"), pf = el("i"); pf.style.width = pct(x) + "%"; p.append(pf);
-      art.append(el("span", "hb-thumb-fallback", thumbTitle), img, p);
-      b.append(art, el("span", "hb-thumb-title", thumbTitle), el("span", "hb-thumb-pct", pct(x) + "%"));
-      b.addEventListener("click", function () { hero.idx = i; renderHero(); armTimer(); });
-      thumbs.append(b);
-    });
-    var sideFoot = el("div", "hb-side-foot");
-    sideFoot.append(el("span", "", tr("hero.pick", null, "Выберите фильм для быстрого возврата")), el("span", "hb-saved", tr("hero.saved", null, "Прогресс сохранён")));
-    side.append(sideHead, thumbs, sideFoot);
+    // «Недавно смотрели»: тот же список — не пересоздаётся при смене фильма (раз в 9 с), только отметка выбранного
+    var side;
+    if (hero.side && hero.sideSig === hero.sig) {
+      side = hero.side;
+      side.querySelectorAll(".hb-thumb").forEach(function (b, i) { b.classList.toggle("on", hero.entries[i] === e); });
+    } else {
+      side = el("div", "hb-side"); var sideHead = el("div", "hb-side-head");
+      sideHead.append(el("span", "hb-eyebrow", tr("hero.recent", null, "Недавно смотрели")),
+        el("span", "hb-side-count", plural(hero.entries.length, "фильм", "фильма", "фильмов")));
+      var thumbs = el("div", "hb-thumbs");
+      hero.entries.forEach(function (x, i) {
+        var thumbTitle = x.isCollection ? (x.filmTitle || x.baseTitle) : x.baseTitle;
+        var b = el("button", "hb-thumb" + (x === e ? " on" : "")); b.type = "button"; b.title = thumbTitle;
+        var art = el("span", "hb-thumb-art");
+        var img = el("img"); img.alt = ""; img.decoding = "async";
+        (async function () {
+          for (var q of x.queries) {
+            var u = await getPoster(q);
+            if (u) { img.src = apiUrl(u); img.onload = function () { img.classList.add("loaded"); }; break; }
+          }
+        })();
+        var p = el("span", "hb-thumb-bar"), pf = el("i"); pf.style.width = pct(x) + "%"; p.append(pf);
+        art.append(el("span", "hb-thumb-fallback", thumbTitle), img, p);
+        b.append(art, el("span", "hb-thumb-title", thumbTitle), el("span", "hb-thumb-pct", pct(x) + "%"));
+        b.addEventListener("click", function () { hero.idx = i; renderHero(); armTimer(); });
+        thumbs.append(b);
+      });
+      var sideFoot = el("div", "hb-side-foot");
+      sideFoot.append(el("span", "", tr("hero.pick", null, "Выберите фильм для быстрого возврата")), el("span", "hb-saved", tr("hero.saved", null, "Прогресс сохранён")));
+      side.append(sideHead, thumbs, sideFoot);
+      hero.side = side;
+      hero.sideSig = hero.sig;
+    }
     box.replaceChildren(main, side);
 
     // описание, год и рейтинг приходят с сервера (TMDB)
@@ -392,8 +404,10 @@
     var box = $("continueHero");
     if (!box) return;
     var query = $("librarySearch") ? $("librarySearch").value.trim() : "";
-    var entries = hero.raw ? buildEntries() : [];
-    var show = libraryVisible() && libraryCategory === "all" && !query && entries.length > 0;
+    // баннер виден только на «Всех» без поиска: иначе не собираем его вовсе
+    var can = libraryVisible() && libraryCategory === "all" && !query;
+    var entries = can && hero.raw ? buildEntries() : [];
+    var show = can && entries.length > 0;
     box.classList.toggle("hidden", !show);
     var sig = entries.map(function (x) { return x.magnet.id + "|" + x.path; }).join(",");
     if (show && (sig !== hero.sig || !box.firstChild)) {
@@ -415,32 +429,10 @@
     box.addEventListener("mouseleave", function () { hero.hover = false; });
   })();
 
-  // ---- Метки Dolby Vision / HDR / DTS: сервер разбирает файлы в фоне и помнит ответ, пока раздача есть ---------
-  var tagsAt = 0, tagsBusy = false;
-  async function tagsRefresh() {
-    if (tagsBusy || Date.now() - tagsAt < 60000) return;
-    tagsBusy = true;
-    try {
-      for (var i = 0; i < 40; i++) {
-        var j = await api("/api/tags"), changed = false;
-        Object.keys(j.tags || {}).forEach(function (id) {
-          var v = j.tags[id];
-          if ((serverTagMap[id] || []).join() !== v.join() || !serverTagMap[id]) { serverTagMap[id] = v; changed = true; }
-        });
-        if (changed) renderLibrary(false);
-        if (!(j.pending > 0)) break;
-        await new Promise(function (r) { setTimeout(r, 30000); });
-        // ушли с медиатеки — не спрашиваем; вернутся — setTab запустит снова
-        if (!libraryVisible()) { tagsBusy = false; return; }
-      }
-    } catch (e) { /* сервер без /api/tags: остаются метки по названию */ }
-    tagsAt = Date.now();
-    tagsBusy = false;
-  }
-
   // ---- Подключение к существующим функциям -------------------------------------------------------
-  var baseRender = renderLibrary;
-  renderLibrary = function () {
+  // после настоящей перерисовки (renderLibrary только планирует её на следующий кадр)
+  var baseRender = renderLibraryNow;
+  renderLibraryNow = function () {
     var r = baseRender.apply(this, arguments);
     try { sideNavSync(); heroSync(); } catch (e) { console.warn("home.js", e); }
     return r;
@@ -448,7 +440,7 @@
   var baseSetTab = setTab;
   setTab = function () {
     var r = baseSetTab.apply(this, arguments);
-    try { sideNavSync(); heroSync(); heroRefresh(); tagsRefresh(); } catch (e) { console.warn("home.js", e); }
+    try { sideNavSync(); heroSync(); heroRefresh(); } catch (e) { console.warn("home.js", e); }
     return r;
   };
   try {

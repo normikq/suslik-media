@@ -340,7 +340,16 @@ function releaseYear(m){
   const ai=m&&m.aiTitle; if(ai&&ai.status==="accepted"&&ai.year) return Number(ai.year);
   return extractYear(m.name)||extractYear(displayTitle(m))||(m.files||[]).map(f=>extractYear(f.name||f.path)).find(Boolean)||null;
 }
+// Запросы постера раздачи: разбор файлов (pickMainVideo) — один раз на объект раздачи и её ответ ИИ
+const posterQueriesCache = new WeakMap();
 function getPosterQueries(m) {
+  const hit = posterQueriesCache.get(m);
+  if (hit && hit.ai === m.aiTitle) return hit.q;
+  const q = computePosterQueries(m);
+  posterQueriesCache.set(m, { ai: m.aiTitle, q });
+  return q;
+}
+function computePosterQueries(m) {
   const base = displayTitle(m);
   const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
@@ -374,7 +383,27 @@ function getItemTags(m) {
 }
 
 
+// Категория плитки (getItemCategory в index.html): аниме, мультфильм (по названию или по ответам сервера о постерах —
+// animDb из localStorage "animCacheV1", её заполняет главная), сборник и фильм, сериал, прочее
+const CARTOON_REGEX=/мульт(?!сериал)|анимаци|cartoons?|animation|pixar|dreamworks|disney/i;
+function isAnimeName(m){
+  const t=((m.name||"")+" "+escapeTitle(m.name||"")).toLowerCase();
+  return ["anime","аниме","[horriblesubs]","[erai-raws]","[subsplease]","[judas]","[anilibria]","anilibria"].some(w=>t.includes(w));
+}
+function getItemCategory(m,animDb){
+  if(isAnimeName(m)) return "anime";
+  const name=m.name||"";
+  if(CARTOON_REGEX.test(name)||CARTOON_REGEX.test(escapeTitle(name))) return "cartoon";
+  const now=Date.now();
+  if(animDb&&getPosterQueries(m).some(q=>{const h=animDb[q.toLowerCase()];return h&&h.a&&now-h.t<60*864e5;})) return "cartoon";
+  const pl=buildPlaylist(m);
+  if(isCollection(pl,m)) return "movie";
+  if(pl.type==="series") return "series";
+  return pl.file?"movie":"other";
+}
+
 return {
+  getItemCategory,
   setPosterDb, setServerTags, posterDb, seasonOf, formatBytes, escapeTitle, pickMainVideo, VIDEO_EXT, nameSeason, parseEpisode,
   filmsByYear, namedCollection, isCollection, collectionTypeLabel, buildPlaylist, applyAiTitle, buildPlaylistByFiles,
   numberedEpisodesOf, displayTitle, aiPosterQuery, titleKey, playableKind, groupLibraryVersions, tileTitle,

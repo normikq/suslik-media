@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="brand-mark.svg">
   <link rel="icon" href="favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="icon.png">
-  <script src="i18n.js"></script>
+  <script src="i18n.js?v=1"></script>
   <style>
     :root{color-scheme:dark;--bg:#0b0c10;--panel:#141720;--line:#292d3a;--text:#f3f4f8;--muted:#9da4b5;--accent:#b7a0ff;--accent2:#8b70ed}
     *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#19152a 0,#0b0c10 55%);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
@@ -693,7 +693,7 @@ async function api(path, options={}) {
   if (!response.ok) throw new Error(data.error || `Не удалось выполнить запрос (${response.status})`);
   return data;
 }
-function showApp(authenticated) { document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
+function showApp(authenticated) { document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); if (authenticated) document.dispatchEvent(new Event("suslik-authed")); }
 // In the app (1.2+) the library is native: the hidden web copy is not loaded at all.
 function webLibraryNeeded(){ return !document.documentElement.classList.contains("suslik-native"); }
 async function checkSession() {
@@ -877,6 +877,7 @@ function setTab(tab) {
   if (apps) { loadAppVersions(); growth.show(); }
   if (sessions) loadSessions();
   if (library && (!cachedLibrary.length || libraryDirty)) { libraryDirty = false; loadLibrary(); }
+  if (library && renderPending !== null) renderLibrary(renderPending);
 }
 $("showLibraryTab").addEventListener("click", () => setTab("library"));
 $("showAppsTab").addEventListener("click", () => setTab("apps"));
@@ -1109,9 +1110,11 @@ $("refreshLibrary").addEventListener("click", () => {
   $("refreshLibrary").classList.add("loading");
   loadLibrary().finally(() => $("refreshLibrary").classList.remove("loading"));
 });
+let searchTimer = 0;
 $("librarySearch").addEventListener("input", () => {
   if ($("clearLibrarySearch")) $("clearLibrarySearch").classList.toggle("hidden", !$("librarySearch").value.trim());
-  renderLibrary(false);
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => renderLibrary(false), 150); // не на каждую букву
 });
 if ($("clearLibrarySearch")) {
   $("clearLibrarySearch").addEventListener("click", () => {
@@ -1164,13 +1167,25 @@ function formatBytes(value) {
   while(n>=1024 && i<units.length-1){n/=1024;i++;}
   return `${n.toFixed(i===0?0:1)} ${units[i]}`;
 }
-async function loadLibrary() {
+// Снимок медиатеки для мгновенного показа при следующем открытии: сериализация всей библиотеки — не на каждое
+// изменение, а раз в 2 с после последнего
+let snapshotTimer = 0;
+function saveLibrarySnapshot() {
+  clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => { try { localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); } catch {} }, 2000);
+}
+let libraryLoading = null; // идущая загрузка: второй вызов ждёт её же, а не шлёт ещё один запрос
+function loadLibrary() {
+  if (!libraryLoading) libraryLoading = loadLibraryOnce().finally(() => { libraryLoading = null; });
+  return libraryLoading;
+}
+async function loadLibraryOnce() {
   const status=$("libraryStatus"), button=$("refreshLibrary");
   button.disabled=true; status.textContent=tr("library.loading", null, "Загрузка медиатеки…"); status.className="status";
   try {
     const data=await api("/api/library?hls=1"); // только то, что есть на CDN
     cachedLibrary=(data.magnets || []).filter(m=>!isVoiceOverOnly(m));
-    try { localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); } catch {}
+    saveLibrarySnapshot();
     renderLibrary();
     classifyAnimation();
     status.textContent=tr("library.loaded", { count: data.total }, `Загружено раздач: ${data.total}. Список сохранён в браузере.`); status.className="status success";
@@ -1184,14 +1199,6 @@ function escapeTitle(value) {
   s = s.replace(/\b(19|20)\d{2}\b.*$/," ").replace(/[\[\](){}]/g," ").replace(/\s+/g," ").trim();
   return s || String(value || "Untitled").replace(/[._]+/g," ").trim();
 }
-const MEDIA_INFO_KEY="mediaInfoCacheV1";
-const mediaInfoInflight=new Map();
-function readMediaInfoCache(){try{return JSON.parse(localStorage.getItem(MEDIA_INFO_KEY)||"{}")||{};}catch{return {};}}
-// Не больше 600 записей: новые в конце, старые и ошибки старше 6 ч вытесняются (иначе localStorage рано или поздно переполнится).
-function writeMediaInfoCache(key,value){try{const c=readMediaInfoCache();delete c[key];c[key]=value;const now=Date.now();let keys=Object.keys(c);for(const k of keys)if(c[k]&&c[k].__failedAt&&now-c[k].__failedAt>6*3600e3)delete c[k];keys=Object.keys(c);for(const k of keys.slice(0,Math.max(0,keys.length-600)))delete c[k];localStorage.setItem(MEDIA_INFO_KEY,JSON.stringify(c));}catch{}}
-// Два анализа одновременно (столько ffprobe держит сервер): один зависший файл не задерживает остальные плитки.
-const MEDIA_INFO_PARALLEL=2;let mediaInfoRunning=0;const mediaInfoWaiting=[];
-function withMediaInfoSlot(task){return new Promise((resolve,reject)=>{const run=()=>{mediaInfoRunning++;Promise.resolve().then(task).then(resolve,reject).finally(()=>{mediaInfoRunning--;const next=mediaInfoWaiting.shift();if(next)next();});};if(mediaInfoRunning<MEDIA_INFO_PARALLEL)run();else mediaInfoWaiting.push(run);});}
 function pickMainVideo(magnet){
   const vids=(magnet.files||[]).filter(f=>f.type!=="folder" && /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i.test(f.path||""));
   const real=vids.filter(f=>!/\.iso$/i.test(f.path));
@@ -1199,7 +1206,6 @@ function pickMainVideo(magnet){
 }
 const VIDEO_EXT=/\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i;
 const IS_MOBILE=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"");
-const LAST_EP_KEY="lastEpisodeV1";
 // Один сезон в имени раздачи («Show.S02.1080p», «Сезон: 2», «2-й сезон»); диапазон («S01-S03», «1-3 сезон») — ничего
 // (nameSeason в Model.kt). Серии, у которых в файлах сезона нет, берут его, а не 1: иначе 2 сезон в общей плитке — «Сезон 1».
 const NAME_SEASON_RANGE=/(?:season|сезон)[a-zа-яё]*[ ._:]*\d{1,2}[ ._]*[-–][ ._]*\d|\d[ ._]*[-–][ ._]*\d{1,2}[ ._]*(?:-?[a-zа-яё]{1,2}[ ._]*)?(?:season|сезон)|(?:^|[^a-zа-яё0-9])s\d{1,2}[ ._]*[-–][ ._]*s?\d/i;
@@ -1486,15 +1492,18 @@ function posterPathOf(m){
   return null;
 }
 // Постеры готовых раздач, которых ещё нет в сохранённых ответах: понемногу в фоне (не больше 80 за раз), плитки с одним постером сливаются.
-let fillPostersRunning=false;
-async function fillPosterPaths(){
-  if(fillPostersRunning||!cachedLibrary||!cachedLibrary.length) return;
-  fillPostersRunning=true;
+let fillPostersTask=null;
+function fillPosterPaths(){
+  if(!fillPostersTask) fillPostersTask=fillPosterPathsOnce().finally(()=>{ fillPostersTask=null; });
+  return fillPostersTask;
+}
+async function fillPosterPathsOnce(){
+  if(!cachedLibrary||!cachedLibrary.length) return;
   try{
     const todo=[...new Set(cachedLibrary.filter(m=>Number(m.statusCode)===4&&(!posterPathOf(m)||posterTitleUnknown(m))).map(m=>getPosterQueries(m)[0]).filter(Boolean))].slice(0,80);
     for(const q of todo){ await getPoster(q); await wait(120); }
     if(todo.length) renderLibrary(false);
-  }catch{} finally{ fillPostersRunning=false; }
+  }catch{}
 }
 function versionsWord(n){ return n+(n%10>=2&&n%10<=4&&!(n%100>=12&&n%100<=14)?" версии":" версий"); }
 // ---- «Какую версию включить?»: как VersionPicker на ПК (versionSections / versionLine в android/core/.../core/Model.kt) ----
@@ -1668,7 +1677,6 @@ function openVersionPicker(versions){
     }
   });
 }
-function readLastEpisode(id){try{return (JSON.parse(localStorage.getItem(LAST_EP_KEY)||"{}")||{})[id]||null;}catch{return null;}}
 let toastTimer=null;
 function showToast(text,isError){
   let t=document.getElementById("playToast");
@@ -1697,15 +1705,6 @@ function lastWatched(m){
   let best=null;
   for(const f of m.files||[]){ if(f.type==="folder") continue; const w=watchOf(m.id,f); if(w&&(!best||w.at>best.w.at)) best={file:f,w}; }
   return best;
-}
-const TRACK_PREFIX=/^\s*(?:\[[^\]]*\]\s*|\([^)]*\)\s*|(?:фильм|серия|часть|part|movie|vol|cd|диск)?\s*\d{1,3}[\s._-]*)+/i;
-// Что открывает плитка или выбранная версия (versionTarget на ПК): фильм; сериал и сборник — с того, где остановились
-// (по аккаунту, иначе последнее открытое в этом браузере), иначе с первого
-function startFile(magnet,pl){
-  if(pl.type!=="series") return pl.file||null;
-  const all=pl.seasons.flatMap(s=>s.items);
-  const lw=lastWatched(magnet), saved=lw?lw.file.path:readLastEpisode(magnet.id);
-  return ((saved&&all.find(e=>e.file.path===saved))||all[0]).file;
 }
 // У сайта одно место просмотра — страница фильма /watch/<id> (watch.js). Окон файлов и фильма нет с 22.11.
 // Без пути страница сама открывает то, на чём остановились.
@@ -1747,13 +1746,23 @@ function titlesWord(n) { const t = n % 100, u = n % 10; return n + " " + (t >= 1
 let libraryPage = 0, libraryFilterSig = "";
 // Страница — 3 ряда постеров на компьютере и 5 на телефоне: сколько их в ряду, столько и ставится (колонки считает сама сетка).
 let libraryLastPageSize = 0;
+let gridCols = { width: 0, cols: 0 };
 function libraryPageSize() {
   const phone = IS_ANDROID || IS_IOS || window.matchMedia("(max-width: 600px)").matches;
   const rows = phone ? 5 : 3;
   if (libraryViewMode === "list") return rows * (phone ? 2 : 4);
-  const grid = $("libraryResults");
-  let cols = 0;
-  try { grid.className = "library-grid"; cols = getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length; } catch {}
+  // число колонок сетки зависит только от ширины окна: замер (с перестановкой класса и пересчётом раскладки) — раз на ширину
+  const width = window.innerWidth;
+  let cols = gridCols.width === width ? gridCols.cols : 0;
+  if (!cols) {
+    const grid = $("libraryResults");
+    try {
+      grid.className = "library-grid";
+      const tpl = getComputedStyle(grid).gridTemplateColumns;
+      cols = tpl && tpl !== "none" ? tpl.split(" ").filter(Boolean).length : 0; // «none» — сетка скрыта, не запоминаем
+    } catch {}
+    if (cols) gridCols = { width, cols };
+  }
   return (cols || (phone ? 2 : 6)) * rows;
 }
 (function () {
@@ -1799,15 +1808,29 @@ function getAnimDb() {
   }
   return animDbCache;
 }
+let animVersion = 0; // меняется, когда узнали новое о мультфильмах: категории плиток пересчитываются
+let animSaveTimer = 0;
 function recordAnimation(query, isAnim) {
   if (typeof isAnim !== "boolean") return;
   const key = String(query || "").trim().toLowerCase();
   if (!key) return;
   const db = getAnimDb();
+  if (!db[key] || db[key].a !== isAnim) animVersion++;
   db[key] = { a: isAnim, t: Date.now() };
-  try { localStorage.setItem(ANIM_KEY, JSON.stringify(db)); } catch {}
+  // до 80 ответов подряд — одна запись, а не 80 сериализаций
+  clearTimeout(animSaveTimer);
+  animSaveTimer = setTimeout(() => { try { localStorage.setItem(ANIM_KEY, JSON.stringify(db)); } catch {} }, 1000);
 }
+// Запросы постера раздачи: разбор файлов (pickMainVideo) — один раз на объект раздачи и её ответ ИИ
+const posterQueriesCache = new WeakMap();
 function getPosterQueries(m) {
+  const hit = posterQueriesCache.get(m);
+  if (hit && hit.ai === m.aiTitle) return hit.q;
+  const q = computePosterQueries(m);
+  posterQueriesCache.set(m, { ai: m.aiTitle, q });
+  return q;
+}
+function computePosterQueries(m) {
   const base = displayTitle(m);
   const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
@@ -1843,7 +1866,17 @@ function isCartoon(m) {
   if (CARTOON_REGEX.test(name) || CARTOON_REGEX.test(base)) return true;
   return isAnimationKnown(m);
 }
+// Категория плитки: считается по всей медиатеке на каждую перерисовку и в боковой панели — запоминается
+// до нового знания о мультфильмах
+const categoryCache = new WeakMap();
 function getItemCategory(m) {
+  const hit = categoryCache.get(m);
+  if (hit && hit.v === animVersion && hit.ai === m.aiTitle) return hit.c;
+  const c = computeItemCategory(m);
+  categoryCache.set(m, { v: animVersion, ai: m.aiTitle, c });
+  return c;
+}
+function computeItemCategory(m) {
   if (isAnime(m)) return "anime";
   if (isCartoon(m)) return "cartoon";
   const pl = buildPlaylist(m);
@@ -1855,10 +1888,13 @@ function getItemCategory(m) {
 
 let classifyAnimationRunning = false;
 async function classifyAnimation() {
-  fillPosterPaths();
   if (classifyAnimationRunning || !cachedLibrary || !cachedLibrary.length) return;
   classifyAnimationRunning = true;
   try {
+    // ответы о постерах уже говорят, мультфильм ли это: не спрашивать сервер дважды о том же
+    await fillPosterPaths();
+    const pdb = posterDb();
+    for (const [q, h] of Object.entries(pdb)) if (h && typeof h.a === "boolean") recordAnimation(q, h.a);
     const db = getAnimDb();
     const now = Date.now();
     const todo = [];
@@ -1948,7 +1984,25 @@ function getItemSpecs(m) {
 
 function tileSig(m){ return JSON.stringify([m.seasons||0,(serverTagMap[m.id]||[]).join(),m.name,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode,Math.round(magnetWatchFraction(m.id)*100)]); }
 
+// Рендер медиатеки откладывается до следующего кадра и склеивается: снимок, ответ сервера, прогресс, постеры и
+// категории за одно открытие страницы дают одну перерисовку, а не 4–8. Пока медиатека скрыта — только отметка,
+// перерисовка при показе (setTab).
+let renderPending = null; // null — не нужен; иначе animate
+let renderFrame = 0;
+function libraryShown(){ const tab=$("libraryTab"), app=$("appPanel"); return !!tab && !tab.classList.contains("hidden") && !!app && !app.classList.contains("hidden"); }
 function renderLibrary(animate=true) {
+  renderPending = Boolean(renderPending) || Boolean(animate);
+  if (renderFrame || !libraryShown()) return;
+  renderFrame = requestAnimationFrame(flushLibraryRender);
+}
+function flushLibraryRender() {
+  renderFrame = 0;
+  if (renderPending === null || !libraryShown()) return;
+  const animate = renderPending;
+  renderPending = null;
+  renderLibraryNow(animate);
+}
+function renderLibraryNow(animate=true) {
   const target=$("libraryResults"), query=$("librarySearch") ? $("librarySearch").value.trim().toLowerCase() : "";
   const before=new Map(); for(const [id,t] of libraryTiles) if(t.tile.isConnected){ const r=t.tile.getBoundingClientRect(); before.set(id,{x:r.left,y:r.top}); }
   const prevTiles=libraryTiles, nodes=[]; libraryTiles=new Map();
@@ -2084,7 +2138,7 @@ function renderLibrary(animate=true) {
           if(kind==="mine") await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:magnet.id,mine:next})});
           else await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:magnet.id,favorite:next})});
           for(const m of cachedLibrary) if(m.id===magnet.id) m[kind]=next;
-          try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
+          saveLibrarySnapshot();
           renderLibrary(false);
         }catch(err){ b.disabled=false; b.classList.remove("pop"); b.title="Ошибка: "+(err.message||"не удалось"); }
       });
@@ -2125,7 +2179,7 @@ function renderLibrary(animate=true) {
         try{
           await api(downloading?`/api/magnets/${magnet.id}/cancel`:`/api/cards/${magnet.id}/delete`,{method:"POST"});
           cachedLibrary=cachedLibrary.filter(x=>x.id!==magnet.id);
-          try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
+          saveLibrarySnapshot();
           renderLibrary(false);
         }catch(err){ rm.disabled=false; rm.classList.remove("armed"); rm.textContent="Ошибка: "+(err.message||"не удалось").slice(0,60); setTimeout(()=>{rm.textContent=label;},4000); }
       });
@@ -2141,17 +2195,24 @@ function renderLibrary(animate=true) {
   }
   target.replaceChildren(...nodes);
   // Скрытые поиском плитки тоже держим: при стирании запроса они вернутся без перестройки.
-  for(const [id,t] of prevTiles) if(!libraryTiles.has(id) && cachedLibrary.some(m=>m.id===id && tileSig(m)===t.sig)) libraryTiles.set(id,t);
-  // FLIP: оставшиеся плитки плавно переезжают со старого места на новое.
+  if(prevTiles.size){
+    const byId=new Map(cachedLibrary.map(m=>[m.id,m]));
+    for(const [id,t] of prevTiles){ if(libraryTiles.has(id)) continue; const m=byId.get(id); if(m && tileSig(m)===t.sig) libraryTiles.set(id,t); }
+  }
+  // FLIP: оставшиеся плитки плавно переезжают со старого места на новое. Сначала все замеры, потом все сдвиги —
+  // иначе каждая плитка вызывала бы пересчёт раскладки.
   if(before.size && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+    const moves=[];
     for(const [id,t] of libraryTiles){
       const b=before.get(id); if(!b || !t.tile.isConnected) continue;
       const r=t.tile.getBoundingClientRect(), dx=b.x-r.left, dy=b.y-r.top;
-      if(!dx && !dy) continue;
-      t.tile.style.transition="none"; t.tile.style.transform=`translate(${dx}px,${dy}px)`;
-      requestAnimationFrame(()=>requestAnimationFrame(()=>{ t.tile.style.transition="transform .5s cubic-bezier(.22,.8,.24,1)"; t.tile.style.transform="";
-        setTimeout(()=>{ t.tile.style.transition=""; },520); }));
+      if(dx || dy) moves.push([t.tile,dx,dy]);
     }
+    for(const [tile,dx,dy] of moves){ tile.style.transition="none"; tile.style.transform=`translate(${dx}px,${dy}px)`; }
+    if(moves.length) requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      for(const [tile] of moves){ tile.style.transition="transform .5s cubic-bezier(.22,.8,.24,1)"; tile.style.transform=""; }
+      setTimeout(()=>{ for(const [tile] of moves) tile.style.transition=""; },520);
+    }));
   }
 }
 // Ленивая работа для плиток: постер и анализ видео запрашиваются, только когда плитка подходит к экрану.
@@ -2187,18 +2248,11 @@ async function getPoster(title) {
   // no-cache: ответ без title_ru мог остаться в кэше браузера (неделя)
   const task=api("/api/poster?q="+encodeURIComponent(title),{cache:"no-cache"}).then(data=>{
     const u=typeof data.poster==="string" && data.poster.startsWith("/api/poster/img/") ? data.poster : (data.poster||null);
-    posterDb()[key]={u,t:Date.now(),r:typeof data.title_ru==="string"?data.title_ru.trim():""}; savePosterDb();
+    posterDb()[key]={u,t:Date.now(),r:typeof data.title_ru==="string"?data.title_ru.trim():"",...(typeof data.animation==="boolean"?{a:data.animation}:{})}; savePosterDb();
     if (data && typeof data.animation === "boolean") recordAnimation(title, data.animation);
     return u;
   }).catch(()=>null);
   posterCache.set(key,task); return task;
-}
-async function signedMirror(link,name=""){
-  // Players have no session cookie, so the server signs a time-limited mirror URL for this link.
-  // No silent fallback to an unsigned URL: it would look fine but return 401 in every external player.
-  const r=await api("/api/file/mirror-url?link="+encodeURIComponent(link)+(name?"&name="+encodeURIComponent(name):""));
-  if(!r||!r.url) throw new Error("Сервер не подготовил фильм к просмотру. Попробуйте ещё раз.");
-  return r.url;
 }
 // «Назад» со страницы фильма может вернуть сохранённую браузером страницу: там старые прогресс и отметки
 window.addEventListener("pageshow",e=>{ if(e.persisted&&webLibraryNeeded()&&cachedLibrary.length) loadLibrary(); });
@@ -2211,30 +2265,10 @@ checkSession();
   var isAndroid = /Android/i.test(navigator.userAgent || "");
   if (!isAndroid) return;
   document.documentElement.classList.add("android-device");
-  var hidePotPlayer = function (root) {
-    if (!root || !root.querySelectorAll) return;
-    root.querySelectorAll("button,a,[role='button']").forEach(function (el) {
-      if (/potplayer/i.test((el.textContent || "") + " " + (el.getAttribute("aria-label") || ""))) {
-        el.remove();
-      }
-    });
-  };
-  hidePotPlayer(document);
-  new MutationObserver(function (records) {
-    records.forEach(function (record) {
-      record.addedNodes.forEach(function (node) {
-        if (node.nodeType === 1) {
-          if (/potplayer/i.test(node.textContent || "")) hidePotPlayer(node.parentNode || node);
-          hidePotPlayer(node);
-        }
-      });
-    });
-  }).observe(document.documentElement, { childList: true, subtree: true });
 })();
 </script>
 
-<script src="hls-player.js" defer></script>
-<script src="home.js?v=10" defer></script>
-<script src="order.js?v=1" defer></script>
+<script src="home.js?v=11" defer></script>
+<script src="order.js?v=2" defer></script>
 </body>
 </html>

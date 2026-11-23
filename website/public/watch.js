@@ -356,6 +356,7 @@
       document.title = "Вход — Suslik Media";
       return only("wpLogin");
     }
+    const watchReady = loadWatch(); // прогресс — одновременно с медиатекой, а не после неё
     let lib;
     try { lib = await api("/api/library?hls=1"); } catch (e) { return showMissing(e.message); } // только то, что есть на CDN
     const L = root.SuslikLibrary;
@@ -393,12 +394,10 @@
     renderVersions();
     renderShelf();
     renderAi();
-    loadTags();
     loadDetails();
 
     // Где остановились — до выбора серии (без ?s&e/?f): не дольше 3 с
     let watchLate = false;
-    const watchReady = loadWatch();
     await Promise.race([watchReady, new Promise(r => setTimeout(() => { watchLate = true; r(); }, 3000))]);
     let saved = null;
     if (kind !== "movie") {
@@ -474,9 +473,10 @@
 
   // «Смотрите также»: готовые раздачи той же категории (если мало — любые), до 6 штук
   function renderRelated() {
-    const L = S.L, cat = L.getItemCategory ? L.getItemCategory(S.m) : null;
+    const L = S.L, anim = readJson("animCacheV1") || {}; // ответы о мультфильмах, их собирает главная
+    const cat = L.getItemCategory ? L.getItemCategory(S.m, anim) : null;
     const ready = S.list.filter(x => x.id !== S.m.id && Number(x.statusCode) === 4);
-    const same = cat ? ready.filter(x => L.getItemCategory(x) === cat) : [];
+    const same = cat ? ready.filter(x => L.getItemCategory(x, anim) === cat) : [];
     const picked = same.concat(ready.filter(x => same.indexOf(x) < 0)).slice(0, 6);
     if (!picked.length) return;
     const grid = $("wpRelatedGrid");
@@ -530,15 +530,6 @@
       $("wpFactsNote").textContent = "Подробности о фильме сервер пока не нашёл.";
       show($("wpFactsNote"), !info.overview);
     } catch (e) { /* без описания */ }
-  }
-
-  function loadTags() {
-    api("/api/tags").then(r => {
-      if (!r || !r.tags) return;
-      S.L.setServerTags(r.tags); // метки сервера по самому файлу (ffprobe) точнее, чем по названию
-      renderHead(S.details || {});
-      renderVersions();
-    }).catch(() => {});
   }
 
   function loadWatch() {

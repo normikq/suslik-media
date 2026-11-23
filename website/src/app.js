@@ -148,7 +148,7 @@ function createApp() {
           if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);
         } else if (
           /\.woff2$/i.test(filePath) ||
-          (/\.(?:css|js)$/i.test(filePath) && res.req && res.req.query && res.req.query.v)
+          (/\.(?:css|js|json)$/i.test(filePath) && res.req && res.req.query && res.req.query.v)
         ) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         }
