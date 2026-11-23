@@ -400,6 +400,55 @@ test("отмена в encoding снимает задания из очереди
   assert.deepEqual(ctx.removed, ["1000"]);
 });
 
+test("отмена в encoding останавливает и идущее кодирование", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+  ctx.jobs["1000|Biutiful.2010.mkv"] = { job_id: "j2", state: "running" };
+  await orders.cancel(r.order_id, user);
+  assert.deepEqual(ctx.cancelled, ["j2"]);
+  assert.equal(order(r.order_id).status, "cancelled");
+});
+
+test("снято в админке: заказ не ставит задание снова и завершается с понятной причиной", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  const id = r.order_id;
+  await orders.submit(id, {}, user);
+  await orders.approve(id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+  assert.equal(order(id).status, "encoding");
+  const before = ctx.enq.length;
+  // админка сняла задание: события нет у чужих раздач, своё помечает файл
+  orders._onJobRemoved({ ad_id: "999", path: "Biutiful.2010.mkv" });
+  assert.equal(order(id).status, "encoding");
+  orders._onJobRemoved({ ad_id: "1000", path: "Biutiful.2010.mkv" });
+  ctx.clock += 10 * 60 * 1000;
+  await orders.tick();
+  await orders.tick();
+  assert.equal(ctx.enq.length, before, "задание не поставлено снова");
+  assert.equal(order(id).status, "failed");
+  assert.equal(order(id).error.reason, "кодирование снято в админке");
+});
+
+test("потерянное задание (не снятое в админке) по-прежнему ставится снова", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+  const before = ctx.enq.length;
+  ctx.clock += 10 * 60 * 1000;
+  await orders.tick();
+  assert.equal(ctx.enq.length, before + 1);
+  assert.equal(order(r.order_id).status, "encoding");
+});
+
 // (g4) отмена раздачи, уже бывшей в медиатеке
 test("отмена не удаляет раздачу, если она уже была в медиатеке (in_library)", async () => {
   const ctx = setup();

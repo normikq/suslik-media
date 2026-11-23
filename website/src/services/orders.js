@@ -1612,6 +1612,11 @@ function refreshEncoding(o) {
       o.seen_by = [];
       o.eta_at = null;
       o.eta_s = null;
+    } else if (total && failed && ready + failed === total && (o.files || []).every(f => f.status === "ready" || f.error === REMOVED_REASON)) {
+      o.status = "failed";
+      o.error = { stage: "encoding", reason: total > 1 && ready ? `кодирование ${failed} из ${total} серий снято в админке` : "кодирование снято в админке", at: nowS() };
+      o.eta_at = null;
+      o.eta_s = null;
     } else if (total && failed && ready + failed === total) {
       o.status = "failed";
       o.error = { stage: "encoding", reason: total > 1 ? `не закодировано ${failed} из ${total} серий` : "не удалось закодировать", at: nowS() };
@@ -1641,14 +1646,16 @@ async function cancel(id, user) {
   }
   const prev = o.status;
   if (DROP_ON_CANCEL.has(prev)) await dropMagnet(o);
+  o.status = "cancelled"; // до снятия заданий: событие job-removed не должно помечать файлы этого заказа
   if (prev === "encoding") {
-    // готовые серии остаются; ждущие в очереди задания снимаются, идущее докодируется; раздача — после конца кодирования
+    // готовые серии остаются; задания снимаются — и ждущие, и идущее (воркер бросает его, §19), если файл не нужен
+    // другому активному заказу; раздача удаляется после этогонца кодирования
     const store = D.hlsStore();
     const hls = D.hls();
     for (const f of o.files || []) {
       if (f.status === "ready") continue;
       const j = store.jobForFile ? store.jobForFile(o.ad_id, f.path) : null;
-      if (j && j.state === "queued") {
+      if (j && (j.state === "queued" || j.state === "running") && !neededByOther(o, f.path)) {
         try {
           hls.cancelJob(j.job_id);
         } catch {
@@ -1658,13 +1665,42 @@ async function cancel(id, user) {
     }
     o.drop_after_encode = true;
   }
-  o.status = "cancelled";
   o.cancelled_by = uid;
   o.eta_at = null;
   o.eta_s = null;
   save(o);
   if (prev === "encoding") await maybeDropAfterEncode(o);
   return { status: o.status };
+}
+
+/** Тот же файл кодируется для другого активного заказа — его задание не снимаем. */
+function neededByOther(o, path) {
+  for (const x of orders.values()) {
+    if (x === o || x.status !== "encoding" || String(x.ad_id) !== String(o.ad_id)) continue;
+    if ((x.files || []).some(f => f.path === path && f.status !== "ready")) return true;
+  }
+  return false;
+}
+
+const REMOVED_REASON = "снято в админке";
+
+/**
+ * Видео-задание снято (hls "job-removed": кнопка в админке, очистка очереди): файл заказа помечается снятым, и заказ
+ * не ставит его снова (раньше считал задание потерянным и возвращал в очередь).
+ */
+function onJobRemoved(ev) {
+  if (!ev || ev.ad_id == null || !ev.path) return;
+  for (const o of orders.values()) {
+    if (o.status !== "encoding" || String(o.ad_id) !== String(ev.ad_id)) continue;
+    let hit = false;
+    for (const f of o.files || []) {
+      if (f.path !== ev.path || f.status === "ready") continue;
+      f.status = "failed";
+      f.error = REMOVED_REASON;
+      hit = true;
+    }
+    if (hit) refreshEncoding(o);
+  }
 }
 
 async function maybeDropAfterEncode(o) {
@@ -1908,7 +1944,12 @@ async function tick() {
 }
 
 let timer = null;
+let removedHooked = false;
 function start() {
+  if (!removedHooked) {
+    removedHooked = true;
+    try { require("./hls").events.on("job-removed", ev => { try { onJobRemoved(ev); } catch (e) { console.warn("[orders] job-removed:", e.message); } }); } catch {}
+  }
   if (timer || !config.ORDER_TICKER) return;
   timer = setInterval(() => tick(), TICK_MS);
   timer.unref?.();
@@ -1955,6 +1996,7 @@ module.exports = {
   _setDeps(d) {
     deps = d ? { ...deps, ...d } : defaultDeps();
   },
+  _onJobRemoved: onJobRemoved,
   _reset() {
     orders.clear();
     inflightSearch.clear();

@@ -41,7 +41,8 @@ const sec = now => Math.floor(now / 1000);
 const EXT_DIR_RE = /^x[0-7]$/; // §18: папки внешних озвучек внутри профиля
 
 // События для связанных модулей (внешние озвучки §18, services/hls-audio.js) без жёсткой связности:
-// "profile-ready" { hls_id, profile } — после done видео-профиля; "probe" { ad_id, path, size, fingerprint } — отпечаток файла.
+// "profile-ready" { hls_id, profile } — после done видео-профиля; "probe" { ad_id, path, size, fingerprint } — отпечаток файла;
+// "job-removed" { ad_id, path, hls_id, running } — видео-задание снято (админка или отмена заказа): заказ не ставит его снова.
 const events = new EventEmitter();
 function emit(name, payload) {
   try {
@@ -1635,7 +1636,10 @@ function removeJob(job, now) {
   if (store.isAudioJob(job)) {
     dropAudioOf(job, taken);
     settleCopy(job.hls_id);
-  } else dropEncodingOf(job);
+  } else {
+    dropEncodingOf(job);
+    emit("job-removed", { ad_id: String(job.ad_id), path: job.path, hls_id: job.hls_id, running: live });
+  }
   return live ? "running" : "queued";
 }
 

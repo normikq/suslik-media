@@ -424,3 +424,19 @@ test("done v1-copy: v1 не выдаётся, пока подбираются о
   assert.equal(second.profile, "v1");
   assert.ok(store.getAsset(id).profiles["v1-copy"].manifest.audio.some(e => e.external));
 });
+
+test("снятие видео-задания (админка) — событие job-removed для заказов", () => {
+  const seen = [];
+  const on = ev => seen.push(ev);
+  hls.events.on("job-removed", on);
+  try {
+    const r = hls.enqueue({ ad_id: "930001", path: "Removed.Film.2020.mkv", size: 1e9, priority: 2 });
+    hls.cancelJob(r.job.job_id);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].ad_id, "930001");
+    assert.equal(seen[0].path, "Removed.Film.2020.mkv");
+    assert.equal(seen[0].running, false);
+  } finally {
+    hls.events.off("job-removed", on);
+  }
+});
