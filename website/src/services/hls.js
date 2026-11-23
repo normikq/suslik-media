@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const { EventEmitter } = require("events");
 const config = require("../config");
 const store = require("./hls-store");
+const { audioDisplayNames } = require("./track-name");
 
 // ---- HLS: серверное ядро (docs/HLS.md, задача T3) ------------------------------------------------------------
 // Идентификаторы (§4), подписи CDN и master.m3u8 (§6), переиспользование ассетов (§8), direct_ok (§9),
@@ -1395,11 +1396,14 @@ function masterPlaylist(id, exp, opts = {}) {
   const subs = man.subtitles || [];
   const defAudio = audio.findIndex(x => x.default);
   const usedNames = new Map();
+  // дорожки из файла — коротко и по-русски («Русский (Dub | DD 5.1 @ 640 kbps - Blu-ray EUR)» → «Дубляж»): в манифесте
+  // остаётся исходное имя, правило — services/track-name.js
+  const shown = audioDisplayNames(audio.map(x => ({ name: x.external ? "" : x.name, language: x.language })));
   audio.forEach((x, i) => {
     // внешняя озвучка — с текущим названием и языком из ext_audio (переименование не требует перекодирования);
     // одинаковые NAME в группе запрещены (RFC 8216 §4.3.4.1.1) — «Русская», «Русская 2»
     const e = x.external && a.ext_audio && typeof a.ext_audio === "object" ? a.ext_audio[x.external.key] : null;
-    const base = cleanName((e && e.name) || x.name) || x.dir;
+    const base = cleanName(e ? e.name || x.name : shown[i] || x.name) || x.dir;
     const k = base.toLowerCase();
     const cnt = (usedNames.get(k) || 0) + 1;
     usedNames.set(k, cnt);

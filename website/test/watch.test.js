@@ -149,23 +149,6 @@ test("qualityOptions, subtitleOptions, trackLabel: опции плеера", () 
   assert.equal(watch.trackLabel({ name: "", lang: "" }, 1), "Дорожка 2");
 });
 
-test("audioLabels: озвучки без кодека, каналов, битрейта и кода языка; совпавшие различает источник", () => {
-  const t = (name, lang = "ru") => ({ name, lang });
-  assert.deepEqual(watch.audioLabels([
-    t("Русский (Dub | DD 5.1 @ 640 kbps - Blu-ray EUR)"),
-    t("Русский (Dub | DTS 5.1 @ 1509 kbps - Custom)"),
-    t("Русский (AVO | DTS 5.1 @ 1509 kbps - Yu.Serbin)"),
-    t("Русский (AVO | DTS 5.1 @ 1509 kbps - V.Nazarov)")
-  ]), ["Дубляж (Blu-ray EUR)", "Дубляж (Custom)", "Авторский · Yu.Serbin", "Авторский · V.Nazarov"]);
-  assert.deepEqual(watch.audioLabels([
-    t("Русский (MVO LostFilm)"),
-    t("English (Original | DTS-HD MA 5.1)", "en"),
-    t("Русский"),
-    t("", "")
-  ]), ["Многоголосый · LostFilm", "English · Оригинал", "Русский", "Дорожка 4"]);
-  // одинаковые без источника — с номером
-  assert.deepEqual(watch.audioLabels([t("Русский (Dub | AC3 5.1)"), t("Русский (Dub | AAC 2.0)")]), ["Дубляж 1", "Дубляж 2"]);
-});
 
 test("overlayFor и playerHref: оверлей и ссылки на внешние плееры", () => {
   assert.equal(watch.overlayFor({ kind: "hls" }), null);

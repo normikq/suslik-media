@@ -187,74 +187,6 @@
     return name || lang || (word || "Дорожка") + " " + (i + 1);
   }
 
-  // ---- Названия озвучек без технических подробностей ----
-  // «Русский (Dub | DD 5.1 @ 640 kbps - Blu-ray EUR)» → «Дубляж», «Русский (AVO | DTS 5.1 @ 1509 kbps - Yu.Serbin)» →
-  // «Авторский · Yu.Serbin». Кодек, каналы, битрейт и код языка уходят; язык пишется, только если он не русский.
-  const AUDIO_KINDS = [
-    // сокращения трекеров: ПД/D — дубляж, ПМ/ЛМ/P/L — многоголосый, ЛД/L2 — двухголосый, АП/A — авторский, ПО/ЛО/L1 — одноголосый
-    [/^(?:dub|dubbing|дубляж|дублированный|полное дублирование|пд|d)$/i, "Дубляж"],
-    [/^(?:mvo|многоголосый|многоголосый закадровый|проф\.? многоголосый|пм|лм|p|l)$/i, "Многоголосый"],
-    [/^(?:dvo|двухголосый|пд2|лд|l2|p2)$/i, "Двухголосый"],
-    [/^(?:avo|авторский|авторский перевод|ап|a)$/i, "Авторский"],
-    [/^(?:vo|svo|одноголосый|по|ло|l1|p1)$/i, "Одноголосый"],
-    [/^(?:original|orig|оригинал|оригинальная)$/i, "Оригинал"],
-    [/^(?:commentary|комментари[ийя]\S*)(?:\s.*)?$/i, "Комментарии"]
-  ];
-  const AUDIO_TECH = /^(?:dd\+?|ddp\d?(?:\.\d)?|e-?ac-?3|ac-?3|dts(?:-?hd)?|dts-?(?:es|x)|ma|hra|truehd|atmos|aac(?:-?lc)?|flac|l?pcm|opus|mp3|mp2|vorbis|\d\.\d(?:ch)?|\d+(?:[.,]\d+)?\s*k?bps|kbps|@|ch|stereo|mono|surround|hd|hi-?res)$/i;
-  const AUDIO_SOURCE = /^(?:blu-?ray|bd|bdrip|bdremux|remux|uhd|web(?:-?dl|rip)?|hdtv|dvd|eur|usa|uk|rus|ru|ukr|custom|itunes|netflix|nf|amzn|amazon|hulu|okko|ivi|kion|kinopoisk|кинопоиск|tvrip|satrip|r5|ts|line)$/i;
-  const LANG_BASE = /^(русский|русская|english|українська|беларуская|қазақша|日本語|한국어|中文|français|deutsch|español|italiano|português|polski|čeština|türkçe|[a-z]{2,3})\s*\((.*)\)$/i;
-
-  function audioParts(t) {
-    let name = t && typeof t.name === "string" ? t.name.trim() : "";
-    const lang = t && typeof t.lang === "string" ? t.lang.trim().toLowerCase() : "";
-    let base = "";
-    const m = LANG_BASE.exec(name);
-    if (m) { base = m[1]; name = m[2]; } else if (/^(?:русский|russian)$/i.test(name)) { base = name; name = ""; }
-    const russian = /^(?:ru|rus|russian)$/.test(lang) || /^русск/i.test(base) || (!base && !lang);
-    let kind = "", author = [], source = [];
-    for (const seg of name.split(/\s*[|;\/]\s*|\s+[-–—]\s+|\s*,\s*|\s*@\s*/)) {
-      const words = seg.replace(/[()[\]]/g, " ").split(/\s+/).filter(Boolean).filter(w => !AUDIO_TECH.test(w));
-      const text = words.join(" ").replace(/\b\d+\s*$/, "").trim();
-      if (!text) continue;
-      let k = AUDIO_KINDS.find(([re]) => re.test(text));
-      let rest = "";
-      if (!k) {
-        // «MVO LostFilm»: тип первым словом, дальше — студия
-        k = AUDIO_KINDS.find(([re]) => re.test(words[0]));
-        if (k) rest = words.slice(1).join(" ");
-      }
-      if (k && !kind) kind = k[1];
-      if (k) {
-        if (rest) author.push(rest);
-        continue;
-      }
-      if (words.every(w => AUDIO_SOURCE.test(w))) { source.push(text); continue; }
-      author.push(text);
-    }
-    const head = russian ? "" : (base && !/^[a-z]{2,3}$/i.test(base) ? base : (lang ? lang.toUpperCase() : base));
-    return { head, base, kind, author: author.join(", "), source: source.join(" "), raw: t && t.name };
-  }
-
-  /** Подписи озвучек списка: коротко, а совпавшие различает источник («Blu-ray EUR») или номер. */
-  function audioLabels(list, word) {
-    const parts = (list || []).map(audioParts);
-    const label = p => [p.head, p.kind, p.author].filter(Boolean).join(" · ");
-    const out = parts.map((p, i) => label(p) || p.base || trackLabel(list[i], i, word));
-    const count = new Map();
-    for (const x of out) count.set(x, (count.get(x) || 0) + 1);
-    const seen = new Map();
-    return out.map((x, i) => {
-      if (count.get(x) < 2) return x;
-      const n = (seen.get(x) || 0) + 1;
-      seen.set(x, n);
-      return parts[i].source ? `${x} (${parts[i].source})` : `${x} ${n}`;
-    }).map((x, i, all) => {
-      // источник не различил (два «Blu-ray») — номер
-      const dup = all.filter(y => y === x).length > 1;
-      return dup ? `${x} ${all.slice(0, i + 1).filter(y => y === x).length}` : x;
-    });
-  }
-
   /** Пункты «Качество»: Авто (сейчас …) и уровни сверху вниз; уровней меньше двух — пусто (поле скрыто). */
   function qualityOptions(state) {
     const levels = state && Array.isArray(state.levels) ? state.levels : [];
@@ -925,11 +857,10 @@
     box.replaceChildren();
     show($("wpAudioBox"), audio.length > 1);
     if (audio.length > 1) {
-      const names = audioLabels(audio);
       audio.forEach((t, i) => {
         const on = t.index === state.audioIndex;
-        const b = el("button", "wp-choice" + (on ? " on" : ""), names[i]);
-        b.title = (t && t.name) || "";
+        // название — уже готовое от сервера (master.m3u8, services/track-name.js)
+        const b = el("button", "wp-choice" + (on ? " on" : ""), (t && typeof t.name === "string" && t.name.trim()) || trackLabel(t, i));
         b.type = "button";
         b.setAttribute("role", "radio");
         b.setAttribute("aria-checked", String(on));
@@ -1004,7 +935,7 @@
 
   return {
     sitePaths, parseQuery, kindOf, flatItems, otherFiles, fromOldAddress, resumeSec, clockText, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
-    watchBadge, trackLabel, audioLabels, qualityOptions, subtitleOptions, overlayFor, playerHref, qualityOf, versionLabel,
+    watchBadge, trackLabel, qualityOptions, subtitleOptions, overlayFor, playerHref, qualityOf, versionLabel,
     formatBytes, runtimeText, dateText, factRows, aboutTitle
   };
 });
