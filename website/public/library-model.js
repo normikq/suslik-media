@@ -324,7 +324,9 @@ function posterTitleUnknown(m){
 }
 function posterPathOf(m){
   const db=posterDb();
-  for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&typeof h.u==="string"&&h.u.startsWith("/api/poster/img/")) return h.u; }
+  // принятый ответ ИИ: только его постер — запомненный по названию раздачи бывает чужим фильмом
+  const ai=aiPosterQuery(m);
+  for(const q of ai?[ai]:getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&typeof h.u==="string"&&h.u.startsWith("/api/poster/img/")) return h.u; }
   return null;
 }
 // Год выхода из имени: «(2001)» важнее, потом отдельно стоящий год
