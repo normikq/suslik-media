@@ -19,7 +19,7 @@ const send = (res, fn) => {
 
 router.get("/api/comments/:id", requireLogin, apiLimiter, (req, res) => send(res, () => comments.list(req.params.id, req.user)));
 router.post("/api/comments/:id", requireLogin, apiLimiter, (req, res) =>
-  send(res, () => comments.add(req.params.id, { text: req.body?.text, spoiler: req.body?.spoiler === true }, req.user)));
+  send(res, () => comments.add(req.params.id, { text: req.body?.text, spoiler: req.body?.spoiler === true, parent: typeof req.body?.parent === "string" ? req.body.parent.slice(0, 32) : null }, req.user)));
 router.delete("/api/comments/:id/:cid", requireLogin, apiLimiter, (req, res) =>
   send(res, () => comments.remove(req.params.id, req.params.cid, req.user)));
 

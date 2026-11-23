@@ -54,6 +54,29 @@ test("комментарии: удалить может автор или адм
   assert.throws(() => comments.remove("101", c.id, ann), e => e.status === 404);
 });
 
+test("ответы: ветка под комментарием, ответ на ответ — туда же с «кому», удаление не рвёт ветку", () => {
+  comments._reset();
+  const top = comments.add("101", { text: "Кто смотрел режиссёрскую?" }, ann, 1_000);
+  const r1 = comments.add("101", { text: "Я, она длиннее", parent: top.id }, bob, 20_000);
+  const r2 = comments.add("101", { text: "На сколько?", parent: r1.id }, ann, 40_000);
+  assert.throws(() => comments.add("101", { text: "x", parent: "nope" }, bob, 60_000), e => e.status === 404);
+  let v = comments.list("101", ann);
+  assert.equal(v.total, 3);
+  assert.equal(v.comments.length, 1, "ответы — не отдельные комментарии");
+  assert.deepEqual(v.comments[0].replies.map(r => [r.name, r.text, r.to]), [["Боб", "Я, она длиннее", null], ["Аня", "На сколько?", "Боб"]]);
+  // автор удалил комментарий с ответами — на его месте «удалён», ответы на месте
+  comments.remove("101", top.id, ann);
+  v = comments.list("101", ann);
+  assert.equal(v.comments[0].deleted, true);
+  assert.equal(v.comments[0].text, "");
+  assert.equal(v.comments[0].replies.length, 2);
+  assert.equal(v.total, 2);
+  // ответить в ветку удалённого можно; убрали все ответы — уходит и «удалён»
+  comments.remove("101", r2.id, ann);
+  comments.remove("101", r1.id, admin);
+  assert.deepEqual(comments.list("101", ann).comments, []);
+});
+
 test("комментарии через API: вход обязателен, POST и DELETE работают, чужое не удалить", async () => {
   process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-do-not-use";
   const users = require("../src/services/users");
@@ -80,6 +103,10 @@ test("комментарии через API: вход обязателен, POST
     const got = await call("GET", "/api/comments/101", b);
     assert.equal(got.body.comments.length, 1);
     assert.equal(got.body.comments[0].text, "Смотрели всей семьёй");
+    const reply = await call("POST", "/api/comments/101", b, { text: "И мы", parent: posted.body.id });
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    assert.equal((await call("GET", "/api/comments/101", a)).body.comments[0].replies[0].text, "И мы");
+    assert.equal((await call("DELETE", `/api/comments/101/${reply.body.id}`, b)).status, 200);
     assert.equal((await call("DELETE", `/api/comments/101/${posted.body.id}`, b)).status, 403);
     assert.equal((await call("DELETE", `/api/comments/101/${posted.body.id}`, a)).status, 200);
     assert.equal((await call("GET", "/api/comments/101", a)).body.comments.length, 0);
