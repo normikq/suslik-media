@@ -435,6 +435,7 @@
       else { const w = $("wpOverlayWatch"); if (w && !w.classList.contains("hidden")) w.click(); }
     });
     renderRelated();
+    setupComments();
     $("wpNextCancel").addEventListener("click", cancelNext);
     $("wpNextNow").addEventListener("click", () => { const n = S.next && S.next.item; cancelNext(); if (n) select(n, { push: true, autoplay: true }); });
     $("wpQuality").addEventListener("change", e => { if (S.ctl) S.ctl.setQuality(Number(e.target.value)); });
@@ -473,6 +474,89 @@
   }
 
   // «Смотрите также»: готовые раздачи той же категории (если мало — любые), до 6 штук
+  // ---- Комментарии (services/comments.js): к записи фильма, новые сверху ----
+  function agoText(ms) {
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return "только что";
+    const m = Math.round(s / 60);
+    if (m < 60) return m + " мин назад";
+    const h = Math.round(m / 60);
+    if (h < 24) return h + " ч назад";
+    const d = new Date(ms);
+    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  }
+
+  function commentRow(c) {
+    const row = el("div", "wp-c");
+    const ava = el("div", "wp-c-ava");
+    if (c.avatar) { const img = el("img"); img.alt = ""; img.decoding = "async"; img.referrerPolicy = "no-referrer"; img.src = c.avatar; ava.append(img); }
+    else ava.textContent = (String(c.name || "?").trim()[0] || "?").toUpperCase();
+    const body = el("div");
+    const head = el("div", "wp-c-head");
+    head.append(el("span", "wp-c-name", c.name || "Без имени"));
+    const time = el("span", "wp-c-time", agoText(c.at));
+    time.title = new Date(c.at).toLocaleString("ru-RU");
+    head.append(time);
+    if (c.spoiler) head.append(el("span", "wp-c-tag", "спойлер"));
+    if (c.can_delete) {
+      const del = el("button", "wp-c-del", "Удалить");
+      del.type = "button";
+      del.addEventListener("click", async () => {
+        if (!confirm("Удалить комментарий?")) return;
+        try {
+          await api("/api/comments/" + encodeURIComponent(S.m.id) + "/" + encodeURIComponent(c.id), { method: "DELETE" });
+          loadComments();
+        } catch (e) { alert(e.message); }
+      });
+      head.append(del);
+    }
+    const text = el("p", "wp-c-text" + (c.spoiler ? " spoiler" : ""), c.text);
+    if (c.spoiler) {
+      text.title = "Спойлер — нажмите, чтобы прочитать";
+      text.addEventListener("click", () => { text.classList.remove("spoiler"); text.title = ""; }, { once: true });
+    }
+    body.append(head, text);
+    row.append(ava, body);
+    return row;
+  }
+
+  async function loadComments() {
+    let r;
+    try { r = await api("/api/comments/" + encodeURIComponent(S.m.id)); } catch (e) { show($("wpComments"), false); return; }
+    show($("wpComments"), true);
+    show($("wpCommentForm"), Boolean(r.can_post));
+    show($("wpCommentReadOnly"), !r.can_post);
+    const list = r.comments || [];
+    $("wpCommentsCount").textContent = list.length ? String(list.length) : "";
+    const box = $("wpCommentList");
+    box.replaceChildren();
+    if (!list.length) box.append(el("p", "wp-muted wp-small wp-cempty", r.can_post ? "Пока никто не написал — будьте первым." : "Пока комментариев нет."));
+    for (const c of list) box.append(commentRow(c));
+  }
+
+  function setupComments() {
+    const form = $("wpCommentForm"), ta = $("wpCommentText"), left = $("wpCommentLeft"), err = $("wpCommentError"), send = $("wpCommentSend");
+    const count = () => { const n = 1000 - ta.value.length; left.textContent = n < 200 ? "осталось " + n : ""; };
+    ta.addEventListener("input", count);
+    ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit(); });
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      const text = ta.value.trim();
+      if (!text) return;
+      send.disabled = true;
+      err.textContent = "";
+      try {
+        await api("/api/comments/" + encodeURIComponent(S.m.id), { method: "POST", body: JSON.stringify({ text, spoiler: $("wpCommentSpoiler").checked }) });
+        ta.value = "";
+        $("wpCommentSpoiler").checked = false;
+        count();
+        await loadComments();
+      } catch (x) { err.textContent = x.message; }
+      finally { send.disabled = false; }
+    });
+    loadComments();
+  }
+
   function renderRelated() {
     const L = S.L, cat = L.getItemCategory ? L.getItemCategory(S.m) : null;
     const ready = S.list.filter(x => x.id !== S.m.id && Number(x.statusCode) === 4);

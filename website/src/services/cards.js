@@ -687,6 +687,14 @@ function liveSource(ad, path) {
 }
 
 /** Все id той же записи; id сразу у двух разных записей (провайдер выдал заново) — только он сам. */
+/** Id записи каталога для id страницы (свой, прежний после слияния или id раздачи); нет — null. */
+function cardKey(id) {
+  init();
+  const key = String(id ?? "");
+  const c = db.card(key) || (db.releaseOfRef(key) ? db.card(db.releaseOfRef(key).card) : null);
+  return c ? String(c.id) : null;
+}
+
 function idsFor(id) {
   init();
   const key = String(id ?? "");
@@ -853,6 +861,7 @@ module.exports = {
   catchUp,
   isPresent,
   idsFor,
+  cardKey,
   isReused,
   liveSource,
   slotSiblings,

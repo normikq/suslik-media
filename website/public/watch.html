@@ -110,6 +110,21 @@
       </div>
     </section>
 
+    <section class="wp-comments" id="wpComments" aria-label="Комментарии">
+      <div class="wp-related-head"><h2 class="wp-h2">Комментарии <span class="wp-muted" id="wpCommentsCount"></span></h2></div>
+      <form class="wp-cform hidden" id="wpCommentForm">
+        <textarea id="wpCommentText" rows="3" maxlength="1000" placeholder="Что думаете о фильме?" aria-label="Комментарий"></textarea>
+        <div class="wp-cform-row">
+          <label class="wp-check"><input type="checkbox" id="wpCommentSpoiler"> Спойлер</label>
+          <span class="wp-muted wp-small" id="wpCommentLeft"></span>
+          <span class="wp-muted wp-small wp-cerr" id="wpCommentError" role="status"></span>
+          <button type="submit" class="wp-btn primary" id="wpCommentSend">Отправить</button>
+        </div>
+      </form>
+      <p class="wp-muted wp-small hidden" id="wpCommentReadOnly">Писать комментарии можно, войдя через Discord.</p>
+      <div class="wp-clist" id="wpCommentList"></div>
+    </section>
+
     <section class="wp-related hidden" id="wpRelated" aria-label="Смотрите также">
       <div class="wp-related-head"><h2 class="wp-h2">Смотрите также</h2><a class="wp-link" id="wpRelatedAll" href="../">Вся коллекция →</a></div>
       <div class="wp-related-grid" id="wpRelatedGrid"></div>
@@ -118,6 +133,6 @@
 </main>
 <script src="../library-model.js?v=3"></script>
 <script src="../hls-player.js" defer></script>
-<script src="../watch.js?v=5" defer></script>
+<script src="../watch.js?v=6" defer></script>
 </body>
 </html>
