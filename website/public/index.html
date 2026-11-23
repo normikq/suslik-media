@@ -1197,26 +1197,6 @@ function pickMainVideo(magnet){
   const real=vids.filter(f=>!/\.iso$/i.test(f.path));
   return (real.length?real:vids).sort((a,b)=>(Number(b.size)||0)-(Number(a.size)||0))[0]||null;
 }
-function loadTileMediaInfo(magnet,line,fileArg){
-  const file=fileArg||pickMainVideo(magnet);
-  if(!file){return;}
-  const key=magnet.id+"|"+file.path;
-  line.dataset.key=key;
-  const show=m=>{if(line.dataset.key!==key)return;line.textContent=formatMediaInfo(m);line.title=file.path;line.classList.remove("media-pending");};
-  const cached=readMediaInfoCache()[key];
-  if(cached && !cached.__failedAt){show(cached);return;}
-  if(cached && Date.now()-cached.__failedAt < 6*3600e3){line.textContent="";line.classList.remove("media-pending");return;}
-  line.textContent="";line.title="";line.classList.add("media-pending");
-  let p=mediaInfoInflight.get(key);
-  if(!p){
-    p=withMediaInfoSlot(async()=>{
-      const r=await api("/api/media-metadata",{method:"POST",body:JSON.stringify({link:file.sourceLink||"",magnetId:magnet.id,path:file.path})});
-      writeMediaInfoCache(key,r.metadata);return r.metadata;
-    }).finally(()=>mediaInfoInflight.delete(key));
-    mediaInfoInflight.set(key,p);
-  }
-  p.then(show).catch(err=>{if(!/HTTP 4|сеть|network|fetch/i.test(String(err&&err.message)))writeMediaInfoCache(key,{__failedAt:Date.now()});if(line.dataset.key!==key)return;line.textContent="";line.title=err.message;line.classList.remove("media-pending");});
-}
 const VIDEO_EXT=/\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i;
 const IS_MOBILE=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"");
 const LAST_EP_KEY="lastEpisodeV1";
@@ -1733,17 +1713,12 @@ function goWatch(id,path){ location.href="watch/"+encodeURIComponent(id)+(path?"
 function setupTilePlayback(magnet,tile,art,info){
   const pl=buildPlaylist(magnet);
   if(pl.type==="movie"&&!pl.file) return;
-  const mediaLine=document.createElement("div");mediaLine.className="file-meta tile-media";
   const playBtn=document.createElement("button");playBtn.type="button";playBtn.className="tile-play";playBtn.textContent="▶";
   playBtn.setAttribute("aria-label","Смотреть");
   playBtn.title="Смотреть";
-  // the episode last opened (or the first one) for the media line; the click asks the account where it was left (startFile)
-  const current=startFile(magnet,pl);
   playBtn.addEventListener("click",e=>{e.stopPropagation();goWatch(magnet.id);});
   playBtn.addEventListener("keydown",e=>e.stopPropagation());
   art.append(playBtn);
-  const stEl=info.querySelector(".tile-status"); if(stEl) stEl.after(mediaLine); else info.append(mediaLine);
-  whenVisible(tile, ()=>loadTileMediaInfo(magnet,mediaLine,current));
 }
 // Плитки переиспользуются, если раздача не изменилась: обновление списка (снимок -> сервер, поиск, избранное) не
 // пересоздаёт их и не перезапускает анимацию — ничего не моргает. Новые плитки плавно выезжают по очереди,
@@ -2178,14 +2153,6 @@ function renderLibrary(animate=true) {
         setTimeout(()=>{ t.tile.style.transition=""; },520); }));
     }
   }
-}
-function formatMediaInfo(m){
-  const parts=[];
-  if(m.width&&m.height) parts.push(m.width+"×"+m.height);
-  parts.push(m.bitrateMbps?m.bitrateMbps+" Мбит/с":"битрейт н/д");
-  if(m.codec) parts.push(String(m.codec).toUpperCase());
-  if(m.frameRate&&/^\d+\/\d+$/.test(m.frameRate)){const [a,b]=m.frameRate.split("/").map(Number);if(b&&a/b>0)parts.push((Math.round(a/b*100)/100)+" fps");}
-  return parts.join(" · ");
 }
 // Ленивая работа для плиток: постер и анализ видео запрашиваются, только когда плитка подходит к экрану.
 const lazyIO = ("IntersectionObserver" in window) ? new IntersectionObserver(entries=>{
