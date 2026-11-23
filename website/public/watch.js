@@ -486,70 +486,18 @@
     return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   }
 
-  // открыта форма ответа: id ветки и комментария, на который отвечают
-  let replyTo = null;
-
-  /** Форма ответа под веткой: textarea, «Спойлер», «Ответить» / «Отмена». */
-  function replyForm(rootId, target) {
-    const form = el("form", "wp-cform wp-creply");
-    const ta = el("textarea");
-    ta.rows = 2;
-    ta.maxLength = 1000;
-    ta.placeholder = target.name ? "Ответ для " + target.name : "Ваш ответ";
-    ta.setAttribute("aria-label", "Ответ");
-    const row = el("div", "wp-cform-row");
-    const sp = el("label", "wp-check");
-    const box = el("input");
-    box.type = "checkbox";
-    sp.append(box, " Спойлер");
-    const err = el("span", "wp-muted wp-small wp-cerr");
-    const cancel = el("button", "wp-btn", "Отмена");
-    cancel.type = "button";
-    cancel.addEventListener("click", () => { replyTo = null; loadComments(); });
-    const send = el("button", "wp-btn primary", "Ответить");
-    send.type = "submit";
-    row.append(sp, err, cancel, send);
-    form.append(ta, row);
-    ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit(); });
-    form.addEventListener("submit", async e => {
-      e.preventDefault();
-      const text = ta.value.trim();
-      if (!text) return;
-      send.disabled = true;
-      err.textContent = "";
-      try {
-        await api("/api/comments/" + encodeURIComponent(S.m.id), { method: "POST", body: JSON.stringify({ text, spoiler: box.checked, parent: target.id }) });
-        replyTo = null;
-        await loadComments();
-      } catch (x) { err.textContent = x.message; send.disabled = false; }
-    });
-    setTimeout(() => ta.focus(), 0);
-    return form;
-  }
-
-  function commentRow(c, rootId, canPost) {
-    const row = el("div", "wp-c" + (rootId ? " wp-c-reply" : ""));
-    if (c.deleted) {
-      row.append(el("div", "wp-c-ava"), el("p", "wp-c-text wp-muted", "Комментарий удалён"));
-      return row;
-    }
+  function commentRow(c) {
+    const row = el("div", "wp-c");
     const ava = el("div", "wp-c-ava");
     if (c.avatar) { const img = el("img"); img.alt = ""; img.decoding = "async"; img.referrerPolicy = "no-referrer"; img.src = c.avatar; ava.append(img); }
     else ava.textContent = (String(c.name || "?").trim()[0] || "?").toUpperCase();
     const body = el("div");
     const head = el("div", "wp-c-head");
     head.append(el("span", "wp-c-name", c.name || "Без имени"));
-    if (c.to) head.append(el("span", "wp-c-time", "→ " + c.to));
     const time = el("span", "wp-c-time", agoText(c.at));
     time.title = new Date(c.at).toLocaleString("ru-RU");
     head.append(time);
     if (c.spoiler) head.append(el("span", "wp-c-tag", "спойлер"));
-    if (canPost) {
-      const rep = el("button", "wp-c-act", "Ответить");
-      rep.type = "button";
-      rep.addEventListener("click", () => { replyTo = { root: rootId || c.id, id: c.id, name: c.name }; loadComments(); });
-      head.append(rep);
-    }
     if (c.can_delete) {
       const del = el("button", "wp-c-del", "Удалить");
       del.type = "button";
@@ -579,23 +527,11 @@
     show($("wpCommentForm"), Boolean(r.can_post));
     show($("wpCommentReadOnly"), !r.can_post);
     const list = r.comments || [];
-    $("wpCommentsCount").textContent = r.total ? String(r.total) : "";
+    $("wpCommentsCount").textContent = list.length ? String(list.length) : "";
     const box = $("wpCommentList");
     box.replaceChildren();
     if (!list.length) box.append(el("p", "wp-muted wp-small wp-cempty", r.can_post ? "Пока никто не написал — будьте первым." : "Пока комментариев нет."));
-    if (replyTo && !list.some(c => c.id === replyTo.root)) replyTo = null; // ветку удалили
-    for (const c of list) {
-      const thread = el("div", "wp-cthread");
-      thread.append(commentRow(c, null, r.can_post));
-      const reps = c.replies || [];
-      if (reps.length || (replyTo && replyTo.root === c.id)) {
-        const sub = el("div", "wp-creplies");
-        for (const x of reps) sub.append(commentRow(x, c.id, r.can_post));
-        if (replyTo && replyTo.root === c.id) sub.append(replyForm(c.id, replyTo));
-        thread.append(sub);
-      }
-      box.append(thread);
-    }
+    for (const c of list) box.append(commentRow(c));
   }
 
   function setupComments() {
