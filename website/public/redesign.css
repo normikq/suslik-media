@@ -1203,6 +1203,38 @@ body.authenticated > main > .foot {
   object-position: left center;
   filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6));
 }
+/* Телефон: кадр сверху полосой 16:9 почти без затемнения, ниже уходит в тёмный фон под текстом и кнопками;
+   логотип — на нижнем краю кадра. Затемнение слева направо (как на ПК) на узком экране закрывало весь кадр. */
+@media (max-width: 767px) {
+  .hb-main {
+    --hb-img: min(56vw, 300px);
+  }
+  .hb-bg {
+    inset: 0 0 auto 0;
+    height: var(--hb-img);
+    background-position: center 30%;
+  }
+  .hb-shade {
+    background: linear-gradient(180deg,
+      rgba(10, 10, 12, 0.45) 0,
+      rgba(10, 10, 12, 0.08) calc(var(--hb-img) * 0.3),
+      rgba(10, 10, 12, 0.55) calc(var(--hb-img) * 0.75),
+      rgba(10, 10, 12, 1) var(--hb-img));
+  }
+  /* место под кадр: подпись «Продолжить просмотр» — на кадре сверху, название с логотипом — у его нижнего края */
+  .hb-main.has-bg .hb-head {
+    margin-bottom: max(12px, calc(var(--hb-img) - 118px));
+  }
+  .hb-main.has-bg .hb-eyebrow,
+  .hb-main.has-bg .hb-left {
+    color: #e4e4e7;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  }
+  .hb-logo {
+    max-width: 72%;
+    max-height: 64px;
+  }
+}
 .hb-head {
   display: flex;
   align-items: center;
