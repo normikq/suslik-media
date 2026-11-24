@@ -106,8 +106,18 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
   cleanWork(cfg.workDir);
   try { pruneReady(cfg); } catch (e) { log.warn(`[resume] ${e.message}`); }
   const pipeline = cfg.pipeline !== false && !cfg.once;
-  const active = new Set(); // { kind: 'video'|'audio', gpu: true — кодирует (до начала выгрузки), promise, release }
-  let uploadTail = Promise.resolve();
+  const active = new Set(); // { kind: 'video'|'audio', gpu: true — кодирует (до начала выгрузки), promise, uploading }
+  const uploadMax = Math.max(1, Math.floor(Number.isFinite(cfg.uploadConcurrency) ? cfg.uploadConcurrency : 1));
+  let uploading = 0;
+  const uploadWaiters = [];
+  const acquireUpload = () => {
+    if (uploading < uploadMax) { uploading++; return Promise.resolve(); }
+    return new Promise((resolve) => uploadWaiters.push(resolve));
+  };
+  const releaseUpload = () => {
+    if (uploadWaiters.length) { uploadWaiters.shift()(); return; }
+    uploading = Math.max(0, uploading - 1);
+  };
   let wake = null;
   const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
   const changed = () => new Promise((resolve) => {
@@ -200,18 +210,17 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     }
     const kind = job.type === 'audio' ? 'audio' : 'video';
     if (want !== 'any' && want !== kind) log.warn(`[next] просил ${want}, сервер дал ${kind} — беру (старый сервер?)`);
-    const slot = { kind, gpu: true, release: null, promise: null };
+    const slot = { kind, gpu: true, uploading: false, promise: null };
     const ctx = {
       cfg, api, log, signal, ffmpegVersion, keepWork,
-      // перед выгрузкой: видеокарта свободна (цикл берёт следующее), ждём очереди на выгрузку
+      // перед выгрузкой: видеокарта свободна (цикл берёт следующее), ждём слот выгрузки (до uploadMax одновременно)
       async beforeUpload() {
         slot.gpu = false;
         notify();
-        const prev = uploadTail;
-        uploadTail = new Promise((resolve) => { slot.release = resolve; });
-        await prev;
+        await acquireUpload();
+        slot.uploading = true;
       },
-      afterUpload() { if (slot.release) { slot.release(); slot.release = null; } },
+      afterUpload() { if (slot.uploading) { slot.uploading = false; releaseUpload(); } },
     };
     slot.promise = (async () => {
       let res;

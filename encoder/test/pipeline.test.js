@@ -146,3 +146,13 @@ test('конвейер: задание «звук» не выгружается 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('конвейер: SM_UPLOAD_CONCURRENCY=3 — до трёх готовых заданий выгружаются одновременно', async () => {
+  const { events, stats } = await runAll(five(), { uploadConcurrency: 3 }, { encodeMs: 10, uploadMs: 90 });
+  assert.equal(stats.maxEnc, 1, 'кодируется по-прежнему один фильм за раз');
+  assert.equal(stats.maxUp, 3, 'три выгрузки идут одновременно');
+  // B и C начинают выгрузку до завершения A, а D ждёт освобождения слота
+  assert.ok(events.indexOf('B:upload') < events.indexOf('A:done'), `${events}`);
+  assert.ok(events.indexOf('C:upload') < events.indexOf('A:done'), `${events}`);
+  assert.ok(events.indexOf('D:upload') > events.indexOf('A:done'), `${events}`);
+});
