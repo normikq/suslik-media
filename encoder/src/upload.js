@@ -68,6 +68,36 @@ const pause = (ms, signal) => new Promise((resolve) => {
   signal?.addEventListener('abort', onAbort, { once: true });
 });
 
+/** Файлы и папки внутри dir (пути через «/», относительно dir); у файлов — размер. Ссылки и прочее пропускаются. */
+function listTree(dir) {
+  const files = [];
+  const dirs = [];
+  const walk = (rel) => {
+    for (const ent of fs.readdirSync(rel ? path.join(dir, rel) : dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) { dirs.push(r); walk(r); } else if (ent.isFile()) files.push({ path: r, size: fs.statSync(path.join(dir, r)).size });
+    }
+  };
+  walk('');
+  return { files, dirs };
+}
+
+/**
+ * Делит файлы на n частей близкого объёма: от крупных к мелким, каждый — в самую лёгкую часть.
+ * → [{ files: [путь], bytes }], без пустых частей (файлов меньше n — частей меньше).
+ */
+function splitParts(files, n) {
+  const parts = Array.from({ length: Math.max(1, Math.min(n, files.length)) }, () => ({ files: [], bytes: 0 }));
+  const sorted = [...files].sort((a, b) => b.size - a.size || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const f of sorted) {
+    let p = parts[0];
+    for (const x of parts) if (x.bytes < p.bytes) p = x;
+    p.files.push(f.path);
+    p.bytes += f.size;
+  }
+  return parts.filter((p) => p.files.length);
+}
+
 /** rsync содержимого srcDir в <name>/ и ssh-команда cmdTpl; ответ CDN — «ok <hls_id>/<profile> <байт>». */
 async function rsyncFinalize(cfg, srcDir, name, cmdTpl, hlsId, profile, { signal, log, onProgress }) {
   const u = cfg.upload;
@@ -78,22 +108,77 @@ async function rsyncFinalize(cfg, srcDir, name, cmdTpl, hlsId, profile, { signal
   // --timeout: без данных дольше этого обе стороны выходят. Без него приёмник на CDN после оборванной выгрузки (перезапуск
   // воркера, обрыв сети) ждал вечно и держал место: все следующие подключения падали с exit 12 (23.11, до kill на CDN)
   const io = Math.max(30, Number(u.ioTimeoutS ?? 120));
-  const args = ['-a', '--partial', `--timeout=${io}`, '--chmod=D755,F644', '--info=progress2', '--no-inc-recursive', '-e', e, './', `${u.ssh}:${tmp}/`];
-  // Сетевой сбой (обрыв, тайм-аут, ssh, занятый rrsync) — повтор в ту же папку: --partial докачивает с места обрыва,
-  // закодированное не пропадает (раньше задание падало и фильм кодировался заново)
-  const attempts = Math.max(1, Number(u.retries ?? 3) + 1);
-  for (let i = 1; ; i++) {
-    log?.info(`[upload] rsync → ${u.ssh}:${tmp}/${i > 1 ? ` (попытка ${i} из ${attempts})` : ''}`);
-    const r = await runImpl(u.rsyncBin, args, {
-      cwd: srcDir, signal,
-      onLine: (line) => { const p = parseRsyncProgress(line); if (p && onProgress) onProgress(p); }
+  const base = ['-a', '--partial', `--timeout=${io}`, '--chmod=D755,F644', '--info=progress2', '--no-inc-recursive', '-e', e];
+  const dest = `${u.ssh}:${tmp}/`;
+
+  // Несколько потоков (SM_UPLOAD_STREAMS): одно соединение до CDN упирается в ~40–55 Мбит/с, несколько — складываются
+  // (vast → CDN 25.11: 1 поток 51, 4 — 146, 8 — 174 Мбит/с). Файлы делятся на части близкого объёма, каждая — свой rsync
+  // со списком на stdin (--files-from=- --from0, пути относительно «./») в одну и ту же папку; rrsync на CDN без блокировки
+  // (-no-lock), поэтому одновременные сеансы не мешают друг другу. Перед параллельной выгрузкой создаём дерево папок одним
+  // быстрым rsync (0 байт), иначе два rsync одновременно делают mkdir одной папки и падают с EEXIST (exit 11).
+  const streams = Math.max(1, Math.floor(Number(u.streams ?? 1)) || 1);
+  let jobs;
+  let dirsJob = null;
+  if (streams > 1) {
+    const { files, dirs } = listTree(srcDir);
+    const parts = splitParts(files, streams);
+    if (parts.length > 1) {
+      dirsJob = {
+        label: 'dirs', bytes: 0,
+        args: [...base, '--files-from=-', '--from0', './', dest], input: ['.', ...dirs].join('\0') + '\0'
+      };
+      jobs = parts.map((p, k) => ({
+        label: `${k + 1}/${parts.length}`, bytes: p.bytes,
+        args: [...base, '--files-from=-', '--from0', './', dest], input: p.files.join('\0') + '\0'
+      }));
+    }
+  }
+  if (!jobs) jobs = [{ label: '', bytes: 1, args: [...base, './', dest], input: undefined }];
+
+  // общий прогресс — по объёму частей; оставшееся время — у самой долгой
+  const total = jobs.reduce((s, j) => s + j.bytes, 0) || 1;
+  const prog = jobs.map(() => ({ progress: 0, eta_s: 0 }));
+  const report = (k, p) => {
+    prog[k] = p;
+    if (!onProgress) return;
+    if (jobs.length === 1) return onProgress(p);
+    onProgress({
+      progress: jobs.reduce((s, j, i) => s + j.bytes * prog[i].progress, 0) / total,
+      eta_s: Math.max(...prog.map((x) => x.eta_s)), speed: p.speed
     });
-    if (r.code === 0) break;
-    const msg = `rsync exit ${r.code}: ${lastLine(r.stderr)}`;
-    if (signal?.aborted || i >= attempts || !RSYNC_NET_CODES.has(r.code)) throw new Error(msg);
-    const wait = Number(u.retryDelayS ?? 15) * i;
-    log?.warn(`[upload] ${msg} — повтор через ${wait} с`);
-    await pause(wait * 1000, signal);
+  };
+
+  // Сетевой сбой (обрыв, тайм-аут, ssh, занятый rrsync) — повтор в ту же папку: --partial докачивает с места обрыва,
+  // закодированное не пропадает (раньше задание падало и фильм кодировался заново). У каждой части — свои повторы.
+  // Одна часть не вышла — остальные останавливаются (ctl), задание падает целиком, как раньше.
+  const attempts = Math.max(1, Number(u.retries ?? 3) + 1);
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  if (signal?.aborted) ctl.abort(); else signal?.addEventListener('abort', stop, { once: true });
+  const runPart = async (job, k) => {
+    const tag = job.label ? ` [${job.label}]` : '';
+    for (let i = 1; ; i++) {
+      log?.info(`[upload] rsync${tag} → ${dest}${i > 1 ? ` (попытка ${i} из ${attempts})` : ''}`);
+      const r = await runImpl(u.rsyncBin, job.args, {
+        cwd: srcDir, signal: ctl.signal, input: job.input,
+        onLine: k >= 0 ? (line) => { const p = parseRsyncProgress(line); if (p) report(k, p); } : undefined
+      });
+      if (r.code === 0) return;
+      const msg = `rsync exit ${r.code}: ${lastLine(r.stderr)}`;
+      if (ctl.signal.aborted || i >= attempts || !RSYNC_NET_CODES.has(r.code)) throw new Error(msg);
+      const wait = Number(u.retryDelayS ?? 15) * i;
+      log?.warn(`[upload]${tag} ${msg} — повтор через ${wait} с`);
+      await pause(wait * 1000, ctl.signal);
+    }
+  };
+  if (jobs.length > 1) log?.info(`[upload] ${jobs.length} потока(ов) rsync, ${jobs.map((j) => `${(j.bytes / 1e9).toFixed(2)} ГБ`).join(' + ')}`);
+  let firstErr = null; // первая настоящая причина, а не «убит» у остановленных следом соседей
+  try {
+    if (dirsJob) await runPart(dirsJob, -1);
+    await Promise.allSettled(jobs.map((j, k) => runPart(j, k).catch((err) => { firstErr ??= err; ctl.abort(); })));
+    if (firstErr) throw firstErr;
+  } finally {
+    signal?.removeEventListener('abort', stop);
   }
   const cmd = fill(cmdTpl, { tmp, name, hls_id: hlsId, profile });
   log?.info(`[upload] ssh ${u.ssh} ${cmd}`);
@@ -183,4 +268,4 @@ function uploadAudio(cfg, srcDir, hlsId, profile, dirs, opts = {}) {
   return uploadAudioRsync(cfg, srcDir, hlsId, profile, opts);
 }
 
-module.exports = { sshOpts, upload, uploadAudio, fill, tmpName, audioTmpName, rsyncTarget, checkAnswer, parseRsyncProgress, RSYNC_NET_CODES, _setRun };
+module.exports = { listTree, splitParts, sshOpts, upload, uploadAudio, fill, tmpName, audioTmpName, rsyncTarget, checkAnswer, parseRsyncProgress, RSYNC_NET_CODES, _setRun };

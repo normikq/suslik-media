@@ -16,7 +16,9 @@ cmd=${SSH_ORIGINAL_COMMAND:-}
 case "$cmd" in
   "rsync --server "*)
     # rrsync сам разбирает SSH_ORIGINAL_COMMAND; -wo — только запись, -no-del — без --delete.
-    exec "$RRSYNC" -wo -no-del "$HLS_ROOT/.tmp/"
+    # -no-lock: без него rrsync пускает одну загрузку на пользователя, и второй воркер получает «Another instance of rrsync
+    # is already accessing this directory» (rsync exit 12). Загрузки идут в разные папки <hls_id>.<profile>.<rand> — гонки нет.
+    exec "$RRSYNC" -wo -no-del -no-lock "$HLS_ROOT/.tmp/"
     ;;
   "finalize "*)
     # shellcheck disable=SC2086

@@ -8,15 +8,21 @@ const { spawn } = require('node:child_process');
  * @returns {Promise<{code:number, stdout:string, stderr:string}>}
  * stdout копится целиком, если не задан onLine (тогда строки отдаются по одной).
  * stderr — только хвост (tailBytes), чтобы не раздувать память на длинном кодировании.
+ * input (строка или Buffer) — отдаётся на stdin, без него stdin закрыт.
  */
-function run(cmd, args, { cwd, env, signal, onLine, tailBytes = 8192, timeoutMs } = {}) {
+function run(cmd, args, { cwd, env, signal, onLine, tailBytes = 8192, timeoutMs, input } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(cmd, args, { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { cwd, env, windowsHide: true, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     } catch (e) {
       reject(e);
       return;
+    }
+    if (input != null) {
+      // input — на stdin целиком (rsync --files-from=-); процесс закрылся раньше — не ошибка
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
     }
     let stdout = '';
     let stderr = '';

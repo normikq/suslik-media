@@ -80,6 +80,7 @@ function loadConfig(env = process.env) {
       ioTimeoutS: num(env.SM_UPLOAD_IO_TIMEOUT_S, 120), // rsync --timeout: без данных дольше — обе стороны выходят
       retries: num(env.SM_UPLOAD_RETRIES, 3),   // повторы rsync после сетевого сбоя (докачка в ту же папку)
       retryDelayS: num(env.SM_UPLOAD_RETRY_S, 15), // пауза перед повтором: 15, 30, 45 с
+      streams: num(env.SM_UPLOAD_STREAMS, 4),     // одновременных rsync на одну выгрузку (части близкого объёма); 1 — одним потоком
       sshBin: env.SM_SSH || 'ssh',
       rsyncBin: env.SM_RSYNC || 'rsync',
       tmpDir: env.SM_CDN_TMP_DIR || '',         // подпапка внутри корня rrsync у hls-upload (сам корень — /srv/hls/.tmp/); пусто — прямо в корень

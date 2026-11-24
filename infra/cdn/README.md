@@ -100,7 +100,7 @@ nginx: файла нет на диске ──@hls_archive──► rclone serv
 ```
 command="/usr/local/lib/hls-cdn/hls-upload-shell",restrict ssh-ed25519 AAAA… encoder
 ```
-`hls-upload-shell` пропускает ровно три команды: `rsync --server …` (через `rrsync -wo -no-del /srv/hls/.tmp/` — только запись,
+`hls-upload-shell` пропускает ровно три команды: `rsync --server …` (через `rrsync -wo -no-del -no-lock /srv/hls/.tmp/` — только запись; `-no-lock` — чтобы несколько воркеров выгружали одновременно,
 только внутрь `.tmp/`, без удаления), `finalize <имя>` и `finalize-audio <имя>` (внешние озвучки, ниже). Шелл, scp, sftp, проброс портов запрещены.
 
 Воркер (`SM_CDN_SSH=hls-upload@cdn.example.org`):
