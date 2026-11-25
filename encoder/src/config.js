@@ -54,9 +54,9 @@ function loadConfig(env = process.env) {
     // конвейер: пока задание выгружается на CDN, следующее уже кодируется (worker.runLoop)
     pipeline: bool(env.SM_PIPELINE, true),
     // сколько закодированных заданий может ждать выгрузки (видеокарта не простаивает, пока CDN медленный)
-    uploadQueue: num(env.SM_UPLOAD_QUEUE, 3),
+    uploadQueue: num(env.SM_UPLOAD_QUEUE, 5),
     // сколько заданий может выгружаться на CDN одновременно (rrsync -no-lock); 1 — строго по очереди
-    uploadConcurrency: num(env.SM_UPLOAD_CONCURRENCY, 3),
+    uploadConcurrency: num(env.SM_UPLOAD_CONCURRENCY, 5),
     // новое задание не берётся, пока закодированное ждёт выгрузки и на диске меньше этого (ГБ)
     minFreeGb: num(env.SM_MIN_FREE_GB, 30),
     parallelAudio: bool(env.SM_PARALLEL_AUDIO, true), // «звук» (процессор) параллельно с кодированием фильма (видеокарта)
