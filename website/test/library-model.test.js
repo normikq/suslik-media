@@ -201,3 +201,23 @@ test("library-model: категория — мультфильм по назва
   // ответ сервера о постере: мультфильм, хотя по названию не видно
   assert.equal(L.getItemCategory(m("Soul (2020)"), { "soul": { a: true, t: Date.now() } }), "cartoon");
 });
+
+test("escapeTitle: тег релиз-группы в начале не попадает в название (аудит сайта 27.11)", () => {
+  const { escapeTitle } = require("../public/library-model.js");
+  assert.equal(escapeTitle("Deadmau- RAWS Cyberpunk Edgerunners"), "Cyberpunk Edgerunners");
+  assert.equal(escapeTitle("[SubsPlease] Frieren - 01 (1080p).mkv"), "Frieren - 01");
+  assert.equal(escapeTitle("Erai-raws Show"), "Show");
+  assert.equal(escapeTitle("Spider-Man.2012.1080p"), "Spider-Man");
+});
+
+test("getPosterQueries: сначала название с годом из имени раздачи, год — последний в имени", () => {
+  const { getPosterQueries, releaseYear } = require("../public/library-model.js");
+  assert.deepEqual(getPosterQueries({ name: "Zavod.2018.WEB-DL.1080p", files: [] }), ["Zavod (2018)", "Zavod"]);
+  assert.equal(getPosterQueries({ name: "Dune.Part.Two.2024.2160p", files: [] })[0], "Dune Part Two (2024)");
+  // «2049» — часть названия, а не год выпуска
+  assert.equal(getPosterQueries({ name: "Blade.Runner.2049.2017.2160p", files: [] })[0], "Blade Runner (2017)");
+  assert.equal(releaseYear({ name: "Бегущий по лезвию 2049", files: [] }), null);
+  // у принятого ответа ИИ свой запрос с годом
+  const ai = { name: "Dune.2021.mkv", files: [], aiTitle: { status: "accepted", base: "Дюна", original: "Dune", year: 2021 } };
+  assert.deepEqual(getPosterQueries(ai), ["Dune (2021)", "Дюна"]);
+});

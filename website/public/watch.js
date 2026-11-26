@@ -457,7 +457,8 @@
     tb.replaceChildren();
     for (const [label, value] of rows) {
       const tr = el("tr");
-      tr.append(el("th", null, label), el("td", null, value));
+      const th = el("th", null, label); th.scope = "row";
+      tr.append(th, el("td", null, value));
       tb.append(tr);
     }
     const badges = $("wpBadges");
@@ -483,19 +484,29 @@
     for (const x of picked) {
       const a = el("a", "wp-rel");
       a.href = P.siteBase + "/watch/" + encodeURIComponent(x.id);
+      // Подпись-заглушка на постере — только для глаз (имя ссылки — название под постером, без повтора);
+      // картинка попадает в разметку, когда есть адрес, и прячется, если не загрузилась
       const art = el("span", "wp-rel-art");
-      art.append(el("span", "wp-rel-ph", L.tileTitle(x)));
+      const ph = el("span", "wp-rel-ph", L.tileTitle(x)); ph.setAttribute("aria-hidden", "true");
+      art.append(ph);
       const img = el("img"); img.alt = ""; img.decoding = "async"; img.loading = "lazy";
-      img.onload = () => img.classList.add("loaded");
+      img.onload = () => { img.classList.add("loaded"); ph.classList.add("hidden"); };
+      img.onerror = () => img.remove();
+      const setImg = u => { img.src = apiUrl(u); art.append(img); };
       const known = L.posterPathOf(x);
-      if (known) img.src = apiUrl(known);
+      if (known) setImg(known);
       else {
-        const q = L.getPosterQueries(x)[0];
-        if (q) api("/api/poster?q=" + encodeURIComponent(q)).then(r => { if (r && typeof r.poster === "string" && r.poster.startsWith("/api/poster/img/")) img.src = apiUrl(r.poster); }).catch(() => {});
+        // все запросы постера по очереди (с годом, по названию, по файлу), как на главной
+        (async () => {
+          for (const q of L.getPosterQueries(x)) {
+            const r = await api("/api/poster?q=" + encodeURIComponent(q)).catch(() => null);
+            if (r && typeof r.poster === "string" && r.poster.startsWith("/api/poster/img/")) return setImg(r.poster);
+          }
+        })();
       }
-      art.append(img);
       const year = L.releaseYear ? L.releaseYear(x) : null;
       a.append(art, el("span", "wp-rel-title", L.tileTitle(x)), el("span", "wp-rel-sub", year ? String(year) : ""));
+      a.setAttribute("aria-label", L.tileTitle(x) + (year ? ", " + year : ""));
       grid.append(a);
     }
     show($("wpRelated"), true);

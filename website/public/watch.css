@@ -89,6 +89,9 @@ a { color: var(--primary); }
   animation: wp-spin 0.8s linear infinite;
 }
 @keyframes wp-spin { to { transform: rotate(360deg); } }
+/* Заглушка «Загружаем фильм…» — только если загрузка дольше 0,4 с: обычно страница открывается раньше, и она лишь мелькала */
+#wpLoading { animation: wp-late 0.2s ease 0.4s both; }
+@keyframes wp-late { from { opacity: 0; } to { opacity: 1; } }
 
 .wp-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
