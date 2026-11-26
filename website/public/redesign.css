@@ -197,6 +197,16 @@ button.tile-play {
   padding-top: 0;
   padding-bottom: 0;
 }
+/* Постер проявляется, когда загружен (класс poster-loaded ставит скрипт); из кеша — коротко (poster-fast) */
+.library-tile .tile-art img {
+  opacity: 0;
+}
+.library-tile .tile-art img.poster-loaded {
+  opacity: 1;
+}
+.library-tile .tile-art img.poster-fast {
+  transition: opacity 0.25s ease !important;
+}
 /* Всплывающее уведомление: внизу по центру */
 .play-toast {
   position: fixed;

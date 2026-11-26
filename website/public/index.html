@@ -1465,7 +1465,17 @@ function setLibraryStatus(s) {
 }
 setLibraryStatus(libraryStatusFilter);
 // Доля просмотренного по раздаче (последний открытый файл), 0 — не начинали
-function magnetWatchFraction(id) { try { return (window.smWatchOf && window.smWatchOf(id)) || 0; } catch { return 0; } }
+// Прогресс просмотра (/api/sync, home.js). До его прихода — сохранённый в браузере: первая отрисовка сразу с полосками,
+// и плитки не пересоздаются, когда тот же прогресс приходит с сервера (иначе они мигают при обновлении страницы)
+const WATCH_FRAC_KEY = "suslik.watchFrac.v1";
+let savedWatchFrac = null;
+function magnetWatchFraction(id) {
+  try {
+    if (window.smWatchOf) return window.smWatchOf(id) || 0;
+    if (!savedWatchFrac) savedWatchFrac = JSON.parse(localStorage.getItem(WATCH_FRAC_KEY) || "{}") || {};
+    return Number(savedWatchFrac[String(id)]) || 0;
+  } catch { return 0; }
+}
 const CATEGORY_TITLES = { all: "Вся медиатека", mine: "Моя медиатека", movie: "Фильмы", series: "Сериалы", anime: "Аниме", cartoon: "Мультфильмы", other: "Другое" };
 function titlesWord(n) { const t = n % 100, u = n % 10; return n + " " + (t >= 11 && t <= 14 ? "названий" : u === 1 ? "название" : u >= 2 && u <= 4 ? "названия" : "названий"); }
 let libraryPage = 0, libraryFilterSig = "";
@@ -1831,6 +1841,7 @@ function renderLibraryNow(animate=true) {
     const empty=document.createElement("div"); empty.className="panel"; empty.textContent=cachedLibrary.length ? (activeCategory==="mine" && !query ? tr("library.empty_mine", null, "В «Моей медиатеке» пока пусто. Нажмите закладку на карточке фильма, чтобы добавить его сюда.") : tr("library.no_matches", null, "Совпадений не найдено.")) : tr("library.empty", null, "Медиатека пока пуста. Нажмите «Обновить», чтобы загрузить список фильмов."); target.append(empty); return;
   }
   let fresh=0;
+  const carryAnim=[]; // [новая плитка, время анимации старой]
   for (const magnet of magnets) {
     const versions=versionsOf.get(magnet.id)||null;
     const sig=tileSig(magnet)+(versions?"|v"+versions.map(v=>v.id).join(","):""), old=prevTiles.get(magnet.id);
@@ -1846,10 +1857,17 @@ function renderLibraryNow(animate=true) {
     }
     const tile=document.createElement("div");
     // Анимация только у действительно новых плиток; при первом показе — каскадом, потом — сразу.
-    const shouldAnimate=Boolean(animate&&!before.size);
+    // Плитка ещё проявляется (снимок из браузера), а свежие данные её изменили (прогресс, серии): новая продолжает
+    // проявление с того же места — иначе она сразу чёткая среди проявляющихся и мигает.
+    const oldEnter=old && old.tile.isConnected && old.tile.classList.contains("tile-enter") ? old.tile : null;
+    const shouldAnimate=Boolean(animate&&!before.size) || Boolean(oldEnter);
     tile.className="library-tile"+(shouldAnimate?" tile-enter":"");
     if(shouldAnimate){
-      tile.style.setProperty("--tile-index", String(fresh++));
+      if(oldEnter){
+        tile.style.setProperty("--tile-index", oldEnter.style.getPropertyValue("--tile-index")||"0");
+        const a=oldEnter.getAnimations ? oldEnter.getAnimations().find(x=>/^(tileFade|mosaic-clear)$/.test(x.animationName)) : null;
+        if(a && a.currentTime!=null) carryAnim.push([tile,a.currentTime]);
+      } else tile.style.setProperty("--tile-index", String(fresh++));
       tile.addEventListener("animationend",e=>{ if(e.target===tile) tile.classList.remove("tile-enter"); });
     }
     const art=document.createElement("div"); art.className="tile-art";
@@ -1868,12 +1886,17 @@ function renderLibraryNow(animate=true) {
     }
     const cachedPoster=posterPathOf(magnet);
     if(cachedPoster && !art.querySelector("img")){
-      const img=document.createElement("img"); img.alt=""; img.decoding="async";
-      img.className="poster-loaded";
+      const img=document.createElement("img"); img.alt=""; img.decoding="async"; img.classList.add("poster-fast");
       const pm=/\/api\/poster\/img\/w500\/([A-Za-z0-9_-]+\.(?:jpg|png|webp))$/.exec(cachedPoster);
       if(pm){ img.srcset=`${apiUrl("/api/poster/img/w342/"+pm[1])} 342w, ${apiUrl(cachedPoster)} 500w`; img.sizes="(max-width:600px) 48vw, 260px"; }
       img.src=apiUrl(cachedPoster);
       img.onerror=()=>{ img.remove(); art.classList.add("poster-missing"); };
+      // уже в памяти браузера — сразу; иначе проявляется целиком после декодирования, а не прорисовывается кусками
+      if(img.complete && img.naturalWidth) img.classList.add("poster-loaded");
+      else {
+        const show=()=>requestAnimationFrame(()=>img.classList.add("poster-loaded"));
+        img.addEventListener("load",()=>{ (img.decode ? img.decode() : Promise.resolve()).then(show,show); },{once:true});
+      }
       art.prepend(img);
     }
     whenVisible(tile, ()=>(async()=>{
@@ -1981,6 +2004,9 @@ function renderLibraryNow(animate=true) {
     nodes.push(tile); libraryTiles.set(magnet.id,{tile,sig});
   }
   target.replaceChildren(...nodes);
+  for(const [tile,t] of carryAnim){
+    try { const a=tile.getAnimations().find(x=>/^(tileFade|mosaic-clear)$/.test(x.animationName)); if(a) a.currentTime=t; } catch {}
+  }
   // Скрытые поиском плитки тоже держим: при стирании запроса они вернутся без перестройки.
   if(prevTiles.size){
     const byId=new Map(cachedLibrary.map(m=>[m.id,m]));
@@ -2057,6 +2083,6 @@ checkSession();
 </script>
 
 <script src="home.js?v=13" defer></script>
-<script src="order.js?v=2" defer></script>
+<script src="order.js?v=3" defer></script>
 </body>
 </html>

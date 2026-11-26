@@ -96,8 +96,19 @@
     });
     var sig = [...frac].map(function (x) { return x[0] + ":" + Math.round(x[1] * 100); }).join(",");
     hero.frac = frac;
-    if (sig !== hero.fracSig) { hero.fracSig = sig; if (libraryVisible()) renderLibrary(false); }
+    if (sig !== hero.fracSig) {
+      hero.fracSig = sig;
+      try { localStorage.setItem(WATCH_FRAC_KEY, JSON.stringify(Object.fromEntries(frac))); } catch (e) {}
+      if (libraryVisible()) renderLibrary(false);
+    }
   }
+  // до первого ответа /api/sync — сохранённый прогресс (тот же, что у первой отрисовки медиатеки в index.html)
+  var WATCH_FRAC_KEY = "suslik.watchFrac.v1";
+  try {
+    var savedFrac = JSON.parse(localStorage.getItem(WATCH_FRAC_KEY) || "{}") || {};
+    hero.frac = new Map(Object.keys(savedFrac).map(function (k) { return [k, Number(savedFrac[k]) || 0]; }));
+    hero.fracSig = [...hero.frac].map(function (x) { return x[0] + ":" + Math.round(x[1] * 100); }).join(",");
+  } catch (e) {}
   window.smWatchOf = function (id) { return (hero.frac && hero.frac.get(String(id))) || 0; };
 
   // Сборник фильмов — общие правила страницы (isCollection, collectionTypeLabel, COLLECTION_WORDS в index.html), не своя копия
