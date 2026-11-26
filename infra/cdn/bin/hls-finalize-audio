@@ -71,5 +71,6 @@ if archivable "$prof" "$dst/manifest.json" && [ -n "${HLS_ARCHIVE_QUEUE:-}" ] &&
   fi
 fi
 
+rm -rf -- "${TMP:?}/${name:?}.parts"   # журнал кусков (hls-put-part) больше не нужен
 logger -t hls-finalize "ok audio $hid/$prof ${tracks[*]} $bytes" 2>/dev/null || true
 echo "ok $hid/$prof $bytes"

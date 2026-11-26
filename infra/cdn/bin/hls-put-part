@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# Приём куска крупного файла: stdin → ${HLS_ROOT}/.tmp/<имя>/<путь> по смещению <offset>, без обрезания файла.
+# Вызывается через «ssh hls-upload@<cdn> put-part <имя> <путь> <offset> <длина> <размер файла>» (см. hls-upload-shell).
+# Куски одного файла пишутся параллельно в непересекающиеся диапазоны — склейка не нужна, дальше обычный finalize.
+# Записанный кусок отмечается в .tmp/<имя>.parts/ (журнал для докачки), «hls-put-part --status <имя> <путь>» его показывает.
+# Вывод: «ok <длина>» и код 0. Код 75 — поток оборвался раньше <длина> байт (воркер повторяет кусок), иначе 2/1.
+import os
+import re
+import stat
+import sys
+
+NAME_RE = re.compile(r'^[0-9a-f]{16}\.(v1|v1-copy)\.[A-Za-z0-9_-]{4,64}$')  # как в hls-finalize
+PART_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$')               # одна часть пути: без «..», «.» и «-» в начале
+MAX_SIZE = 1 << 40                                                          # 1 ТБ: защита от опечатки в размере
+BUF = 1 << 20
+
+
+def die(msg, code=2):
+    sys.stderr.write(f'put-part: {msg}\n')
+    sys.exit(code)
+
+
+def parse_int(s, what):
+    if not re.fullmatch(r'[0-9]{1,15}', s or ''):
+        die(f'плохое {what}: {str(s)[:40]}')
+    return int(s)
+
+
+def env_root():
+    root = os.environ.get('HLS_ROOT')
+    if not root:
+        try:
+            with open('/etc/hls-cdn/upload.env', encoding='utf-8') as f:
+                for line in f:
+                    m = re.match(r'^\s*HLS_ROOT=["\']?([^"\'\s]+)', line)
+                    if m:
+                        root = m.group(1)
+        except OSError:
+            pass
+    return root or '/srv/hls'
+
+
+def open_in(tmp_root, dirs, fname, flags, create_dirs=True):
+    """Файл <tmp_root>/<dirs…>/<fname>: ссылки нигде не проходят (O_NOFOLLOW по каждой части); None — нет файла/папки (без create)."""
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        if os.open in os.supports_dir_fd:
+            fd = os.open(tmp_root, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+            try:
+                for comp in dirs:
+                    if create_dirs:
+                        try:
+                            os.mkdir(comp, 0o755, dir_fd=fd)
+                        except FileExistsError:
+                            pass
+                    nfd = os.open(comp, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=fd)
+                    os.close(fd)
+                    fd = nfd
+                out = os.open(fname, flags | nofollow, 0o644, dir_fd=fd)
+            finally:
+                os.close(fd)
+        else:  # без dir_fd (Windows, только проверки): по путям, с lstat
+            cur = tmp_root
+            for comp in dirs:
+                cur = os.path.join(cur, comp)
+                if os.path.lexists(cur) and not stat.S_ISDIR(os.lstat(cur).st_mode):
+                    die(f'не папка: {comp}')
+                if create_dirs:
+                    os.makedirs(cur, exist_ok=True)
+            cur = os.path.join(cur, fname)
+            if os.path.lexists(cur) and not stat.S_ISREG(os.lstat(cur).st_mode):
+                die(f'не файл: {fname}')
+            out = os.open(cur, flags | getattr(os, 'O_BINARY', 0), 0o644)
+    except FileNotFoundError:
+        if create_dirs or flags & os.O_CREAT:
+            raise
+        return None
+    if not stat.S_ISREG(os.fstat(out).st_mode):
+        os.close(out)
+        die('не обычный файл')
+    return out
+
+
+def journal_name(rel):
+    # журнал кусков файла: .tmp/<имя>.parts/<путь с «~» вместо «/»> — вне папки загрузки (finalize её публикует целиком)
+    return rel.replace('/', '~')
+
+
+def check_name_rel(name, rel):
+    if not NAME_RE.match(name):
+        die(f'плохое имя: {name[:100]}')
+    parts = rel.split('/')
+    if not (1 <= len(parts) <= 4) or not all(PART_RE.match(p) for p in parts):
+        die(f'плохой путь: {rel[:200]}')
+    return parts
+
+
+def status(argv):
+    """part-status: «size <байт>» (0 — файла нет), «journal 0|1» и «done <смещение> <длина>» по каждому записанному куску.
+    journal 0 — файл писал только rsync (последовательно, --partial): первые size байт верны. journal 1 — в файл уже писали
+    куски, в нём могут быть дыры, верны только диапазоны done."""
+    if len(argv) != 2:
+        die('использование: part-status <hls_id>.<profile>.<rand> <путь>')
+    name, rel = argv
+    parts = check_name_rel(name, rel)
+    tmp_root = os.path.join(env_root(), '.tmp')
+    fd = open_in(tmp_root, [name] + parts[:-1], parts[-1], os.O_RDONLY, create_dirs=False)
+    size = 0
+    if fd is not None:
+        size = os.fstat(fd).st_size
+        os.close(fd)
+    print(f'size {size}')
+    jfd = open_in(tmp_root, [name + '.parts'], journal_name(rel), os.O_RDONLY, create_dirs=False)
+    print(f'journal {0 if jfd is None else 1}')
+    if jfd is not None:
+        with os.fdopen(jfd, 'r', encoding='ascii', errors='replace') as f:
+            for line in f:
+                m = re.fullmatch(r'([0-9]{1,15}) ([0-9]{1,15})\n', line)
+                if m:
+                    print(f'done {m.group(1)} {m.group(2)}')
+
+
+def main(argv):
+    if argv[:1] == ['--status']:
+        return status(argv[1:])
+    if len(argv) != 5:
+        die('использование: put-part <hls_id>.<profile>.<rand> <путь> <offset> <длина> <размер файла>')
+    name, rel, s_off, s_len, s_total = argv
+    parts = check_name_rel(name, rel)
+    off = parse_int(s_off, 'смещение')
+    length = parse_int(s_len, 'длина')
+    total = parse_int(s_total, 'размер')
+    if total > MAX_SIZE or off + length > total:
+        die(f'диапазон {off}+{length} за пределами {total}')
+
+    tmp_root = os.path.join(env_root(), '.tmp')
+    os.umask(0o022)
+    # журнал — до первой записи в файл: есть журнал — размер файла больше не считается докачанным началом (см. status)
+    jfd = open_in(tmp_root, [name + '.parts'], journal_name(rel), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    os.close(jfd)
+    fd = open_in(tmp_root, [name] + parts[:-1], parts[-1], os.O_WRONLY | os.O_CREAT)
+    try:
+        # лишнее после прошлой попытки с другим размером — срезать; короче — не трогать (соседние куски дописывают)
+        if os.fstat(fd).st_size > total:
+            os.ftruncate(fd, total)
+        src = sys.stdin.buffer
+        pos = off
+        left = length
+        while left > 0:
+            chunk = src.read(min(BUF, left))
+            if not chunk:
+                break
+            if hasattr(os, 'pwrite'):
+                view = memoryview(chunk)
+                while view:
+                    n = os.pwrite(fd, view, pos)
+                    pos += n
+                    view = view[n:]
+            else:
+                os.lseek(fd, pos, os.SEEK_SET)
+                os.write(fd, chunk)
+                pos += len(chunk)
+            left -= len(chunk)
+        if left > 0:
+            die(f'поток оборвался: получено {length - left} из {length}', 75)
+        if src.read(1):
+            die('лишние данные после куска')
+    finally:
+        os.close(fd)
+    # кусок записан целиком — в журнал (докачка после перезапуска воркера пропустит его; строка < PIPE_BUF — append атомарен)
+    jfd = open_in(tmp_root, [name + '.parts'], journal_name(rel), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    try:
+        os.write(jfd, f'{off} {length}\n'.encode('ascii'))
+    finally:
+        os.close(jfd)
+    print(f'ok {length}')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

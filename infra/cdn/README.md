@@ -21,7 +21,8 @@ nginx: файла нет на диске ──@hls_archive──► rclone serv
 | `nginx/hls-cdn.conf.template` | сайт nginx (`/etc/nginx/conf.d/hls-cdn.conf`), подстановка `envsubst` |
 | `nginx/hls-secret.conf.template` | секрет подписи (`/etc/nginx/hls-secret.conf`, 0640) |
 | `nginx/logrotate-hls` | ротация `hls-access.log` (evict.sh читает `.log` и `.log.1`) |
-| `bin/hls-upload-shell` | принудительная команда ssh для `hls-upload`: только rsync в `.tmp/`, `finalize` и `finalize-audio` |
+| `bin/hls-upload-shell` | принудительная команда ssh для `hls-upload`: только rsync в `.tmp/`, `put-part`, `finalize` и `finalize-audio` |
+| `bin/hls-put-part` | (python3) кусок крупного файла из stdin в `.tmp/<имя>/<путь>` по смещению, без обрезания; ответ `ok <длина>`, код 75 — поток оборвался |
 | `bin/hls-finalize-audio` | приём внешних озвучек `xN/` в готовый профиль (§18) |
 | `bin/hls-finalize` | проверка и атомарный перенос загрузки в `/srv/hls/<hls_id>/<profile>/` |
 | `evict.sh` | уборка диска и отчёты сайту |
@@ -100,8 +101,8 @@ nginx: файла нет на диске ──@hls_archive──► rclone serv
 ```
 command="/usr/local/lib/hls-cdn/hls-upload-shell",restrict ssh-ed25519 AAAA… encoder
 ```
-`hls-upload-shell` пропускает ровно три команды: `rsync --server …` (через `rrsync -wo -no-del -no-lock /srv/hls/.tmp/` — только запись; `-no-lock` — чтобы несколько воркеров выгружали одновременно,
-только внутрь `.tmp/`, без удаления), `finalize <имя>` и `finalize-audio <имя>` (внешние озвучки, ниже). Шелл, scp, sftp, проброс портов запрещены.
+`hls-upload-shell` пропускает ровно четыре команды: `rsync --server …` (через `rrsync -wo -no-del -no-lock /srv/hls/.tmp/` — только запись; `-no-lock` — чтобы несколько воркеров выгружали одновременно,
+только внутрь `.tmp/`, без удаления), `put-part <имя> <путь> <смещение> <длина> <размер>` (кусок крупного файла по смещению, `bin/hls-put-part`, нужен python3), `finalize <имя>` и `finalize-audio <имя>` (внешние озвучки, ниже). Шелл, scp, sftp, проброс портов запрещены.
 
 Воркер (`SM_CDN_SSH=hls-upload@cdn.example.org`):
 ```

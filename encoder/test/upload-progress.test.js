@@ -180,3 +180,189 @@ test('выгрузка в несколько потоков: деление, п�
     fs.rmSync(src, { recursive: true, force: true });
   }
 });
+
+// python3 для проверки приёмника CDN (infra/cdn/bin/hls-put-part); нет — часть теста пропускается
+function findPython() {
+  const { spawnSync } = require('node:child_process');
+  for (const [bin, pre] of [['python3', []], ['python', []], ['py', ['-3']]]) {
+    const r = spawnSync(bin, [...pre, '-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)'], { windowsHide: true });
+    if (r.status === 0) return [bin, pre];
+  }
+  return null;
+}
+
+test('выгрузка кусками: крупный файл через put-part по смещениям, мелкие — rsync; повтор только упавшего куска', async () => {
+  const up = require('../src/upload');
+  const { run } = require('../src/proc');
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const crypto = require('node:crypto');
+  const py = findPython();
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-pieces-'));
+  const cdn = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-cdn-'));
+  const putPart = path.join(__dirname, '..', '..', 'infra', 'cdn', 'bin', 'hls-put-part');
+  const log = { info() {}, warn() {}, error() {} };
+  // порог 0,01 МБ (10 486 байт), куски по 0,004 МБ (4 194 байт)
+  const cfg = { upload: { mode: 'rsync', ssh: 'u@cdn', sshBin: 'ssh', rsyncBin: 'rsync', finalizeCmd: 'finalize {name}', retries: 2, retryDelayS: 0.01, streams: 3, partMinMb: 0.01, partMb: 0.004 } };
+  try {
+    fs.mkdirSync(path.join(src, '1080p'));
+    fs.mkdirSync(path.join(src, 'a0'));
+    const big = crypto.randomBytes(30000);
+    fs.writeFileSync(path.join(src, '1080p', 'video.m4s'), big);
+    fs.writeFileSync(path.join(src, 'a0', 'audio.m4s'), Buffer.alloc(500));
+    fs.writeFileSync(path.join(src, 'manifest.json'), '{}');
+
+    const rsyncFiles = [];
+    const pieces = [];
+    const progress = [];
+    let failOnce = true;
+    up._setRun(async (bin, args, opts) => {
+      const cmd = args[args.length - 1];
+      if (bin === 'rsync') { rsyncFiles.push(...opts.input.split('\0').filter(Boolean)); return { code: 0, stdout: '', stderr: '' }; }
+      if (cmd.startsWith('finalize ')) return { code: 0, stdout: 'ok 0123456789abcdef/v1 1\n', stderr: '' };
+      if (cmd.startsWith('part-status ')) {
+        if (!py) return { code: 0, stdout: 'size 0\njournal 0\n', stderr: '' };
+        const [, n, rel] = cmd.split(' ');
+        return run(py[0], [...py[1], putPart, '--status', n, rel], { env: { ...process.env, HLS_ROOT: cdn } });
+      }
+      const [, name, rel, off, len, total] = cmd.split(' ');
+      assert.match(name, /^0123456789abcdef\.v1\.[0-9a-f]{8}$/);
+      assert.equal(rel, '1080p/video.m4s');
+      assert.equal(Number(total), big.length);
+      pieces.push(Number(off));
+      if (failOnce && Number(off) > 0) { failOnce = false; opts.input.destroy(); return { code: 255, stdout: '', stderr: 'Connection reset' }; }
+      if (py) {
+        // настоящий приёмник CDN: stdin → .tmp/<имя>/<путь> по смещению
+        return run(py[0], [...py[1], putPart, name, rel, off, len, total], { input: opts.input, env: { ...process.env, HLS_ROOT: cdn } });
+      }
+      const chunks = [];
+      for await (const c of opts.input) chunks.push(c);
+      const got = Buffer.concat(chunks);
+      assert.deepEqual(got, big.subarray(Number(off), Number(off) + Number(len)));
+      return { code: 0, stdout: `ok ${got.length}\n`, stderr: '' };
+    });
+    await up.upload(cfg, src, '0123456789abcdef', 'v1', { log, onProgress: (p) => progress.push(p) });
+    assert.ok(!rsyncFiles.includes('1080p/video.m4s'), 'крупный файл не идёт через rsync');
+    assert.ok(rsyncFiles.includes('a0/audio.m4s') && rsyncFiles.includes('manifest.json'));
+    const n = Math.ceil(big.length / Math.round(0.004 * 1024 * 1024));
+    assert.equal(new Set(pieces).size, n, 'все куски');
+    assert.equal(pieces.length, n + 1, 'повторён только упавший кусок');
+    assert.equal(progress[progress.length - 1].progress, 1);
+    if (py) {
+      const [dir] = fs.readdirSync(path.join(cdn, '.tmp'));
+      assert.deepEqual(fs.readFileSync(path.join(cdn, '.tmp', dir, '1080p', 'video.m4s')), big, 'файл на «CDN» собран из кусков');
+    }
+  } finally {
+    up._setRun(null);
+    fs.rmSync(src, { recursive: true, force: true });
+    fs.rmSync(cdn, { recursive: true, force: true });
+  }
+});
+
+test('hls-put-part: отказ на плохие имя, путь, диапазон и оборванный поток', { skip: !findPython() && 'нет python3' }, async () => {
+  const { run } = require('../src/proc');
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const py = findPython();
+  const cdn = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-cdn-'));
+  const putPart = path.join(__dirname, '..', '..', 'infra', 'cdn', 'bin', 'hls-put-part');
+  const env = { ...process.env, HLS_ROOT: cdn };
+  const call = (args, input = '') => run(py[0], [...py[1], putPart, ...args], { input, env });
+  const N = '0123456789abcdef.v1.ab12cd34';
+  try {
+    fs.mkdirSync(path.join(cdn, '.tmp'));
+    assert.equal((await call([N, 'x/f.bin', '3', '4', '10'], 'abcd')).code, 0);
+    assert.equal((await call([N, 'x/f.bin', '0', '3', '10'], 'xyz')).code, 0);
+    assert.equal(fs.readFileSync(path.join(cdn, '.tmp', N, 'x', 'f.bin'), 'latin1'), 'xyzabcd', 'без обрезания, по смещениям');
+    assert.equal((await call([N, 'x/f.bin', '7', '3', '10'], 'q')).code, 75, 'поток короче длины — 75 (повтор)');
+    for (const bad of [
+      ['../etc.v1.abcd', 'f', '0', '1', '1'], ['0123456789abcdef.v2.abcd', 'f', '0', '1', '1'],
+      [N, '../f', '0', '1', '1'], [N, 'a/../../f', '0', '1', '1'], [N, '/etc/passwd', '0', '1', '1'], [N, '.hidden', '0', '1', '1'],
+      [N, 'f', '-1', '1', '1'], [N, 'f', '5', '6', '10'], [N, 'f', '0', '1']
+    ]) {
+      const r = await call(bad, 'x');
+      assert.notEqual(r.code, 0, `отказ: ${bad.join(' ')}`);
+      assert.notEqual(r.code, 75);
+    }
+    assert.ok(!fs.existsSync(path.join(cdn, 'f')) && !fs.existsSync(path.join(cdn, 'etc.v1.abcd')));
+  } finally {
+    fs.rmSync(cdn, { recursive: true, force: true });
+  }
+});
+
+test('докачка кусками: разбор part-status и покрытие отрезков', () => {
+  const { parsePartStatus, covered } = require('../src/upload');
+  // только rsync (журнала нет): верно начало файла
+  assert.deepEqual(parsePartStatus('size 300\njournal 0\n', 1000), [[0, 300]]);
+  // были куски: верны только записанные, размер файла не в счёт (дыры)
+  assert.deepEqual(parsePartStatus('size 900\njournal 1\ndone 400 100\ndone 0 200\n', 1000), [[0, 200], [400, 500]]);
+  assert.deepEqual(parsePartStatus('size 0\njournal 0\n', 1000), []);
+  assert.deepEqual(parsePartStatus('size 2000\njournal 0\n', 1000), [], 'файл больше нашего — чужой');
+  assert.deepEqual(parsePartStatus('что-то не то', 1000), [], 'непонятный ответ — ничего не готово');
+  assert.equal(covered([[0, 200], [200, 400]], 100, 400), true);
+  assert.equal(covered([[0, 200], [250, 400]], 100, 300), false);
+  assert.equal(covered([[0, 300]], 300, 400), false);
+  assert.equal(covered([], 0, 1), false);
+});
+
+test('докачка кусками после перезапуска воркера: rsync --partial и записанные куски не шлются заново', { skip: !findPython() && 'нет python3' }, async () => {
+  const up = require('../src/upload');
+  const { run } = require('../src/proc');
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const crypto = require('node:crypto');
+  const py = findPython();
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-resume-'));
+  const cdn = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-cdn-'));
+  const putPart = path.join(__dirname, '..', '..', 'infra', 'cdn', 'bin', 'hls-put-part');
+  const env = { ...process.env, HLS_ROOT: cdn };
+  const log = { info() {}, warn() {}, error() {} };
+  const piece = Math.round(0.004 * 1024 * 1024);
+  const cfg = { upload: { mode: 'rsync', ssh: 'u@cdn', sshBin: 'ssh', rsyncBin: 'rsync', finalizeCmd: 'finalize {name}', retries: 0, retryDelayS: 0.01, streams: 2, partMinMb: 0.01, partMb: 0.004 } };
+  const name = '0123456789abcdef.v1.r1s2t3u4';
+  const fake = (sent) => async (bin, args, opts) => {
+    const cmd = args[args.length - 1];
+    if (bin === 'rsync') return { code: 0, stdout: '', stderr: '' };
+    if (cmd.startsWith('finalize ')) return { code: 0, stdout: 'ok 0123456789abcdef/v1 1\n', stderr: '' };
+    const [verb, n, rel, ...rest] = cmd.split(' ');
+    if (verb === 'part-status') return run(py[0], [...py[1], putPart, '--status', n, rel], { env });
+    sent.push(Number(rest[0]));
+    return run(py[0], [...py[1], putPart, n, rel, ...rest], { input: opts.input, env });
+  };
+  try {
+    fs.mkdirSync(path.join(src, '1080p'));
+    fs.writeFileSync(path.join(src, 'manifest.json'), '{}');
+    const big = crypto.randomBytes(piece * 5 + 123);
+    fs.writeFileSync(path.join(src, '1080p', 'video.m4s'), big);
+    const onCdn = path.join(cdn, '.tmp', name, '1080p', 'video.m4s');
+    fs.mkdirSync(path.dirname(onCdn), { recursive: true });
+
+    // 1. прошлый запуск — старый код, rsync --partial оставил 2,5 куска: первые два не шлются
+    fs.writeFileSync(onCdn, big.subarray(0, Math.floor(piece * 2.5)));
+    let sent = [];
+    up._setRun(fake(sent));
+    await up.upload(cfg, src, '0123456789abcdef', 'v1', { log, name });
+    assert.deepEqual(sent.sort((a, b) => a - b), [2, 3, 4, 5].map((i) => i * piece));
+    assert.deepEqual(fs.readFileSync(onCdn), big);
+
+    // 2. прошлый запуск — куски: записаны 0 и 3 (в журнале), остальное — мусор/дыры; шлются только 1, 2, 4, 5
+    fs.rmSync(path.join(cdn, '.tmp'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(cdn, '.tmp'));
+    for (const i of [0, 3]) {
+      const r = await run(py[0], [...py[1], putPart, name, '1080p/video.m4s', String(i * piece), String(piece), String(big.length)], { input: big.subarray(i * piece, (i + 1) * piece), env });
+      assert.equal(r.code, 0, r.stderr);
+    }
+    sent = [];
+    up._setRun(fake(sent));
+    await up.upload(cfg, src, '0123456789abcdef', 'v1', { log, name });
+    assert.deepEqual(sent.sort((a, b) => a - b), [1, 2, 4, 5].map((i) => i * piece));
+    assert.deepEqual(fs.readFileSync(onCdn), big);
+  } finally {
+    up._setRun(null);
+    fs.rmSync(src, { recursive: true, force: true });
+    fs.rmSync(cdn, { recursive: true, force: true });
+  }
+});

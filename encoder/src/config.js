@@ -83,6 +83,10 @@ function loadConfig(env = process.env) {
       retries: num(env.SM_UPLOAD_RETRIES, 3),   // повторы rsync после сетевого сбоя (докачка в ту же папку)
       retryDelayS: num(env.SM_UPLOAD_RETRY_S, 15), // пауза перед повтором: 15, 30, 45 с
       streams: num(env.SM_UPLOAD_STREAMS, 4),     // одновременных rsync на одну выгрузку (части близкого объёма); 1 — одним потоком
+      // куски крупных файлов через put-part (infra/cdn/bin/hls-put-part): файл от partMinMb МБ — кусками по partMb МБ тем же
+      // пулом из streams соединений; 0 — выключено (всё через rsync). Включать после обновления hls-upload-shell на CDN
+      partMinMb: num(env.SM_UPLOAD_PART_MIN_MB, 0),
+      partMb: num(env.SM_UPLOAD_PART_MB, 128),
       sshBin: env.SM_SSH || 'ssh',
       rsyncBin: env.SM_RSYNC || 'rsync',
       tmpDir: env.SM_CDN_TMP_DIR || '',         // подпапка внутри корня rrsync у hls-upload (сам корень — /srv/hls/.tmp/); пусто — прямо в корень

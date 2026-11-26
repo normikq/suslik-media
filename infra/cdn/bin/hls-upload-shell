@@ -1,9 +1,11 @@
 #!/bin/bash
 # Принудительная команда для пользователя hls-upload (authorized_keys: command="/usr/local/lib/hls-cdn/hls-upload-shell",restrict).
-# Разрешено ровно три действия:
+# Разрешено ровно пять действий:
 #   rsync … → rrsync, только запись и только в ${HLS_ROOT}/.tmp/
 #   finalize <hls_id>.<profile>.<rand> → hls-finalize (атомарный mv в ${HLS_ROOT}/<hls_id>/<profile>/)
 #   finalize-audio <hls_id>.<profile>.a<rand> → hls-finalize-audio (внешние озвучки xN/ в готовый профиль, docs/HLS.md §18)
+#   put-part <имя> <путь> <offset> <длина> <размер> → hls-put-part (кусок крупного файла из stdin по смещению)
+#   part-status <имя> <путь> → hls-put-part --status (что из файла уже на CDN: размер и записанные куски)
 set -euo pipefail
 set -f   # без подстановки * в разборе команды
 
@@ -25,6 +27,22 @@ case "$cmd" in
     set -- $cmd
     if [ $# -ne 2 ]; then echo "использование: finalize <hls_id>.<profile>.<rand>" >&2; exit 2; fi
     exec "$LIB_DIR/hls-finalize" "$2"
+    ;;
+  "put-part "*)
+    # Кусок крупного файла по смещению (encoder/src/upload.js, «куски»): stdin → .tmp/<имя>/<путь>. Проверки — в hls-put-part.
+    # shellcheck disable=SC2086
+    set -- $cmd
+    if [ $# -ne 6 ]; then echo "использование: put-part <имя> <путь> <offset> <длина> <размер файла>" >&2; exit 2; fi
+    export HLS_ROOT
+    exec "${PYTHON:-python3}" "$LIB_DIR/hls-put-part" "$2" "$3" "$4" "$5" "$6"
+    ;;
+  "part-status "*)
+    # что уже лежит на CDN по крупному файлу (докачка кусками после перезапуска воркера)
+    # shellcheck disable=SC2086
+    set -- $cmd
+    if [ $# -ne 3 ]; then echo "использование: part-status <имя> <путь>" >&2; exit 2; fi
+    export HLS_ROOT
+    exec "${PYTHON:-python3}" "$LIB_DIR/hls-put-part" --status "$2" "$3"
     ;;
   "finalize-audio "*)
     # shellcheck disable=SC2086

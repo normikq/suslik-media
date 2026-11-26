@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
  * @returns {Promise<{code:number, stdout:string, stderr:string}>}
  * stdout копится целиком, если не задан onLine (тогда строки отдаются по одной).
  * stderr — только хвост (tailBytes), чтобы не раздувать память на длинном кодировании.
- * input (строка или Buffer) — отдаётся на stdin, без него stdin закрыт.
+ * input (строка, Buffer или поток Readable) — отдаётся на stdin, без него stdin закрыт. Ошибка чтения потока — процесс убивается.
  */
 function run(cmd, args, { cwd, env, signal, onLine, tailBytes = 8192, timeoutMs, input } = {}) {
   return new Promise((resolve, reject) => {
@@ -22,7 +22,12 @@ function run(cmd, args, { cwd, env, signal, onLine, tailBytes = 8192, timeoutMs,
     if (input != null) {
       // input — на stdin целиком (rsync --files-from=-); процесс закрылся раньше — не ошибка
       child.stdin.on('error', () => {});
-      child.stdin.end(input);
+      if (typeof input.pipe === 'function') {
+        input.on('error', () => { try { child.kill('SIGKILL'); } catch { /* ignore */ } });
+        input.pipe(child.stdin);
+      } else {
+        child.stdin.end(input);
+      }
     }
     let stdout = '';
     let stderr = '';
@@ -59,6 +64,7 @@ function run(cmd, args, { cwd, env, signal, onLine, tailBytes = 8192, timeoutMs,
     });
     child.on('close', (code, sig) => {
       if (timer) clearTimeout(timer);
+      if (typeof input?.destroy === 'function') input.destroy(); // поток stdin: процесс вышел раньше — не читать дальше
       signal?.removeEventListener('abort', kill);
       if (onLine && buf) { try { onLine(buf); } catch { /* ignore */ } }
       resolve({ code: code === null ? (sig ? 128 : 1) : code, stdout, stderr: stderr.slice(-tailBytes) });

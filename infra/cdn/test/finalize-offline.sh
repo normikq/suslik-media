@@ -44,5 +44,23 @@ check "finalize с лишним аргументом запрещён" [ $? -ne 
 SSH_ORIGINAL_COMMAND="finalize *" bash "$BIN/hls-upload-shell" >/dev/null 2>&1
 check "finalize * не раскрывается" [ $? -ne 0 ]
 
+# put-part: кусок по смещению через hls-upload-shell (python3; в Git Bash — py -3 через PYTHON)
+PY=${PYTHON:-}
+if [ -z "$PY" ]; then for c in python3 python "py -3"; do $c -c 'import sys' >/dev/null 2>&1 && { PY=$c; break; }; done; fi
+if [ -n "$PY" ]; then
+  export PYTHON=$PY
+  printf 'BBBB' | SSH_ORIGINAL_COMMAND="put-part $H.v1.pp1234 1080p/video.m4s 4 4 8" bash "$BIN/hls-upload-shell" >/dev/null 2>&1
+  printf 'AAAA' | SSH_ORIGINAL_COMMAND="put-part $H.v1.pp1234 1080p/video.m4s 0 4 8" bash "$BIN/hls-upload-shell" >/dev/null 2>&1
+  check "put-part: куски по смещениям" [ "$(cat "$T/hls/.tmp/$H.v1.pp1234/1080p/video.m4s")" = AAAABBBB ]
+  printf 'x' | SSH_ORIGINAL_COMMAND="put-part $H.v1.pp1234 ../x 0 1 1" bash "$BIN/hls-upload-shell" >/dev/null 2>&1
+  check "put-part: путь с .. запрещён" [ $? -ne 0 ]
+  printf 'x' | SSH_ORIGINAL_COMMAND="put-part $H.v1.pp1234 f 0 1" bash "$BIN/hls-upload-shell" >/dev/null 2>&1
+  check "put-part без размера запрещён" [ $? -ne 0 ]
+  printf 'x' | SSH_ORIGINAL_COMMAND="put-part $H.v1.pp1234 * 0 1 1" bash "$BIN/hls-upload-shell" >/dev/null 2>&1
+  check "put-part * не раскрывается" [ $? -ne 0 ]
+else
+  echo "  skip put-part: нет python3"
+fi
+
 echo "Итог: $PASS ok, $FAIL FAIL"
 [ "$FAIL" = 0 ]

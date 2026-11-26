@@ -103,3 +103,27 @@ test('выгрузка упала — повтор задания без код�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('ready: запись соседнего воркера на той же машине (work1/ ↔ work2/) забирается переносом', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-sib-'));
+  try {
+    const w1 = { workDir: path.join(base, 'work1') };
+    const w2 = { workDir: path.join(base, 'work2') };
+    fs.mkdirSync(w2.workDir, { recursive: true });
+    const out = path.join(w1.workDir, 'j', 'v1');
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, 'manifest.json'), '{}');
+    const key = readyKey('ab'.repeat(8), 'v1', 'e'.repeat(64), ['-i', 'SRC']);
+    saveReady(w1, key, out, { hls_id: 'ab'.repeat(8), profile: 'v1', out: { bytes: 1 }, tmpName: 'abab.v1.t1' });
+    releaseReady(key); // воркер 1 перезапущен — запись не в работе
+    const got = loadReady(w2, key);
+    assert.ok(got, 'воркер 2 нашёл запись соседа');
+    assert.equal(got.tmpName, 'abab.v1.t1', 'та же папка на CDN — докачка');
+    assert.ok(got.outDir.startsWith(path.join(w2.workDir, READY_DIR)), 'перенесена к себе');
+    assert.ok(!fs.existsSync(path.join(w1.workDir, READY_DIR, key)), 'у соседа её больше нет');
+    assert.equal(loadReady(w2, readyKey('cd'.repeat(8), 'v1', 'e'.repeat(64), [])), null, 'чужого ключа нет нигде');
+    releaseReady(key);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

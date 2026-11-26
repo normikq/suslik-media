@@ -33,10 +33,35 @@ function readyKey(hlsId, profile, fingerprint, sigArgs) {
   return `${hlsId}.${profile}.${h}`;
 }
 
+/**
+ * Несколько воркеров на одной машине (vast: work1/, work2/ рядом): задание после перезапуска может достаться соседу.
+ * Запись того же ключа в <соседняя папка>/.ready/ забираем себе переносом (одна ФС) — без кодирования заново.
+ * Одно задание в аренде у одного воркера, так что сосед этой записью сейчас не пользуется.
+ */
+function adoptSibling(cfg, key, dir) {
+  const own = path.resolve(cfg.workDir);
+  const parent = path.dirname(own);
+  let names;
+  try { names = fs.readdirSync(parent); } catch { return false; }
+  for (const n of names) {
+    const other = path.join(parent, n);
+    if (other === own) continue;
+    const src = path.join(other, READY_DIR, key);
+    try {
+      if (!fs.statSync(src).isDirectory()) continue;
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      fs.renameSync(src, dir);
+      return true;
+    } catch { /* нет такой записи или не перенеслась — следующий */ }
+  }
+  return false;
+}
+
 /** Готовая запись или null: meta.json читается, папка профиля и её manifest.json на месте. */
 function loadReady(cfg, key) {
   if (!KEY_RE.test(key)) return null;
   const dir = path.join(readyRoot(cfg), key);
+  if (!fs.existsSync(dir)) adoptSibling(cfg, key, dir);
   try {
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
     const outDir = path.join(dir, meta.profile);
