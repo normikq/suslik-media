@@ -57,6 +57,26 @@ function adoptSibling(cfg, key, dir) {
   return false;
 }
 
+/**
+ * Сколько закодированных, но не выгруженных записей лежит в .ready/ этого воркера и соседей на той же машине (диск общий).
+ * После перезапуска воркер о них не знает (очередь выгрузки в памяти пуста), а место они занимают.
+ */
+function pendingReady(cfg) {
+  const own = path.resolve(cfg.workDir);
+  const dirs = [own];
+  try {
+    for (const n of fs.readdirSync(path.dirname(own))) {
+      const d = path.join(path.dirname(own), n);
+      if (d !== own) dirs.push(d);
+    }
+  } catch { /* только своя */ }
+  let n = 0;
+  for (const d of dirs) {
+    try { n += fs.readdirSync(path.join(d, READY_DIR)).filter((x) => KEY_RE.test(x)).length; } catch { /* нет .ready */ }
+  }
+  return n;
+}
+
 /** Готовая запись или null: meta.json читается, папка профиля и её manifest.json на месте. */
 function loadReady(cfg, key) {
   if (!KEY_RE.test(key)) return null;
@@ -127,4 +147,4 @@ function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = readyKeep(cf
   return n;
 }
 
-module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, releaseReady, pruneReady, readyKeep, KEEP, MAX_AGE_MS, _busy: busy };
+module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, releaseReady, pruneReady, readyKeep, pendingReady, KEEP, MAX_AGE_MS, _busy: busy };

@@ -155,6 +155,12 @@ async function processJob(job, ctx) {
       out = saved.out;
       uploadName = saved.tmpName;
       log.info(`[resume] ${hlsId}/${profile} закодирован раньше (${new Date(saved.at).toISOString()}) — без кодирования, сразу выгрузка`);
+    } else if (ctx.deferNew?.()) {
+      // Место занято закодированным, которое ещё не выгружено (например, после перезапуска воркера), — новый фильм не
+      // кодируем: диск переполнится, а видеокарта не даст взять задания этих записей. Задание отпускаем без failed:
+      // аренда истекает (до 10 мин), задание возвращается в очередь, попытка не тратится.
+      log.info(`[defer] ${job.job_id}: ${ctx.deferNew()} — не кодирую, задание вернётся в очередь по сроку аренды`);
+      return { result: 'deferred' };
     } else {
       fs.rmSync(jobDir, { recursive: true, force: true });
       for (const d of planDirs(plan)) fs.mkdirSync(path.join(outDir, d), { recursive: true });

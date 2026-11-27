@@ -151,3 +151,32 @@ test('ready: после перезапуска с очередью выгруз�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('после перезапуска: места мало и в .ready (своей или соседа) невыгруженное — новое кодирование откладывается', async () => {
+  const { pendingReady } = require('../src/ready');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-defer-'));
+  try {
+    const w1 = path.join(base, 'work1');
+    const w2 = path.join(base, 'work2');
+    fs.mkdirSync(path.join(w2, READY_DIR, 'ab'.repeat(8) + '.v1.' + 'c'.repeat(16)), { recursive: true });
+    fs.mkdirSync(w1, { recursive: true });
+    assert.equal(pendingReady({ workDir: w1 }), 1, 'запись соседа считается: диск общий');
+
+    let free = 5 * 1024 ** 3;
+    const seen = [];
+    const jobs = [{ job_id: 'j1', type: 'video' }];
+    const api = { kindsOk: false, next: async () => jobs.shift() || null };
+    const cfg = { workDir: w1, minFreeGb: 30, uploadQueue: 5, uploadConcurrency: 5, idleSec: 0.01, errorSec: 0.01, once: true, freeBytes: () => free };
+    const log = { info() {}, warn() {}, error() {} };
+    await runLoop({ cfg, api, log, processFn: async (job, ctx) => { seen.push(ctx.deferNew()); return { result: 'deferred' }; } });
+    assert.match(seen[0], /ждут выгрузки 1/);
+
+    free = 100 * 1024 ** 3;
+    jobs.push({ job_id: 'j2', type: 'video' });
+    seen.length = 0;
+    await runLoop({ cfg, api, log, processFn: async (job, ctx) => { seen.push(ctx.deferNew()); return { result: 'done' }; } });
+    assert.deepEqual(seen, [null], 'места хватает — кодируем');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

@@ -7,7 +7,7 @@ const path = require('node:path');
 const { run } = require('./proc');
 const { processJob, sleep } = require('./job');
 const { detectTonemap, describeTonemap } = require('./tonemap');
-const { READY_DIR, pruneReady } = require('./ready');
+const { READY_DIR, pruneReady, pendingReady } = require('./ready');
 
 const ENCODER_NAME = { nvenc: 'hevc_nvenc', x265: 'libx265', x264: 'libx264' };
 
@@ -168,6 +168,14 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     lowDiskLogged = !ok;
     return ok;
   };
+  // новое кодирование отложить: в .ready (свои и соседей) есть невыгруженное, а места меньше minFree → причина или null
+  const deferNew = () => {
+    const free = freeBytes();
+    if (free >= minFree) return null;
+    const n = pendingReady(cfg);
+    return n ? `на диске ${(free / 1024 ** 3).toFixed(1)} ГБ, в .ready ждут выгрузки ${n}` : null;
+  };
+  let deferUntil = 0;
   const wants = () => {
     const list = [...active];
     const video = list.filter((x) => x.kind !== 'audio');
@@ -194,6 +202,8 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     }
     const want = wants();
     if (!want) { await changed(); continue; }
+    // только что отпустили новое задание (defer) — не спрашивать next в цикле без паузы
+    if (Date.now() < deferUntil) { await wait(deferUntil - Date.now()); continue; }
     let job = null;
     try {
       job = await api.next(want === 'any' ? undefined : want);
@@ -212,7 +222,7 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     if (want !== 'any' && want !== kind) log.warn(`[next] просил ${want}, сервер дал ${kind} — беру (старый сервер?)`);
     const slot = { kind, gpu: true, uploading: false, promise: null };
     const ctx = {
-      cfg, api, log, signal, ffmpegVersion, keepWork,
+      cfg, api, log, signal, ffmpegVersion, keepWork, deferNew,
       // перед выгрузкой: видеокарта свободна (цикл берёт следующее), ждём слот выгрузки (до uploadMax одновременно)
       async beforeUpload() {
         slot.gpu = false;
@@ -236,6 +246,7 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
         active.delete(slot);
         notify();
       }
+      if (res?.result === 'deferred') deferUntil = Date.now() + Math.max(5, Number(cfg.idleSec) || 30) * 1000;
       // result cancelled (снято на сайте, §19) — без паузы, сразу следующий next
       onResult?.(res, job);
     })();
