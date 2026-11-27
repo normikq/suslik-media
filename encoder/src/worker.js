@@ -163,7 +163,9 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
     if (list.some((x) => x.gpu)) return false;
     if (list.length === 0) return true;
     if (list.length > queueMax) return false;
-    const ok = freeBytes() >= minFree;
+    // места мало, но в .ready есть невыгруженное, которое никто здесь не выгружает (после перезапуска) — задания берём:
+    // готовое пойдёт сразу в выгрузку, новое processJob отложит (deferNew). Иначе готовые ждали бы по одному
+    const ok = freeBytes() >= minFree || pendingReady(cfg, { skipBusy: true }) > 0;
     if (!ok && !lowDiskLogged) log.info(`[loop] на диске меньше ${Math.round(minFree / 1024 ** 3)} ГБ — жду выгрузки на CDN`);
     lowDiskLogged = !ok;
     return ok;

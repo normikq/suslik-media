@@ -61,7 +61,7 @@ function adoptSibling(cfg, key, dir) {
  * Сколько закодированных, но не выгруженных записей лежит в .ready/ этого воркера и соседей на той же машине (диск общий).
  * После перезапуска воркер о них не знает (очередь выгрузки в памяти пуста), а место они занимают.
  */
-function pendingReady(cfg) {
+function pendingReady(cfg, { skipBusy = false } = {}) {
   const own = path.resolve(cfg.workDir);
   const dirs = [own];
   try {
@@ -72,7 +72,8 @@ function pendingReady(cfg) {
   } catch { /* только своя */ }
   let n = 0;
   for (const d of dirs) {
-    try { n += fs.readdirSync(path.join(d, READY_DIR)).filter((x) => KEY_RE.test(x)).length; } catch { /* нет .ready */ }
+    // skipBusy — без своих записей, которые сейчас выгружаются (соседские «в работе» отсюда не видны — считаются)
+    try { n += fs.readdirSync(path.join(d, READY_DIR)).filter((x) => KEY_RE.test(x) && !(skipBusy && busy.has(x))).length; } catch { /* нет .ready */ }
   }
   return n;
 }
