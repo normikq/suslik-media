@@ -79,6 +79,8 @@ function loadConfig(env = process.env) {
       ssh: env.SM_CDN_SSH || '',                 // hls-upload@cdn.example.org
       sshKey: env.SM_CDN_SSH_KEY || '',          // путь к закрытому ключу; пусто — ssh сам ищет
       sshPort: env.SM_CDN_SSH_PORT || '',
+      // шифры ssh до CDN по предпочтению; пусто — как решит ssh. «-» в начале списка недопустим (это ключ ssh)
+      sshCiphers: env.SM_CDN_SSH_CIPHERS ?? 'aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com',
       ioTimeoutS: num(env.SM_UPLOAD_IO_TIMEOUT_S, 120), // rsync --timeout: без данных дольше — обе стороны выходят
       retries: num(env.SM_UPLOAD_RETRIES, 3),   // повторы rsync после сетевого сбоя (докачка в ту же папку)
       retryDelayS: num(env.SM_UPLOAD_RETRY_S, 15), // пауза перед повтором: 15, 30, 45 с
@@ -108,6 +110,7 @@ function checkConfig(cfg) {
   if (!cfg.token) errs.push('HLS_WORKER_TOKEN не задан');
   if (cfg.upload.mode === 'rsync' && !cfg.upload.ssh) errs.push('SM_CDN_SSH не задан (или SM_UPLOAD_MODE=local)');
   if (cfg.upload.ssh && cfg.upload.ssh.startsWith('-')) errs.push('SM_CDN_SSH не может начинаться с «-»');
+  if (cfg.upload.sshCiphers && !/^[A-Za-z0-9@._-]+(,[A-Za-z0-9@._-]+)*$/.test(cfg.upload.sshCiphers)) errs.push('SM_CDN_SSH_CIPHERS: список шифров через запятую');
   if (cfg.upload.mode === 'local' && !cfg.upload.localDir) errs.push('SM_UPLOAD_LOCAL_DIR не задан');
   if (!['rsync', 'local'].includes(cfg.upload.mode)) errs.push(`SM_UPLOAD_MODE: rsync|local, получено «${cfg.upload.mode}»`);
   return errs;

@@ -13,6 +13,9 @@ const { run, lastLine } = require('./proc');
 function sshOpts(u) {
   // ключ CDN — только из known_hosts (его кладёт install.sh): незнакомый или сменившийся хост — отказ, а не доверие
   const o = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=30'];
+  // Шифр: на CDN с AES-NI aes-gcm дешевле chacha20 (его ssh выбирает по умолчанию), а CDN упирается в процессор
+  // (2 ядра, 27.11: 0 % простоя при ~93 Мбит/с). Список — по предпочтению, неизвестное серверу пропускается.
+  if (u.sshCiphers) o.push('-o', `Ciphers=${u.sshCiphers}`);
   if (u.sshKey) o.push('-i', u.sshKey);
   if (u.sshPort) o.push('-p', String(u.sshPort));
   return o;
