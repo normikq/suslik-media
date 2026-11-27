@@ -127,3 +127,27 @@ test('ready: запись соседнего воркера на той же м�
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('ready: после перезапуска с очередью выгрузок закодированное не подрезается до двух', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-keep-'));
+  try {
+    const { readyKeep } = require('../src/ready');
+    const cfg = { workDir: tmp, uploadQueue: 5, uploadConcurrency: 5 };
+    assert.equal(readyKeep(cfg), 10);
+    assert.equal(readyKeep({ workDir: tmp }), 2, 'без настроек — как раньше');
+    const keys = ['a', 'b', 'c', 'd'].map((id) => {
+      const out = path.join(tmp, `job-${id}`, 'v1');
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, 'manifest.json'), '{}');
+      const key = readyKey(id.repeat(16), 'v1', 'f'.repeat(64), ['-i', 'SRC']);
+      saveReady(cfg, key, out, { hls_id: id.repeat(16), profile: 'v1', out: { bytes: 1 }, tmpName: `x.${id}` });
+      return key;
+    });
+    keys.forEach((k) => releaseReady(k)); // перезапуск: в памяти нового процесса ничего «в работе»
+    assert.equal(pruneReady(cfg), 0, 'четыре записи при очереди 5 + 5 — на месте');
+    for (const k of keys) assert.ok(fs.existsSync(path.join(tmp, READY_DIR, k)));
+    keys.forEach((k) => releaseReady(k));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@
 // вместе с meta.json. Выгрузка упала окончательно, воркер остановили или POST done не прошёл — при повторе того же
 // задания кодирование пропускается: сразу выгрузка в ту же временную папку на CDN (rsync --partial докачивает).
 // Ключ — hls_id, профиль, отпечаток исходника и аргументы ffmpeg (без путей): другие настройки кодирования — другой ключ.
-// Хранится не больше KEEP записей и не дольше MAX_AGE_MS; после done запись удаляется.
+// Хранится не больше readyKeep(cfg) записей (не меньше KEEP) и не дольше MAX_AGE_MS; после done запись удаляется.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -92,8 +92,18 @@ function dropReady(cfg, key) {
   if (KEY_RE.test(String(key || ''))) fs.rmSync(path.join(readyRoot(cfg), key), { recursive: true, force: true });
 }
 
-/** Старше MAX_AGE_MS и сверх KEEP (самые старые) — удалить; keepKey и записи заданий в работе не трогать. → сколько удалено. */
-function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAgeMs = MAX_AGE_MS } = {}) {
+/**
+ * Сколько записей держать: не меньше, чем закодированных заданий может одновременно ждать выгрузки и выгружаться
+ * (uploadQueue + uploadConcurrency). С KEEP = 2 перезапуск воркера с очередью выгрузок (busy после старта пуст) удалял
+ * закодированное сверх двух — и повтор этих заданий кодировал фильмы заново (27.11, vast: 4 записи в .ready).
+ */
+function readyKeep(cfg) {
+  const n = (x) => (Number.isFinite(Number(x)) ? Math.max(0, Math.floor(Number(x))) : 0);
+  return Math.max(KEEP, n(cfg?.uploadQueue) + n(cfg?.uploadConcurrency));
+}
+
+/** Старше MAX_AGE_MS и сверх readyKeep (самые старые) — удалить; keepKey и записи заданий в работе не трогать. → сколько удалено. */
+function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = readyKeep(cfg), maxAgeMs = MAX_AGE_MS } = {}) {
   const root = readyRoot(cfg);
   let entries;
   try { entries = fs.readdirSync(root); } catch { return 0; }
@@ -117,4 +127,4 @@ function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAge
   return n;
 }
 
-module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, releaseReady, pruneReady, KEEP, MAX_AGE_MS, _busy: busy };
+module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, releaseReady, pruneReady, readyKeep, KEEP, MAX_AGE_MS, _busy: busy };
