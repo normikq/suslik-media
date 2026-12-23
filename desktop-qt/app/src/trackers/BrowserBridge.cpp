@@ -1080,6 +1080,7 @@ BrowserBridge::BrowserBridge() {
     m_thread->setObjectName(S("browser-bridge"));
     m_worker = new Worker;
     m_worker->moveToThread(m_thread);
+    QObject::connect(m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_thread->start();
 }
 
@@ -1184,7 +1185,6 @@ void BrowserBridge::shutdown() {
     // Долгое задание (вход) замечает aborting за полсекунды; не дождались — браузер всё равно закроется с программой
     // (Job Object закрывается вместе с процессом)
     if (m_thread->wait(2000)) {
-        delete m_worker;
         delete m_thread;
     }
     m_worker = nullptr;
