@@ -1,0 +1,105 @@
+'use strict';
+
+// Закодированное не пропадает (src/ready.js): выгрузка упала → при повторе задания (новый job_id, тот же файл)
+// кодирование пропускается, сразу выгрузка; после done запись .ready удаляется. Плюс правила хранения записей.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const { loadConfig } = require('../src/config');
+const { createApi } = require('../src/api');
+const { runLoop } = require('../src/worker');
+const { readyKey, loadReady, saveReady, pruneReady, releaseReady, READY_DIR } = require('../src/ready');
+const { createStub } = require('../stub/server');
+
+const FFMPEG = process.env.SM_FFMPEG || 'ffmpeg';
+const FFPROBE = process.env.SM_FFPROBE || 'ffprobe';
+const sh = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true });
+  return { code: r.status ?? -1, out: r.stdout || '', err: r.stderr || '' };
+};
+const haveFfmpeg = sh(FFMPEG, ['-hide_banner', '-version']).code === 0 && sh(FFPROBE, ['-hide_banner', '-version']).code === 0;
+
+test('ready: запись сохраняется, читается и подрезается (не больше двух, не старше 48 ч)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-ready-'));
+  try {
+    const cfg = { workDir: tmp };
+    const mk = (id) => {
+      const out = path.join(tmp, `job-${id}`, 'v1');
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, 'manifest.json'), '{}');
+      const key = readyKey(id.repeat(16).slice(0, 16), 'v1', 'f'.repeat(64), ['-i', 'SRC']);
+      return { key, saved: saveReady(cfg, key, out, { hls_id: id, profile: 'v1', out: { bytes: 1 }, tmpName: `x.${id}` }) };
+    };
+    const a = mk('a');
+    assert.ok(fs.existsSync(path.join(a.saved.outDir, 'manifest.json')));
+    assert.equal(loadReady(cfg, a.key).tmpName, 'x.a');
+    // другие аргументы ffmpeg — другой ключ
+    assert.notEqual(a.key, readyKey('a'.repeat(16), 'v1', 'f'.repeat(64), ['-i', 'SRC', '-cq', '23']));
+    // очередь выгрузки: a грузится, b, c, d закодированы и ждут — ни одна папка не удаляется
+    const b = mk('b');
+    const c = mk('c');
+    const d = mk('d');
+    for (const x of [a, b, c, d]) assert.ok(loadReady(cfg, x.key), `${x.key} в работе — на месте`);
+    // a и b выгружены с ошибкой (остаются для повтора), c и d тоже закончили: лимит KEEP снова действует
+    for (const x of [a, b, c, d]) releaseReady(x.key);
+    const e = mk('e');
+    releaseReady(e.key);
+    // e ещё в работе и в лимит не входит; из свободных a–d остаются две
+    assert.equal(fs.readdirSync(path.join(tmp, READY_DIR)).length, 3, 'e и две свободные');
+    assert.ok(fs.existsSync(path.join(tmp, READY_DIR, e.key)));
+    releaseReady(e.key);
+    assert.equal(pruneReady(cfg, { now: Date.now() + 49 * 3600 * 1000 }), 3);
+    assert.deepEqual(fs.readdirSync(path.join(tmp, READY_DIR)), []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('выгрузка упала — повтор задания без кодирования, сразу выгрузка', { skip: !haveFfmpeg && 'нет ffmpeg/ffprobe' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-resume-'));
+  try {
+    const sample = path.join(tmp, 'sample.mkv');
+    const gen = sh(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24:duration=8', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=8',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', sample]);
+    assert.equal(gen.code, 0, gen.err);
+    const stub = await createStub({ mediaFile: sample, profile: 'v1', jobs: 2, token: 'test-token' });
+    const blocker = path.join(tmp, 'not-a-dir');
+    fs.writeFileSync(blocker, ''); // первая выгрузка: «CDN» — файл, папку в нём не создать
+    const cdn = path.join(tmp, 'cdn');
+    const lines = [];
+    const log = { info: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)), error: (...m) => lines.push(m.join(' ')) };
+    const conf = (dir) => loadConfig({
+      SM_SITE_URL: stub.url, HLS_WORKER_TOKEN: 'test-token', SM_ENCODER: 'x264', SM_SW_PRESET: 'ultrafast', SM_FFMPEG: FFMPEG, SM_FFPROBE: FFPROBE,
+      SM_UPLOAD_MODE: 'local', SM_UPLOAD_LOCAL_DIR: dir, SM_WORK_DIR: path.join(tmp, 'work'), SM_ONCE: '1', SM_PROGRESS_S: '1', SM_ERROR_S: '0',
+    });
+    try {
+      const r1 = [];
+      await runLoop({ cfg: conf(blocker), api: createApi(conf(blocker)), log, ffmpegVersion: 'test', onResult: (r) => r1.push(r) });
+      assert.equal(r1[0].result, 'failed');
+      assert.equal(r1[0].stage, 'upload');
+      assert.equal(fs.readdirSync(path.join(tmp, 'work', READY_DIR)).length, 1, 'закодированное сохранено');
+
+      const r2 = [];
+      const encodesBefore = lines.filter((l) => l.startsWith('[encode] ffmpeg')).length;
+      await runLoop({ cfg: conf(cdn), api: createApi(conf(cdn)), log, ffmpegVersion: 'test', onResult: (r) => r2.push(r) });
+      assert.equal(r2[0].result, 'done', JSON.stringify(r2[0]));
+      assert.equal(r2[0].encode_ms, 0);
+      assert.equal(lines.filter((l) => l.startsWith('[encode] ffmpeg')).length, encodesBefore, 'ffmpeg второй раз не запускался');
+      assert.ok(lines.some((l) => l.startsWith('[resume]')), 'в журнале — [resume]');
+      assert.ok(fs.existsSync(path.join(cdn, stub.hlsId, 'v1', 'manifest.json')), 'выгружено');
+      assert.equal(stub.state.done.length, 1);
+      assert.equal(stub.state.done[0].encode_speed, undefined, 'без кодирования — без encode_speed');
+      assert.deepEqual(fs.readdirSync(path.join(tmp, 'work', READY_DIR)), [], 'после done запись удалена');
+    } finally {
+      await stub.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -24,6 +24,17 @@ router.get("/api/search", requireLogin, searchLimiter, async (req, res) => {
   }
 });
 
+// Состояние трекеров, FlareSolverr и туннеля воркера (docs/AI-ORDER.md §6.3). Без cookie и паролей.
+router.get("/api/search/health", requireAdmin, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    res.json(await torrentSearch.health());
+  } catch (err) {
+    console.error("[поиск:health]", err.message);
+    res.status(500).json({ error: "Не удалось получить состояние поиска." });
+  }
+});
+
 router.post("/api/search/add", requireLogin, apiLimiter, async (req, res) => {
   const r = torrentSearch.getResult(req.body?.id);
   if (!r) return res.status(404).json({ error: "Результат устарел. Повторите поиск." });

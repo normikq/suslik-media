@@ -37,24 +37,25 @@ function findFile(list, filePath) {
 }
 
 /** Файлы заданного вида (по расширениям), относящиеся к видео videoPath. */
-function pickSidecars(list, videoPath, exts, folderPrefix) {
+function pickSidecars(list, videoPath, exts, folderPrefix, max = MAX_SIDECARS) {
   const all = list.filter(it => isFile(it) && it.sourceLink && exts.some(ext => it.path.toLowerCase().endsWith(ext)));
   if (!all.length) return [];
   const vPath = norm(videoPath);
   const vDir = dirName(vPath);
   const vBase = stripExt(baseName(vPath)).toLowerCase();
   const byName = all.filter(s => sameBase(stripExt(baseName(s.path)).toLowerCase(), vBase));
-  if (byName.length) return byName.slice(0, MAX_SIDECARS);
+  if (byName.length) return byName.slice(0, max);
   const videos = list.filter(it => isFile(it) && VIDEO_RE.test(it.path) && !SAMPLE_RE.test(it.path)).length;
-  if (videos <= 1) return all.slice(0, MAX_SIDECARS);
+  if (videos <= 1) return all.slice(0, max);
   const prefix = vDir ? vDir + "/" : "";
   return all.filter(s => {
     const d = dirName(s.path);
     return d === vDir || (d.startsWith(prefix) && baseName(d).toLowerCase().startsWith(folderPrefix));
-  }).slice(0, MAX_SIDECARS);
+  }).slice(0, max);
 }
 
-const pickAudio = (list, videoPath) => pickSidecars(list, videoPath, AUDIO_EXT, "audio");
+// opts.max — сколько вернуть (по умолчанию 8); HLS берёт все и сам отбирает 8 по приоритету озвучки (voice-rank)
+const pickAudio = (list, videoPath, opts = {}) => pickSidecars(list, videoPath, AUDIO_EXT, "audio", opts.max ?? MAX_SIDECARS);
 const pickSubtitles = (list, videoPath) => pickSidecars(list, videoPath, SUB_EXT, "sub");
 
 module.exports = { findFile, pickAudio, pickSubtitles, norm };

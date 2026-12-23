@@ -3,6 +3,7 @@
 const config = require("../config");
 const store = require("./hls-store");
 const hls = require("./hls");
+const voiceRank = require("./voice-rank");
 const ca = require("./custom-audio");
 const { pickAudio } = require("./sidecars");
 
@@ -89,14 +90,75 @@ function fileTrackName(videoPath, audioPath) {
     rest = rest.replace(/[._]+/g, " ").replace(/^[\s-]+|[\s-]+$/g, "");
     name = rest || dirBase(audioPath) || baseName(audioPath);
   }
+  // «Deadmauvlad Ep 01 rus» при видео «Deadmauvlad Ep 01»: имя файла повторяет видео (или это голый код языка) —
+  // озвучку называет папка (RUS Sound/AniLibria/… → «AniLibria»), а если папки общие — язык («Русская»)
+  if (uninformative(name, videoPath, audioPath)) {
+    name = folderLabel(audioPath, videoPath) || langLabel(fileTrackLang(audioPath)) || name;
+  }
   return hls.cleanName(name) || stem(audioPath) || "audio";
 }
+
+// хвост имени файла с кодом языка: «… rus», «…_eng», «… [FRE]»
+const LANG_SUFFIX_RE = /(?:^|[\s._\-[(])(rus|eng|ukr|bel|kaz|deu|ger|fra|fre|spa|ita|jpn|kor|chi|zho|por|pol|tur)[\])]?$/i;
+const normWords = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+const stripLangSuffix = s => String(s || "").replace(LANG_SUFFIX_RE, "").trim();
+// номер серии и сезона — не название озвучки
+const EP_WORDS_RE = /\b(s\d{1,2}e\d{1,3}|s\d{1,2}|e\d{1,3}|ep\s*\d{1,3}|episode\s*\d{1,3}|серия\s*\d{1,3}|\d{1,3})\b/gi;
+const coreWords = s => normWords(s).replace(EP_WORDS_RE, " ").replace(/\s+/g, " ").trim();
+
+/** Название ничего не говорит об озвучке: пусто, голый код языка, имя видео (± серия и язык) или имя файла как у видео. */
+function uninformative(name, videoPath, audioPath) {
+  const raw = stripLangTag(name);
+  const n = normWords(stripLangSuffix(raw));
+  if (!n) return true;
+  const v = normWords(stem(videoPath));
+  const a = normWords(stripLangSuffix(stripLangTag(stem(audioPath))));
+  if (n === v || (v && v.startsWith(n) && n.length >= Math.min(8, v.length))) return true;
+  if (n === a && !!v && (a === v || v.startsWith(a) || a.startsWith(v))) return true;
+  // имя файла озвучки — то же название, что у видео, без учёта серии и тегов релиза: «Deadmauvlad Ep 01 rus»
+  const nc = coreWords(stripLangSuffix(raw)), vc = coreWords(stem(videoPath));
+  return !!nc && !!vc && (nc === vc || vc.includes(nc) || nc.includes(vc));
+}
+
+// общие папки озвучек — не название студии
+const GENERIC_DIR_RE = /^(audio|audios|sound|sounds|звук|звуки|аудио|озвучк[аи]?|voice|voices|dub|dubs|track|tracks|addons?|extras?|(rus|eng|ukr|jpn|ru|en|ua|ger|fre|fra|bel|other)\d*([\s._-]*(sound|sounds|audio|audios|dub|dubs|voice|voices|tracks?))?\d*|[a-z]{2,3}\d*)$/i;
+
+/** Ближайшая к файлу «говорящая» папка (между папкой видео и файлом озвучки). */
+function folderLabel(audioPath, videoPath) {
+  const vDir = normPath(videoPath).split("/").slice(0, -1).join("/");
+  let dirs = normPath(audioPath).split("/").slice(0, -1);
+  if (vDir && dirs.join("/").startsWith(vDir)) dirs = dirs.slice(vDir.split("/").length);
+  for (let i = dirs.length - 1; i >= 0; i--) {
+    const d = dirs[i].replace(/^[[(]+|[\])]+$/g, "").replace(/[._]+/g, " ").trim();
+    if (d && !GENERIC_DIR_RE.test(d) && !uninformative(d, videoPath, audioPath)) return d;
+  }
+  return "";
+}
+
+const LANG_NAMES = { ru: "Русская", en: "English", uk: "Українська", be: "Беларуская", kk: "Қазақша", de: "Deutsch", fr: "Français",
+  es: "Español", it: "Italiano", ja: "日本語", ko: "한국어", zh: "中文", pt: "Português", pl: "Polski", tr: "Türkçe" };
+const langLabel = code => (code ? LANG_NAMES[code] || code.toUpperCase() : "");
 
 /** Язык озвучки из раздачи: тег [rus] в имени, иначе кириллица — ru, иначе неизвестен. */
 function fileTrackLang(audioPath) {
   const tag = ca.langTag(baseName(audioPath));
   if (tag) return hlsLang(tag);
+  const suf = LANG_SUFFIX_RE.exec(stem(audioPath));
+  if (suf) return hlsLang(suf[1]);
   return /[а-яё]/i.test(baseName(audioPath)) ? "ru" : null;
+}
+
+/** Одинаковые названия у дорожек одного видео → «Русская», «Русская 2», … (NAME в группе HLS должен быть уникален). */
+function uniqueNames(list) {
+  const seen = new Map();
+  for (const t of list) {
+    const base = t.name;
+    const k = String(base).toLowerCase();
+    const n = (seen.get(k) || 0) + 1;
+    seen.set(k, n);
+    if (n > 1) t.name = `${base} ${n}`;
+  }
+  return list;
 }
 
 /** Название озвучки пользователя: title без хвоста « [lang]» (язык идёт в LANGUAGE), иначе имя файла. */
@@ -109,8 +171,10 @@ function customTrackName(t) {
 
 /**
  * Дорожки для файлов ассета. files: [{ ad_id, path, shift_ms, list, custom }] — list: файлы раздачи (AllDebrid),
- * custom: дорожки пользователей этого видео (как trackLinks). Порядок стабильный: по файлам, у каждого — сначала
- * из раздачи (в порядке списка), затем пользователей (по времени добавления). Только .mka. Повтор ключа — первый.
+ * custom: дорожки пользователей этого видео (как trackLinks). Порядок: по приоритету озвучки (voice-rank: дубляж,
+ * студии вроде Flarrow Films и LostFilm, другие русские, остальные) — так из лишних сверх 8 отпадают наименее нужные;
+ * внутри ранга — по файлам, у каждого сначала из раздачи (в порядке списка), затем пользователей (по времени
+ * добавления). Только .mka. Повтор ключа — первый.
  * → [{ key, kind, name, language, base_offset_ms, shift_ms, offset_ms, src: {ad_id, path} }].
  */
 function pickTracks(files) {
@@ -124,7 +188,7 @@ function pickTracks(files) {
   for (const f of Array.isArray(files) ? files : []) {
     const shift = Number(f.shift_ms) || 0;
     const list = Array.isArray(f.list) ? f.list : [];
-    for (const s of pickAudio(list, f.path)) {
+    for (const s of pickAudio(list, f.path, { max: Infinity })) {
       if (!MKA_RE.test(s.path)) continue;
       const p = normPath(s.path);
       push({ key: `file:${p}`, kind: "file", name: fileTrackName(f.path, p), language: fileTrackLang(p),
@@ -139,7 +203,7 @@ function pickTracks(files) {
         base_offset_ms: base, shift_ms: shift, offset_ms: base + shift, src: { ad_id: String(t.audioMagnetId), path: t.audioPath } });
     }
   }
-  return out;
+  return uniqueNames(voiceRank.byRank(out));
 }
 
 /** Файлы ассета: источник (если его раздача ещё в медиатеке — есть алиас) и алиасы, со сдвигом shift_ms. */
@@ -169,14 +233,27 @@ function filesOf(id) {
 
 /** Подбор по файлам ассета (сеть: списки раздач и дорожки пользователей; сбой — у файла просто нет дорожек). */
 async function gather(id) {
-  const files = [];
-  for (const f of filesOf(id)) {
-    let list = null;
-    let custom = null;
-    try { list = await deps.fileList(f.ad_id); } catch {}
-    try { custom = await deps.customTracks(f.ad_id, f.path); } catch {}
-    files.push({ ...f, list: Array.isArray(list) ? list : [], custom: Array.isArray(custom) ? custom : [] });
-  }
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
+  const own = filesOf(id);
+  // у заменённой серии — и озвучки других раздач её места в записи каталога (§21)
+  const all = cards ? [...own, ...cards.slotSiblings(id, own)] : own;
+  if (!all.length) return [];
+  const fileLists = new Map();
+  const getList = adId => {
+    if (!fileLists.has(adId)) {
+      fileLists.set(adId, cards?.isPresent(adId) === false
+        ? Promise.resolve([])
+        : Promise.resolve().then(() => deps.fileList(adId)).then(r => (Array.isArray(r) ? r : []), () => []));
+    }
+    return fileLists.get(adId);
+  };
+  const files = await Promise.all(all.map(async f => {
+    const [list, custom] = await Promise.all([
+      getList(f.ad_id),
+      Promise.resolve().then(() => deps.customTracks(f.ad_id, f.path)).then(r => (Array.isArray(r) ? r : []), () => [])
+    ]);
+    return { ...f, list, custom };
+  }));
   return pickTracks(files);
 }
 
@@ -200,6 +277,8 @@ function freeDir(a) {
   return DIRS.find(d => !used.has(d)) || null;
 }
 
+const srcEqual = (a, b) => a === b || (!!a && !!b && a.ad_id === b.ad_id && a.path === b.path);
+
 /**
  * Записать подобранные дорожки в ext_audio ассета: новым — свободный xN (если дорожек меньше 8), у известных обновить
  * название, язык, сдвиг и источник. Дорожки, которых в подборе нет, не трогаются (снимаются только событием удаления).
@@ -220,11 +299,15 @@ function allocate(id, picks, now = Date.now()) {
       e = ext[p.key] = { dir, created_at: sec(now) };
       changed = true;
     }
-    for (const k of ["kind", "name", "language", "base_offset_ms", "shift_ms", "offset_ms", "src"]) {
-      if (JSON.stringify(e[k]) !== JSON.stringify(p[k])) {
+    for (const k of ["kind", "name", "language", "base_offset_ms", "shift_ms", "offset_ms"]) {
+      if (e[k] !== p[k]) {
         e[k] = p[k];
         changed = true;
       }
+    }
+    if (!srcEqual(e.src, p.src)) {
+      e.src = p.src;
+      changed = true;
     }
     keys.push(p.key);
   }
@@ -235,7 +318,7 @@ function allocate(id, picks, now = Date.now()) {
 // ---- Очередь ----
 
 const audioJobsOf = (id, profile) =>
-  [...store.allJobs().values()].filter(j => store.isAudioJob(j) && j.hls_id === id && (!profile || j.profile === profile));
+  store.jobsForHls(id).filter(j => store.isAudioJob(j) && (!profile || j.profile === profile));
 const isLive = (j, t) => j.state === "running" && (j.leased_until || 0) > t;
 
 /**
@@ -420,7 +503,9 @@ function audioDone(body, now = Date.now()) {
     added++;
   }
   const own = audio.filter(x => !x.external);
-  const external = audio.filter(x => x.external).sort((x, y) => dirNum(x.dir) - dirNum(y.dir));
+  // в плеере внешние — по приоритету озвучки (дубляж, студии, русские…), внутри ранга — по номеру папки
+  const external = voiceRank.byRank(audio.filter(x => x.external).sort((x, y) => dirNum(x.dir) - dirNum(y.dir)),
+    x => ({ name: x.name, language: x.language, src: ext[x.external.key] && ext[x.external.key].src }));
   v.manifest.audio = [...own, ...external];
   store.putAsset(id, a);
   if (myJob) store.deleteJob(myJob.job_id);
@@ -460,11 +545,13 @@ function onWatch(id, now = Date.now()) {
 
 /** Ассеты, у которых есть файл в одной из раздач adIds (источник с алиасом или алиас). */
 function assetsWithMagnets(adIds) {
-  const want = new Set([...adIds].map(String));
   const out = new Set();
-  for (const [key, al] of store.allAliases()) {
-    const adId = key.slice(0, key.indexOf("|"));
-    if (want.has(adId) && al && store.getAsset(al.hls_id)) out.add(al.hls_id);
+  const allAliases = store.allAliases();
+  for (const adId of adIds) {
+    for (const key of store.aliasesOfAdId(String(adId))) {
+      const al = allAliases.get(key);
+      if (al && store.getAsset(al.hls_id)) out.add(al.hls_id);
+    }
   }
   return [...out];
 }
@@ -509,13 +596,40 @@ function onOffset(track) {
 
 function onRemoved(tracks) {
   if (!config.HLS_ENABLED) return 0;
-  let n = 0;
+  const keys = new Set();
   for (const t of Array.isArray(tracks) ? tracks : []) {
-    if (!t || typeof t.id !== "string") continue;
-    const key = `custom:${t.id}`;
-    for (const id of assetsWithKey(key)) if (removeExternal(id, key)) n++;
+    if (t && typeof t.id === "string") keys.add(`custom:${t.id}`);
   }
+  if (!keys.size) return 0;
+  const hits = [];
+  for (const [id, a] of store.allAssets()) {
+    const ext = a?.ext_audio;
+    if (!ext) continue;
+    for (const key of keys) {
+      if (ext[key]) hits.push([id, key]);
+    }
+  }
+  let n = 0;
+  for (const [id, key] of hits) if (removeExternal(id, key)) n++;
   return n;
+}
+
+/** Файлы записи каталога связались с готовым (§21): у ассетов могли появиться озвучки. */
+function onLinked(ids) {
+  if (!config.HLS_ENABLED || !ids.length) return null;
+  return run(async () => {
+    for (const id of ids) await refresh(id, { priority: PRIORITY });
+  });
+}
+
+/** Раздача снова в облаке: доделать озвучки ассетов, которым она источник или файл. */
+function onSourceBack(adIds) {
+  const want = new Set([...adIds].map(String));
+  const ids = new Set(assetsWithMagnets(want));
+  for (const [id, a] of store.allAssets()) {
+    if (Object.values(a?.ext_audio || {}).some(e => e?.src && want.has(String(e.src.ad_id)))) ids.add(id);
+  }
+  return onLinked([...ids]);
 }
 
 /**
@@ -578,6 +692,8 @@ module.exports = {
   onOffset,
   onRemoved,
   onProfileReady,
+  onLinked,
+  onSourceBack,
   idle,
   _reset
 };

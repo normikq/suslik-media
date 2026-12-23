@@ -35,8 +35,11 @@ function loadConfig(env = process.env) {
     maxSourceBytes: num(env.SM_MAX_SOURCE_GB, 40) * 1024 ** 3,
     ffmpeg: env.SM_FFMPEG || 'ffmpeg',
     ffprobe: env.SM_FFPROBE || 'ffprobe',
-    // аппаратное декодирование исходника (только с nvenc): -hwaccel cuda, кадры возвращаются в память для фильтров
+    // аппаратное декодирование исходника (только с nvenc): -hwaccel cuda; без gpuScale кадры возвращаются в память для фильтров
     hwdec: bool(env.SM_HWDEC, encoder === 'nvenc'),
+    // масштаб на видеокарте (с hwdec): кадры остаются в памяти GPU (-hwaccel_output_format cuda, scale_cuda) — без копий
+    // через PCIe и scale на CPU; 4K→1080p в 2,3 раза быстрее (RTX 5070 Ti, 21.11). Нет scale_cuda — выключается при старте
+    gpuScale: bool(env.SM_GPU_SCALE, encoder === 'nvenc'),
     // HDR → SDR: auto — libplacebo (Vulkan на видеокарте), если самопроверка при старте прошла, иначе cpu (zscale+tonemap)
     tonemapMode,
     vulkanDevice: env.SM_VULKAN_DEVICE || '',  // индекс или подстрока имени устройства Vulkan; пусто — первая не-программная
@@ -48,12 +51,25 @@ function loadConfig(env = process.env) {
     logKeep: num(env.SM_LOG_KEEP, 5),
     idleSec: num(env.SM_IDLE_S, 30),           // пауза после 204 от /next
     errorSec: num(env.SM_ERROR_S, 60),         // пауза после сбоя связи с сервером
-    progressSec: num(env.SM_PROGRESS_S, 10),   // progress продлевает аренду
+    // конвейер: пока задание выгружается на CDN, следующее уже кодируется (worker.runLoop)
+    pipeline: bool(env.SM_PIPELINE, true),
+    // сколько закодированных заданий может ждать выгрузки (видеокарта не простаивает, пока CDN медленный)
+    uploadQueue: num(env.SM_UPLOAD_QUEUE, 3),
+    // новое задание не берётся, пока закодированное ждёт выгрузки и на диске меньше этого (ГБ)
+    minFreeGb: num(env.SM_MIN_FREE_GB, 30),
+    parallelAudio: bool(env.SM_PARALLEL_AUDIO, true), // «звук» (процессор) параллельно с кодированием фильма (видеокарта)
+    audioTracksParallel: num(env.SM_AUDIO_TRACKS_PARALLEL, 3), // дорожек одного задания «звук» одновременно
+    progressSec: num(env.SM_PROGRESS_S, 2),    // progress продлевает аренду и двигает полосу в админке и окне фильма
     keyframeProbeSec: num(env.SM_KEYFRAME_PROBE_S, 600), // окно замера keyframe_interval_max_s
     reconnectDelayMax: num(env.SM_RECONNECT_DELAY_MAX, 30),
     // качество: -cq для nvenc, -crf для x265/x264
-    cq: num(env.SM_CQ, encoder === 'nvenc' ? 21 : 23), // nvenc 24 → 21 (20.11): средний битрейт 1080p был ~1,6 Мбит, у сравнимых сервисов ~3,4
-    nvencPreset: env.SM_NVENC_PRESET || 'p5',
+    // v1 в 10 битах (HEVC Main10, только nvenc): при том же cq на ~20% меньше и VMAF выше; с cq 23/25 — около −30% места
+    // при качестве не хуже прежних 8 бит cq 21 (замер 21.11 на RTX 3060 Ti: Cyberpunk Edgerunners, Biutiful). v1-copy — 8 бит, как копия
+    tenBit: bool(env.SM_10BIT, encoder === 'nvenc'),
+    cq: num(env.SM_CQ, encoder === 'nvenc' ? (bool(env.SM_10BIT, true) ? 23 : 21) : 23), // верхняя ступень (или единственная)
+    cq720: num(env.SM_CQ_720, NaN),             // вторая ступень (720p); пусто — 25 при 10 битах, иначе как cq
+    nvencPreset: env.SM_NVENC_PRESET || 'p4', // p5 → p4 (21.11): RTX 3060 Ti упирается в NVENC — ×6,8 → ×10,3, VMAF тот же (94,8, Biutiful)
+    nvencPreset720: env.SM_NVENC_PRESET_720 || 'p2', // вторая ступень: быстрее, на VMAF почти не влияет (−0,4 при cq 24)
     swPreset: env.SM_SW_PRESET || 'medium',    // x265/x264; для тестов — ultrafast
     // выгрузка на CDN
     upload: {
@@ -61,6 +77,9 @@ function loadConfig(env = process.env) {
       ssh: env.SM_CDN_SSH || '',                 // hls-upload@cdn.example.org
       sshKey: env.SM_CDN_SSH_KEY || '',          // путь к закрытому ключу; пусто — ssh сам ищет
       sshPort: env.SM_CDN_SSH_PORT || '',
+      ioTimeoutS: num(env.SM_UPLOAD_IO_TIMEOUT_S, 120), // rsync --timeout: без данных дольше — обе стороны выходят
+      retries: num(env.SM_UPLOAD_RETRIES, 3),   // повторы rsync после сетевого сбоя (докачка в ту же папку)
+      retryDelayS: num(env.SM_UPLOAD_RETRY_S, 15), // пауза перед повтором: 15, 30, 45 с
       sshBin: env.SM_SSH || 'ssh',
       rsyncBin: env.SM_RSYNC || 'rsync',
       tmpDir: env.SM_CDN_TMP_DIR || '',         // подпапка внутри корня rrsync у hls-upload (сам корень — /srv/hls/.tmp/); пусто — прямо в корень
@@ -72,6 +91,7 @@ function loadConfig(env = process.env) {
     },
     once: bool(env.SM_ONCE, false),              // одно задание и выход (для проверки)
   };
+  if (!Number.isFinite(cfg.cq720)) cfg.cq720 = cfg.tenBit ? cfg.cq + 2 : cfg.cq;
   return cfg;
 }
 
@@ -80,6 +100,7 @@ function checkConfig(cfg) {
   if (!cfg.siteUrl) errs.push('SM_SITE_URL не задан');
   if (!cfg.token) errs.push('HLS_WORKER_TOKEN не задан');
   if (cfg.upload.mode === 'rsync' && !cfg.upload.ssh) errs.push('SM_CDN_SSH не задан (или SM_UPLOAD_MODE=local)');
+  if (cfg.upload.ssh && cfg.upload.ssh.startsWith('-')) errs.push('SM_CDN_SSH не может начинаться с «-»');
   if (cfg.upload.mode === 'local' && !cfg.upload.localDir) errs.push('SM_UPLOAD_LOCAL_DIR не задан');
   if (!['rsync', 'local'].includes(cfg.upload.mode)) errs.push(`SM_UPLOAD_MODE: rsync|local, получено «${cfg.upload.mode}»`);
   return errs;

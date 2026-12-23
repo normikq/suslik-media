@@ -149,6 +149,7 @@ test("qualityOptions, subtitleOptions, trackLabel: опции плеера", () 
   assert.equal(watch.trackLabel({ name: "", lang: "" }, 1), "Дорожка 2");
 });
 
+
 test("overlayFor и playerHref: оверлей и ссылки на внешние плееры", () => {
   assert.equal(watch.overlayFor({ kind: "hls" }), null);
 
@@ -252,4 +253,74 @@ test("HTTP: GET /watch/abc -> 404, редиректы /watch/123/ и /api/title/
 
   const rApi = await fetch(`${base}/api/title/123`);
   assert.equal(rApi.status, 401);
+});
+test("watch.resumeSec", () => {
+  assert.equal(watch.resumeSec({ pos: 9089000, len: 9807808 }), 9089);
+  assert.equal(watch.resumeSec({ pos: 4999, len: 9807808 }), 0);
+  assert.equal(watch.resumeSec({ pos: 9807808 - 15000, len: 9807808 }), 0);
+  assert.equal(watch.resumeSec({ pos: 9807000, len: 9807808 }), 0);
+  assert.equal(watch.resumeSec({ pos: 60000 }), 60);
+  assert.equal(watch.resumeSec(null), 0);
+});
+
+test("watch.clockText", () => {
+  assert.equal(watch.clockText(9089), "2:31:29");
+  assert.equal(watch.clockText(77), "01:17");
+  assert.equal(watch.clockText(0), "00:00");
+});
+
+test("watch.otherFiles", () => {
+  const main = { path: "Film/Movie.mkv", type: "file" };
+  const bonus = { path: "Film/Extras/Bonus.mkv", type: "file" };
+  const subs = { path: "Film/Movie.srt", type: "file" };
+  const folder = { path: "Film/Extras", type: "folder" };
+  const moviePl = { type: "movie", file: main };
+  const movieOther = watch.otherFiles(moviePl, [main, bonus, subs, folder]);
+  assert.deepEqual(movieOther, [{ season: null, episode: null, file: bonus, other: true }]);
+
+  const wmv = { path: "Clip/Video.wmv", type: "file" };
+  assert.deepEqual(watch.otherFiles({ type: "none", file: null }, [wmv]), [
+    { season: null, episode: null, file: wmv, other: true }
+  ]);
+
+  const ep1 = { path: "Show/S01E01.mkv", type: "file" };
+  const extra = { path: "Show/Special.mkv", type: "file" };
+  const seriesPl = {
+    type: "series",
+    seasons: [{ season: 1, items: [{ season: 1, episode: 1, file: ep1 }] }]
+  };
+  assert.deepEqual(watch.otherFiles(seriesPl, [ep1, extra]), [
+    { season: null, episode: null, file: extra, other: true }
+  ]);
+});
+
+test("watch.itemQuery for other files", () => {
+  const p = "Film/Extras/Making of.mkv";
+  const item = { other: true, file: { path: p } };
+  const expected = "?f=" + encodeURIComponent(p);
+  assert.equal(watch.itemQuery({ type: "movie", file: { path: "Film/Movie.mkv" } }, item), expected);
+  assert.equal(watch.itemQuery({ type: "series", seasons: [] }, item), expected);
+});
+
+test("watch.headingText for other files", () => {
+  const h = watch.headingText(
+    "Сериал",
+    { other: true, season: null, episode: null, file: { path: "Show/Extras/Making of.mkv" } },
+    "series"
+  );
+  assert.equal(h.includes("null"), false);
+});
+
+test("static: index.html and home.js", () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
+  for (const forbidden of ["libraryModal", "openLibraryModal", "openPlaySheet", "playSheet"]) {
+    assert.equal(indexHtml.includes(forbidden), false);
+  }
+  assert.equal(indexHtml.includes("function goWatch("), true);
+
+  const homeJs = fs.readFileSync(path.join(__dirname, "..", "public", "home.js"), "utf8");
+  for (const forbidden of ["playFile(", "openLibraryModal"]) {
+    assert.equal(homeJs.includes(forbidden), false);
+  }
+  assert.equal(homeJs.includes("goWatch("), true);
 });

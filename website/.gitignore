@@ -10,6 +10,8 @@ media-metadata-cache.json
 
 # данные сервера (DATA_DIR по умолчанию — эта папка)
 owners.json
+cards.json
+cards.json.broken-*
 favorites.json
 reports/
 updates/

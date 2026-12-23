@@ -8,6 +8,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-hls-lib-tes
 process.env.SESSION_SECRET = "test-session-secret-do-not-use";
 process.env.HLS_ENABLED = "true";
 process.env.AUTO_CLEAN = "false";
+process.env.HLS_ENCODE_NEW = "true"; // здесь проверяется автопостановка; по умолчанию она выключена
 
 const test = require("node:test");
 const assert = require("node:assert/strict");

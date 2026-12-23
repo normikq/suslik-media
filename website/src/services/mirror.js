@@ -5,6 +5,7 @@ const https = require("https");
 const axios = require("axios");
 const config = require("../config");
 const { safeHttpsUrl, contentDisposition } = require("../utils/helpers");
+const { isSafeRedirect } = require("../utils/net-guard");
 
 const MIRROR_CSP = "sandbox; default-src 'none'";
 
@@ -68,8 +69,12 @@ function mirrorLog(req, msg) {
   }
 }
 
+// Вход — тем же resolveAuth, что у всего API: отозванная роль, удалённое устройство или выключенный общий пароль
+// закрывают и зеркало (раньше хватало флага authenticated в сеансе, и он жил до первого обычного запроса)
+const authed = req => require("../middleware/auth").resolveAuth(req);
+
 function mirrorAuth(req, res, next) {
-  if (req.session && req.session.authenticated) {
+  if (authed(req)) {
     mirrorLog(req, "auth: session");
     return next();
   }
@@ -83,6 +88,8 @@ function mirrorAuth(req, res, next) {
 }
 
 const unlockCache = new Map(); // link -> { url, name, until }
+const lastRetry = new Map(); // link -> when X-Mirror-Retry last dropped the cache
+const RETRY_GAP_MS = 30 * 1000;
 const unlockInflight = new Map(); // link -> Promise<entry>
 
 class UnlockError extends Error {}
@@ -150,6 +157,11 @@ async function openUpstream(key, rangeHeaders) {
         headers: rangeHeaders,
         timeout: 30000,
         maxRedirects: 5,
+        // файловый хост может перенаправить, но не на внутренние адреса сервера (SSRF)
+        beforeRedirect: (options) => {
+          const target = options.href || `${options.protocol}//${options.hostname}${options.port ? ":" + options.port : ""}${options.path || ""}`;
+          if (!isSafeRedirect(target)) throw new Error("перенаправление на внутренний адрес");
+        },
         decompress: false,
         httpsAgent: upstreamAgent,
         validateStatus: status => (status >= 200 && status < 300) || status === 206 || status === 416
@@ -194,7 +206,13 @@ async function handleMirrorStream(req, res) {
   const parsed = safeHttpsUrl(typeof req.query.link === "string" ? req.query.link.trim() : "");
   if (!isAllDebridFileLink(parsed)) return res.status(400).send("Некорректная ссылка на медиафайл.");
   const key = parsed.toString();
-  if (req.get("X-Mirror-Retry")) unlockCache.delete(key); // nginx: the cached direct link failed, get a fresh one
+  // nginx: the cached direct link failed, get a fresh one. The header could also come from a client (nginx must drop
+  // it, NGINX-MIRROR.md), so a fresh unlock is asked at most once per RETRY_GAP_MS per link
+  if (req.get("X-Mirror-Retry") && Date.now() - (lastRetry.get(key) || 0) > RETRY_GAP_MS) {
+    lastRetry.set(key, Date.now());
+    if (lastRetry.size > 2000) for (const [k, t] of lastRetry) if (Date.now() - t > RETRY_GAP_MS) lastRetry.delete(k);
+    unlockCache.delete(key);
+  }
 
   let upstream;
   let idleTimer;

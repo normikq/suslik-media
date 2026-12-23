@@ -10,8 +10,8 @@ const MODES = ['auto', 'libplacebo', 'cpu'];
 const SOFTWARE_RE = /llvmpipe|lavapipe|swiftshader|softpipe/i;
 
 /** Опции libplacebo: масштаб + тонмаппинг + bt709 за один проход; apply_dolbyvision — RPU Dolby Vision (DV5 без него не цветной). */
-function libplaceboFilter(w, h) {
-  return `libplacebo=w=${w}:h=${h}:format=yuv420p:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv` +
+function libplaceboFilter(w, h, format = 'yuv420p') {
+  return `libplacebo=w=${w}:h=${h}:format=${format}:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv` +
     ':tonemapping=bt.2390:apply_dolbyvision=1';
 }
 

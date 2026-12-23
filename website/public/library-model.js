@@ -127,8 +127,23 @@ function collectionTypeLabel(filmCount, name) {
 const playlistCache=new WeakMap();
 function buildPlaylist(magnet){
   let pl=playlistCache.get(magnet);
-  if(!pl){ pl=applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
+  if(!pl){ pl=playlistFromLayout(magnet)||applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
   return pl;
+}
+// Запись каталога сайта (docs/HLS.md §21): в files только готовое, поэтому вид и номера серий прислал сервер —
+// по одним готовым файлам одна серия стала бы фильмом, а 1, 2, 7 — сериями 1, 2, 3. У приложений этих полей нет
+function playlistFromLayout(m){
+  if(!m||!m.layout) return null;
+  const placed=(m.files||[]).filter(f=>f&&Array.isArray(f.at));
+  if(!placed.length) return null;
+  if(m.layout==="movie") return {type:"movie",file:placed[0]};
+  const seasons=new Map();
+  for(const file of placed){
+    const [season,episode,title]=file.at;
+    if(!seasons.has(season)) seasons.set(season,[]);
+    seasons.get(season).push(title?{season,episode,file,title}:{season,episode,file});
+  }
+  return {type:"series",seasons:[...seasons.entries()].sort((a,b)=>a[0]-b[0]).map(([season,items])=>({season,items:items.sort((a,b)=>a.episode-b.episode||String(a.file.path).localeCompare(String(b.file.path)))}))};
 }
 function applyAiTitle(pl, m){
   const ai=m&&m.aiTitle;
@@ -309,7 +324,9 @@ function posterTitleUnknown(m){
 }
 function posterPathOf(m){
   const db=posterDb();
-  for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&typeof h.u==="string"&&h.u.startsWith("/api/poster/img/")) return h.u; }
+  // принятый ответ ИИ: только его постер — запомненный по названию раздачи бывает чужим фильмом
+  const ai=aiPosterQuery(m);
+  for(const q of ai?[ai]:getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&typeof h.u==="string"&&h.u.startsWith("/api/poster/img/")) return h.u; }
   return null;
 }
 // Год выхода из имени: «(2001)» важнее, потом отдельно стоящий год
@@ -323,7 +340,16 @@ function releaseYear(m){
   const ai=m&&m.aiTitle; if(ai&&ai.status==="accepted"&&ai.year) return Number(ai.year);
   return extractYear(m.name)||extractYear(displayTitle(m))||(m.files||[]).map(f=>extractYear(f.name||f.path)).find(Boolean)||null;
 }
+// Запросы постера раздачи: разбор файлов (pickMainVideo) — один раз на объект раздачи и её ответ ИИ
+const posterQueriesCache = new WeakMap();
 function getPosterQueries(m) {
+  const hit = posterQueriesCache.get(m);
+  if (hit && hit.ai === m.aiTitle) return hit.q;
+  const q = computePosterQueries(m);
+  posterQueriesCache.set(m, { ai: m.aiTitle, q });
+  return q;
+}
+function computePosterQueries(m) {
   const base = displayTitle(m);
   const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
@@ -357,7 +383,27 @@ function getItemTags(m) {
 }
 
 
+// Категория плитки (getItemCategory в index.html): аниме, мультфильм (по названию или по ответам сервера о постерах —
+// animDb из localStorage "animCacheV1", её заполняет главная), сборник и фильм, сериал, прочее
+const CARTOON_REGEX=/мульт(?!сериал)|анимаци|\bcartoons?\b|\banimation\b|\bpixar\b|\bdreamworks\b|\bdisney\b/i;
+function isAnimeName(m){
+  const t=((m.name||"")+" "+escapeTitle(m.name||"")).toLowerCase();
+  return ["anime","аниме","[horriblesubs]","[erai-raws]","[subsplease]","[judas]","[anilibria]","anilibria"].some(w=>t.includes(w));
+}
+function getItemCategory(m,animDb){
+  if(isAnimeName(m)) return "anime";
+  const name=m.name||"";
+  if(CARTOON_REGEX.test(name)||CARTOON_REGEX.test(escapeTitle(name))) return "cartoon";
+  const now=Date.now();
+  if(animDb&&getPosterQueries(m).some(q=>{const h=animDb[q.toLowerCase()];return h&&h.a&&now-h.t<60*864e5;})) return "cartoon";
+  const pl=buildPlaylist(m);
+  if(isCollection(pl,m)) return "movie";
+  if(pl.type==="series") return "series";
+  return pl.file?"movie":"other";
+}
+
 return {
+  getItemCategory,
   setPosterDb, setServerTags, posterDb, seasonOf, formatBytes, escapeTitle, pickMainVideo, VIDEO_EXT, nameSeason, parseEpisode,
   filmsByYear, namedCollection, isCollection, collectionTypeLabel, buildPlaylist, applyAiTitle, buildPlaylistByFiles,
   numberedEpisodesOf, displayTitle, aiPosterQuery, titleKey, playableKind, groupLibraryVersions, tileTitle,

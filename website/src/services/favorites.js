@@ -45,21 +45,24 @@ function withRemovable(data, req) {
   const ai = aiTitle.enabled();
   const added = ai ? ownerChecker(req) : () => false;
   const dev = deviceId(req, null);
+  // Запись каталога известна и под id своих раздач (docs/HLS.md §21): отметка на любом из них — её отметка
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
   return {
     ...data,
     // Когда этот пользователь снова может спросить ИИ (мс эпохи, 0 — уже можно); постоянное значение не ломает ETag
     aiTitleReadyAt: ai && !isLibraryAdmin(req) ? aiTitle.readyAt(dev) : 0, // админу кулдауна нет
     magnets: (data.magnets || []).map(m => {
-      const suggested = aiTitle.resultFor(m.id);
+      const ids = cards ? cards.idsFor(m.id) : [String(m.id)];
+      const suggested = ids.map(id => aiTitle.resultFor(id)).find(Boolean);
       return {
         ...m,
         canRemove: canRemove(m.id, m.statusCode),
-        favorite: Boolean(fav && fav.has(String(m.id))),
-        mine: Boolean(mine && mine.has(String(m.id))), // в «Моих фильмах» (services/shelf.js)
+        favorite: Boolean(fav && ids.some(id => fav.has(id))),
+        mine: Boolean(mine && ids.some(id => mine.has(id))), // в «Моих фильмах» (services/shelf.js)
         // «Определить через ИИ» (services/aititle.js): предложение и его статус. canAiTitle — этот пользователь добавил
         // готовую раздачу (или админ): ему кнопка, пока aiTitle нет, и «Принять/Отклонить», когда он есть
         ...(suggested ? { aiTitle: suggested } : {}),
-        canAiTitle: Boolean(ai && Number(m.statusCode) === 4 && added(m.id))
+        canAiTitle: Boolean(ai && Number(m.statusCode) === 4 && ids.some(added))
       };
     })
   };

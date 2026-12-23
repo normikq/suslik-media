@@ -292,4 +292,33 @@ test('интеграция audio: 5.1 AC3 → AAC 2.0 fMP4, сдвиги и ош
     assert.deepEqual(stub.state.audioDone, []);
     assert.equal(fs.existsSync(prof), false);
   });
+
+  await t.test('4 дорожки по 2 одновременно (SM_AUDIO_TRACKS_PARALLEL=2)', async () => {
+    const { stub, results, prof } = await runAudio(
+      [{ offset_ms: 0 }, { offset_ms: 1500 }, { offset_ms: -2000 }, { offset_ms: 0 }],
+      { SM_AUDIO_TRACKS_PARALLEL: '2' },
+    );
+    assert.equal(results[0].result, 'done', JSON.stringify(results[0]));
+    assert.deepEqual(stub.state.failed, []);
+    assert.deepEqual(fs.readdirSync(prof).sort(), ['x0', 'x1', 'x2', 'x3']);
+    assert.equal(stub.state.audioDone.length, 1);
+    const body = stub.state.audioDone[0];
+    // порядок дорожек в ответе — как в задании, независимо от того, какая закончилась раньше
+    assert.deepEqual(body.tracks.map((x) => x.dir), ['x0', 'x1', 'x2', 'x3']);
+    // сдвиги не перепутались
+    assert.ok(startVolume(prof, 'x1') < -60, 'x1 должна начинаться с тишины');
+    assert.ok(startVolume(prof, 'x2') > -40, 'x2 должна звучать с самого начала');
+  });
+
+  await t.test('параллельно: сбой одной дорожки валит задание, ошибка про неё', async () => {
+    const { stub, results, prof } = await runAudio(
+      [{ offset_ms: 0 }, { offset_ms: 0, missing: true }, { offset_ms: 0 }],
+      { SM_AUDIO_TRACKS_PARALLEL: '3' },
+    );
+    assert.equal(results[0].result, 'failed');
+    assert.equal(stub.state.failed[0].stage, 'encode');
+    assert.match(stub.state.failed[0].error, /x1/);
+    assert.deepEqual(stub.state.audioDone, []);
+    assert.equal(fs.existsSync(prof), false);
+  });
 });

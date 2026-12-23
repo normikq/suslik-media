@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const { EventEmitter } = require("events");
 const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
 
@@ -20,15 +21,23 @@ const { makeJsonWriter } = require("../utils/json-writer");
 // У ассета внешние озвучки (§18): ext_audio — ключ дорожки → { dir: "xN", … }, pending_delete_paths — [{profile, path}].
 // Логика (что ставить, что отвечать воркеру) — в services/hls.js; здесь только данные и индексы.
 
+// "alias" { ad_id, path, hls_id, shift_ms } — файл связан с ассетом (записи каталога, services/cards.js)
+const events = new EventEmitter();
+
 let assets = new Map();
 let aliases = new Map();
 let jobs = new Map();
+let assetRev = 0;
 
 const byFingerprint = new Map();
 const byReuseKey = new Map();
 const byAlias = new Map();
+const aliasesByAdId = new Map();
 const jobByFile = new Map();
 const jobByHls = new Map();
+const jobsByHls = new Map();
+const pendingRestoreAssets = new Set();
+const pendingDeleteAssets = new Set();
 
 function readJson(file) {
   try {
@@ -69,37 +78,66 @@ function removeFrom(map, key, value) {
   if (!set.size) map.delete(key);
 }
 
+function hasPendingRestore(a) {
+  if (!a?.profiles) return false;
+  for (const v of Object.values(a.profiles)) {
+    if (v?.status === "cold" && v.restore_requested_at) return true;
+  }
+  return false;
+}
+
+function hasPendingDelete(a) {
+  return (Array.isArray(a?.pending_delete) && a.pending_delete.length > 0) ||
+    (Array.isArray(a?.pending_delete_paths) && a.pending_delete_paths.length > 0);
+}
+
 function indexAsset(id, a) {
   if (a.fingerprint) byFingerprint.set(a.fingerprint, id);
   const rk = reuseKeyOf(a);
   if (rk) addTo(byReuseKey, rk, id);
+  if (hasPendingRestore(a)) pendingRestoreAssets.add(id);
+  if (hasPendingDelete(a)) pendingDeleteAssets.add(id);
 }
 
 function unindexAsset(id, a) {
   if (a.fingerprint && byFingerprint.get(a.fingerprint) === id) byFingerprint.delete(a.fingerprint);
   const rk = reuseKeyOf(a);
   if (rk) removeFrom(byReuseKey, rk, id);
+  pendingRestoreAssets.delete(id);
+  pendingDeleteAssets.delete(id);
 }
 
 const isAudioJob = j => !!j && j.type === "audio";
 
+// Под какими ключами задание стоит в индексах: putJob получает тот же объект, уже изменённый на месте (startEncode
+// меняет hls_id), и снимать его надо по прежним ключам, иначе старая запись остаётся и jobsForHls отдаёт чужое задание
+const jobKeys = new Map(); // id → { hls, fk }
+
 function indexJob(id, j) {
+  const keys = { hls: j.hls_id || null, fk: isAudioJob(j) ? null : fileKey(j.ad_id, j.path) };
+  jobKeys.set(id, keys);
+  if (keys.hls) addTo(jobsByHls, keys.hls, id);
   if (isAudioJob(j)) return;
-  jobByFile.set(fileKey(j.ad_id, j.path), id);
-  if (j.hls_id) jobByHls.set(j.hls_id, id);
+  jobByFile.set(keys.fk, id);
+  if (keys.hls) jobByHls.set(keys.hls, id);
 }
 
 function unindexJob(id, j) {
-  if (isAudioJob(j)) return;
-  const fk = fileKey(j.ad_id, j.path);
-  if (jobByFile.get(fk) === id) jobByFile.delete(fk);
-  if (j.hls_id && jobByHls.get(j.hls_id) === id) jobByHls.delete(j.hls_id);
+  const keys = jobKeys.get(id) || { hls: j.hls_id || null, fk: isAudioJob(j) ? null : fileKey(j.ad_id, j.path) };
+  jobKeys.delete(id);
+  if (keys.hls) removeFrom(jobsByHls, keys.hls, id);
+  if (keys.fk && jobByFile.get(keys.fk) === id) jobByFile.delete(keys.fk);
+  if (keys.hls && jobByHls.get(keys.hls) === id) jobByHls.delete(keys.hls);
 }
 
 function rebuildIndexes() {
-  for (const m of [byFingerprint, byReuseKey, byAlias, jobByFile, jobByHls]) m.clear();
+  for (const m of [byFingerprint, byReuseKey, byAlias, aliasesByAdId, jobByFile, jobByHls, jobsByHls, jobKeys, pendingRestoreAssets, pendingDeleteAssets]) m.clear();
   for (const [id, a] of assets) indexAsset(id, a);
-  for (const [key, al] of aliases) if (al && al.hls_id) addTo(byAlias, al.hls_id, key);
+  for (const [key, al] of aliases) {
+    if (al && al.hls_id) addTo(byAlias, al.hls_id, key);
+    const bar = key.indexOf("|");
+    if (bar > 0) addTo(aliasesByAdId, key.slice(0, bar), key);
+  }
   for (const [id, j] of jobs) indexJob(id, j);
 }
 
@@ -108,6 +146,7 @@ function load() {
   aliases = new Map(Object.entries(readJson(config.HLS_ALIASES_FILE)).filter(([, a]) => a && typeof a.hls_id === "string"));
   jobs = new Map(Object.entries(readJson(config.HLS_QUEUE_FILE)).filter(([, j]) => j && (isAudioJob(j) ? typeof j.hls_id === "string" && Array.isArray(j.keys) : j.ad_id != null && typeof j.path === "string")));
   rebuildIndexes();
+  assetRev++;
 }
 load();
 
@@ -123,8 +162,19 @@ function putAsset(id, a) {
   if (old) unindexAsset(id, old);
   assets.set(id, a);
   indexAsset(id, a);
+  assetRev++;
   persistAssets();
   return a;
+}
+
+/** Обновить last_access ассета без переиндексации и без сдвига rev (не чаще раза в минуту, запись через 30 с). */
+function touchAsset(id, ts) {
+  const a = assets.get(id);
+  if (!a) return false;
+  if (a.last_access && ts - a.last_access < 60) return true;
+  a.last_access = ts;
+  persistAssets(30_000);
+  return true;
 }
 
 /** Удалить ассет и все его алиасы. */
@@ -133,9 +183,18 @@ function deleteAsset(id) {
   if (!old) return false;
   unindexAsset(id, old);
   assets.delete(id);
+  assetRev++;
   persistAssets();
   for (const key of [...(byAlias.get(id) || [])]) deleteAlias(key);
   return true;
+}
+
+function pendingRestoreIds() {
+  return [...pendingRestoreAssets];
+}
+
+function pendingDeleteIds() {
+  return [...pendingDeleteAssets];
 }
 
 function assetByFingerprint(fp) {
@@ -160,13 +219,17 @@ function setAlias(adId, path, hlsId, shiftMs = 0) {
   if (old) removeFrom(byAlias, old.hls_id, key);
   aliases.set(key, { hls_id: hlsId, shift_ms: shiftMs });
   addTo(byAlias, hlsId, key);
+  addTo(aliasesByAdId, String(adId), key);
   persistAliases();
+  events.emit("alias", { ad_id: String(adId), path, hls_id: hlsId, shift_ms: shiftMs });
 }
 
 function deleteAlias(key) {
   const old = aliases.get(key);
   if (!old) return false;
   removeFrom(byAlias, old.hls_id, key);
+  const bar = key.indexOf("|");
+  if (bar > 0) removeFrom(aliasesByAdId, key.slice(0, bar), key);
   aliases.delete(key);
   persistAliases();
   return true;
@@ -174,10 +237,16 @@ function deleteAlias(key) {
 
 /** Удалить алиасы всех файлов раздачи. Возвращает, сколько удалено. */
 function deleteAliasesOf(adId) {
-  const prefix = `${adId}|`;
+  const set = aliasesByAdId.get(String(adId));
+  if (!set || !set.size) return 0;
   let n = 0;
-  for (const key of [...aliases.keys()]) if (key.startsWith(prefix) && deleteAlias(key)) n++;
+  for (const key of [...set]) if (deleteAlias(key)) n++;
   return n;
+}
+
+function aliasesOfAdId(adId) {
+  const set = aliasesByAdId.get(String(adId));
+  return set ? [...set] : [];
 }
 
 function aliasesOf(hlsId) {
@@ -199,6 +268,13 @@ function putJob(id, j) {
   return j;
 }
 
+/** Запланировать сохранение очереди после обновления прогресса задания (без переиндексации). */
+function touchJobProgress(jobId) {
+  if (!jobs.has(jobId)) return false;
+  persistQueue(30_000);
+  return true;
+}
+
 function deleteJob(id) {
   const old = jobs.get(id);
   if (!old) return false;
@@ -216,6 +292,18 @@ function jobForFile(adId, path) {
 function jobForHls(hlsId) {
   const id = hlsId ? jobByHls.get(hlsId) : null;
   return id ? jobs.get(id) || null : null;
+}
+
+/** Все задания (видео и звук) для ассета hls_id. */
+function jobsForHls(hlsId) {
+  const ids = hlsId ? jobsByHls.get(String(hlsId)) : null;
+  if (!ids || !ids.size) return [];
+  const out = [];
+  for (const id of ids) {
+    const j = jobs.get(id);
+    if (j && j.hls_id === String(hlsId)) out.push(j); // страховка: только задания этого ассета
+  }
+  return out;
 }
 
 /** Удалить задания раздачи. Возвращает, сколько удалено. */
@@ -239,32 +327,41 @@ function _reset({ reload = false } = {}) {
   aliases = new Map();
   jobs = new Map();
   rebuildIndexes();
+  assetRev++;
 }
 
 module.exports = {
+  events,
   fileKey,
   isAudioJob,
   reuseKeyOf,
+  rev: () => assetRev,
   getAsset,
   putAsset,
+  touchAsset,
   deleteAsset,
+  pendingRestoreIds,
+  pendingDeleteIds,
   assetByFingerprint,
   assetsByReuseKey,
   getAlias,
   setAlias,
   deleteAlias,
   deleteAliasesOf,
+  aliasesOfAdId,
   aliasesOf,
   getJob,
   putJob,
+  touchJobProgress,
   deleteJob,
   jobForFile,
   jobForHls,
+  jobsForHls,
   deleteJobsOf,
   allAssets: () => assets,
   allAliases: () => aliases,
   allJobs: () => jobs,
   flush,
   _reset,
-  _indexes: { byFingerprint, byReuseKey, byAlias, jobByFile, jobByHls }
+  _indexes: { byFingerprint, byReuseKey, byAlias, aliasesByAdId, jobByFile, jobByHls, jobsByHls, pendingRestoreAssets, pendingDeleteAssets }
 };

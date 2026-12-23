@@ -13,16 +13,22 @@
 
   function sideNavSync() {
     var inLib = libraryVisible();
-    var counts = { movie: 0, series: 0, anime: 0, cartoon: 0, other: 0 };
-    (cachedLibrary || []).forEach(function (m) { var c = getItemCategory(m); if (counts[c] !== undefined) counts[c]++; });
+    var lib = cachedLibrary || [];
+    var counts = { all: lib.length, movie: 0, series: 0, anime: 0, cartoon: 0, other: 0 }, fav = 0, mine = 0;
+    lib.forEach(function (m) { var c = getItemCategory(m); if (counts[c] !== undefined) counts[c]++; if (m.favorite) fav++; if (m.mine) mine++; });
+    var favMode = typeof libraryStatusFilter !== "undefined" && libraryStatusFilter === "favorites";
     document.querySelectorAll(".side-cat").forEach(function (b) {
       var cat = b.dataset.cat;
+      if (!cat) return;
       var n = b.querySelector(".side-count");
-      if (n) n.textContent = counts[cat];
+      if (n) n.textContent = lib.length ? counts[cat] : "";
       b.classList.toggle("active", inLib && libraryCategory === cat);
     });
-    $("showLibraryTab").classList.toggle("secondary", !(inLib && libraryCategory === "all"));
+    var setN = function (id, v) { var n = $(id); if (n) n.textContent = lib.length ? v : ""; };
+    setN("sideTotalCount", lib.length); setN("sideFavCount", fav); setN("sideMineCount", mine);
+    $("showLibraryTab").classList.toggle("secondary", !(inLib && libraryCategory === "all" && !favMode));
     $("showMineTab").classList.toggle("secondary", !(inLib && libraryCategory === "mine"));
+    if ($("showFavTab")) $("showFavTab").classList.toggle("secondary", !(inLib && favMode));
     var svc = $("sideAppsTab");
     if (svc) svc.classList.toggle("active", !$("appsTab").classList.contains("hidden"));
     var ses = $("sideSessionsTab");
@@ -43,6 +49,7 @@
   });
   // «Главная» всегда сбрасывает категорию на «Все»
   $("showLibraryTab").addEventListener("click", function () {
+    if (typeof setLibraryStatus === "function" && libraryStatusFilter === "favorites") setLibraryStatus("all");
     if (libraryCategory !== "all") setCategory("all");
   }, true);
   $("showMineTab").addEventListener("click", function () { setCategory("mine"); });
@@ -50,8 +57,9 @@
   if (sideApps) sideApps.addEventListener("click", function () { setTab("apps"); });
 
   // ---- Баннер «Продолжить просмотр» ---------------------------------------------------------------
-  var hero = { entries: [], sig: "", idx: 0, timer: null, hover: false, fetchedAt: 0, fetching: false, info: new Map() };
-  var LIMIT = 4, ROTATE_MS = 9000, MAX_AGE = 60 * 864e5;
+  // fracSig "" — прогресса нет: пустой ответ /api/sync не вызывает лишнюю перерисовку
+  var hero = { entries: [], sig: "", idx: 0, timer: null, hover: false, fetchedAt: 0, fetching: false, info: new Map(), fracSig: "", side: null, sideSig: "" };
+  var LIMIT = 3, ROTATE_MS = 9000, MAX_AGE = 60 * 864e5;
   var pad2 = function (n) { return String(n).padStart(2, "0"); };
 
   function plural(n, one, few, many) {
@@ -64,9 +72,11 @@
     if (hero.fetching || Date.now() - hero.fetchedAt < 60000) return;
     hero.fetching = true;
     try {
-      var d = await api("/api/sync?since=0");
+      // тот же запрос и кэш, что у окна выбора версии (loadWatch в index.html): /api/sync один раз в минуту
+      var map = typeof loadWatch === "function" ? await loadWatch() : null;
+      var list = map ? Array.from(map.values()) : ((await api("/api/sync?since=0")).watch || []);
       hero.fetchedAt = Date.now();
-      hero.rawSync = d.watch || [];
+      hero.rawSync = list;
       var best = new Map();
       hero.rawSync.forEach(function (w) {
         var id = String(w.key).split("|")[0];
@@ -76,7 +86,28 @@
       hero.raw = [...best.values()];
     } catch (e) { hero.raw = []; hero.rawSync = []; hero.fetchedAt = Date.now(); }
     hero.fetching = false;
+    // доля просмотра по раздаче — для полосок на постерах и вкладок «Продолжить» / «Непросмотренные»
+    var frac = new Map();
+    (hero.raw || []).forEach(function (w) {
+      var id = String(w.key).split("|")[0];
+      if (w.len > 0 && w.pos > 0) frac.set(id, Math.min(1, w.pos / w.len));
+    });
+    var sig = [...frac].map(function (x) { return x[0] + ":" + Math.round(x[1] * 100); }).join(",");
+    hero.frac = frac;
+    if (sig !== hero.fracSig) {
+      hero.fracSig = sig;
+      try { localStorage.setItem(WATCH_FRAC_KEY, JSON.stringify(Object.fromEntries(frac))); } catch (e) {}
+      if (libraryVisible()) renderLibrary(false);
+    }
   }
+  // до первого ответа /api/sync — сохранённый прогресс (тот же, что у первой отрисовки медиатеки в index.html)
+  var WATCH_FRAC_KEY = "suslik.watchFrac.v1";
+  try {
+    var savedFrac = JSON.parse(localStorage.getItem(WATCH_FRAC_KEY) || "{}") || {};
+    hero.frac = new Map(Object.keys(savedFrac).map(function (k) { return [k, Number(savedFrac[k]) || 0]; }));
+    hero.fracSig = [...hero.frac].map(function (x) { return x[0] + ":" + Math.round(x[1] * 100); }).join(",");
+  } catch (e) {}
+  window.smWatchOf = function (id) { return (hero.frac && hero.frac.get(String(id))) || 0; };
 
   // Сборник фильмов — общие правила страницы (isCollection, collectionTypeLabel, COLLECTION_WORDS в index.html), не своя копия
   var TRACK_PREFIX = /^\s*(?:\[[^\]]*\]\s*|\([^\)]*\)\s*|(?:фильм|серия|часть|part|movie|vol|cd|диск)?\s*\d{1,3}[\s._-]*)+/i;
@@ -254,27 +285,7 @@
   }
 
   function playEntry(e) {
-    var magnet = e.magnet, pl = buildPlaylist(magnet), file = null, baseTitle = e.baseTitle || (typeof displayTitle === "function" ? displayTitle(magnet) : escapeTitle(magnet.name)), label = baseTitle, req = null;
-    if (e.isCollection) {
-      var films = (pl.seasons && pl.seasons[0] && pl.seasons[0].items) || [];
-      var fItem = films.find(function (x) { return x.file.path === e.path; });
-      if (fItem) {
-        file = fItem.file;
-        label = e.filmTitle || escapeTitle(file.name || file.path.split("/").pop());
-      }
-    } else if (pl.type === "series") {
-      pl.seasons.forEach(function (s) {
-        var i = s.items.findIndex(function (x) { return x.file.path === e.path; });
-        if (i < 0 || file) return;
-        file = s.items[i].file;
-        label += " · " + (s.season === 0 ? tr("hero.special_short", null, "Спец.") : "S" + pad2(s.season)) + "E" + pad2(s.items[i].episode);
-        var items = s.items.slice(i).map(function (x) { return { index: magnet.files.indexOf(x.file), link: x.file.sourceLink }; })
-          .filter(function (x) { return x.index >= 0 && x.link; });
-        req = { magnetId: magnet.id, items: items };
-        saveLastEpisode(magnet.id, file.path);
-      });
-    } else file = pl.file;
-    if (file) playFile(file, label, req, magnet);
+    if (typeof goWatch === "function") goWatch(e.magnet.id, e.path);
   }
 
   function renderHero() {
@@ -282,71 +293,109 @@
     if (!box) return;
     var e = hero.entries[hero.idx] || hero.entries[0];
     if (!e) { box.replaceChildren(); return; }
-    var bg = el("div", "hb-bg"), shade = el("div", "hb-shade"), text = el("div", "hb-text"), thumbs = el("div", "hb-thumbs");
-    var eyebrow = el("div", "hb-eyebrow", tr("hero.eyebrow", null, "ПРОДОЛЖИТЬ ПРОСМОТР"));
+    var pct = function (x) { return Math.round(Math.min(1, Math.max(0, x.fraction)) * 100); };
     var baseTitle = e.baseTitle || (typeof displayTitle === "function" ? displayTitle(e.magnet) : escapeTitle(e.magnet.name));
     var displayTitleText = e.isCollection ? (e.filmTitle || baseTitle) : baseTitle;
-    var titleBox = el("div", "hb-title"), title = el("h2", "", displayTitleText);
-    titleBox.append(title);
-    var chips = el("div", "hb-chips"), overview = el("p", "hb-overview");
+
+    // Левая часть: что смотрели, сведения, описание, прогресс и кнопки
+    var main = el("div", "hb-main"), top = el("div", "hb-content");
+    // фон — широкий кадр фильма (TMDB) под затемнением, приходит вместе с описанием
+    var bg = el("div", "hb-bg"), shade = el("div", "hb-shade");
+    var head = el("div", "hb-head");
+    head.append(el("span", "hb-eyebrow", tr("hero.eyebrow", null, "Продолжить просмотр")), el("span", "hb-left", timeLeft(e)));
+    var title = el("h1", "hb-title", displayTitleText);
+    var meta = el("div", "hb-meta");
     var specs = getItemSpecs(e.magnet);
-    var typeChip = e.isCollection ? el("span", "hb-chip", collectionTypeLabel(e.filmCount, e.magnet.name)) : (specs.type ? el("span", "hb-chip", specs.type) : null);
-    var yearChip = el("span", "hb-chip hidden"), rating = el("span", "hb-rating hidden");
-    chips.append(yearChip);
-    if (typeChip) chips.append(typeChip);
-    if (e.isCollection) {
-      if (e.filmCount > 0) chips.append(el("span", "hb-chip", plural(e.filmCount, "фильм", "фильма", "фильмов")));
-    } else if (e.epCount) {
-      chips.append(el("span", "hb-chip", (e.epCount.season === 0 ? "Спецвыпуски" : "Сезон " + e.epCount.season) + " • " + plural(e.epCount.eps, "серия", "серии", "серий")));
+    var yearSpan = el("span", "hidden"), ratingSpan = el("span", "hb-rating hidden");
+    var parts = [yearSpan];
+    if (e.isCollection) parts.push(el("span", "", collectionTypeLabel(e.filmCount, e.magnet.name)));
+    else if (specs.type) parts.push(el("span", "", specs.type));
+    parts.push(ratingSpan);
+    if (e.sub && e.sub !== specs.type && e.sub !== tr("common.movie", null, "Фильм")) parts.push(el("span", "hb-sub", e.sub));
+    // точки-разделители только между показанными частями (год и рейтинг приходят позже)
+    function relayMeta() {
+      meta.replaceChildren();
+      parts.filter(function (p) { return !p.classList.contains("hidden"); }).forEach(function (p, i) { if (i) meta.append(el("span", "hb-dot", "·")); meta.append(p); });
     }
-    chips.append(rating);
+    var overview = el("p", "hb-overview");
+    top.append(head, title, meta, overview);
 
-    var meta = el("div", "hb-meta"), left = el("span", "", e.sub), right = el("span", "hb-left", timeLeft(e));
-    meta.append(left, right);
-    var bar = el("div", "hb-bar"), fill = el("i"); fill.style.width = Math.round(Math.min(1, Math.max(0, e.fraction)) * 100) + "%"; bar.append(fill);
-    var play = el("button", "hb-play"); play.type = "button";
-    play.append(el("span", "", "▶"), el("span", "", tr("hero.resume", null, "Продолжить")));
+    var foot = el("div", "hb-foot"), prog = el("div", "hb-progress");
+    var progHead = el("div", "hb-progress-head");
+    progHead.append(el("span", "", tr("hero.watched", null, "Просмотрено")), el("span", "hb-pct", pct(e) + "%"));
+    var bar = el("div", "hb-bar"), fill = el("i"); fill.style.width = pct(e) + "%"; bar.append(fill);
+    prog.append(progHead, bar);
+    var btns = el("div", "hb-actions");
+    var play = el("button", "hb-play sm-btn sm-btn-primary"); play.type = "button";
+    play.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+    play.append(el("span", "", tr("hero.resume", null, "Продолжить")));
     play.addEventListener("click", function () { playEntry(e); });
-    text.append(eyebrow, titleBox, chips, overview, el("div", "hb-spacer"), meta, bar, play);
+    var about = el("button", "hb-about sm-btn", tr("hero.about", null, "О фильме")); about.type = "button";
+    about.addEventListener("click", function () { if (typeof goWatch === "function") goWatch(e.magnet.id); });
+    btns.append(play, about);
+    foot.append(prog, btns);
+    foot.classList.add("hb-content");
+    main.append(bg, shade, top, foot);
 
-    hero.entries.forEach(function (x, i) {
-      var thumbTitle = x.isCollection ? (x.filmTitle || x.baseTitle) : x.baseTitle;
-      var b = el("button", "hb-thumb" + (x === e ? " on" : "")); b.type = "button"; b.title = thumbTitle;
-      var titleFallback = el("span", "hb-thumb-title", thumbTitle);
-      var img = el("img"); img.alt = ""; img.decoding = "async";
-      (async function () {
-        for (var q of x.queries) {
-          var u = await getPoster(q);
-          if (u) { img.src = apiUrl(u); img.onload = function () { img.classList.add("loaded"); }; break; }
-        }
-      })();
-      var p = el("i", "hb-thumb-bar"); p.style.width = Math.round(Math.min(1, x.fraction) * 100) + "%";
-      b.append(titleFallback, img, p);
-      b.addEventListener("click", function () { hero.idx = i; renderHero(); armTimer(); });
-      thumbs.append(b);
-    });
-    box.replaceChildren(bg, shade, text, thumbs);
+    // Правая часть: «Недавно смотрели» — переключатель между начатыми фильмами
+    // «Недавно смотрели»: тот же список — не пересоздаётся при смене фильма (раз в 9 с), только отметка выбранного
+    var side;
+    if (hero.side && hero.sideSig === hero.sig) {
+      side = hero.side;
+      side.querySelectorAll(".hb-thumb").forEach(function (b, i) { b.classList.toggle("on", hero.entries[i] === e); });
+    } else {
+      side = el("div", "hb-side"); var sideHead = el("div", "hb-side-head");
+      sideHead.append(el("span", "hb-eyebrow", tr("hero.recent", null, "Недавно смотрели")),
+        el("span", "hb-side-count", plural(hero.entries.length, "фильм", "фильма", "фильмов")));
+      var thumbs = el("div", "hb-thumbs");
+      hero.entries.forEach(function (x, i) {
+        var thumbTitle = x.isCollection ? (x.filmTitle || x.baseTitle) : x.baseTitle;
+        var b = el("button", "hb-thumb" + (x === e ? " on" : "")); b.type = "button"; b.title = thumbTitle;
+        var art = el("span", "hb-thumb-art");
+        var img = el("img"); img.alt = ""; img.decoding = "async";
+        (async function () {
+          for (var q of x.queries) {
+            var u = await getPoster(q);
+            if (u) { img.src = apiUrl(u); img.onload = function () { img.classList.add("loaded"); }; break; }
+          }
+        })();
+        var p = el("span", "hb-thumb-bar"), pf = el("i"); pf.style.width = pct(x) + "%"; p.append(pf);
+        art.append(el("span", "hb-thumb-fallback", thumbTitle), img, p);
+        b.append(art, el("span", "hb-thumb-title", thumbTitle), el("span", "hb-thumb-pct", pct(x) + "%"));
+        b.addEventListener("click", function () { hero.idx = i; renderHero(); armTimer(); });
+        thumbs.append(b);
+      });
+      var sideFoot = el("div", "hb-side-foot");
+      sideFoot.append(el("span", "", tr("hero.pick", null, "Выберите фильм для быстрого возврата")), el("span", "hb-saved", tr("hero.saved", null, "Прогресс сохранён")));
+      side.append(sideHead, thumbs, sideFoot);
+      hero.side = side;
+      hero.sideSig = hero.sig;
+    }
+    box.replaceChildren(main, side);
 
-    // широкий кадр, логотип, описание, год и рейтинг приходят с сервера (TMDB); пока их нет — баннер просто тёмный
+    // описание, год и рейтинг приходят с сервера (TMDB)
     var token = e;
     getInfo(e.queries, e.season).then(function (info) {
       if (!info || (hero.entries[hero.idx] || hero.entries[0]) !== token) return;
-      if (!box.contains(bg)) return;
+      if (!box.contains(main)) return;
+      if (info.title && e.isCollection) title.textContent = info.title;
       if (info.backdrop && /^\/api\/poster\/img\//.test(info.backdrop)) {
         var im = new Image();
-        im.onload = function () { bg.style.backgroundImage = "url(" + apiUrl(info.backdrop) + ")"; bg.classList.add("ready"); };
+        im.onload = function () { bg.style.backgroundImage = "url(" + apiUrl(info.backdrop) + ")"; main.classList.add("has-bg"); };
         im.src = apiUrl(info.backdrop);
       }
+      // логотип названия: русский, иначе на языке оригинала (сервер); не загрузился — остаётся текст
       if (info.logo && /^\/api\/poster\/img\//.test(info.logo)) {
-        var logo = el("img", "hb-logo"); logo.alt = displayTitleText; logo.src = apiUrl(info.logo);
-        logo.onload = function () { title.replaceWith(logo); };
-      } else if (info.title && e.isCollection) {
-        title.textContent = info.title;
+        var logo = el("img", "hb-logo"); logo.alt = title.textContent; logo.decoding = "async";
+        logo.onload = function () { if (box.contains(title)) { title.replaceChildren(logo); title.classList.add("has-logo"); } };
+        logo.src = apiUrl(info.logo);
       }
       if (info.overview) overview.textContent = info.overview;
-      if (info.year) { yearChip.textContent = info.year; yearChip.classList.remove("hidden"); }
-      if (info.rating) { rating.textContent = "★ " + Number(info.rating).toFixed(1); rating.classList.remove("hidden"); }
+      if (info.year) { yearSpan.textContent = info.year; yearSpan.classList.remove("hidden"); }
+      if (info.rating) { ratingSpan.textContent = "★ " + Number(info.rating).toFixed(1); ratingSpan.classList.remove("hidden"); }
+      relayMeta();
     });
+    relayMeta();
   }
 
   function armTimer() {
@@ -366,8 +415,10 @@
     var box = $("continueHero");
     if (!box) return;
     var query = $("librarySearch") ? $("librarySearch").value.trim() : "";
-    var entries = hero.raw ? buildEntries() : [];
-    var show = libraryVisible() && libraryCategory === "all" && !query && entries.length > 0;
+    // баннер виден только на «Всех» без поиска: иначе не собираем его вовсе
+    var can = libraryVisible() && libraryCategory === "all" && !query;
+    var entries = can && hero.raw ? buildEntries() : [];
+    var show = can && entries.length > 0;
     box.classList.toggle("hidden", !show);
     var sig = entries.map(function (x) { return x.magnet.id + "|" + x.path; }).join(",");
     if (show && (sig !== hero.sig || !box.firstChild)) {
@@ -389,32 +440,10 @@
     box.addEventListener("mouseleave", function () { hero.hover = false; });
   })();
 
-  // ---- Метки Dolby Vision / HDR / DTS: сервер разбирает файлы в фоне и помнит ответ, пока раздача есть ---------
-  var tagsAt = 0, tagsBusy = false;
-  async function tagsRefresh() {
-    if (tagsBusy || Date.now() - tagsAt < 60000) return;
-    tagsBusy = true;
-    try {
-      for (var i = 0; i < 40; i++) {
-        var j = await api("/api/tags"), changed = false;
-        Object.keys(j.tags || {}).forEach(function (id) {
-          var v = j.tags[id];
-          if ((serverTagMap[id] || []).join() !== v.join() || !serverTagMap[id]) { serverTagMap[id] = v; changed = true; }
-        });
-        if (changed) renderLibrary(false);
-        if (!(j.pending > 0)) break;
-        await new Promise(function (r) { setTimeout(r, 30000); });
-        // ушли с медиатеки — не спрашиваем; вернутся — setTab запустит снова
-        if (!libraryVisible()) { tagsBusy = false; return; }
-      }
-    } catch (e) { /* сервер без /api/tags: остаются метки по названию */ }
-    tagsAt = Date.now();
-    tagsBusy = false;
-  }
-
   // ---- Подключение к существующим функциям -------------------------------------------------------
-  var baseRender = renderLibrary;
-  renderLibrary = function () {
+  // после настоящей перерисовки (renderLibrary только планирует её на следующий кадр)
+  var baseRender = renderLibraryNow;
+  renderLibraryNow = function () {
     var r = baseRender.apply(this, arguments);
     try { sideNavSync(); heroSync(); } catch (e) { console.warn("home.js", e); }
     return r;
@@ -422,7 +451,7 @@
   var baseSetTab = setTab;
   setTab = function () {
     var r = baseSetTab.apply(this, arguments);
-    try { sideNavSync(); heroSync(); heroRefresh(); tagsRefresh(); } catch (e) { console.warn("home.js", e); }
+    try { sideNavSync(); heroSync(); heroRefresh(); } catch (e) { console.warn("home.js", e); }
     return r;
   };
   try {
@@ -431,25 +460,7 @@
       setCategory(savedCat, false);
     }
   } catch (e) {}
+  window.smLibraryLoaded = sideNavSync;
   sideNavSync();
   heroRefresh();
-})();
-
-// Кнопки сортировки и «Только готовые» под баннером: ведут за собой прежние скрытые select и флажок, на которых держится отрисовка.
-(function () {
-  "use strict";
-  var sel = document.getElementById("librarySort"), seg = document.getElementById("libSortSeg");
-  var ready = document.getElementById("libraryOnlyReady"), readyBtn = document.getElementById("libReadyBtn");
-  if (!sel || !seg || !ready || !readyBtn) return;
-  function fire(n) { n.dispatchEvent(new Event("change", { bubbles: true })); }
-  seg.addEventListener("click", function (e) {
-    var b = e.target.closest(".lib-pill"); if (!b) return;
-    sel.value = b.dataset.sort; fire(sel);
-    seg.querySelectorAll(".lib-pill").forEach(function (x) { x.classList.toggle("active", x === b); });
-  });
-  readyBtn.addEventListener("click", function () {
-    ready.checked = !ready.checked; fire(ready);
-    readyBtn.classList.toggle("active", ready.checked);
-    readyBtn.setAttribute("aria-pressed", String(ready.checked));
-  });
 })();

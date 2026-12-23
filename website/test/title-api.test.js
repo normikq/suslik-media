@@ -35,6 +35,13 @@ const MAGNETS = {
     statusCode: 4,
     files: [{ path: "x.mkv", size: 1e9 }],
     aiTitle: { status: "accepted", base: "Дюна", original: "Dune", year: 2021, kind: "movie" }
+  },
+  5: {
+    id: 5,
+    name: "Охота.2012.1080p.DTS",
+    statusCode: 4,
+    files: [{ path: "Охота.2012.1080p.mkv", size: 1.3e10 }],
+    aiTitle: { status: "accepted", base: "Охота", original: "The Hunt", year: 2012, kind: "movie" }
   }
 };
 
@@ -87,6 +94,7 @@ function fakeTmdb(url, params) {
     const q = String(params.query || "").toLowerCase();
     if (q.startsWith("dune part two")) return { results: [{ id: 693134, media_type: "movie", release_date: "2024-02-27" }] };
     if (q.startsWith("severance")) return { results: [{ id: 95396, media_type: "tv", first_air_date: "2022-02-17" }] };
+    if (q === "the hunt") return { results: [{ id: 103663, media_type: "movie", release_date: "2012-05-20" }] };
     if (q === "dune")
       return {
         results: [
@@ -96,9 +104,12 @@ function fakeTmdb(url, params) {
       };
     return { results: [] };
   }
+  if (url.endsWith("/search/movie") || url.endsWith("/search/tv")) return { results: [] };
   if (url.endsWith("/movie/693134")) return MOVIE;
   if (url.endsWith("/movie/438631")) return { ...MOVIE, id: 438631, title: "Дюна", release_dates: { results: [] } };
   if (url.endsWith("/tv/95396")) return TV;
+  if (url.endsWith("/movie/103663")) return { ...MOVIE, id: 103663, title: "Охота", original_title: "Jagten", release_date: "2012-05-20" };
+  if (url.endsWith("/tv/60000")) return { ...TV, id: 60000, name: "Охота", first_air_date: "2014-03-16" };
   throw Object.assign(new Error("нет такого"), { status: 404 });
 }
 
@@ -108,6 +119,7 @@ let token;
 
 test.before(async () => {
   tmdb._setHttp(async (url, params) => fakeTmdb(url, params));
+  tmdb._setPosterRef(async () => null); // постер не найден — страница ищет сама (свой поиск проверяют тесты ниже)
   titleRoutes.setMagnetLookup(async id => MAGNETS[id] || null);
   server = createApp().listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
@@ -187,6 +199,20 @@ test("title: принятое название ИИ — ищется ориги�
   assert.equal(calls[0].params.query, "Dune");
 });
 
+test("title: принятое название ИИ — постер по названию раздачи (чужой сериал) не берётся", async () => {
+  tmdb._reset();
+  // поиск постера по ответу ИИ не нашёл, а по «Охота» нашёл сериал 2014 года
+  tmdb._setPosterRef(async q => (/^охота/i.test(q) ? { id: 60000, media_type: "tv" } : null));
+  try {
+    const { json } = await get("/api/title/5");
+    assert.equal(json.type, "movie");
+    assert.equal(json.tmdb_id, 103663);
+    assert.equal(json.year, 2012);
+  } finally {
+    tmdb._setPosterRef(async () => null);
+  }
+});
+
 test("title: кэш — второй запрос без TMDB, переживает перезапуск через файл", async () => {
   tmdb._reset();
   calls = [];
@@ -243,4 +269,20 @@ test("title: возраст — Россия с плюсом, иначе США,
   assert.equal(tmdb.ageOf({ release_dates: { results: [{ iso_3166_1: "US", release_dates: [{ certification: "R" }] }] } }, "movie"), "R");
   assert.equal(tmdb.ageOf({ content_ratings: { results: [{ iso_3166_1: "RU", rating: "16" }] } }, "tv"), "16+");
   assert.equal(tmdb.ageOf({}, "movie"), null);
+});
+
+test("title: фильм тот же, что у постера — свой поиск не нужен («Айда!», а не «Opera Ayda»)", async () => {
+  tmdb._reset();
+  calls = [];
+  const asked = [];
+  tmdb._setPosterRef(async q => { asked.push(q); return { id: 95396, media_type: "tv" }; });
+  try {
+    const { json } = await get("/api/title/1");
+    assert.equal(json.type, "tv");
+    assert.equal(json.tmdb_id, 95396);
+    assert.ok(asked.length >= 1, "спросили постер");
+    assert.ok(!calls.some(c => c.url.includes("/search/")), "свой поиск TMDB не шёл");
+  } finally {
+    tmdb._setPosterRef(async () => null);
+  }
 });

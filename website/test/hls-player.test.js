@@ -114,6 +114,23 @@ test("pickSource: профиль v1-copy с h264 работает на Firefox �
   assert.equal(hlsPlayer.pickSource(copyHevc, FIREFOX).kind, "unsupported");
 });
 
+test("pickSource: кодек из hls.vcodec (manifest) важнее меток раздачи", () => {
+  // раздачу удалили и добавили снова: меток media-tags ещё нет, direct.vcodec пуст
+  const readded = structuredClone(fxReady);
+  readded.hls.profile = "v1-copy";
+  readded.hls.direct = { ext: "mkv", vcodec: "", acodec: "" };
+  assert.equal(hlsPlayer.pickSource(readded, FIREFOX).kind, "unsupported");
+  readded.hls.vcodec = "h264";
+  const res = hlsPlayer.pickSource(readded, FIREFOX);
+  assert.equal(res.kind, "hls");
+  assert.equal(res.engine, "hlsjs");
+
+  const hevc = structuredClone(readded);
+  hevc.hls.vcodec = "hevc";
+  hevc.hls.direct.vcodec = "h264";
+  assert.equal(hlsPlayer.pickSource(hevc, FIREFOX).kind, "unsupported");
+});
+
 test("pickSource и messageFor: статус encoding", () => {
   const res = hlsPlayer.pickSource(fxEncoding, CHROME_HEVC);
   assert.equal(res.kind, "wait");
@@ -141,32 +158,33 @@ test("pickSource и messageFor: статус restoring (возврат из ар
   noEta.hls.eta = null;
   assert.equal(hlsPlayer.messageFor(hlsPlayer.pickSource(noEta, CHROME_HEVC)), "Достаём из архива");
 
-  // direct_ok: играем зеркало и ждём HLS, как при encoding
+  // сайт — только CDN: даже при direct_ok файл раздачи напрямую не играем, ждём возврата из архива
   const direct = structuredClone(fxRestoring);
   direct.hls.direct_ok = true;
   direct.hls.direct = { ext: "mp4", vcodec: "h264", acodec: "aac" };
   const res = hlsPlayer.pickSource(direct, CHROME_HEVC);
-  assert.equal(res.kind, "direct");
-  assert.equal(res.upgrade, true);
-  assert.equal(res.url, direct.url);
+  assert.equal(res.kind, "wait");
+  assert.equal(res.restoring, true);
 });
 
 test("pickSource и messageFor: статус none", () => {
   for (const caps of [CHROME_HEVC, FIREFOX, SAFARI, NOTHING]) {
     const res = hlsPlayer.pickSource(fxNone, caps);
     assert.equal(res.kind, "soon");
-    assert.equal(hlsPlayer.messageFor(res), "Скоро будет готово для браузера");
+    assert.equal(hlsPlayer.messageFor(res), "Этого пока нет на сайте — закажите во вкладке «Заказать»");
   }
 });
 
-test("pickSource: mp4-direct", () => {
-  const chromeRes = hlsPlayer.pickSource(fxMp4Direct, CHROME_HEVC);
-  assert.equal(chromeRes.kind, "direct");
-  assert.equal(chromeRes.upgrade, true);
-  assert.equal(chromeRes.url, fxMp4Direct.url);
-
-  assert.equal(hlsPlayer.pickSource(fxMp4Direct, NOTHING).kind, "soon");
-  assert.equal(hlsPlayer.pickSource(fxMp4Direct, FIREFOX).kind, "direct");
+test("pickSource: mp4-direct без готового HLS не играется напрямую (сайт — только CDN)", () => {
+  for (const caps of [CHROME_HEVC, FIREFOX, NOTHING]) {
+    assert.notEqual(hlsPlayer.pickSource(fxMp4Direct, caps).kind, "direct");
+  }
+  // запасной путь у готового HLS остаётся: браузер не тянет HLS-движок — играем mp4 той же раздачи
+  const ready = structuredClone(fxMp4Direct);
+  ready.hls.status = "ready";
+  ready.hls.url = "https://site.example/api/hls/0123456789abcdef/master.m3u8?exp=1&sig=x";
+  const res = hlsPlayer.pickSource(ready, NOTHING);
+  assert.ok(res.kind === "direct" || res.kind === "unsupported");
 });
 
 test("pickSource: статус ready без url не возвращает hls", () => {
@@ -564,4 +582,23 @@ test("интеграция с master-v1.m3u8: levelList и showQualityMenu", () 
     ["1080p", "720p"]
   );
   assert.equal(hlsPlayer.showQualityMenu(levels, "hlsjs"), true);
+});
+
+test("pickSource: HEVC Main10 (hls.codec hvc1.2…) — нужна поддержка Main10, одного Main мало", () => {
+  const r = structuredClone(fxReady);
+  r.hls.profile = "v1";
+  r.hls.vcodec = "hevc";
+  r.hls.codec = "hvc1.2.4.L120.90";
+  // браузер с HEVC только Main (старая видеокарта): Main10 не взять
+  assert.equal(hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: false }).kind, "unsupported");
+  const ok = hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: true });
+  assert.equal(ok.kind, "hls");
+  assert.equal(ok.engine, "hlsjs");
+  // Safari: нативный HLS с Main10
+  assert.equal(hlsPlayer.pickSource(r, { ...SAFARI, hevc10Mse: true, nativeHevc10: true }).engine, "native");
+  // старые 8-битные версии (hvc1.1…) и без codec — как раньше, по hevcMse
+  r.hls.codec = "hvc1.1.6.L120.90";
+  assert.equal(hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: false }).kind, "hls");
+  delete r.hls.codec;
+  assert.equal(hlsPlayer.pickSource(r, { ...CHROME_HEVC, hevc10Mse: false }).kind, "hls");
 });

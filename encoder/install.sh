@@ -1,7 +1,7 @@
 #!/bin/bash
 # install.sh — установка кодировщика HLS Suslik Media на Ubuntu с NVIDIA (от root, можно запускать повторно).
 #
-#   sudo ./install.sh [--no-start] [--once] [--now]
+#   sudo ./install.sh [--no-start] [--once] [--now] [--no-trackers]
 #
 # Перед первым запуском: заполнить /etc/suslik-encoder.env (образец — suslik-encoder.env.example; скрипт сам положит его, если файла нет).
 # Что делает: пакеты (ffmpeg, nodejs, rsync, ssh из apt); проверка версий, NVENC и zscale; пользователь suslik-encoder;
@@ -11,17 +11,21 @@
 # выполнить одно задание (или одно «204») от пользователя службы и показать журнал. Идёт кодирование — служба перезапустится
 # после текущего фильма (метка .restart); --now — перезапустить сразу (текущее задание вернётся в очередь).
 # Код берётся из той папки, где лежит этот скрипт (рекомендуется /opt/suslik/encoder; /home не подходит — ProtectHome).
+# Трекеры для заказов (docs/AI-ORDER.md §6.3) — только при SM_TRACKERS=1 в env: Docker, FlareSolverr (/opt/flaresolverr),
+# пользователь suslik-tunnel, ключ и служба suslik-tracker-tunnel. Без SM_TRACKERS ничего из этого не трогается; сбой этой части —
+# только предупреждение, кодировщик ставится как обычно. --no-trackers — пропустить эту часть в этот раз.
 set -euo pipefail
 cd "$(dirname "$0")"
 DIR=$(pwd -P)
 
-START=1; ONCE=0; NOW=0
+START=1; ONCE=0; NOW=0; TRACKERS_RUN=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-start) START=0 ;;
     --once) ONCE=1 ;;
     --now) NOW=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --no-trackers) TRACKERS_RUN=0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "неизвестный ключ $1" >&2; exit 2 ;;
   esac
   shift
@@ -157,6 +161,12 @@ if [ "$UPLOAD_MODE" = rsync ]; then
   if ! sudo -u "$USER_NAME" ssh-keygen -F "$lookup" -f "$KH" >/dev/null 2>&1; then
     scan=$(ssh-keyscan -p "$PORT" -t ed25519 "$CDN_HOST" 2>/dev/null) || true
     [ -n "$scan" ] || die "ssh-keyscan не получил ключ хоста $CDN_HOST:$PORT (DNS, порт, ufw на CDN?)"
+    # ключ из сети не доверяется вслепую, если отпечаток известен заранее: SM_CDN_HOSTKEY_FP=SHA256:… (на CDN:
+    # ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)
+    fp=$(ssh-keygen -lf - <<<"$scan" | awk '{print $2}' | head -1)
+    if [ -n "${SM_CDN_HOSTKEY_FP:-}" ] && [ "$fp" != "$SM_CDN_HOSTKEY_FP" ]; then
+      die "отпечаток ключа CDN $fp не совпадает с SM_CDN_HOSTKEY_FP=$SM_CDN_HOSTKEY_FP — ключ не записан"
+    fi
     sudo -u "$USER_NAME" sh -c "umask 077; cat >> '$KH'" <<<"$scan"
     sudo -u "$USER_NAME" ssh-keygen -H -f "$KH" >/dev/null 2>&1 && rm -f "$KH.old"
     echo "   добавлен ключ хоста CDN. Сверьте отпечаток с выводом на CDN: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
@@ -255,6 +265,188 @@ if [ "$START" = 1 ]; then
   fi
 else
   ok "установлена, не запущена (--no-start): sudo systemctl enable --now suslik-encoder"
+fi
+
+# --- трекеры для заказов: FlareSolverr и обратный туннель (SM_TRACKERS=1) ---------------------
+# Вызывается через «|| warn»: внутри set -e не действует — каждый шаг проверяется сам и при сбое делает return 1.
+# Повторный запуск ничего не пересоздаёт без нужды: файлы заменяются, только если изменились, ключ создаётся один раз,
+# «docker compose up -d» без изменений контейнер не трогает, туннель перезапускается, только если служба новая или не работает.
+TUN_USER=suslik-tunnel
+TUN_HOME=/var/lib/suslik-tunnel
+TUN_UNIT=/etc/systemd/system/suslik-tracker-tunnel.service
+FW_UNIT=/etc/systemd/system/suslik-flaresolverr-fw.service
+FLARE_DIR=/opt/flaresolverr
+
+# временный $2 встаёт на место $1, только если отличается: 0 — заменён, 1 — без изменений
+replace_if_changed() {
+  if [ -f "$1" ] && cmp -s "$1" "$2"; then rm -f "$2"; return 1; fi
+  mv "$2" "$1"
+}
+
+trackers_setup() {
+  local image=${SM_FLARESOLVERR_IMAGE:-ghcr.io/flaresolverr/flaresolverr:latest}
+  local fport=${SM_FLARESOLVERR_PORT:-8191} sport=${SM_TRACKER_SOCKS_PORT:-1080}
+  local target=${SM_TRACKER_TUNNEL_SSH:-} tport=${SM_TRACKER_TUNNEL_PORT:-22}
+  local key=$TUN_HOME/.ssh/tracker_tunnel kh=$TUN_HOME/.ssh/known_hosts
+  local subnet=${SM_FLARESOLVERR_SUBNET:-172.31.91.0/24}
+  # куда SOCKS туннеля пускает сайт: только трекеры (TRACKER_PROXY_FOR сайта); «any» — без ограничения (не рекомендуется)
+  local allow=${SM_TRACKER_ALLOW_HOSTS:-rutracker.org:443 kinozal.me:443 kinozal.tv:443 kinozal.guru:443}
+  allow=$(tr ',' ' ' <<<"$allow" | xargs)
+  if ! [[ $fport =~ ^[0-9]+$ && $sport =~ ^[0-9]+$ && $tport =~ ^[0-9]+$ ]]; then
+    warn "SM_FLARESOLVERR_PORT, SM_TRACKER_SOCKS_PORT, SM_TRACKER_TUNNEL_PORT в $ENV — числа"; return 1
+  fi
+  [[ $subnet =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || { warn "SM_FLARESOLVERR_SUBNET в $ENV — подсеть вида 172.31.91.0/24"; return 1; }
+  local h
+  if [ "$allow" != any ]; then
+    for h in $allow; do
+      [[ $h =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] || { warn "SM_TRACKER_ALLOW_HOSTS в $ENV: «$h» — нужно хост:порт через пробел или any"; return 1; }
+    done
+  fi
+
+  # Docker ставится, только если его нет; уже установленный (docker.io или docker-ce) не трогаем
+  step "Docker"
+  if ! command -v docker >/dev/null; then
+    { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker.io docker-compose-v2; } \
+      || { warn "не удалось поставить docker.io"; return 1; }
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    local pkg=docker-compose-v2
+    dpkg -s docker-ce >/dev/null 2>&1 && pkg=docker-compose-plugin
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$pkg" || { warn "нет docker compose (пакет $pkg не поставился)"; return 1; }
+  fi
+  systemctl enable --now docker >/dev/null 2>&1 || true
+  docker info >/dev/null 2>&1 || { warn "Docker не отвечает: systemctl status docker"; return 1; }
+  ok "$(docker --version), compose $(docker compose version --short 2>/dev/null)"
+
+  step "FlareSolverr (127.0.0.1:$fport)"
+  local owner
+  owner=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' flaresolverr 2>/dev/null || true)
+  if docker inspect flaresolverr >/dev/null 2>&1 && [ "$owner" != flaresolverr ]; then
+    warn "контейнер flaresolverr уже есть, но создан не из $FLARE_DIR — не трогаю. Удалите его (docker rm -f flaresolverr) и запустите install.sh ещё раз"
+    return 1
+  fi
+  # правила «не в локальную сеть» — до запуска контейнера; служба повторяет их после каждого старта Docker.
+  # Изменилась подсеть — старые правила снимает старая служба (stop до daemon-reload), новые ставит новая.
+  install -m 755 trackers/flaresolverr-fw.sh /usr/local/sbin/suslik-flaresolverr-fw
+  sed -e "s|@SUBNET@|$subnet|g" systemd/suslik-flaresolverr-fw.service > "$FW_UNIT.tmp"
+  if [ -f "$FW_UNIT" ] && cmp -s "$FW_UNIT" "$FW_UNIT.tmp"; then
+    rm -f "$FW_UNIT.tmp"
+  else
+    systemctl stop suslik-flaresolverr-fw 2>/dev/null || true
+    mv "$FW_UNIT.tmp" "$FW_UNIT"; chmod 644 "$FW_UNIT"; systemctl daemon-reload
+  fi
+  systemctl enable suslik-flaresolverr-fw >/dev/null 2>&1 || true
+  # restart, а не start: служба уже запущена — новый скрипт правил (например, запрет INPUT) встал бы только после перезагрузки
+  if systemctl restart suslik-flaresolverr-fw && iptables -C DOCKER-USER -s "$subnet" -d 192.168.0.0/16 -m comment --comment suslik-flaresolverr -j DROP 2>/dev/null \
+    && iptables -C INPUT -s "$subnet" -m conntrack ! --ctstate ESTABLISHED,RELATED -m comment --comment suslik-flaresolverr -j DROP 2>/dev/null; then
+    ok "FlareSolverr ($subnet) не ходит в локальные сети и к самому воркеру (iptables DOCKER-USER, INPUT)"
+  else
+    warn "правила iptables для FlareSolverr не встали: systemctl status suslik-flaresolverr-fw"
+  fi
+
+  install -d -m 755 "$FLARE_DIR"
+  sed -e "s|@IMAGE@|$image|g" -e "s|@PORT@|$fport|g" -e "s|@SUBNET@|$subnet|g" trackers/docker-compose.yml > "$FLARE_DIR/docker-compose.yml.tmp"
+  if replace_if_changed "$FLARE_DIR/docker-compose.yml" "$FLARE_DIR/docker-compose.yml.tmp"; then ok "записан $FLARE_DIR/docker-compose.yml"; fi
+  docker compose -p flaresolverr -f "$FLARE_DIR/docker-compose.yml" up -d --quiet-pull >/dev/null 2>&1 \
+    || { warn "не запустился: docker compose -p flaresolverr -f $FLARE_DIR/docker-compose.yml up -d"; return 1; }
+  local i fs=""
+  for i in $(seq 1 30); do
+    fs=$(curl -s -m 3 "http://127.0.0.1:$fport/" 2>/dev/null || true)
+    [[ $fs == *"FlareSolverr is ready"* ]] && break
+    sleep 2
+  done
+  if [[ $fs == *"FlareSolverr is ready"* ]]; then
+    ok "работает, версия $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' <<<"$fs")"
+    [[ $image == *:latest ]] && echo "   совет: после проверки закрепите версию — SM_FLARESOLVERR_IMAGE=ghcr.io/flaresolverr/flaresolverr:v<версия> в $ENV"
+  else
+    warn "FlareSolverr не ответил за 60 с: docker logs flaresolverr"
+  fi
+
+  # туннель: системный пользователь без оболочки; ключ создаётся один раз и не перезаписывается
+  step "туннель к серверу (${target:-не задан})"
+  if ! [[ $target =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$ ]] || [[ $target == *example.org* ]]; then
+    warn "SM_TRACKER_TUNNEL_SSH в $ENV — вида tunnel@<главный сервер> (порт ssh — SM_TRACKER_TUNNEL_PORT); туннель не настроен"
+    return 1
+  fi
+  if ! id "$TUN_USER" >/dev/null 2>&1; then
+    useradd --system --create-home --home-dir "$TUN_HOME" --shell /usr/sbin/nologin "$TUN_USER" || { warn "не создан пользователь $TUN_USER"; return 1; }
+    ok "создан пользователь $TUN_USER"
+  fi
+  install -d -m 700 -o "$TUN_USER" -g "$TUN_USER" "$TUN_HOME" "$TUN_HOME/.ssh"
+  if [ ! -f "$key" ]; then
+    sudo -u "$TUN_USER" ssh-keygen -q -t ed25519 -N "" -C "tracker-tunnel@$(hostname)" -f "$key" || { warn "не создан ключ $key"; return 1; }
+    ok "создан ключ $key"
+  fi
+  local host=${target#*@} lookup scan
+  lookup=$host; [ "$tport" = 22 ] || lookup="[$host]:$tport"
+  if ! sudo -u "$TUN_USER" ssh-keygen -F "$lookup" -f "$kh" >/dev/null 2>&1; then
+    scan=$(ssh-keyscan -p "$tport" -t ed25519 "$host" 2>/dev/null) || true
+    [ -n "$scan" ] || { warn "ssh-keyscan не получил ключ хоста $host:$tport (DNS, порт?)"; return 1; }
+    # известен отпечаток главного сервера (SM_TRACKER_HOSTKEY_FP=SHA256:…) — чужой ключ не записывается
+    local fp
+    fp=$(ssh-keygen -lf - <<<"$scan" | awk '{print $2}' | head -1)
+    if [ -n "${SM_TRACKER_HOSTKEY_FP:-}" ] && [ "$fp" != "$SM_TRACKER_HOSTKEY_FP" ]; then
+      warn "отпечаток ключа $host $fp не совпадает с SM_TRACKER_HOSTKEY_FP=$SM_TRACKER_HOSTKEY_FP — ключ не записан"; return 1
+    fi
+    sudo -u "$TUN_USER" sh -c "umask 077; cat >> '$kh'" <<<"$scan"
+    sudo -u "$TUN_USER" ssh-keygen -H -f "$kh" >/dev/null 2>&1 && rm -f "$kh.old"
+    echo "   добавлен ключ хоста $host. Сверьте отпечаток на сервере: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+    ssh-keygen -lf - <<<"$scan" | sed 's/^/     /'
+  fi
+  # проверка входа: у tunnel на сервере нет оболочки — «not available» и отказ команды значат, что ключ принят
+  local out key_ok=1
+  out=$(sudo -u "$TUN_USER" ssh -i "$key" -p "$tport" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
+        -o UserKnownHostsFile="$kh" "$target" true 2>&1) || true
+  if grep -qi 'permission denied' <<<"$out"; then
+    key_ok=0
+    warn "сервер не принимает ключ туннеля. На сервере — в ~${target%@*}/.ssh/authorized_keys строка (docs/AI-ORDER.md §6.3):"
+    echo; echo "restrict,port-forwarding,permitlisten=\"127.0.0.1:$fport\",permitlisten=\"127.0.0.1:$sport\" $(cat "$key.pub")"; echo
+  elif grep -qiE 'could not resolve|timed out|refused|no route|host key verification' <<<"$out"; then
+    key_ok=0
+    warn "сервер недоступен по ssh: $(tail -1 <<<"$out")"
+  else
+    ok "вход как ${target%@*} работает"
+  fi
+
+  local changed=0 permit=""
+  if [ "$allow" = any ]; then
+    warn "SM_TRACKER_ALLOW_HOSTS=any — SOCKS туннеля пускает сервер куда угодно, в том числе в домашнюю сеть"
+  elif ssh -G -o "PermitRemoteOpen=$allow" localhost >/dev/null 2>&1; then
+    permit="-o \"PermitRemoteOpen=$allow\""
+    ok "SOCKS туннеля — только $allow"
+  else
+    warn "этот ssh не знает PermitRemoteOpen (в этой версии нет) — SOCKS без ограничения адресов"
+  fi
+  sed -e "s|@HOME@|$TUN_HOME|g" -e "s|@KEY@|$key|g" -e "s|@SSH_PORT@|$tport|g" -e "s|@FLARE_PORT@|$fport|g" \
+      -e "s|@SOCKS_PORT@|$sport|g" -e "s|@TARGET@|$target|g" -e "s|@PERMIT_OPEN@|$permit|g" \
+      systemd/suslik-tracker-tunnel.service > "$TUN_UNIT.tmp"
+  if replace_if_changed "$TUN_UNIT" "$TUN_UNIT.tmp"; then
+    chmod 644 "$TUN_UNIT"; systemctl daemon-reload; changed=1; ok "записана служба suslik-tracker-tunnel"
+  fi
+  systemctl enable suslik-tracker-tunnel >/dev/null 2>&1 || true
+  # перезапуск — только если служба новая/изменилась или не работает: поиск на сайте не прерывается зря
+  if [ "$changed" = 1 ] || ! systemctl is-active --quiet suslik-tracker-tunnel; then
+    systemctl restart suslik-tracker-tunnel || true
+  fi
+  if [ "$key_ok" = 0 ]; then
+    ok "служба включена и подключится сама (раз в 10 с), когда сервер примет ключ"
+    return 0
+  fi
+  sleep 5
+  if systemctl is-active --quiet suslik-tracker-tunnel; then
+    ok "туннель работает: на сервере http://127.0.0.1:$fport — FlareSolverr, socks5h://127.0.0.1:$sport — выход с воркера"
+    echo "   в .env сайта: FLARESOLVERR_URL=http://127.0.0.1:$fport  TRACKER_PROXY=socks5h://127.0.0.1:$sport"
+  else
+    warn "туннель не держится: journalctl -u suslik-tracker-tunnel -n 30 (на сервере — Match User, ClientAlive*, permitlisten: §6.3)"
+  fi
+}
+
+if [ "${SM_TRACKERS:-0}" = 1 ]; then
+  if [ "$TRACKERS_RUN" = 1 ]; then
+    trackers_setup || warn "трекеры для заказов настроены не полностью (выше); кодировщик это не затрагивает"
+  else
+    step "трекеры для заказов"; ok "пропущено (--no-trackers)"
+  fi
 fi
 
 echo

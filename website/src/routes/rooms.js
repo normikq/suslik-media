@@ -20,7 +20,8 @@ const {
   leaveRoom,
   handleRoomAction,
   transferHost,
-  isDeviceDisplaced
+  isDeviceDisplaced,
+  actingMember
 } = require("../services/rooms");
 
 const router = express.Router();
@@ -66,6 +67,12 @@ router.post("/api/rooms/:id/join", requireLogin, roomLookupLimiter, roomLimiter,
 router.post("/api/rooms/:id/leave", requireLogin, (req, res) => {
   const { client_id } = req.body || {};
   if (client_id) {
+    // своё устройство: чужой client_id (его видно участникам комнаты) не выкидывает другого человека
+    const room = getRoom(req.params.id);
+    if (room) {
+      const own = actingMember(room, req.user, { client_id: String(client_id) });
+      if (own.error) return res.status(403).json({ error: own.error });
+    }
     leaveRoom(req.params.id, client_id, true);
   } else if (req.user && req.user.id && req.user.id !== "shared") {
     const room = getRoom(req.params.id);

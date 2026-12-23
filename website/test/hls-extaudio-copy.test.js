@@ -82,7 +82,7 @@ function copyProbeBody(fpSeed) {
       {
         index: 0,
         codec_type: "video",
-        codec_name: "h264",
+        codec_name: "hevc", // v1-copy — только из HEVC; manifest ниже с avc1 — старая H.264-копия (до 21.11), после неё v1
         pix_fmt: "yuv420p",
         width: 1920,
         height: 800,
@@ -423,4 +423,20 @@ test("done v1-copy: v1 не выдаётся, пока подбираются о
   assert.notEqual(second.type, "audio");
   assert.equal(second.profile, "v1");
   assert.ok(store.getAsset(id).profiles["v1-copy"].manifest.audio.some(e => e.external));
+});
+
+test("снятие видео-задания (админка) — событие job-removed для заказов", () => {
+  const seen = [];
+  const on = ev => seen.push(ev);
+  hls.events.on("job-removed", on);
+  try {
+    const r = hls.enqueue({ ad_id: "930001", path: "Removed.Film.2020.mkv", size: 1e9, priority: 2 });
+    hls.cancelJob(r.job.job_id);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].ad_id, "930001");
+    assert.equal(seen[0].path, "Removed.Film.2020.mkv");
+    assert.equal(seen[0].running, false);
+  } finally {
+    hls.events.off("job-removed", on);
+  }
 });

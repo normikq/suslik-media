@@ -8,7 +8,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { inputNetArgs } = require('./probe');
+const { inputNetArgs, badSourceUrl } = require('./probe');
 const { SEG } = require('./plan');
 const { readPlaylist, dirBytes } = require('./manifest');
 const { totalDuration } = require('./playlist');
@@ -24,10 +24,11 @@ const DURATION_TOLERANCE_MS = 1000;
 const sec = (ms) => (ms / 1000).toFixed(3);
 
 /** Проверка задания; ошибка — строка (задание битое, повтор не поможет). */
-function checkAudioJob(job) {
+function checkAudioJob(job, cfg = null) {
   if (!job.job_id) return 'задание без job_id';
   if (!/^[0-9a-f]{16}$/.test(job.hls_id || '')) return `плохой hls_id ${job.hls_id}`;
-  if (!/^[\w.-]+$/.test(job.profile || '')) return `плохой profile ${job.profile}`;
+  // только настоящие профили: «..» и подобное в path.join вывели бы папку за пределы задания и ассета
+  if (!/^(v1|v1-copy)$/.test(job.profile || '')) return `плохой profile ${job.profile}`;
   if (!Number.isSafeInteger(job.duration_ms) || job.duration_ms <= 0) return `плохой duration_ms ${job.duration_ms}`;
   if (!Array.isArray(job.tracks) || !job.tracks.length) return 'задание без tracks';
   if (job.tracks.length > MAX_TRACKS) return `дорожек ${job.tracks.length} > ${MAX_TRACKS}`;
@@ -38,6 +39,8 @@ function checkAudioJob(job) {
     if (dirs.has(t.dir)) return `${t.key}: dir ${t.dir} повторяется`;
     dirs.add(t.dir);
     if (typeof t.mirror_url !== 'string' || !t.mirror_url) return `${t.key}: нет mirror_url`;
+    const badSrc = badSourceUrl(t.mirror_url, cfg);
+    if (badSrc) return `${t.key}: ${badSrc}`;
     if (t.offset_ms !== undefined && t.offset_ms !== null && !Number.isSafeInteger(t.offset_ms)) return `${t.key}: плохой offset_ms ${t.offset_ms}`;
   }
   return null;
@@ -114,7 +117,7 @@ async function processAudioJob(job, ctx, JobError) {
   };
 
   try {
-    const bad = checkAudioJob(job);
+    const bad = checkAudioJob(job, cfg);
     if (bad) throw new JobError('encode', bad, false);
     const { hls_id: hlsId, profile, duration_ms: durationMs, tracks } = job;
     log.info(`[job] ${job.job_id} звук → ${hlsId}/${profile}: ${tracks.map((t) => `${t.dir} ${t.key} (${t.offset_ms || 0} мс)`).join(', ')}`);
@@ -123,12 +126,26 @@ async function processAudioJob(job, ctx, JobError) {
     await sendProgress();
     ctl.check();
 
-    // 1. кодирование, дорожка за дорожкой
+    // 1. кодирование: дорожки параллельно (по cfg.audioTracksParallel, AAC — одно ядро на дорожку, плюс чтение .mka
+    // по зеркалу). Сбой одной — остальные останавливаются, задание падает с её ошибкой (как раньше).
     const outDir = path.join(jobDir, profile);
     fs.rmSync(jobDir, { recursive: true, force: true });
     const durS = durationMs / 1000;
     const n = tracks.length;
-    for (let i = 0; i < n; i++) {
+    const par = Math.max(1, Math.min(n, Math.floor(cfg.audioTracksParallel || 3)));
+    const done = new Array(n).fill(0); // доля готовности каждой дорожки
+    const t0all = Date.now();
+    const pool = new AbortController();
+    const onAbort = () => pool.abort();
+    if (jsig.aborted) pool.abort();
+    else jsig.addEventListener('abort', onAbort, { once: true });
+    const updateProgress = () => {
+      const p = done.reduce((a, b) => a + b, 0) / n;
+      state.progress = Math.min(0.999, p);
+      const el = (Date.now() - t0all) / 1000;
+      state.eta_s = p > 0.01 ? Math.round((el * (1 - p)) / p) : null;
+    };
+    const encodeTrack = async (i) => {
       const t = tracks[i];
       const dir = path.join(outDir, t.dir);
       fs.mkdirSync(dir, { recursive: true });
@@ -138,7 +155,7 @@ async function processAudioJob(job, ctx, JobError) {
       const t0 = Date.now();
       const kv = {};
       const r = await run(cfg.ffmpeg, args, {
-        signal: jsig,
+        signal: pool.signal,
         tailBytes: 16384,
         onLine(line) {
           const k = line.indexOf('=');
@@ -147,20 +164,36 @@ async function processAudioJob(job, ctx, JobError) {
           if (!line.startsWith('progress=')) return;
           const us = Number(kv.out_time_us ?? kv.out_time_ms);
           if (!Number.isFinite(us) || us <= 0) return;
-          const done = Math.min(1, us / 1e6 / durS);
-          state.progress = Math.min(0.999, (i + done) / n);
-          const speed = parseFloat(kv.speed);
-          state.eta_s = speed > 0 ? Math.round(((1 - done) * durS + (n - i - 1) * durS) / speed) : null;
+          done[i] = Math.min(1, us / 1e6 / durS);
+          updateProgress();
         },
       });
-      ctl.check();
-      if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
+      if (pool.signal.aborted) return; // остановили из-за соседней дорожки, отмены или остановки воркера
       if (r.code !== 0) {
         const c = classifyFfmpegError(r.stderr, r.code);
         throw new JobError('encode', `${t.dir} (${t.key}): ${c.message}`, c.retryable);
       }
+      done[i] = 1;
+      updateProgress();
       log.info(`[encode] ${t.dir} готово за ${Math.round((Date.now() - t0) / 1000)} с`);
+    };
+    let nextIdx = 0;
+    let firstErr = null;
+    const lane = async () => {
+      while (!pool.signal.aborted && nextIdx < n) {
+        const i = nextIdx++;
+        try { await encodeTrack(i); } catch (e) { if (!firstErr) firstErr = e; pool.abort(); }
+      }
+    };
+    if (par > 1) log.info(`[encode] ${n} дорожек, по ${par} одновременно`);
+    try {
+      await Promise.all(Array.from({ length: par }, lane));
+    } finally {
+      jsig.removeEventListener('abort', onAbort);
     }
+    ctl.check();
+    if (signal?.aborted) throw new JobError('encode', 'остановка воркера', true);
+    if (firstErr) throw firstErr;
     state.progress = 1;
     state.eta_s = 0;
 
@@ -179,8 +212,16 @@ async function processAudioJob(job, ctx, JobError) {
     state.stage = 'upload';
     state.progress = 0;
     state.eta_s = null;
+    // общая очередь выгрузок с видео (конвейер, worker.runLoop): rrsync на CDN пускает одного пользователя за раз —
+    // второй сеанс сразу обрывается (rsync exit 12)
+    state.stage = 'upload_wait';
+    if (ctx.beforeUpload) await ctx.beforeUpload();
+    state.stage = 'upload';
+    ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
-    try { await uploadAudio(cfg, outDir, hlsId, profile, tracks.map((t) => t.dir), { signal: jsig, log, onProgress: onUpload }); } catch (e) { throw new JobError('upload', e.message, true); }
+    try {
+      await uploadAudio(cfg, outDir, hlsId, profile, tracks.map((t) => t.dir), { signal: jsig, log, onProgress: onUpload });
+    } catch (e) { throw new JobError('upload', e.message, true); } finally { ctx.afterUpload?.(); }
     ctl.check();
 
     // 4. audio-done
