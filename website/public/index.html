@@ -2001,7 +2001,7 @@ function getItemSpecs(m) {
   return { quality, codec, type, cat };
 }
 
-function tileSig(m){ return JSON.stringify([m.seasons||0,(serverTagMap[m.id]||[]).join(),m.name,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode,Math.round(magnetWatchFraction(m.id)*100)]); }
+function tileSig(m){ return JSON.stringify([m.seasons||0,(serverTagMap[m.id]||[]).join(),m.name,m.aiTitle||null,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode,Math.round(magnetWatchFraction(m.id)*100)]); }
 
 // Рендер медиатеки откладывается до следующего кадра и склеивается: снимок, ответ сервера, прогресс, постеры и
 // категории за одно открытие страницы дают одну перерисовку, а не 4–8. Пока медиатека скрыта — только отметка,

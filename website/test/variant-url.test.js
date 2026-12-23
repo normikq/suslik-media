@@ -46,7 +46,9 @@ test("маршруты variant-url: проверка без авторизаци
   });
   assert.equal(rBad.status, 400);
 
-  // Раздача не найдена — 404
+  // Пустой список файлов — 404 без запроса к настоящему AllDebrid.
+  treeCache.set(999999, []);
+  t.after(() => treeCache.delete(999999));
   const rNotFound = await fetch(`${base}/api/file/variant-url`, {
     method: "POST",
     headers: authHeaders,

@@ -192,6 +192,14 @@ function withoutCookie(opts) {
   const headers = Object.fromEntries(Object.entries(opts.headers || {}).filter(([k]) => k.toLowerCase() !== "cookie"));
   return { ...opts, headers };
 }
+async function assertPublicHttp(url) {
+  const u = new URL(url);
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("редирект на неподдерживаемый адрес");
+  const { isPrivateAddress } = require("./src/utils/helpers");
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  const list = await require("dns").promises.lookup(host, { all: true });
+  if (list.some(a => isPrivateAddress(a.address))) throw new Error("редирект во внутреннюю сеть");
+}
 async function getFollow(url, opts = {}) {
   let cur = url;
   for (let i = 0; i < 4; i++) {
@@ -200,6 +208,7 @@ async function getFollow(url, opts = {}) {
       const next = new URL(String(r.headers.location), cur).toString();
       // зеркало трекера не уведёт сервер на его же службы (FlareSolverr, rclone RC) и во внутреннюю сеть (SSRF)
       if (!isSafeRedirect(next)) throw new Error("перенаправление на внутренний адрес");
+      await assertPublicHttp(next);
       if (siteOf(next) !== siteOf(cur)) opts = withoutCookie(opts);
       cur = next;
       continue;
@@ -876,7 +885,7 @@ function make(h) {
     async download(r) {
       if (viaTorapi(r) && !kzAccount()) throw new Error("Файл .torrent Kinozal отдаёт только с аккаунтом — используется magnet");
       const cookie = await kzCookie();
-      const res = await fetchPage(`${kzDl()}/download.php?id=${r.lazy.id}`, { headers: { Cookie: cookie, Referer: `${kzBase()}/details.php?id=${r.lazy.id}` }, buffer: true, tracker: "kinozal" });
+      const res = await fetchPage(`${kzDl()}/download.php?id=${encodeURIComponent(r.lazy.id)}`, { headers: { Cookie: cookie, Referer: `${kzBase()}/details.php?id=${encodeURIComponent(r.lazy.id)}` }, buffer: true, tracker: "kinozal" });
       if (res.status !== 200 || res.buf[0] !== 0x64) throw new Error("Kinozal не отдал .torrent (нужна авторизация или недостаточно рейтинга)");
       return res.buf;
     }

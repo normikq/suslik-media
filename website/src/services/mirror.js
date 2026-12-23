@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const https = require("https");
 const axios = require("axios");
 const config = require("../config");
-const { safeHttpsUrl, contentDisposition } = require("../utils/helpers");
+const { safeHttpsUrl, contentDisposition, publicOnlyLookup } = require("../utils/helpers");
 const { isSafeRedirect } = require("../utils/net-guard");
 
 const MIRROR_CSP = "sandbox; default-src 'none'";
@@ -145,7 +145,15 @@ async function resolveDirect(key, fresh) {
 }
 
 // Keep-alive towards the file host: a seek or reconnect does not pay a new TCP+TLS handshake every time.
-const upstreamAgent = new https.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 8, keepAliveMsecs: 15000 });
+// lookup: адрес от AllDebrid (и редиректы с него) не должен вести во внутреннюю сеть сервера (SSRF)
+const upstreamAgent = new https.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 8, keepAliveMsecs: 15000, lookup: publicOnlyLookup });
+
+// Редирект хоста файла — только на https (тот же агент с проверкой адреса); на http — отказ
+function checkMirrorRedirect(options) {
+  if (options.protocol !== "https:") throw new Error("Хост файла перенаправил на небезопасный адрес.");
+  const target = options.href || `${options.protocol}//${options.hostname}${options.port ? ":" + options.port : ""}${options.path || ""}`;
+  if (!isSafeRedirect(target)) throw new Error("перенаправление на внутренний адрес");
+}
 
 async function openUpstream(key, rangeHeaders) {
   let lastErr;
@@ -157,13 +165,9 @@ async function openUpstream(key, rangeHeaders) {
         headers: rangeHeaders,
         timeout: 30000,
         maxRedirects: 5,
-        // файловый хост может перенаправить, но не на внутренние адреса сервера (SSRF)
-        beforeRedirect: (options) => {
-          const target = options.href || `${options.protocol}//${options.hostname}${options.port ? ":" + options.port : ""}${options.path || ""}`;
-          if (!isSafeRedirect(target)) throw new Error("перенаправление на внутренний адрес");
-        },
         decompress: false,
         httpsAgent: upstreamAgent,
+        beforeRedirect: checkMirrorRedirect,
         validateStatus: status => (status >= 200 && status < 300) || status === 206 || status === 416
       });
       return { entry, upstream };

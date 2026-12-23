@@ -175,10 +175,11 @@ router.post("/api/auth/discord/activity/logout", (req, res) => {
 // клиент: без проверки любой вошедший мог бы заранее создать комнату чужого канала и стать в ней ведущим или войти
 // в чужую комнату по коду. Бот не настроен или Discord не ответил — пропускаем (null): Activity и так открыта
 // внутри Discord, а сломать вход из-за сбоя Discord хуже.
-async function voiceCheck(user, channelId) {
+async function voiceCheck(user, channelId, fresh = false) {
   if (!config.DISCORD_BOT_TOKEN || !config.DISCORD_GUILD_ID || !user || !user.discord_id) return null;
   const known = knownVoiceChannel(String(user.discord_id));
-  if (known) return known.channel === channelId;
+  // При назначении ведущего проверяем канал заново: пользователь мог перейти в другой.
+  if (!fresh && known) return known.channel === channelId;
   try {
     const channel = await userVoiceChannel(user.discord_id);
     voiceChecks.set(String(user.discord_id), { channel, at: Date.now() });
@@ -191,8 +192,8 @@ async function voiceCheck(user, channelId) {
 // 2. Комната голосового канала: первый, кто открыл Activity, — ведущий
 router.post("/api/activity/room", requireLogin, roomLimiter, async (req, res) => {
   if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
-  const channelId = String(req.body?.channel_id || "");
-  if (channelId && (await voiceCheck(req.user, channelId)) === false) {
+  const channelId = String(req.body?.channel_id ?? "");
+  if (/^\d{5,25}$/.test(channelId) && (await voiceCheck(req.user, channelId, !rooms.hasChannelRoom(channelId))) === false) {
     return res.status(403).json({ error: "Откройте Activity в голосовом канале, где вы сейчас." });
   }
   const room = rooms.getOrCreateChannelRoom(channelId, req.user);
@@ -226,7 +227,10 @@ router.get("/api/activity/rooms/:id/events", requireLogin, async (req, res) => {
   const removeListener = rooms.addListener(room.id, msg => send(`data: ${msg}\n\n`));
   send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now() })}\n\n`);
   const pingTimer = setInterval(() => {
-    if (!resolveAuth(req)) return res.end();
+    if (!resolveAuth(req)) {
+      clearInterval(pingTimer);
+      return res.end();
+    }
     send(": ping\n\n");
   }, 20000);
   pingTimer.unref?.();
