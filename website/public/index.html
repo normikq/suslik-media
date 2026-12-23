@@ -2491,7 +2491,15 @@ function recordAnimation(query, isAnim) {
   db[key] = { a: isAnim, t: Date.now() };
   try { localStorage.setItem(ANIM_KEY, JSON.stringify(db)); } catch {}
 }
+const posterQueriesCache = new WeakMap();
 function getPosterQueries(m) {
+  const hit = posterQueriesCache.get(m);
+  if (hit && hit.ai === m.aiTitle) return hit.q;
+  const q = computePosterQueries(m);
+  posterQueriesCache.set(m, { ai: m.aiTitle, q });
+  return q;
+}
+function computePosterQueries(m) {
   const base = displayTitle(m);
   const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
@@ -2632,7 +2640,27 @@ function getItemSpecs(m) {
 
 function tileSig(m){ return JSON.stringify([(serverTagMap[m.id]||[]).join(),m.name,m.aiTitle||null,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode]); }
 
+// Несколько изменений фильтров и метаданных за кадр требуют одной перерисовки.
+let renderFrame = 0, animateNext = false;
 function renderLibrary(animate=true) {
+  animateNext ||= animate;
+  if (renderFrame) return;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = 0;
+    const animate = animateNext;
+    animateNext = false;
+    renderLibraryNow(animate);
+  });
+}
+// Поиск по медиатеке: «ё» как «е», точки, подчёркивания и скобки — как пробелы («the odyssey» находит «The.Odyssey»)
+const searchNorm = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[._\-–—:;,!?'"«»()[\]{}|/\\]+/g, " ").replace(/\s+/g, " ").trim();
+// Где ищем: название на плитке (русское из ответа о постере — «Пассажиры» у «Passengers.2016…»), имя раздачи,
+// принятое название ИИ и оригинальное, пути файлов
+function searchText(m) {
+  const ai = m.aiTitle && m.aiTitle.status === "accepted" ? [m.aiTitle.base, m.aiTitle.original] : [];
+  return searchNorm([tileTitle(m), displayTitle(m), m.name, ...ai, ...(m.files || []).map(f => f.path)].filter(Boolean).join(" \n "));
+}
+function renderLibraryNow(animate=true) {
   const target=$("libraryResults"), query=$("librarySearch") ? $("librarySearch").value.trim().toLowerCase() : "";
   const before=new Map(); for(const [id,t] of libraryTiles) if(t.tile.isConnected){ const r=t.tile.getBoundingClientRect(); before.set(id,{x:r.left,y:r.top}); }
   const prevTiles=libraryTiles, nodes=[]; libraryTiles=new Map();
@@ -2645,10 +2673,9 @@ function renderLibrary(animate=true) {
   const onlyReady = Boolean($("libraryOnlyReady") && $("libraryOnlyReady").checked);
   const sort = $("librarySort") ? $("librarySort").value : "newest";
 
+  const needle = searchNorm(query);
   let filtered = cachedLibrary.filter(m => {
-    // принятое название ИИ (и оригинальное) ищется так же, как имя раздачи
-    const aiNames = m.aiTitle && m.aiTitle.status === "accepted" ? [m.aiTitle.base, m.aiTitle.original] : [];
-    if (query && !m.name.toLowerCase().includes(query) && !aiNames.some(n => n && String(n).toLowerCase().includes(query)) && !m.files.some(f => f.path.toLowerCase().includes(query))) return false;
+    if (needle && !searchText(m).includes(needle)) return false;
     if (onlyReady && Number(m.statusCode) !== 4) return false;
     if (activeCategory === "mine") { if (!m.mine) return false; }
     else if (activeCategory !== "all" && getItemCategory(m) !== activeCategory) return false;
