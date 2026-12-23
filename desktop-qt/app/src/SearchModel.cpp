@@ -10,6 +10,7 @@
 
 #include <QDateTime>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QJsonValue>
 #include <QLocale>
 #include <QPointer>
@@ -92,6 +93,21 @@ QVariantList badges(const ReleaseInfo &r) {
     return out;
 }
 
+/// infohash из magnet (40 hex, нижний регистр) или пусто.
+QString hitHash(const SearchHit &h) {
+    static const QRegularExpression re(S("xt=urn:btih:([0-9a-fA-F]{40})"));
+    const auto m = re.match(h.magnet.value_or(QString()));
+    return m.hasMatch() ? m.captured(1).toLower() : QString();
+}
+
+/// Ключ пометки кеша: infohash, а у раздач закрытых трекеров с сервера (magnet появится только при добавлении) — "id:" + id;
+/// их хэш сервер берёт со страницы раздачи.
+QString cacheKey(const SearchHit &h) {
+    const QString hash = hitHash(h);
+    if (!hash.isEmpty()) return hash;
+    return h.localTrackerId || h.id.isEmpty() ? QString() : S("id:") + h.id;
+}
+
 bool visibleHit(const SearchHit &h) {
     return TrackerSettings::isSourceEnabledForHit(h.source) && !ReleaseParser::isNonVideo(h.title);
 }
@@ -165,6 +181,7 @@ QVariantList SearchModel::rows() const {
             {S("note"), note != m_notes.constEnd() ? note->first : QString()},
             {S("noteOk"), note != m_notes.constEnd() ? note->second : true},
             {S("canAdd"), note == m_notes.constEnd() || !note->second},
+            {S("cached"), [&] { const auto c = cachedState(h); return c ? (*c ? 1 : 0) : -1; }()},
         };
     }
     return out;
@@ -178,6 +195,52 @@ void SearchModel::refilter(bool resetPage) {
     if (resetPage) m_page = 1;
     m_page = safePage();
     emit changed();
+}
+
+std::optional<bool> SearchModel::cachedState(const SearchHit &h) const {
+    const QString key = cacheKey(h);
+    const auto it = key.isEmpty() ? m_cache.constEnd() : m_cache.constFind(key);
+    if (it == m_cache.constEnd()) return std::nullopt;
+    return *it;
+}
+
+void SearchModel::seen(const QStringList &hitIds) {
+    const QSet<QString> want(hitIds.begin(), hitIds.end());
+    QList<SearchHit> hits;
+    for (int i = fromIndex(); i < toIndex(); ++i)
+        if (want.contains(m_shown[i].id)) hits << m_shown[i];
+    checkCache(hits);
+}
+
+void SearchModel::checkCache(const QList<SearchHit> &hits) {
+    if (!m_lib) return;
+    QJsonArray hashes, ids;
+    for (const auto &h : hits) {
+        const QString key = cacheKey(h);
+        if (key.isEmpty() || m_cache.contains(key) || m_cacheAsked.contains(key)) continue;
+        if (key.startsWith(S("id:"))) {
+            if (ids.size() >= 20) continue;
+            ids.append(h.id);
+        } else {
+            if (hashes.size() >= 60) continue;
+            hashes.append(key);
+        }
+        m_cacheAsked.insert(key);
+    }
+    if (hashes.isEmpty() && ids.isEmpty()) return;
+    QPointer<SearchModel> self(this);
+    m_lib->api().post(S("/api/search/cached"), {{S("hashes"), hashes}, {S("ids"), ids}}, [self](const ApiResult &r) {
+        if (!self || !r.ok()) return; // без пометок — не страшно
+        bool any = false;
+        auto put = [&](const QJsonObject &got, const QString &prefix) {
+            for (auto it = got.begin(); it != got.end(); ++it)
+                if (it.value().isBool()) { self->m_cache.insert(prefix + it.key(), it.value().toBool()); any = true; }
+        };
+        put(r.json.value(S("cached")).toObject(), QString());
+        put(r.json.value(S("ids")).toObject(), S("id:"));
+        if (!any) return;
+        emit self->changed(); // порядок не меняется — только пометки; QML заново пришлёт видимое (seen), если что-то не влезло
+    });
 }
 
 void SearchModel::run(const QString &rawQuery) {

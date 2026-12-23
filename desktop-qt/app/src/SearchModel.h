@@ -104,6 +104,8 @@ public:
 
     Q_INVOKABLE void run(const QString &query);
     Q_INVOKABLE void add(const QString &hitId);
+    /// Строки, которые сейчас видны на экране: только их раздачи проверяются на кеш AllDebrid.
+    Q_INVOKABLE void seen(const QStringList &hitIds);
     /// Подбор по настроению. fresh — не из памяти сервера и другие фильмы («Кинорулетка», «Ещё варианты»).
     Q_INVOKABLE void runAi(const QString &query, bool fresh = false);
 
@@ -139,6 +141,10 @@ signals:
 private:
     int safePage() const { return std::clamp(m_page, 1, totalPages()); }
     void refilter(bool resetPage);
+    /// Спросить сервер, какие из этих раздач есть в кеше AllDebrid (POST /api/search/cached).
+    void checkCache(const QList<core::SearchHit> &hits);
+    /// true — в кеше, false — нет, nullopt — неизвестно (нет хэша или ещё не спросили).
+    std::optional<bool> cachedState(const core::SearchHit &h) const;
     void publish(bool ruPending, const std::optional<std::pair<QList<core::SearchHit>, QString>> &ru);
     void setNote(const QString &id, const QString &text, bool ok);
     void follow(const QString &hitId, qint64 id, bool readyNow, int round = 0, qint64 started = 0);
@@ -161,6 +167,8 @@ private:
     bool m_statusOk = true;
     int m_page = 1, m_pageSize = 25;
     int m_gen = 0;
+    QHash<QString, bool> m_cache; ///< infohash -> есть ли в кеше AllDebrid
+    QSet<QString> m_cacheAsked;
 
     bool m_aiMode = false, m_aiBusy = false, m_aiStatusOk = true;
     QString m_aiStatus, m_aiQuery;

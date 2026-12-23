@@ -42,8 +42,27 @@ Item {
     }
     function runVibe(q, fresh) { aiField.text = q; s.runAi(q, fresh) }
 
+    // Кеш AllDebrid проверяется только для строк на экране (и чуть ниже): после прокрутки, смены страницы и ответа
+    Timer {
+        id: seenTimer
+        interval: 250
+        onTriggered: {
+            const ids = []
+            for (let i = 0; i < hitRep.count; ++i) {
+                const it = hitRep.itemAt(i)
+                if (!it) continue
+                const y = it.mapToItem(flick, 0, 0).y
+                if (y + it.height > 0 && y < flick.height + 200) ids.push(it.hit.id)
+            }
+            if (ids.length) s.seen(ids)
+        }
+    }
+    Connections { target: s; function onChanged() { seenTimer.restart() } }
+
     Flickable {
         id: flick
+        onContentYChanged: seenTimer.restart()
+        onHeightChanged: seenTimer.restart()
         anchors.fill: parent
         contentHeight: content.height + 56
         clip: true
@@ -322,6 +341,7 @@ Item {
             Item { visible: !s.aiMode && s.shownCount > 0 && s.totalPages > 1; width: 1; height: 10 }
 
             Repeater {
+                id: hitRep
                 model: s.aiMode ? [] : s.rows
                 delegate: HitRow { width: content.width; hit: modelData }
             }
@@ -548,8 +568,9 @@ Item {
             width: parent.width
             height: Math.max(col.implicitHeight, addBtn.height) + 28
             radius: 12
-            color: hov.hovered ? "#171B25" : Theme.booth
-            border.color: hov.hovered ? "#3E475C" : "transparent"
+            // Нет в кеше AllDebrid (cached === 0) — красноватая строка: сначала скачается, смотреть сразу не выйдет
+            color: hr.hit.cached === 0 ? (hov.hovered ? "#2A1A1D" : "#1E1416") : (hov.hovered ? "#171B25" : Theme.booth)
+            border.color: hr.hit.cached === 0 ? (hov.hovered ? "#7A3A40" : "#4A2A2E") : (hov.hovered ? "#3E475C" : "transparent")
             Behavior on color { ColorAnimation { duration: 200 } }
             Behavior on border.color { ColorAnimation { duration: 200 } }
             Rectangle {
@@ -566,7 +587,7 @@ Item {
                 Text {
                     width: parent.width
                     text: hr.hit.title
-                    color: Theme.text
+                    color: hr.hit.cached === 0 ? Theme.bad : Theme.text
                     wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
                     font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
                 }
@@ -592,6 +613,12 @@ Item {
                     Text { visible: hr.hit.size !== ""; text: hr.hit.size; color: Theme.text; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13 }
                     Text { text: "↑ " + hr.hit.seeders; color: hr.hit.seeders > 0 ? Theme.ok : Theme.muted; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13 }
                     Info { text: "↓ " + hr.hit.leechers }
+                    Text {
+                        visible: hr.hit.cached !== -1
+                        text: hr.hit.cached === 1 ? Ui.tx("search.cached_yes") : Ui.tx("search.cached_no")
+                        color: hr.hit.cached === 1 ? Theme.ok : Theme.bad
+                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13
+                    }
                     Rectangle {
                         visible: hr.hit.ru
                         width: ruText.implicitWidth + 12; height: ruText.implicitHeight + 2
