@@ -82,3 +82,18 @@ test("комната: ведущий вернулся и снова ушёл —
   assert.equal(room.host_id, "u_host");
   if (room.host_timer) clearTimeout(room.host_timer);
 });
+
+test("зеркало: при редиректе проверяются протокол, адрес и DNS", async t => {
+  const axios = require("axios");
+  const { openUpstream } = require("../src/services/mirror");
+  t.mock.method(axios, "post", async () => ({
+    status: 200, data: { data: { link: "https://cdn.example.org/file" } }
+  }));
+  t.mock.method(axios, "get", async (_url, options) => options);
+  const { upstream } = await openUpstream("https://alldebrid.com/f/test-redirect", false);
+  assert.equal(upstream.httpsAgent.options.lookup, publicOnlyLookup);
+  const redirect = url => upstream.beforeRedirect(new URL(url));
+  assert.doesNotThrow(() => redirect("https://cdn.example.org/next"));
+  assert.throws(() => redirect("http://cdn.example.org/next"));
+  assert.throws(() => redirect("https://127.0.0.1/next"));
+});

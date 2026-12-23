@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="windows-1251"><title>Вход :: RuTracker.org</title></head>
+<body>
+<div id="page_container">
+<h1 class="pagetitle">Вход</h1>
+<form action="login.php" method="post">
+<table class="forumline">
+<tr><td class="row1">Имя:</td><td class="row2"><input type="text" name="login_username" size="25" value=""></td></tr>
+<tr><td class="row1">Пароль:</td><td class="row2"><input type="password" name="login_password" size="25"></td></tr>
+<tr><td class="row1">Код:</td><td class="row2">
+<div><img src="https://static.rutracker.cc/captcha/0/12/abcdef0123456789.jpg" width="120" height="72" alt="pic"></div>
+<input type="hidden" name="cap_sid" value="AbCdEf0123456789">
+<input type="text" name="cap_code_0123456789abcdef" value="" size="25">
+</td></tr>
+<tr><td colspan="2" class="catBottom"><input type="submit" name="login" value="Вход"></td></tr>
+</table>
+<h4 class="warnColor1 tCenter mrg_16">Неверный пароль или имя пользователя</h4>
+</form>
+</div>
+</body>
+</html>

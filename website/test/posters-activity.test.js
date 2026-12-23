@@ -13,17 +13,34 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const axios = require("axios");
 
-axios.get = async url => {
+let images = { backdrops: [], logos: [] };
+let imageLangs = null;
+axios.get = async (url, opts) => {
+  if (/images/.test(url)) imageLangs = opts && opts.params && opts.params.include_image_language;
   if (/search\/multi/.test(url)) {
     return { data: { results: [{ id: 7, media_type: "tv", name: "Frieren", original_name: "葬送のフリーレン", original_language: "ja",
       first_air_date: "2023-09-29", poster_path: "/fr.jpg", genre_ids: [16, 10759, 999] }] } };
   }
   if (/translations/.test(url)) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { name: "Провожающая в последний путь Фрирен" } }] } };
-  if (/images/.test(url)) return { data: { backdrops: [], logos: [] } };
+  if (/images/.test(url)) return { data: images };
   return { data: { overview: "Эльфийка-маг…", genres: [{ name: "Мультфильм" }, { name: "Драма" }], episode_run_time: [24], number_of_seasons: 2 } };
 };
 
 const { searchPoster } = require("../src/services/posters");
+
+test("баннер: логотип русский, иначе на языке оригинала; английский к японскому — нет", async () => {
+  const logo = (lang, file, votes = 5) => ({ iso_639_1: lang, file_path: `/${file}.png`, vote_average: votes, vote_count: 10 });
+  const run = async (q, logos) => {
+    images = { backdrops: [{ iso_639_1: null, width: 1920, file_path: "/bd.jpg", vote_average: 5, vote_count: 3 }], logos };
+    return searchPoster(q, { hero: true, season: 0 });
+  };
+  const ru = await run("Frieren ru", [logo("en", "en"), logo("ja", "ja", 9), logo("ru", "ru", 1)]);
+  assert.equal(ru.logo, "/api/poster/img/w500/ru.png");
+  assert.equal(ru.backdrop, "/api/poster/img/w1280/bd.jpg");
+  assert.equal(imageLangs, "ru,ja,null");
+  assert.equal((await run("Frieren ja", [logo("en", "en", 9), logo("ja", "ja")])).logo, "/api/poster/img/w500/ja.png");
+  assert.equal((await run("Frieren en", [logo("en", "en")])).logo, undefined);
+});
 
 test("posters: оригинал, язык и жанры по-русски; с hero — длительность и сезоны", async () => {
   const base = await searchPoster("Frieren");

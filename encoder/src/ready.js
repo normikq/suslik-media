@@ -1,0 +1,95 @@
+'use strict';
+
+// Закодированное, но ещё не выгруженное (work/.ready/<ключ>/): после проверки (verify) папка профиля переезжает сюда
+// вместе с meta.json. Выгрузка упала окончательно, воркер остановили или POST done не прошёл — при повторе того же
+// задания кодирование пропускается: сразу выгрузка в ту же временную папку на CDN (rsync --partial докачивает).
+// Ключ — hls_id, профиль, отпечаток исходника и аргументы ffmpeg (без путей): другие настройки кодирования — другой ключ.
+// Хранится не больше KEEP записей и не дольше MAX_AGE_MS; после done запись удаляется.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const READY_DIR = '.ready';
+const KEEP = 2;
+const MAX_AGE_MS = 48 * 3600 * 1000;
+const KEY_RE = /^[0-9a-f]{16}\.(v1|v1-copy)\.[0-9a-f]{16}$/;
+
+const readyRoot = (cfg) => path.join(cfg.workDir, READY_DIR);
+
+// Записи заданий, которые сейчас в работе (выгружаются или ждут очереди на выгрузку, worker.runLoop): подрезка их не
+// трогает. Без этого четвёртое закодированное задание удаляло папку того, что грузилось на CDN (rsync exit 24
+// «files vanished»), и повтор кодировал фильм с нуля.
+const busy = new Set();
+
+/** Задание закончило с записью (done, ошибка, отмена): она снова подчиняется KEEP и сроку. */
+function releaseReady(key) {
+  busy.delete(String(key || ''));
+}
+
+/** Ключ записи: аргументы ffmpeg с подставленными SRC/OUT вместо адреса зеркала и папки. */
+function readyKey(hlsId, profile, fingerprint, sigArgs) {
+  const h = crypto.createHash('sha1').update(`${fingerprint}\n${JSON.stringify(sigArgs)}`).digest('hex').slice(0, 16);
+  return `${hlsId}.${profile}.${h}`;
+}
+
+/** Готовая запись или null: meta.json читается, папка профиля и её manifest.json на месте. */
+function loadReady(cfg, key) {
+  if (!KEY_RE.test(key)) return null;
+  const dir = path.join(readyRoot(cfg), key);
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+    const outDir = path.join(dir, meta.profile);
+    if (meta.key !== key || !fs.existsSync(path.join(outDir, 'manifest.json')) || !meta.out || !meta.tmpName) return null;
+    busy.add(key); // повтор задания выгружает её — пока он идёт, не подрезать
+    return { ...meta, outDir };
+  } catch {
+    return null;
+  }
+}
+
+/** Перенести проверенную папку профиля в .ready/<key>/ и записать meta.json. → { ...meta, outDir }. */
+function saveReady(cfg, key, outDir, meta) {
+  const dir = path.join(readyRoot(cfg), key);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const target = path.join(dir, meta.profile);
+  fs.renameSync(outDir, target);
+  const full = { ...meta, key, at: Date.now() };
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(full));
+  busy.add(key);
+  pruneReady(cfg, { keepKey: key });
+  return { ...full, outDir: target };
+}
+
+function dropReady(cfg, key) {
+  releaseReady(key);
+  if (KEY_RE.test(String(key || ''))) fs.rmSync(path.join(readyRoot(cfg), key), { recursive: true, force: true });
+}
+
+/** Старше MAX_AGE_MS и сверх KEEP (самые старые) — удалить; keepKey и записи заданий в работе не трогать. → сколько удалено. */
+function pruneReady(cfg, { keepKey = null, now = Date.now(), keep = KEEP, maxAgeMs = MAX_AGE_MS } = {}) {
+  const root = readyRoot(cfg);
+  let entries;
+  try { entries = fs.readdirSync(root); } catch { return 0; }
+  let keepLeft = keep;
+  const list = [];
+  for (const name of entries) {
+    if (busy.has(name)) continue;
+    if (name === keepKey) { keepLeft--; continue; }
+    let at = 0;
+    try { at = Number(JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8')).at) || 0; } catch { /* битая запись */ }
+    list.push({ name, at });
+  }
+  list.sort((a, b) => b.at - a.at);
+  let n = 0;
+  list.forEach((e, i) => {
+    if (!KEY_RE.test(e.name) || !e.at || now - e.at > maxAgeMs || i >= keepLeft) {
+      fs.rmSync(path.join(root, e.name), { recursive: true, force: true });
+      n++;
+    }
+  });
+  return n;
+}
+
+module.exports = { READY_DIR, readyKey, loadReady, saveReady, dropReady, releaseReady, pruneReady, KEEP, MAX_AGE_MS, _busy: busy };

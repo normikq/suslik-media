@@ -1398,6 +1398,7 @@ module.exports = {
   clientKey,
   isRoomHost,
   leaveRoom,
+  actingMember,
   sweepRooms,
   promoteIfHostGone,
   handleRoomAction,

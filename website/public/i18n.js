@@ -99,7 +99,7 @@
 
   function init() {
     if (typeof fetch === "function") {
-      fetch("locales/ru.json")
+      fetch("locales/ru.json?v=1") // ?v — из кэша браузера без проверки; меняешь ru.json — меняй и номер
         .then(function (res) {
           if (res.ok) return res.json();
           throw new Error("HTTP " + res.status);

@@ -37,6 +37,7 @@ async function buildLibrary(gen = libraryGen) {
     throw err;
   }
   const rawMagnets = statusResponse.data?.data?.magnets;
+  const listKnown = !!rawMagnets && typeof rawMagnets === "object"; // поля нет — это не «облако пусто»
   const magnets = Array.isArray(rawMagnets) ? rawMagnets : (rawMagnets && typeof rawMagnets === "object" ? [rawMagnets] : []);
   const normalized = magnets
     .filter(m => m && Number.isSafeInteger(Number(m.id)))
@@ -48,8 +49,17 @@ async function buildLibrary(gen = libraryGen) {
       statusCode: Number(m.statusCode ?? 0),
       size: Number(m.size || 0),
       downloaded: Number(m.downloaded || 0),
+      // infohash раздачи: из него hls_id (docs/HLS.md §4); null, если AllDebrid его не дал
+      hash: typeof m.hash === "string" && /^[0-9a-f]{40}$/i.test(m.hash) ? m.hash.toLowerCase() : null,
       files: []
     }));
+
+  // постоянные записи каталога (docs/HLS.md §21): прочитать и собрать до того, как кэш деревьев забудет удалённые
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
+  if (cards) {
+    cards.init();
+    for (const m of normalized) if (treeCache.has(m.id) && cards.isReused(m.id, m.hash)) treeCache.delete(m.id);
+  }
 
   const isReady = m => m.statusCode === 4;
   const missing = normalized.filter(m => !(isReady(m) && treeCache.has(m.id))).map(m => m.id);
@@ -68,15 +78,33 @@ async function buildLibrary(gen = libraryGen) {
     }
   }
 
+  if (cards && listKnown && gen === libraryGen) {
+    try {
+      const raw = new Map(magnets.filter(m => m && m.id !== undefined).map(m => [Number(m.id), m.hash]));
+      cards.observe(normalized.map(m => ({ ...m, infohash: raw.get(m.id) })), { present: raw.keys() });
+    } catch (err) {
+      console.warn("[cards]", err.message);
+    }
+  }
+
   // Forget trees of magnets that were deleted from the account.
   const present = new Set(normalized.map(m => m.id));
   for (const id of [...treeCache.keys()]) {
-    if (!present.has(id)) {
+    if (listKnown && !present.has(id)) {
       treeCache.delete(id);
       cacheChanged = true;
     }
   }
   if (cacheChanged) persistTreeCache();
+
+  // HLS: раздача впервые стала готовой — привязать к готовым версиям; в очередь — только при HLS_ENCODE_NEW (docs/HLS.md §11).
+  if (config.HLS_ENABLED && gen === libraryGen) {
+    try {
+      require("./hls").onLibrary(normalized);
+    } catch (err) {
+      console.warn("[hls]", err.message);
+    }
+  }
 
   // The «two downloads per IP» slots of torrents that finished, failed or are gone (the app that added them may have
   // stopped asking for their status long ago: closed, or the PC gives up after ~30 minutes).
@@ -120,7 +148,15 @@ async function getLibrary() {
   }
 }
 
+/** infohash раздачи из последней загруженной медиатеки, без запроса к AllDebrid (для hls_id, docs/HLS.md §4); иначе null. */
+function cachedMagnetHash(id) {
+  const data = (libraryFresh && libraryFresh.data) || libraryLastGood;
+  const m = data && Array.isArray(data.magnets) ? data.magnets.find(x => String(x.id) === String(id)) : null;
+  return (m && m.hash) || null;
+}
+
 module.exports = {
+  cachedMagnetHash,
   libraryChanged,
   buildLibrary,
   getLibrary

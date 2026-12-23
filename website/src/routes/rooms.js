@@ -66,12 +66,14 @@ router.post("/api/rooms/:id/join", requireLogin, roomLookupLimiter, roomLimiter,
 router.post("/api/rooms/:id/leave", requireLogin, (req, res) => {
   const { client_id } = req.body || {};
   if (client_id) {
-    // Выйти можно только своим местом: участник аккаунта Discord — только с тем же id. При общем пароле id у всех
-    // "shared", и своё место отличает лишь client_id (он не публикуется: другим виден только отпечаток key)
+    // При общем пароле место отличает закрытый client_id. Для аккаунта проверяем и владельца.
     const room = getRoom(req.params.id);
-    const m = room && room.members.get(String(client_id));
-    if (m && (req.user.id === "shared" || String(m.id) === String(req.user.id))) {
-      leaveRoom(req.params.id, m.client_id, true);
+    const member = room && room.members.get(String(client_id));
+    if (member) {
+      if (String(member.id) !== String(req.user.id)) {
+        return res.status(403).json({ error: "Нельзя выйти за другого участника." });
+      }
+      leaveRoom(req.params.id, member.client_id, true);
     }
   } else if (req.user && req.user.id && req.user.id !== "shared") {
     const room = getRoom(req.params.id);

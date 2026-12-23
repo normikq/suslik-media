@@ -19,6 +19,7 @@
     "express-rate-limit": "^8.7.1",
     "express-session": "^1.19.0",
     "http-errors": "^2.0.1",
+    "socks-proxy-agent": "^8.0.5",
     "ws": "^8.22.0"
   }
 }

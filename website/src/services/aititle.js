@@ -140,7 +140,10 @@ function load(saved) {
 }
 load();
 
-const persist = makeJsonWriter(
+// ревизия ответов ИИ: меняется с каждым изменением (принят, отклонён, новая связь id) — по ней сбрасывается
+// запомненный список сайта (card-view.siteList): принятое название меняет вид записи
+let aiRev = 0;
+const writeFile = makeJsonWriter(
   config.AI_TITLE_FILE,
   () => ({
     r: Object.fromEntries(results),
@@ -151,6 +154,10 @@ const persist = makeJsonWriter(
   }),
   1000
 );
+function persist() {
+  aiRev++;
+  writeFile();
+}
 
 function enabled() {
   return Boolean(config.GEMINI_API_KEY);
@@ -544,6 +551,7 @@ function stats(now = Date.now()) {
 }
 
 function _reset() {
+  aiRev++;
   results = new Map();
   byId = new Map();
   cooldowns = new Map();
@@ -553,6 +561,7 @@ function _reset() {
 }
 
 module.exports = {
+  rev: () => aiRev,
   AiError,
   enabled,
   keyOf,

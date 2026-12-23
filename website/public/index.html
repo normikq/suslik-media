@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Suslik Media — медиатека</title>
+  <title>Suslik Media — Личный кинотеатр</title>
+  <link rel="icon" type="image/svg+xml" href="brand-mark.svg">
   <link rel="icon" href="favicon.ico" sizes="any">
-  <link rel="icon" type="image/png" sizes="128x128" href="brand-mark.png">
   <link rel="apple-touch-icon" href="icon.png">
-  <script src="i18n.js"></script>
+  <script src="i18n.js?v=1"></script>
   <style>
     :root{color-scheme:dark;--bg:#0b0c10;--panel:#141720;--line:#292d3a;--text:#f3f4f8;--muted:#9da4b5;--accent:#b7a0ff;--accent2:#8b70ed}
     *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#19152a 0,#0b0c10 55%);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
     main{width:min(900px,calc(100% - 32px));margin:0 auto;padding:54px 0 80px}.brand{display:flex;align-items:center;gap:12px;margin-bottom:34px}.logo{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,var(--accent),#7357d8);display:grid;place-items:center;font-size:22px;color:#100d1b}.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.16em;text-transform:uppercase;font-weight:700}
-    h1{font-size:clamp(30px,5vw,46px);line-height:1.1;letter-spacing:-.04em;margin:0 0 12px}p{color:var(--muted)}.hero{margin-bottom:28px}.panel{background:rgba(20,23,32,.92);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 18px 60px #0003;margin:18px 0}.hidden{display:none!important}label{display:block;font-size:13px;color:#c7cada;margin:0 0 8px}input{width:100%;background:#0c0e14;border:1px solid #35394a;border-radius:11px;padding:13px 14px;color:var(--text);font:inherit;outline:none}input:focus{border-color:var(--accent)}button,.button{border:0;border-radius:11px;padding:12px 16px;background:var(--accent);color:#171222;font:600 14px system-ui;cursor:pointer;text-decoration:none;display:inline-flex;justify-content:center;align-items:center;gap:8px}button:hover,.button:hover{background:#c8b7ff}button.secondary,.button.secondary{background:#252938;color:var(--text);border:1px solid #373c4d}button:disabled{opacity:.55;cursor:wait}.split-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.split-button{display:inline-flex;border:1px solid #373c4d;border-radius:11px;overflow:hidden;background:#252938}.split-button button,.split-button a{border:0;border-radius:0;padding:10px 13px;background:#252938;color:var(--text);font:600 13px system-ui;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}.split-button button+button,.split-button a+a{border-left:1px solid #41475b}.split-button button:hover,.split-button a:hover{background:#343a4d}.row{display:flex;gap:10px}.row input{flex:1;min-width:0}.status{font-size:13px;min-height:22px;margin-top:12px;color:var(--muted)}.error{color:#ff9caa}.success{color:#9be6bd}.result-title{font-size:20px;font-weight:700;overflow-wrap:anywhere}.meta{font-size:13px;color:var(--muted);margin:6px 0 16px}.actions{display:flex;flex-wrap:wrap;gap:8px}.foot{font-size:12px;color:#777f92;margin-top:22px}.navrow{margin:14px 0}.magnet-card{background:rgba(20,23,32,.92);border:1px solid var(--line);border-radius:16px;padding:18px;margin:12px 0}.file-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid #292d3a}.file-path{overflow-wrap:anywhere;min-width:0}.file-meta{font-size:12px;color:var(--muted)}.topline{display:flex;justify-content:space-between;align-items:center;gap:10px}
+    h1{font-size:clamp(30px,5vw,46px);line-height:1.1;letter-spacing:-.04em;margin:0 0 12px}p{color:var(--muted)}.panel{background:rgba(20,23,32,.92);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 18px 60px #0003;margin:18px 0}.hidden{display:none!important}label{display:block;font-size:13px;color:#c7cada;margin:0 0 8px}input{width:100%;background:#0c0e14;border:1px solid #35394a;border-radius:11px;padding:13px 14px;color:var(--text);font:inherit;outline:none}input:focus{border-color:var(--accent)}button,.button{border:0;border-radius:11px;padding:12px 16px;background:var(--accent);color:#171222;font:600 14px system-ui;cursor:pointer;text-decoration:none;display:inline-flex;justify-content:center;align-items:center;gap:8px}button:hover,.button:hover{background:#c8b7ff}button.secondary,.button.secondary{background:#252938;color:var(--text);border:1px solid #373c4d}button:disabled{opacity:.55;cursor:wait}.split-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.split-button{display:inline-flex;border:1px solid #373c4d;border-radius:11px;overflow:hidden;background:#252938}.split-button button,.split-button a{border:0;border-radius:0;padding:10px 13px;background:#252938;color:var(--text);font:600 13px system-ui;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}.split-button button+button,.split-button a+a{border-left:1px solid #41475b}.split-button button:hover,.split-button a:hover{background:#343a4d}.row{display:flex;gap:10px}.row input{flex:1;min-width:0}.status{font-size:13px;min-height:22px;margin-top:12px;color:var(--muted)}.error{color:#ff9caa}.success{color:#9be6bd}.result-title{font-size:20px;font-weight:700;overflow-wrap:anywhere}.meta{font-size:13px;color:var(--muted);margin:6px 0 16px}.actions{display:flex;flex-wrap:wrap;gap:8px}.foot{font-size:12px;color:#777f92;margin-top:22px}.navrow{margin:14px 0}.magnet-card{background:rgba(20,23,32,.92);border:1px solid var(--line);border-radius:16px;padding:18px;margin:12px 0}.file-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid #292d3a}.file-path{overflow-wrap:anywhere;min-width:0}.file-meta{font-size:12px;color:var(--muted)}.topline{display:flex;justify-content:space-between;align-items:center;gap:10px}
     .library-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px;margin:18px 0}
     .library-tile{padding:0;overflow:hidden;text-align:left;display:block;background:#151722;color:var(--text);border:1px solid #303344;border-radius:16px;min-width:0;width:100%}
     .tile-art{height:230px;display:flex;align-items:end;padding:15px;background:linear-gradient(155deg,#3b2c67 0%,#171a2a 52%,#090a0f 100%);position:relative;overflow:hidden}
@@ -81,6 +81,8 @@
 .library-tile.mosaic-pending .tile-art{background:#191b28;animation:none}
 .library-tile .tile-art img{opacity:0;filter:blur(12px);transition:opacity .55s ease,filter .75s ease}
 .library-tile .tile-art img.poster-loaded{opacity:1;filter:blur(0)}
+/* постер из кеша: короткое проявление без размытия — на каждом обновлении страницы */
+.library-tile .tile-art img.poster-fast{filter:none;transition:opacity .25s ease,transform .55s cubic-bezier(.2,.75,.25,1)}
 @keyframes mosaic-clear{from{opacity:0;filter:blur(2px);transform:translateY(5px) scale(.997)}to{opacity:1;filter:blur(0);transform:translateY(0) scale(1)}}
 
 :root{scroll-behavior:smooth}
@@ -148,26 +150,6 @@ h1 {
   background: linear-gradient(100deg,#fff5df 0%,#ffc77d 43%,#ff91b2 76%,#b7a0ff 100%);
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
-.hero {
-  position: relative; overflow: hidden; isolation: isolate;
-  padding: 30px; margin-bottom: 28px; border-radius: 28px;
-  border: 1px solid rgba(255,198,160,.22);
-  background: linear-gradient(115deg,rgba(62,37,77,.94),rgba(37,28,59,.94) 56%,rgba(68,37,61,.94));
-  box-shadow: 0 24px 70px rgba(4,2,12,.32), inset 0 1px rgba(255,255,255,.07);
-}
-.hero::before {
-  content:""; position:absolute; z-index:-1; width:300px; height:300px; right:-75px; top:-145px;
-  border-radius:50%; background:radial-gradient(circle,rgba(255,190,109,.22),transparent 68%);
-  animation: suslik-glow 8s ease-in-out infinite alternate;
-}
-.hero p { max-width: 620px; color: #e0d5f1; }
-.mascot-orbit {
-  position:absolute; right:34px; bottom:20px; width:98px; height:98px;
-  display:grid; place-items:center; font-size:64px; border-radius:34px;
-  background:linear-gradient(145deg,#ffe0a0,#ffad83 58%,#ff8eae);
-  border:2px solid rgba(255,245,220,.75); box-shadow:0 15px 38px rgba(255,145,104,.18);
-  transform:rotate(5deg); animation:suslik-float 4.4s cubic-bezier(.45,0,.55,1) infinite;
-}
 .panel,.magnet-card {
   background:linear-gradient(145deg,rgba(34,27,52,.94),rgba(23,20,38,.94));
   border-color:var(--line); box-shadow:0 12px 34px rgba(4,2,12,.19);
@@ -207,8 +189,6 @@ button.secondary:hover,.button.secondary:hover { background:rgba(67,51,91,.95); 
 @keyframes suslik-modal { from {opacity:0;transform:translateY(10px) scale(.985)} to {opacity:1;transform:translateY(0) scale(1)} }
 @media(max-width:620px) {
   main { padding-top:22px; }
-  .hero { padding:24px 20px 112px; }
-  .mascot-orbit { width:78px;height:78px;right:18px;bottom:15px;font-size:51px; }
 }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important; }
@@ -292,7 +272,6 @@ button.secondary:hover,.button.secondary:hover { background:rgba(67,51,91,.95); 
     overflow-wrap: anywhere; line-height: 1.15; font-size: clamp(12px, 3.4vw, 15px);
   }
   .navrow button::before { display: inline-block; margin-right: 7px; font-size: 18px; line-height: 1; flex-shrink: 0; }
-  .navrow #showLinkTab::before { content: "↗"; }
   .navrow #showLibraryTab::before { content: "▤"; }
 }
 @media (max-width: 360px) {
@@ -356,7 +335,6 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 @media(max-width:600px){.season-playlist-btn{width:100%;min-height:42px}.file-row{min-width:0}.file-path{min-width:0;overflow-wrap:anywhere}.season-playlist-note{font-size:.82rem}}
 </style>
 <style>
-.navrow #showSearchTab::before{content:"⌕"}
 .search-form{display:flex;gap:10px}.search-form input{flex:1;min-width:0}
 .search-providers{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 4px}
 .chip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid #373c4d;background:#1b1f2c;color:var(--muted)}
@@ -396,47 +374,29 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=42">
+<link rel="stylesheet" href="redesign.css?v=46">
+<link rel="stylesheet" href="order.css?v=1">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
-  html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 34px; height: 34px; margin: -17px 0 0 -17px; z-index: 50;
-    border: 3px solid rgba(255,255,255,.16); border-top-color: #a78bfa; border-radius: 50%; opacity: 0; pointer-events: none;
+  html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 28px; height: 28px; margin: -14px 0 0 -14px; z-index: 50;
+    border: 2px solid #222226; border-top-color: #FAFAFA; border-radius: 50%; opacity: 0; pointer-events: none;
     animation: sm-auth-spin .8s linear infinite, sm-auth-show .2s ease .5s forwards; }
   @keyframes sm-auth-spin { to { transform: rotate(360deg); } }
   @keyframes sm-auth-show { to { opacity: 1; } }
 .sr-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
-.sr-badges .rb { background: #1c2230; color: #c7d0e0; border: 1px solid #2e3850; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 700; }
-.sr-badges .rb.res4k { background: #281e10; color: #ffb02e; border-color: #6e501c; }
-.sr-badges .rb.res { background: #101b2e; color: #7fafff; border-color: #243a66; }
-.sr-badges .rb.codec { background: #0f2218; color: #7fe0b0; border-color: #204d36; }
-.sr-badges .rb.hdr { background: #241d14; color: #ffc069; border-color: #5a4422; }
-.sr-badges .rb.cam { background: #2a1010; color: #ff8b85; border-color: #662222; }
-.sr-badges .rb.remux { background: #221430; color: #d49bff; border-color: #4c276e; }
-.sr-badges .rb.coll { background: #261d3b; color: #d6b4fc; border-color: #533b85; }
-.sr-badges .rb.voice { background: #14202b; color: #86b8e6; border-color: #233a50; }
-.sr-badges .rb.light { color: #5fd08a; }
-.sr-badges .rb.medium { color: #f3c34b; }
-.sr-badges .rb.heavy { color: #ff7a72; }
+.sr-badges .rb { background: #0A0A0B; color: #A1A1AA; border: 1px solid #222226; border-radius: 4px; padding: 2px 7px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; font-weight: 500; }
+.sr-badges .rb.res4k { background: #16161A; color: #FAFAFA; border-color: #2E2E35; }
+.sr-badges .rb.res { background: #16161A; color: #FAFAFA; border-color: #2E2E35; }
+.sr-badges .rb.codec { background: #0A0A0B; color: #A1A1AA; border-color: #222226; }
+.sr-badges .rb.hdr { background: #16161A; color: #FAFAFA; border-color: #2E2E35; }
+.sr-badges .rb.cam { background: rgba(248,113,113,.08); color: #f87171; border-color: rgba(248,113,113,.35); }
+.sr-badges .rb.remux { background: #16161A; color: #FAFAFA; border-color: #2E2E35; }
+.sr-badges .rb.coll { background: #16161A; color: #FAFAFA; border-color: #2E2E35; }
+.sr-badges .rb.voice { background: #0A0A0B; color: #A1A1AA; border-color: #222226; }
+.sr-badges .rb.light { color: #34d399; }
+.sr-badges .rb.medium { color: #A1A1AA; }
+.sr-badges .rb.heavy { color: #f87171; }
 .sr-row .sr-actions { margin-top: 2px; }
-@media (max-width: 700px) {
-  /* Поиск на телефоне: выдача и фильтры в одну колонку (десктопная сетка из redesign.css сжимала название) */
-  #searchTab .panel { padding: 16px 14px; }
-  .search-form { flex-direction: column; }
-  .search-form button { width: 100%; }
-  .search-tools { display: grid !important; grid-template-columns: 1fr 1fr; gap: 8px !important; padding: 12px !important; }
-  .search-tools select { width: 100%; min-width: 0; font-size: 14px; }
-  .search-tools label { grid-column: 1 / -1; white-space: normal !important; min-height: 32px; font-size: 14px !important; }
-  .search-tools input[type="checkbox"] { width: 20px; height: 20px; flex: none; }
-  .search-tools input[type="search"] { grid-column: 1 / -1; min-width: 0 !important; width: 100%; }
-  .sr-row { grid-template-columns: minmax(0, 1fr) !important; gap: 8px !important; padding: 12px 6px !important; }
-  .sr-row .sr-title { font-size: 15px; }
-  .sr-row .sr-actions { display: flex; gap: 8px; }
-  .sr-row .sr-actions button { flex: 1 1 0; min-height: 42px; }
-  .sr-row .sr-note { flex-basis: 100%; }
-  .sr-badges { gap: 5px; }
-  #searchMore { width: 100%; }
-  #searchProviders .chip { font-size: 11.5px; padding: 4px 10px; }
-}
 .sr-raw { opacity: .6; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 </head>
@@ -444,15 +404,13 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
 <main>
   <div class="brand">
     <div class="brand-mark-wrap">
-      <img class="brand-logo" src="brand-mark.png" alt="Suslik Media" width="46" height="46">
+      <img class="brand-logo" src="brand-mark.svg" alt="Suslik Media" width="32" height="32">
     </div>
     <div>
-      <div class="eyebrow">Приватная медиатека</div>
+      <div class="eyebrow">Личный кинотеатр</div>
       <strong>Suslik Media</strong>
     </div>
   </div>
-  <section class="hero"><div class="eyebrow">Все ваши ссылки в одном месте</div><h1>Найдите. Разблокируйте.<br>Смотрите как удобно.</h1><p>Приватный портал для ссылок и внешних видеоплееров.</p>
-<div class="mascot-orbit" role="img" aria-label="Мультяшный суслик">🐿️</div></section>
 
   <section id="loginPanel" class="panel">
     <h2>Войти</h2><p>Войдите через Discord или по паролю доступа.</p>
@@ -469,15 +427,15 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
     <div id="loginStatus" class="status" role="status"></div>
   </section>
 
-  <dialog id="deviceLinkModal" class="device-modal" style="background:#13151f;color:#e2e8f0;border:1px solid rgba(255,255,255,0.15);border-radius:16px;padding:24px;max-width:400px;width:90%;box-shadow:0 16px 40px rgba(0,0,0,0.6);">
-    <h3 style="margin-top:0;font-family:Unbounded,sans-serif;font-size:18px;">Связать устройство</h3>
-    <p style="color:#94a3b8;font-size:13.5px;line-height:1.4;">Введите 6-значный код с экрана ТВ или ПК-приложения для быстрой привязки к вашей библиотеке.</p>
+  <dialog id="deviceLinkModal" class="device-modal">
+    <h3>Связать устройство</h3>
+    <p>Введите 6-значный код с экрана ТВ или ПК-приложения для быстрой привязки к вашей библиотеке.</p>
     <form id="deviceLinkForm">
-      <input id="deviceCodeInput" type="text" placeholder="A3F-821" maxlength="12" required style="font-size:22px;text-align:center;letter-spacing:4px;text-transform:uppercase;margin:12px 0;width:100%;box-sizing:border-box;padding:10px;border-radius:8px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);color:#fff;">
-      <p id="deviceLinkWho" style="color:#94a3b8;font-size:13px;line-height:1.4;margin:0 0 10px;"></p>
-      <a id="deviceLinkDiscord" class="btn-discord" href="../api/auth/discord/start" hidden style="margin-bottom:12px;"><span>Войти через Discord</span></a>
-      <div id="deviceLinkStatus" class="status" style="margin-bottom:12px;" role="status"></div>
-      <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <input id="deviceCodeInput" type="text" placeholder="A3F-821" maxlength="12" required>
+      <p id="deviceLinkWho"></p>
+      <a id="deviceLinkDiscord" class="btn-discord" href="../api/auth/discord/start" hidden><span>Войти через Discord</span></a>
+      <div id="deviceLinkStatus" class="status" role="status"></div>
+      <div class="device-modal-actions">
         <button id="deviceLinkCancel" type="button" class="secondary">Отмена</button>
         <button id="deviceLinkSubmit" type="submit">Подтвердить</button>
       </div>
@@ -485,117 +443,138 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
   </dialog>
 
   <section id="appPanel" class="hidden">
-    <aside class="app-sidebar">
-      <div class="sidebar-brand">
-        <div class="brand-mark-wrap">
-          <img class="sidebar-brand-logo" src="brand-mark.png" alt="Suslik Media" width="42" height="42">
+    <aside class="sm-sidebar" id="smSidebar" aria-label="Меню">
+      <div class="sm-side-scroll">
+        <div class="sm-brand-row">
+          <button type="button" class="sm-brand" data-go-home><img class="sm-brand-logo" src="brand-mark.svg" alt="" width="28" height="28"><span>Suslik Media</span></button>
+          <button type="button" id="closeSidebarBtn" class="sm-icon-btn sm-mobile-only" aria-label="Закрыть меню"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 18L18 6M6 6l12 12"/></svg></button>
         </div>
-        <div class="sidebar-brand-text">
-          <strong>Suslik</strong>
-          <span>MEDIA</span>
+
+        <nav class="sm-nav" aria-label="Основная навигация">
+          <button type="button" id="showLibraryTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6h-5v6H4a1 1 0 01-1-1v-9.5z"/></svg><span class="sm-nav-label">Главная</span></button>
+          <button type="button" id="showMineTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M9 4v16"/></svg><span class="sm-nav-label">Моя медиатека</span><span id="sideMineCount" class="sm-count"></span></button>
+          <button type="button" id="showFavTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a1 1 0 011 1v15l-8-4-8 4V5a1 1 0 011-1z"/></svg><span class="sm-nav-label">Избранное</span><span id="sideFavCount" class="sm-count"></span></button>
+          <button type="button" id="showOrderTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 5h16l-1.5 9h-13zM9 19.5h.01M16 19.5h.01M4 5L3 2"/></svg><span class="sm-nav-label" data-i18n="order.nav_order">Заказать</span></button>
+          <button type="button" id="showOrdersTab" class="sm-nav-btn secondary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="sm-nav-label" data-i18n="order.nav_orders">Мои заказы</span><span id="ordersBadge" class="sm-count" aria-live="polite"></span></button>
+        </nav>
+
+        <div class="sm-side-group side-collection" role="group" aria-label="Коллекции">
+          <div class="sm-side-caption"><span>Коллекции</span><span id="sideTotalCount" class="sm-count"></span></div>
+          <button type="button" class="side-cat sm-cat secondary" data-cat="all"><span class="side-name">Все названия</span><span class="side-count"></span></button>
+          <button type="button" class="side-cat sm-cat secondary" data-cat="movie"><span class="side-name">Фильмы</span><span class="side-count"></span></button>
+          <button type="button" class="side-cat sm-cat secondary" data-cat="series"><span class="side-name">Сериалы</span><span class="side-count"></span></button>
+          <button type="button" class="side-cat sm-cat secondary" data-cat="anime"><span class="side-name">Аниме</span><span class="side-count"></span></button>
+          <button type="button" class="side-cat sm-cat secondary" data-cat="cartoon"><span class="side-name">Мультфильмы</span><span class="side-count"></span></button>
+          <button type="button" class="side-cat sm-cat secondary" data-cat="other"><span class="side-name">Другое</span><span class="side-count"></span></button>
+        </div>
+
+        <div class="sm-side-group" role="group" aria-label="Сервис">
+          <div class="sm-side-caption"><span>Сервис</span></div>
+          <button type="button" id="sideAppsTab" class="side-cat sm-cat sm-cat-service secondary"><span class="side-name">Приложения</span><span class="sm-tag sm-tag-box">ПК · Android</span></button>
+          <button type="button" id="sideSessionsTab" class="side-cat sm-cat sm-cat-service secondary"><span class="side-name">Устройства и сессии</span><span id="sideSessionsCount" class="side-count"></span></button>
         </div>
       </div>
-      <div class="row navrow">
-        <button id="showLibraryTab" class="secondary"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-long">Главная</span><span class="nav-short">Библиотека</span></button>
-        <button id="showMineTab" class="secondary"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg></span><span class="nav-long">Моя медиатека</span><span class="nav-short">Мои</span></button>
-        <button id="showSearchTab" class="secondary"><span class="nav-icon" aria-hidden="true">⌕</span><span class="nav-long">Поиск раздач</span><span class="nav-short">Поиск</span></button>
-        <button id="showLinkTab"><span class="nav-icon" aria-hidden="true">↗</span><span class="nav-long">Magnet / торрент</span><span class="nav-short">Ссылка</span></button>
-        <button id="showAppsTab" class="secondary"><span class="nav-icon" aria-hidden="true">⇩</span><span class="nav-long">Приложения</span><span class="nav-short">Скачать</span></button>
-      </div>
-      <nav class="side-collection" aria-label="Коллекция">
-        <div class="side-caption">Коллекция</div>
-        <button type="button" class="side-cat secondary" data-cat="movie"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 3v18M16 3v18M3 8h5M3 16h5M16 8h5M16 16h5"/></svg></span><span class="side-name">Фильмы</span><span class="side-count">0</span></button>
-        <button type="button" class="side-cat secondary" data-cat="series"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></svg></span><span class="side-name">Сериалы</span><span class="side-count">0</span></button>
-        <button type="button" class="side-cat secondary" data-cat="anime"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><circle cx="6" cy="5.5" r="2.5"/><circle cx="18" cy="5.5" r="2.5"/><path d="M9 12.5h.01M15 12.5h.01"/></svg></span><span class="side-name">Аниме</span><span class="side-count">0</span></button>
-        <button type="button" class="side-cat secondary" data-cat="cartoon"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><circle cx="6" cy="5.5" r="2.5"/><circle cx="18" cy="5.5" r="2.5"/><path d="M9 12h.01M15 12h.01M9 16c1.5 1.5 4.5 1.5 6 0"/></svg></span><span class="side-name">Мультфильмы</span><span class="side-count">0</span></button>
-        <button type="button" class="side-cat secondary" data-cat="other"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 11.5h.01M15 11.5h.01M9 15.5c1.5 1.2 4.5 1.2 6 0"/></svg></span><span class="side-name">Другое</span><span class="side-count">0</span></button>
-        <div class="side-caption">Сервис</div>
-        <button type="button" id="sideAppsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true">⇩</span><span class="side-name">Приложения</span></button>
-        <button type="button" id="sideSessionsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="side-name">Сессии</span></button>
-      </nav>
-      <div class="sidebar-profile">
-        <div class="sidebar-profile-info">
-          <div id="profileAvatar" class="profile-avatar">S</div>
-          <div class="profile-meta">
+
+      <div class="sm-account sidebar-profile">
+        <div class="sm-account-row">
+          <div id="profileAvatar" class="sm-avatar">S</div>
+          <div class="sm-account-meta">
             <strong id="profileName">Suslik Media</strong>
-            <span id="profileSub" class="profile-sub" data-i18n="profile.connected">Облако подключено</span>
-            <button id="deviceLinkBtn" class="device-link-btn" type="button" data-i18n="auth.device_link" data-i18n-title="auth.device_link_title" title="Подключить Android TV или ПК">Связать устройство</button>
+            <span class="sm-account-sub"><i class="sm-dot-ok" aria-hidden="true"></i><span id="profileSub" data-i18n="profile.connected">Облако подключено</span></span>
           </div>
+          <button type="button" id="sideRefreshBtn" class="sm-icon-btn" title="Обновить медиатеку" aria-label="Обновить медиатеку"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg></button>
         </div>
-        <button id="logout" class="secondary btn-logout" type="button" data-i18n="auth.logout_btn">Выйти</button>
+        <div class="sm-account-actions">
+          <button id="deviceLinkBtn" class="sm-btn sm-btn-sm" type="button" data-i18n="auth.device_link" data-i18n-title="auth.device_link_title" title="Подключить Android TV или ПК">Связать устройство</button>
+          <button id="logout" class="sm-btn sm-btn-sm sm-btn-danger" type="button" data-i18n="auth.logout_btn">Выйти</button>
+        </div>
       </div>
     </aside>
+    <div id="sidebarOverlay" class="sm-overlay" hidden></div>
 
-    <div class="app-viewport">
-      <div class="mobile-topline topline">
-        <div class="mobile-brand">
-          <div class="brand-mark-wrap">
-            <img class="mobile-brand-logo" src="brand-mark.png" alt="Suslik Media" width="34" height="34">
-          </div>
-          <div><h2>Suslik Media</h2><p data-i18n="app.tagline">Медиатека, поиск и просмотр фильмов онлайн.</p></div>
+    <div class="app-viewport sm-viewport">
+      <header class="sm-topbar">
+        <button type="button" id="mobileMenuBtn" class="sm-icon-btn sm-mobile-only" aria-label="Открыть меню"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="square" d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <button type="button" class="sm-brand sm-mobile-only sm-topbar-brand" data-go-home><img class="sm-brand-logo" src="brand-mark.svg" alt="" width="26" height="26"><span>Suslik Media</span></button>
+        <div class="sm-top-search library-search-bar">
+          <svg class="sm-top-lens" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="librarySearch" type="search" placeholder="Поиск по медиатеке, Enter — заказать…" autocomplete="off" aria-label="Поиск по медиатеке" enterkeyhint="search">
+          <button id="clearLibrarySearch" type="button" class="clear-search-btn hidden" aria-label="Очистить поиск" title="Очистить">✕</button>
+          <kbd class="sm-kbd" aria-hidden="true">/</kbd>
         </div>
-        <button id="mobileSessions" class="secondary btn-logout-mobile" type="button" aria-label="Активные сессии">Сессии</button>
-        <button id="mobileLogout" class="secondary btn-logout-mobile" type="button">Выйти</button>
-      </div>
+        <div class="sm-top-actions">
+          <button type="button" id="showAppsTab" class="sm-btn secondary">Приложения</button>
+          <button type="button" id="topAddBtn" class="sm-btn sm-btn-primary">+ Заказать фильм</button>
+        </div>
+        <button type="button" id="topSearchBtnMobile" class="sm-btn sm-btn-sm sm-mobile-only">Заказать</button>
+        <button id="mobileSessions" class="hidden" type="button" aria-label="Активные сессии">Сессии</button>
+        <button id="mobileLogout" class="hidden" type="button">Выйти</button>
+      </header>
 
-      <section id="linkTab">
-        <div class="panel">
-          <form id="linkForm">
-            <label>Выберите тип ввода</label>
-            <div class="input-modes" role="group" aria-label="Input type">
-              <button id="magnetModeBtn" class="mode-card selected" type="button" aria-pressed="true"><span class="mode-icon">↗</span><span><strong>Magnet-ссылка</strong><small>Вставьте magnet-ссылку</small></span></button>
-              <button id="torrentModeBtn" class="mode-card" type="button" aria-pressed="false"><span class="mode-icon">⇧</span><span><strong>Torrent-файл</strong><small>Выберите файл .torrent</small></span></button>
+      <div class="sm-content">
+      <section id="orderTab" class="sm-page hidden">
+        <div class="sm-page-head">
+          <h1 data-i18n="order.title">Заказать</h1>
+          <p data-i18n="order.tagline">Напишите, что хотите посмотреть: название, год, режиссёра, серии или озвучку. Найдём фильм, выберем раздачу и подготовим его для просмотра на сайте.</p>
+        </div>
+        <form id="orderForm" role="search">
+          <label for="orderInput" class="ord-label" data-i18n="order.label">Что хотите посмотреть?</label>
+          <div class="sm-search-form">
+            <div class="sm-input-icon">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input id="orderInput" type="search" maxlength="200" autocomplete="off" enterkeyhint="search" placeholder="Например: бьютифул с дубляжом" data-i18n-placeholder="order.placeholder">
             </div>
-            <div id="magnetInputArea" class="input-area"><label for="url">Magnet-ссылка</label><div class="row"><input id="url" type="text" placeholder="magnet:?xt=urn:btih:…" maxlength="5000" autocomplete="off"><button id="submitBtn" type="submit">Добавить magnet</button></div></div>
-            <div id="torrentInputArea" class="input-area hidden"><label>Torrent-файл <span class="file-meta">(max 1 MB)</span></label><input id="torrentFile" class="hidden" type="file" accept=".torrent,application/x-bittorrent"><div id="torrentDropzone" class="torrent-dropzone" role="button" tabindex="0"><div class="drop-icon">⇧</div><strong id="torrentDropTitle">Перетащите сюда файл .torrent</strong><p id="torrentDropHint">или нажмите, чтобы выбрать файл на устройстве</p><button id="chooseTorrentBtn" class="secondary" type="button">Выбрать файл</button></div><div id="torrentChosen" class="torrent-chosen hidden"><span class="torrent-file-icon">TORRENT</span><span id="torrentChosenName" class="torrent-chosen-name"></span><span id="torrentChosenSize" class="file-meta"></span><button id="removeTorrentBtn" class="secondary detach-btn" type="button" aria-label="Detach file" title="Detach file">×</button></div><button id="submitTorrentBtn" type="submit" class="submit-torrent hidden">Загрузить торрент</button></div>
-          </form>
-          <div id="linkStatus" class="status" role="status"></div>
-          <section id="historyPanel" class="history-panel"><div class="topline"><h3>История поиска и загрузок</h3><button id="clearHistory" class="secondary" type="button">Очистить</button></div><p class="file-meta">Сохраняется в этом браузере, в том числе после обновления страницы.</p><div id="searchHistory"></div></section>
-        </div>
-        <div id="magnetPanel" class="panel hidden"><div id="magnetStatus" class="status"></div><div id="magnetFiles" class="actions"></div></div>
-      </section>
-
-      <section id="searchTab" class="hidden">
-        <div class="panel">
-          <div class="topline"><div><h2 data-i18n="search.title">Поиск раздач</h2><p data-i18n="search.tagline">Один запрос — сразу по нескольким трекерам. Фильм мгновенно появится в медиатеке.</p></div></div>
-          <form id="searchForm" class="search-form" role="search">
-            <input id="searchInput" type="search" placeholder="Название фильма или сериала…" maxlength="120" autocomplete="off" enterkeyhint="search" aria-label="Название для поиска">
-            <button id="searchBtn" type="submit">Найти</button>
-          </form>
-          <div id="searchProviders" class="search-providers"></div>
-          <div id="searchStatus" class="status" role="status"></div>
-          <div id="searchTools" class="search-tools hidden">
-            <select id="searchSort" aria-label="Сортировка"><option value="DEFAULT">Обычная (по релевантности)</option><option value="SIZE_ASC">Сначала лёгкие</option><option value="SEEDS_DESC">По сидам</option></select>
-            <select id="searchKind" aria-label="Тип раздачи"><option value="video">Фильмы и сериалы</option><option value="movie">Только фильмы</option><option value="cartoon">Только мультфильмы</option><option value="series">Только сериалы</option><option value="all">Всё подряд</option></select>
-            <select id="searchPreset" aria-label="Пресет"><option value="ALL">Все</option><option value="MOBILE">📱 Мобильная сеть</option><option value="BALANCED">Оптимальные (1080p)</option><option value="MAX_QUALITY">Макс. качество</option></select>
-            <select id="searchRes" aria-label="Качество"><option value="">Любое качество</option><option value="4K">4K</option><option value="1080p">1080p</option><option value="720p">720p</option></select>
-            <label><input id="searchHideDead" type="checkbox"> Только с сидами</label>
-            <label><input id="searchOnlyRu" type="checkbox"> Только RU-трекеры</label>
-            <input id="searchFilter" type="search" placeholder="Уточнить: 1080p, 2160p, rus…" autocomplete="off">
+            <button id="orderBtn" type="submit" class="sm-btn sm-btn-primary sm-btn-lg" data-i18n="order.find">Найти</button>
           </div>
-          <div id="searchHidden" class="file-meta"></div>
-          <div id="searchResults"></div>
-          <div class="actions"><button id="searchMore" class="secondary hidden" type="button">Показать ещё</button></div>
-        </div>
+        </form>
+        <div id="orderResult" class="ord-result" aria-live="polite"></div>
       </section>
 
-      <section id="libraryTab" class="hidden">
-        <div class="library-search-bar library-search-top">
-          <span class="search-lens" aria-hidden="true">⌕</span>
-          <input id="librarySearch" type="search" placeholder="Поиск по названию или файлу…" autocomplete="off" aria-label="Поиск по названию">
-          <button id="clearLibrarySearch" type="button" class="clear-search-btn hidden" aria-label="Очистить поиск" title="Очистить">×</button>
+      <section id="ordersTab" class="sm-page hidden">
+        <div class="sm-page-head sm-page-head-row">
+          <div><h1 data-i18n="order.orders_title">Мои заказы</h1><p data-i18n="order.orders_tagline">Что заказано, сколько осталось и что уже можно смотреть.</p></div>
+          <div class="sm-head-actions"><button type="button" id="ordersRefresh" class="sm-btn" data-i18n="order.orders_refresh">Обновить</button></div>
         </div>
-        <div id="continueHero" class="hero-banner hidden" aria-label="Продолжить просмотр"></div>
-        <div class="library-controls">
+        <div id="ordersStatus" class="status" role="status"></div>
+        <div id="ordersList" class="ord-list"></div>
+      </section>
+
+      <section id="libraryTab" class="sm-page hidden">
+        <section id="continueHero" class="sm-hero hidden" aria-label="Продолжить просмотр"></section>
+        <section class="sm-catalog" aria-label="Каталог медиатеки">
+          <div class="sm-catalog-head library-controls">
+            <div class="sm-catalog-title">
+              <h2 id="catalogHeading">Вся медиатека</h2>
+              <span id="catalogCountLabel" class="sm-catalog-count"></span>
+            </div>
+            <div class="sm-catalog-tools">
+              <div class="sm-seg" id="libStatusSeg" role="group" aria-label="Статус просмотра">
+                <button type="button" class="sm-seg-btn active" data-status="all">Все</button>
+                <button type="button" class="sm-seg-btn" data-status="watching">Продолжить</button>
+                <button type="button" class="sm-seg-btn" data-status="unwatched">Непросмотренные</button>
+                <button type="button" class="sm-seg-btn" data-status="favorites">Избранное</button>
+              </div>
+              <div class="sm-select">
+                <select id="librarySort" aria-label="Сортировка">
+                  <option value="newest">Недавно добавленные</option>
+                  <option value="name">По названию</option>
+                  <option value="size">По размеру</option>
+                  <option value="fav">Сначала избранное</option>
+                </select>
+              </div>
+              <input id="libraryOnlyReady" type="checkbox" class="hidden">
+              <button type="button" id="libReadyBtn" class="sm-btn sm-toggle" aria-pressed="false" title="Только раздачи, готовые к просмотру">Только готовые</button>
+              <div class="sm-seg sm-seg-icons view-switch" role="group" aria-label="Вид отображения">
+                <button id="viewGridBtn" type="button" class="view-btn active" title="Сетка постеров" aria-label="Сетка"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></button>
+                <button id="viewListBtn" type="button" class="view-btn" title="Компактный список" aria-label="Список"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+              </div>
+              <button id="refreshLibrary" type="button" class="sm-icon-btn sm-icon-btn-box btn-refresh" title="Обновить" aria-label="Обновить">
+                <svg class="refresh-spinner" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/></svg>
+              </button>
+            </div>
+          </div>
           <span id="libraryCountBadge" class="hidden">0</span>
-          <select id="librarySort" class="hidden" aria-label="Сортировка">
-            <option value="newest">Сначала новые</option>
-            <option value="name">По названию</option>
-            <option value="size">По размеру</option>
-            <option value="fav">Сначала избранное</option>
-          </select>
-          <input id="libraryOnlyReady" type="checkbox" class="hidden">
-          <div class="category-chips" id="libraryCategoryChips" role="tablist" aria-label="Категории">
+          <div class="category-chips hidden" id="libraryCategoryChips" role="tablist" aria-label="Категории">
             <button type="button" class="cat-chip active" data-cat="all">Все</button>
             <button type="button" class="cat-chip" data-cat="movie">Фильмы</button>
             <button type="button" class="cat-chip" data-cat="series">Сериалы</button>
@@ -603,55 +582,32 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
             <button type="button" class="cat-chip" data-cat="anime">Аниме</button>
             <button type="button" class="cat-chip" data-cat="other">Другое</button>
           </div>
-          <div id="libraryStatus" class="status" role="status">Нажмите «Обновить», чтобы загрузить медиатеку.</div>
-          <div class="lib-actions" role="toolbar" aria-label="Сортировка и вид">
-            <div class="lib-menu-wrap">
-            <button type="button" id="libMenuBtn" class="lib-menu-btn" aria-haspopup="true" aria-expanded="false"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>Вид<svg class="lib-caret" viewBox="0 0 12 8" width="10" height="7" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 1l5 5 5-5"/></svg></button>
-            <div class="lib-menu" id="libMenu" hidden>
-            <div class="lib-seg" id="libSortSeg" role="group" aria-label="Сортировка">
-              <button type="button" class="lib-pill active" data-sort="newest"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Новые</button>
-              <button type="button" class="lib-pill" data-sort="name"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l4-10 4 10M4.5 14h5M16 6v12M13 15l3 3 3-3"/></svg>Название</button>
-              <button type="button" class="lib-pill" data-sort="size"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M21 9v10a2 2 0 0 1-2 2H9"/></svg>Размер</button>
-              <button type="button" class="lib-pill" data-sort="fav"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>Избранное</button>
-              <button type="button" id="libReadyBtn" class="lib-pill lib-toggle" aria-pressed="false"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Только готовые</button>
-            </div>
-            <div class="view-switch lib-seg" role="group" aria-label="Вид отображения">
-              <button id="viewGridBtn" type="button" class="view-btn active" title="Сетка постеров" aria-label="Сетка"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/></svg></button>
-              <button id="viewListBtn" type="button" class="view-btn" title="Список" aria-label="Список"><svg class="lib-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
-            </div>
-            </div>
-            </div>
-            <button id="refreshLibrary" type="button" class="btn-refresh" title="Обновить" aria-label="Обновить">
-              <svg class="refresh-spinner" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/></svg>
-              <span class="btn-refresh-text">Обновить</span>
-            </button>
-          </div>
-        </div>
-        <div id="libraryResults" class="library-grid"></div>
-        <div id="libraryPager" class="library-pager" aria-label="Страницы"></div>
+          <div id="libraryStatus" class="status sm-lib-status" role="status">Нажмите «Обновить», чтобы загрузить медиатеку.</div>
+          <div id="libraryResults" class="library-grid"></div>
+          <div id="libraryPager" class="library-pager" aria-label="Страницы"></div>
+        </section>
       </section>
 
-      <section id="sessionsTab" class="hidden">
-        <div class="panel sessions-panel">
-          <div class="sessions-head">
-            <div><h2>Активные сессии</h2><p class="sessions-hint">Браузеры и устройства (ПК, ТВ), где выполнен вход в ваш аккаунт. Завершите сессию, если не узнаёте устройство.</p></div>
-            <div class="sessions-actions"><button type="button" id="sessionsRevokeStale" class="sess-btn">Завершить неактивные (7+ дней)</button><button type="button" id="sessionsRevokeOthers" class="sess-btn danger">Завершить все остальные</button></div>
-          </div>
-          <div id="sessionsStatus" class="status" role="status"></div>
-          <div id="sessionsList" class="sessions-list"></div>
+      <section id="sessionsTab" class="sm-page hidden">
+        <div class="sm-page-head sm-page-head-row">
+          <div><h1>Устройства и сессии</h1><p>Браузеры и устройства (ПК, ТВ), где выполнен вход в ваш аккаунт. Завершите сессию, если не узнаёте устройство.</p></div>
+          <div class="sm-head-actions"><button type="button" id="sessionsRevokeStale" class="sm-btn sess-btn">Завершить неактивные (7+ дней)</button><button type="button" id="sessionsRevokeOthers" class="sm-btn sm-btn-danger sess-btn danger">Завершить все остальные</button></div>
         </div>
+        <div id="sessionsStatus" class="status" role="status"></div>
+        <div id="sessionsList" class="sessions-list sm-list"></div>
       </section>
 
-      <section id="appsTab" class="hidden">
-        <div class="apps-hero">
-          <div class="apps-hero-clip" aria-hidden="true"><div class="apps-hero-glow"></div></div>
-          <div class="apps-hero-text">
-            <span class="apps-kicker">Приложения</span>
-            <h2>Suslik Media на ваших устройствах</h2>
-            <p>Нативная библиотека, плеер с аппаратным декодированием, озвучки и субтитры из раздачи, прогресс просмотра.
-               Приложения сами проверяют обновления при каждом запуске.</p>
+      <section id="appsTab" class="sm-page hidden">
+        <section class="sm-apps-hero" aria-label="Приложения Suslik Media">
+          <div class="sm-apps-hero-main">
+            <div>
+              <span class="sm-kicker"><img src="brand-mark.svg" alt="" width="16" height="16"><span>Приложения</span></span>
+              <h1>Suslik Media на ваших устройствах</h1>
+              <p>Удобная библиотека на компьютере или смартфоне, просмотр в оригинальном качестве до 4K и HDR, выбор озвучек и субтитров, общий прогресс просмотра. Приложения сами проверяют обновления при каждом запуске.</p>
+            </div>
+            <div class="sm-apps-hero-foot"><span class="sm-dot-line"><i aria-hidden="true"></i>Единый аккаунт и история просмотра</span><span class="sm-sep">·</span><span>Без ограничений браузера</span></div>
           </div>
-          <div class="growth" id="appsGrowth">
+          <div class="growth sm-apps-hero-side" id="appsGrowth">
             <div class="growth-head">
               <span class="growth-title">Как росли приложения</span>
               <div class="growth-switch" role="tablist" aria-label="Платформа">
@@ -664,12 +620,8 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
               <svg viewBox="0 0 400 200" aria-hidden="true">
                 <defs>
                   <linearGradient id="growthFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stop-color="#3b82f6" stop-opacity=".25"/><stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+                    <stop offset="0" stop-color="#FAFAFA" stop-opacity=".10"/><stop offset="1" stop-color="#FAFAFA" stop-opacity="0"/>
                   </linearGradient>
-                  <linearGradient id="growthStroke" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0" stop-color="#3b82f6" stop-opacity=".35"/><stop offset=".55" stop-color="#60a5fa"/><stop offset="1" stop-color="#93c5fd"/>
-                  </linearGradient>
-                  <filter id="growthGlow" x="-20%" y="-40%" width="140%" height="180%"><feGaussianBlur stdDeviation="4"/></filter>
                 </defs>
                 <g class="growth-grid"><line x1="0" y1="50" x2="400" y2="50"/><line x1="0" y1="100" x2="400" y2="100"/><line x1="0" y1="150" x2="400" y2="150"/></g>
                 <path class="growth-area" d=""/>
@@ -679,56 +631,58 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
               <div class="growth-points"></div>
               <div class="growth-tip" role="tooltip" aria-hidden="true"></div>
             </div>
-            <div class="growth-hint">Наведите на точку, чтобы узнать, что изменилось</div>
+            <div class="sm-release-note" id="growthNote">
+              <div class="sm-release-note-head"><span id="growthNoteVersion">Версия —</span><span id="growthNoteHint">последняя</span></div>
+              <p id="growthNoteText">Наведите на точку, чтобы узнать, что изменилось</p>
+            </div>
           </div>
-        </div>
-        <div id="appsGrid" class="apps-grid">
-          <article class="app-card" data-platform="desktop">
+        </section>
+        <div id="appsGrid" class="apps-grid sm-apps-grid">
+          <article class="app-card sm-app-card" data-platform="desktop">
             <div class="app-card-head">
-              <span class="app-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2.2"/><path d="M8 20.5h8M12 16.5v4"/></svg></span>
+              <span class="app-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="1.5"/><path d="M8 21h8M12 17v4"/></svg></span>
               <div><h3>Windows</h3><p class="app-req">Windows 10 / 11 · 64-bit</p></div>
               <span class="app-badge hidden">Для этого устройства</span>
             </div>
             <div class="app-meta"><span class="app-version">Проверяем…</span><span class="app-size"></span><span class="app-date"></span></div>
             <ul class="app-features">
-              <li>Плеер прямо в окне библиотеки, оригинальное разрешение</li>
-              <li>Мини-плеер поверх окон, главы, скорость, ночной звук</li>
-              <li>Встроенный плеер mpv с аппаратным ускорением</li>
+              <li>Плеер прямо в окне библиотеки, оригинальное разрешение, Dolby Vision и объёмный звук</li>
+              <li>Мини-плеер поверх окон, главы, выбор скорости и ночной звук</li>
+              <li>Встроенный плеер mpv с аппаратным ускорением — без ограничений браузера</li>
             </ul>
             <details class="app-notes hidden"><summary>Что нового</summary><div class="app-notes-text"></div></details>
             <a class="app-download disabled" aria-disabled="true">Скачать .msi</a>
           </article>
-          <article class="app-card" data-platform="android">
+          <article class="app-card sm-app-card" data-platform="android">
             <div class="app-card-head">
-              <span class="app-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 18.5h3"/></svg></span>
+              <span class="app-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/></svg></span>
               <div><h3>Android</h3><p class="app-req">Android 7.0 и новее</p></div>
               <span class="app-badge hidden">Для этого устройства</span>
             </div>
             <div class="app-meta"><span class="app-version">Проверяем…</span><span class="app-size"></span><span class="app-date"></span></div>
             <ul class="app-features">
-              <li>Плеер VLC: жесты, картинка в картинке, фоновый звук</li>
-              <li>Библиотека, поиск и загрузки — как на сайте</li>
-              <li>При установке разрешите «установку из этого источника»</li>
+              <li>Управление жестами, режим «картинка в картинке» и фоновый звук</li>
+              <li>Библиотека, поиск и загрузки — как на сайте; работает и на Android TV</li>
+              <li>При установке разрешите «установку из этого источника» в настройках телефона</li>
             </ul>
             <details class="app-notes hidden"><summary>Что нового</summary><div class="app-notes-text"></div></details>
             <a class="app-download disabled" aria-disabled="true">Скачать .apk</a>
           </article>
         </div>
-        <div class="apps-steps">
-          <div class="apps-step"><b>1</b><div><strong>Скачайте</strong><span>файл для своей платформы — он всегда последней версии.</span></div></div>
-          <div class="apps-step"><b>2</b><div><strong>Установите</strong><span>Windows: запустите .msi. Android: откройте .apk и разрешите установку.</span></div></div>
-          <div class="apps-step"><b>3</b><div><strong>Войдите</strong><span>тем же паролем, что и на сайте. Дальше обновления приходят сами.</span></div></div>
-        </div>
+        <section class="sm-steps" aria-label="Как установить">
+          <div class="sm-step"><b>01</b><div><strong>Скачайте</strong><span>файл для своей платформы — на странице всегда последняя версия.</span></div></div>
+          <div class="sm-step"><b>02</b><div><strong>Установите</strong><span>на Windows запустите установщик, на Android откройте .apk и подтвердите установку.</span></div></div>
+          <div class="sm-step"><b>03</b><div><strong>Войдите</strong><span>тем же способом, что и на сайте. Дальше обновления приходят сами.</span></div></div>
+        </section>
       </section>
 
-      <div class="foot" data-i18n="footer.server_notice">Все запросы и медиафайлы безопасно обрабатываются нашим сервером.</div>
+      <div class="foot sm-foot" data-i18n="footer.server_notice">Все запросы и медиафайлы безопасно обрабатываются нашим сервером.</div>
+      </div>
     </div>
 
-    <div id="libraryModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="library-modal"><div class="modal-head"><div><h2 id="modalTitle">Файлы</h2><p id="modalMeta"></p></div><div class="actions"><button id="closeLibraryModal" class="secondary" type="button">Закрыть</button></div></div><div id="modalFiles" class="modal-files"></div></div></div>
   </section>
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
-<script src="searchcore.js"></script>
 <script>
 
 const $ = id => document.getElementById(id);
@@ -741,7 +695,7 @@ async function api(path, options={}) {
   if (!response.ok) throw new Error(data.error || `Не удалось выполнить запрос (${response.status})`);
   return data;
 }
-function showApp(authenticated) { document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
+function showApp(authenticated) { document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); if (authenticated) document.dispatchEvent(new Event("suslik-authed")); }
 // In the app (1.2+) the library is native: the hidden web copy is not loaded at all.
 function webLibraryNeeded(){ return !document.documentElement.classList.contains("suslik-native"); }
 async function checkSession() {
@@ -903,193 +857,31 @@ $("loginForm").addEventListener("submit", async e => {
 });
 $("logout").addEventListener("click", async()=>{try{await api("/api/logout",{method:"POST"});}catch{} showApp(false);});
 async function wait(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
-const HISTORY_KEY = "moviePortal.searchHistory.v1";
 const LIBRARY_SNAPSHOT_KEY = "moviePortal.librarySnapshot.v1";
 const posterCache = new Map();
-function readHistory(){try{const value=JSON.parse(localStorage.getItem(HISTORY_KEY)||"[]");return Array.isArray(value)?value:[];}catch{return [];}}
-function saveHistory(value){try{localStorage.setItem(HISTORY_KEY,JSON.stringify(value.slice(0,30)));}catch{}if(window.ensureHistoryPoll)window.ensureHistoryPoll();}
-function rememberSearch(value){const history=readHistory().filter(item=>item.value!==value);history.unshift({value,at:Date.now(),title:value.startsWith("magnet:?")?"Загрузка по magnet-ссылке":"Проверка ссылки",status:"Отправлено"});saveHistory(history);renderHistory();}
-function updateHistory(value, patch){const history=readHistory();const item=history.find(entry=>entry.value===value);if(item)Object.assign(item,patch,{updatedAt:Date.now()});saveHistory(history);renderHistory();}
-function renderHistory(){const target=$("searchHistory");if(!target)return;target.replaceChildren();const history=readHistory();if(!history.length){const empty=document.createElement("p");empty.className="file-meta";empty.textContent="История поиска пуста.";target.append(empty);return;}for(const item of history){const row=document.createElement("div");row.className="history-item";const info=document.createElement("div");info.className="history-value";const titleRow=document.createElement("div");titleRow.className="history-title-row";const title=document.createElement("strong");title.textContent=item.title|| (item.value.startsWith("magnet:?")?"Загрузка по magnet-ссылке":"Проверка ссылки");title.style.display="block";titleRow.append(title);if(item.magnetId && !item.ready && !item.cancelled){const progress=document.createElement("div");progress.className="history-progress";const track=document.createElement("div");track.className="history-progress-track";track.setAttribute("role","progressbar");track.setAttribute("aria-valuemin","0");track.setAttribute("aria-valuemax","100");const fill=document.createElement("div");fill.className="history-progress-fill";const pct=item.percent==null?0:Math.max(0,Math.min(100,Number(item.percent)));fill.style.width=pct+"%";track.append(fill);const percent=document.createElement("span");percent.className="history-percent";percent.textContent=item.percent==null?"…":pct+"%";progress.append(track,percent);titleRow.append(progress);}const detail=document.createElement("div");detail.className="file-meta";detail.textContent=[item.status||"Отправлено",item.ready?"100%": ""].filter(Boolean).join(" · ");info.append(titleRow,detail);const actions=document.createElement("div");actions.className="history-actions";const activeDownload=Boolean(item.magnetId && !item.ready && !item.cancelled && !item.failed);if(activeDownload){const cancel=document.createElement("button");cancel.type="button";cancel.className="secondary";cancel.textContent="Отменить загрузку";cancel.addEventListener("click",async()=>{if(!confirm(tr("history.confirm_cancel", "Отменить загрузку и удалить раздачу из медиатеки? Это действие нельзя отменить.")))return;cancel.disabled=true;cancel.textContent=tr("history.cancelling", "Отмена…");try{await api(`/api/magnets/${item.magnetId}/cancel`,{method:"POST"});updateHistory(item.value,{status:"Отменено",cancelled:true});}catch(err){alert(err.message);cancel.disabled=false;cancel.textContent=tr("history.cancel_download", "Отменить загрузку");}});actions.append(cancel);}else{const reuse=document.createElement("button");reuse.type="button";reuse.className="secondary";reuse.textContent="Использовать снова";reuse.addEventListener("click",()=>{if(item.sourceType==="torrent-file"){setInputMode("torrent");$("linkStatus").textContent="Выберите файл .torrent повторно: браузер не позволяет восстановить вложение автоматически.";$("linkStatus").className="status";$("torrentDropzone").focus();}else{setInputMode("magnet");$("url").value=item.value;$("url").focus();}});actions.append(reuse);if(item.ready || item.cancelled || item.failed){const remove=document.createElement("button");remove.type="button";remove.className="secondary";remove.textContent="×";remove.title="Удалить из истории";remove.setAttribute("aria-label","Удалить из истории");remove.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();saveHistory(readHistory().filter(entry=>entry.value!==item.value));renderHistory();});actions.append(remove);}}row.append(info,actions);target.append(row);}}
-$("clearHistory").addEventListener("click",()=>{saveHistory(readHistory().filter(item=>!(item.ready || item.cancelled || item.failed)));renderHistory();});
-let inputMode = "magnet";
-function setInputMode(mode){
-  inputMode=mode; const magnet=mode==="magnet";
-  $("magnetModeBtn").classList.toggle("selected",magnet); $("magnetModeBtn").setAttribute("aria-pressed",String(magnet));
-  $("torrentModeBtn").classList.toggle("selected",!magnet); $("torrentModeBtn").setAttribute("aria-pressed",String(!magnet));
-  $("magnetInputArea").classList.toggle("hidden",!magnet); $("torrentInputArea").classList.toggle("hidden",magnet);
-  if(magnet){$("torrentFile").value="";renderChosenTorrent();} else {$("url").value="";}
-}
-function renderChosenTorrent(){const file=$("torrentFile").files?.[0]||null;$("torrentDropzone").classList.toggle("hidden",Boolean(file));$("torrentChosen").classList.toggle("hidden",!file);$("submitTorrentBtn").classList.toggle("hidden",!file);if(file){$("torrentChosenName").textContent=file.name;$("torrentChosenSize").textContent=(file.size/1024).toFixed(0)+" KB";}}
-$("magnetModeBtn").addEventListener("click",()=>setInputMode("magnet"));
-$("torrentModeBtn").addEventListener("click",()=>setInputMode("torrent"));
-$("chooseTorrentBtn").addEventListener("click",()=>$("torrentFile").click());
-$("torrentDropzone").addEventListener("click",e=>{if(!e.target.closest("button"))$("torrentFile").click();});
-$("torrentDropzone").addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();$("torrentFile").click();}});
-$("torrentFile").addEventListener("change",()=>{const file=$("torrentFile").files?.[0];if(file&&file.size>1024*1024){$("torrentFile").value="";renderChosenTorrent();$("linkStatus").textContent="Размер файла .torrent не должен превышать 1 МБ.";$("linkStatus").className="status error";return;}if(file&&!file.name.toLowerCase().endsWith(".torrent")){$("torrentFile").value="";renderChosenTorrent();$("linkStatus").textContent="Выберите файл с расширением .torrent.";$("linkStatus").className="status error";return;}renderChosenTorrent();});
-$("removeTorrentBtn").addEventListener("click",()=>{$("torrentFile").value="";renderChosenTorrent();});
-for(const ev of ["dragenter","dragover"])$("torrentDropzone").addEventListener(ev,e=>{e.preventDefault();$("torrentDropzone").classList.add("dragover");});
-for(const ev of ["dragleave","drop"])$("torrentDropzone").addEventListener(ev,e=>{e.preventDefault();$("torrentDropzone").classList.remove("dragover");});
-$("torrentDropzone").addEventListener("drop",e=>{const file=e.dataTransfer?.files?.[0];if(!file)return;e.preventDefault();if(file.size>1024*1024){$("linkStatus").textContent="Размер файла .torrent не должен превышать 1 МБ.";$("linkStatus").className="status error";return;}if(!file.name.toLowerCase().endsWith(".torrent")){$("linkStatus").textContent="Выберите файл с расширением .torrent.";$("linkStatus").className="status error";return;}const transfer=new DataTransfer();transfer.items.add(file);$("torrentFile").files=transfer.files;renderChosenTorrent();});
-// «В раздаче есть видео» — то же правило, что в android/core/…/core/torrent/TorrentInspector.kt (ПК и Android)
-const CHK_VIDEO_EXT=new Set(["mkv","mp4","m4v","avi","mov","webm","ts","m2ts","mts","wmv","vob","mpg","mpeg","flv","3gp","ogv","asf"]);
-const CHK_NON_VIDEO_EXT=new Set(["exe","msi","apk","pkg","deb","rpm","bin","cue","dmg","zip","rar","7z","tar","gz","cbr","cbz","pdf","epub","fb2","mp3","flac","wav","ape","aac","ogg","wma","doc","docx"]);
-function addExtOf(name){const i=name.lastIndexOf(".");return i<0?"":name.slice(i+1).toLowerCase();}
-function noVideoReason(paths){
-  if(!paths.length||paths.some(p=>CHK_VIDEO_EXT.has(addExtOf(p))))return null;
-  const exts=[...new Set(paths.map(p=>addExtOf(p.split("/").pop())).filter(x=>x&&x.length<=5))].slice(0,4);
-  return "Отклонено: в раздаче нет видеофайлов"+(exts.length?" (найдены: "+exts.map(x=>"."+x).join(", ")+")":"");
-}
-function magnetNameReason(link){
-  const m=/[?&]dn=([^&]+)/.exec(link); if(!m)return null;
-  let dn; try{dn=decodeURIComponent(m[1].replace(/\+/g," "));}catch{return null;}
-  const ext=addExtOf(dn);
-  return CHK_NON_VIDEO_EXT.has(ext)?"Отклонено: не является видеофайлом (."+ext+")":null;
-}
-// Пути файлов из .torrent (bencode). Не разобрали — пустой список, то есть не мешаем.
-function torrentPaths(b){
-  let pos=0; const dec=new TextDecoder("utf-8");
-  function parse(depth){
-    if(depth>32||pos>=b.length)throw new Error("bencode");
-    const c=b[pos];
-    if(c===0x69){const e=b.indexOf(0x65,pos);if(e<0)throw new Error("bencode");const n=Number(dec.decode(b.subarray(pos+1,e)));pos=e+1;return n;}
-    if(c===0x6c){pos++;const a=[];while(b[pos]!==0x65){if(pos>=b.length)throw new Error("bencode");a.push(parse(depth+1));}pos++;return a;}
-    if(c===0x64){pos++;const o={};while(b[pos]!==0x65){if(pos>=b.length)throw new Error("bencode");const k=parse(depth+1);if(typeof k!=="string")throw new Error("bencode");o[k]=parse(depth+1);}pos++;return o;}
-    if(c>=0x30&&c<=0x39){const col=b.indexOf(0x3a,pos);if(col<0)throw new Error("bencode");const len=Number(dec.decode(b.subarray(pos,col)));const s=col+1;if(!(len>=0)||s+len>b.length)throw new Error("bencode");pos=s+len;return dec.decode(b.subarray(s,s+len));}
-    throw new Error("bencode");
-  }
-  try{
-    const info=parse(0).info; if(!info||typeof info!=="object")return [];
-    if(Array.isArray(info.files))return info.files.map(f=>{const p=f["path.utf-8"]||f.path;return Array.isArray(p)?p.join("/"):"";}).filter(Boolean);
-    const name=info["name.utf-8"]||info.name; return typeof name==="string"&&name?[name]:[];
-  }catch{return [];}
-}
-$("linkForm").addEventListener("submit", async e=>{
-  e.preventDefault();
-  // The active mode is authoritative, so one submit can never send both types.
-  const torrentFile=inputMode==="torrent"?($("torrentFile").files?.[0]||null):null;
-  const value=inputMode==="magnet"?$("url").value.trim():"", btn=inputMode==="torrent"?$("submitTorrentBtn"):$("submitBtn");
-  if(inputMode==="torrent"&&!torrentFile){$("linkStatus").textContent="Сначала выберите файл .torrent.";$("linkStatus").className="status error";return;}
-  if(torrentFile&&torrentFile.size>1024*1024){$("linkStatus").textContent="Размер файла .torrent не должен превышать 1 МБ.";$("linkStatus").className="status error";return;}
-  if(inputMode==="magnet"&&!value){$("linkStatus").textContent="Введите magnet-ссылку.";$("linkStatus").className="status error";return;}
-  const historyValue=torrentFile?`torrentfile:${torrentFile.name}:${torrentFile.size}:${torrentFile.lastModified}`:value;
-  btn.disabled=true; btn.textContent="Выполняется…";
-  $("linkStatus").textContent="Обработка ссылки…"; $("linkStatus").className="status";
-  $("magnetPanel").classList.add("hidden");
-  try {
-    if(torrentFile || value.startsWith("magnet:?")){
-      let submitted;
-      if (torrentFile) {
-        const bytes = await torrentFile.arrayBuffer();
-        const noVideoTorrent = noVideoReason(torrentPaths(new Uint8Array(bytes)));
-        if (noVideoTorrent) throw new Error(noVideoTorrent);
-        submitted = await api("/api/torrents", { method:"POST", headers:{"Content-Type":"application/x-bittorrent","X-Torrent-Filename":encodeURIComponent(torrentFile.name)}, body:bytes });
-      } else {
-        const noVideoMagnet = magnetNameReason(value);
-        if (noVideoMagnet) throw new Error(noVideoMagnet);
-        submitted = await api("/api/magnets",{method:"POST",body:JSON.stringify({magnet:value})});
-      }
-      // Only persist a search after the server accepted a real magnet/torrent.
-      rememberSearch(historyValue);
-      const identity = submitted.sha256 || null;
-      const existing = readHistory().find(entry => entry.value !== historyValue && ((identity && entry.sha256 === identity) || String(entry.magnetId || "") === String(submitted.id)));
-      if (existing) {
-        saveHistory(readHistory().filter(entry => entry.value !== historyValue));
-        updateHistory(existing.value,{magnetId:submitted.id,sha256:identity||existing.sha256,title:submitted.name||(torrentFile?torrentFile.name.replace(/\.torrent$/i,""):"Загрузка по magnet-ссылке"),status:"Проверка состояния",ready:false,percent:0,sourceType:torrentFile?"torrent-file":"magnet",sourceName:torrentFile?.name||null});
-      } else {
-        updateHistory(historyValue,{magnetId:submitted.id,sha256:identity,title:submitted.name||(torrentFile?torrentFile.name.replace(/\.torrent$/i,""):"Загрузка по magnet-ссылке"),status:"Проверка состояния",ready:false,percent:0,sourceType:torrentFile?"torrent-file":"magnet",sourceName:torrentFile?.name||null});
-      }
-      const activeHistoryValue = existing ? existing.value : historyValue;
-      $("magnetPanel").classList.remove("hidden");
-      $("magnetStatus").textContent=`Added: ${submitted.name}. Проверка состояния…`;
-      let status=null;
-      function updateProgress(current){ /* Progress is displayed in История поиска only. */ }
-      updateProgress({size:0,downloaded:0});
-      for(let i=0;i<30;i++){
-        await wait(3000);
-        status=await api(`/api/magnets/${submitted.id}`);
-        $("magnetStatus").textContent=`${status.filename || submitted.name}: ${status.status || "Обработка"}${status.size ? " · "+(status.size/1024/1024).toFixed(1)+" MB" : ""}`;
-        updateProgress(status);
-        const total=Number(status.size)||0, done=Number(status.downloaded)||0;
-        updateHistory(activeHistoryValue,{magnetId:submitted.id,title:status.filename||submitted.name||"Загрузка по magnet-ссылке",status:status.status||"Обработка",percent:total>0?Math.floor(Math.min(100,done/total*100)):null,ready:Boolean(status.ready||status.statusCode===4)});
-        if(status.statusCode===4 || status.ready) break;
-        if(status.statusCode>=5) {
-          updateHistory(activeHistoryValue,{status:status.status||"Ошибка",failed:true,ready:false,percent:null});
-          throw new Error(tr("magnet.processing_failed", { status: status.status || "" }, "Ошибка обработки раздачи: " + (status.status || "неизвестная ошибка")));
-        }
-      }
-      if(!status || !(status.statusCode===4 || status.ready)){
-        updateHistory(activeHistoryValue,{status:"Всё ещё обрабатывается",magnetId:submitted.id});
-        $("linkStatus").textContent="Magnet-ссылка ещё обрабатывается. Статус будет обновляться в истории поиска. Не отправляйте её повторно, чтобы не создать дубликат.";
-        $("linkStatus").className="status error";
-      } else {
-        updateHistory(activeHistoryValue,{status:"Готово",percent:100,ready:true,magnetId:submitted.id});
-        const result=await api(`/api/magnets/${submitted.id}/files`);
-        // Список файлов магнета известен только теперь: раздачу без видео убираем (готовую удаляет только админ)
-        const noVideo=noVideoReason((result.files||[]).map(f=>String(f.name||"")));
-        if(noVideo){
-          let removed=true;
-          try{await api(`/api/magnets/${submitted.id}/cancel`,{method:"POST"});}catch{removed=false;}
-          updateHistory(activeHistoryValue,{status:noVideo,failed:true,ready:false,percent:null});
-          $("magnetPanel").classList.add("hidden");
-          $("linkStatus").textContent=noVideo+(removed?"":" · её удалит админ или автоочистка"); $("linkStatus").className="status error";
-          return;
-        }
-        const list=$("magnetFiles"); list.replaceChildren();
-        if(!result.files || !result.files.length) {
-          $("magnetStatus").textContent += tr("magnet.ready_no_files", null, "  — готово, но список файлов ещё подготавливается. Попробуйте обновить медиатеку через минуту.");
-        } else {
-          for(const file of result.files){
-            const wrap=document.createElement("div"); wrap.style.cssText="width:100%;padding:10px 0;border-bottom:1px solid #292d3a";
-            wrap.dataset.playTitle=String(file.name||"").split("/").pop();
-            const title=document.createElement("div"); title.textContent=file.name; title.style.cssText="overflow-wrap:anywhere;margin-bottom:8px";
-            wrap.append(title);
-            if (typeof file.sourceUrl === "string" && /^https:\/\//i.test(file.sourceUrl)) {
-              const name=String(file.name||"").split("/").pop();
-              const watch=document.createElement("button"); watch.type="button"; watch.className="secondary"; watch.textContent="▶ Смотреть";
-              watch.addEventListener("click",()=>openPlaySheet({sourceLink:file.sourceUrl,name},name));
-              wrap.append(watch);
-            } else {
-              const unavailable=document.createElement("div"); unavailable.className="file-meta"; unavailable.textContent=file.note || "Файл пока недоступен.";
-              wrap.append(unavailable);
-            }
-            list.append(wrap);
-          }
-          $("magnetStatus").textContent += ` — ${result.files.length} file(s) available.`;
-          $("linkStatus").textContent="Magnet-ссылка готова. Выберите файл ниже."; $("linkStatus").className="status success";
-        }
-      }
-    } else {
-      throw new Error("Поддерживаются только magnet-ссылки и файлы .torrent.");
-    }
-  } catch(err) {
-    $("linkStatus").textContent=err.message; $("linkStatus").className="status error";
-  }
-  finally {btn.disabled=false;btn.textContent=inputMode==="torrent"?"Загрузить торрент":"Добавить magnet";}
-});
 let cachedLibrary = [];
-let aiTitleReadyAt = 0; // когда снова можно спросить ИИ (мс эпохи, с сервера; 0 — уже можно)
 let libraryDirty = false;
 function setTab(tab) {
-  const library = tab === "library", search = tab === "search", apps = tab === "apps", sessions = tab === "sessions";
-  $("linkTab").classList.toggle("hidden", library || search || apps || sessions);
+  // сайт — только готовое на CDN (docs/AI-ORDER.md, этап 8): старые адреса поиска и ссылок ведут в «Заказать»
+  if (tab === "search" || tab === "links") tab = "order";
+  const library = tab === "library", apps = tab === "apps", sessions = tab === "sessions";
+  const order = tab === "order", orders = tab === "orders"; // «Заказать» и «Мои заказы» (order.js)
+  if ($("orderTab")) $("orderTab").classList.toggle("hidden", !order);
+  if ($("ordersTab")) $("ordersTab").classList.toggle("hidden", !orders);
+  if ($("showOrderTab")) $("showOrderTab").classList.toggle("secondary", !order);
+  if ($("showOrdersTab")) $("showOrdersTab").classList.toggle("secondary", !orders);
   $("sessionsTab").classList.toggle("hidden", !sessions);
   $("libraryTab").classList.toggle("hidden", !library);
-  $("searchTab").classList.toggle("hidden", !search);
   $("appsTab").classList.toggle("hidden", !apps);
-  $("showLinkTab").classList.toggle("secondary", tab !== "links");
   $("showLibraryTab").classList.toggle("secondary", !library);
-  $("showSearchTab").classList.toggle("secondary", !search);
   $("showAppsTab").classList.toggle("secondary", !apps);
   try { sessionStorage.setItem("suslik.activeTab", tab); } catch {}
   if (apps) { loadAppVersions(); growth.show(); }
   if (sessions) loadSessions();
   if (library && (!cachedLibrary.length || libraryDirty)) { libraryDirty = false; loadLibrary(); }
-  if (search) setTimeout(() => { try { $("searchInput").focus(); } catch {} }, 50);
+  if (library && renderPending !== null) renderLibrary(renderPending);
 }
-$("showLinkTab").addEventListener("click", () => setTab("links"));
 $("showLibraryTab").addEventListener("click", () => setTab("library"));
-$("showSearchTab").addEventListener("click", () => setTab("search"));
 $("showAppsTab").addEventListener("click", () => setTab("apps"));
 $("sideSessionsTab").addEventListener("click", () => setTab("sessions"));
 $("mobileSessions").addEventListener("click", () => setTab("sessions"));
@@ -1261,6 +1053,12 @@ const growth = (() => {
       dot.addEventListener("click", e => { e.stopPropagation(); if (e.pointerType === "mouse") return; active === i ? hideTip() : showTip(i); }); // телефон: по нажатию
       pts.append(dot);
     });
+    const last = APP_HISTORY[platform][APP_HISTORY[platform].length - 1];
+    if ($("growthNoteVersion")) {
+      $("growthNoteVersion").textContent = last ? "Версия " + last.v : "Версия —";
+      $("growthNoteHint").textContent = last ? (platform === "android" ? "Android" : "Windows") : "";
+      $("growthNoteText").textContent = last ? (last.t || last.items[0] || "") : "История версий пока недоступна.";
+    }
     requestAnimationFrame(() => requestAnimationFrame(() => { line.classList.add("drawn"); glow.classList.add("drawn"); area.classList.add("drawn"); }));
     moveLens();
   }
@@ -1283,161 +1081,49 @@ const growth = (() => {
     draw();
   } };
 })();
-// ---- Поиск по трекерам ------------------------------------------------------------------
-const searchState = { items: [], shown: 0 };
-const SEARCH_PAGE = 40;
-function fmtDate(ms) { if (!ms) return ""; try { return new Date(ms).toLocaleDateString(); } catch { return ""; } }
-function srEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-function renderSearchProviders(list) {
-  const box = $("searchProviders"); box.textContent = "";
-  for (const p of list || []) {
-    const chip = srEl("span", "chip " + (p.ok ? "ok" : "bad"), `${p.ok ? "✓" : "✕"} ${p.name}${p.ok ? " · " + p.count : ""}`);
-    if (!p.ok && p.error) chip.title = p.error;
-    box.append(chip);
-  }
-  // On a phone there are no tooltips: print the reason of every failed tracker as text.
-  for (const p of (list || []).filter(x => !x.ok && x.error)) box.append(srEl("div", "sr-note error", `${p.name}: ${p.error}`));
-}
-function filteredSearchItems() {
-  // Тот же разбор релизов, пресеты, качество и сортировка, что на ПК (searchcore.js)
-  searchState.hiddenKind = searchState.nonVideo || 0;
-  return SM.searchcore.filter(searchState.items, {
-    query: searchState.query || "", kind: $("searchKind").value, preset: $("searchPreset").value, resolution: $("searchRes").value || null,
-    onlySeeded: $("searchHideDead").checked, onlyRu: $("searchOnlyRu").checked, refine: $("searchFilter").value, sort: $("searchSort").value
-  });
-}
-function renderSearchResults(reset = true) {
-  const box = $("searchResults");
-  const items = filteredSearchItems();
-  if (reset) { box.textContent = ""; searchState.shown = 0; }
-  $("searchHidden").textContent = searchState.hiddenKind ? `Скрыто как не фильмы и не сериалы: ${searchState.hiddenKind} (игры, софт, музыка, книги, трейлеры).` : "";
-  const next = items.slice(searchState.shown, searchState.shown + SEARCH_PAGE);
-  for (const r of next) box.append(searchRow(r));
-  searchState.shown += next.length;
-  $("searchMore").classList.toggle("hidden", searchState.shown >= items.length);
-  if (reset && !items.length && searchState.items.length) box.append(srEl("p", "file-meta", "Ничего не подходит под фильтр."));
-}
-function searchRow(r) {
-  const row = srEl("div", "sr-row");
-  const clean = r.release.cleanTitle || r.title;
-  row.append(srEl("div", "sr-title", clean));
-  if (clean !== r.title) row.append(srEl("div", "sr-raw", r.title));
-  const badges = srEl("div", "sr-badges");
-  for (const bd of SM.searchcore.badges(r.release)) badges.append(srEl("span", "rb " + bd.tone, bd.text));
-  if (badges.childNodes.length) row.append(badges);
-  const meta = srEl("div", "sr-meta");
-  if (r.size) meta.append(srEl("span", "", formatBytes(r.size)));
-  meta.append(srEl("span", "seed" + (r.seeders ? "" : " zero"), `↑ ${r.seeders}`), srEl("span", "", `↓ ${r.leechers}`));
-  if (r.ru) meta.append(srEl("span", "ru-badge", "RU"));
-  if (r.kind === "series") meta.append(srEl("span", "", "сериал")); else if (r.kind === "movie") meta.append(srEl("span", "", "фильм")); else if (r.kind === "cartoon") meta.append(srEl("span", "", "мультфильм"));
-  meta.append(srEl("span", "", r.source));
-  if (r.date) meta.append(srEl("span", "", r.date));
-  row.append(meta);
-  const act = srEl("div", "sr-actions");
-  const add = srEl("button", "", "＋ В библиотеку"); add.type = "button";
-  const note = srEl("span", "sr-note");
-  add.addEventListener("click", () => addSearchResult(r, add, note));
-  act.append(add);
-  if (r.magnet) {
-    const mg = srEl("button", "secondary", "Magnet"); mg.type = "button";
-    mg.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(r.magnet); mg.textContent = "✓ Скопировано"; setTimeout(() => { mg.textContent = "Magnet"; }, 1500); }
-      catch { window.prompt("Скопируйте magnet-ссылку:", r.magnet); }
-    });
-    act.append(mg);
-  }
-  act.append(note);
-  row.append(act);
-  return row;
-}
-let searchGen = 0; // номер последнего поиска: ответ прошлого, медленного, не перетирает новый
-async function runSearch(ev) {
-  if (ev) ev.preventDefault();
-  const q = $("searchInput").value.trim(), btn = $("searchBtn"), st = $("searchStatus");
-  if (q.length < 2) { st.textContent = "Введите минимум 2 символа."; st.className = "status error"; return; }
-  const gen = ++searchGen;
-  btn.disabled = true; btn.textContent = "Ищем…";
-  st.textContent = "Опрашиваем трекеры…"; st.className = "status";
-  $("searchResults").textContent = ""; $("searchMore").classList.add("hidden"); $("searchTools").classList.add("hidden");
-  try {
-    const cleaned = SM.searchcore.cleanQuery(q) || q;
-    const data = await api("/api/search?q=" + encodeURIComponent(cleaned));
-    if (gen !== searchGen) return;
-    const all =(data.results || []).map(SM.searchcore.toHit).filter(Boolean);
-    searchState.items = all.filter(x => !SM.searchcore.isNonVideo(x.title));
-    searchState.nonVideo = all.length - searchState.items.length;
-    searchState.query = cleaned;
-    renderSearchProviders(data.providers);
-    renderSearchResults(true);
-    const failed = (data.providers || []).filter(p => !p.ok).length;
-    $("searchTools").classList.toggle("hidden", !searchState.items.length);
-    if (!searchState.items.length) {
-      st.textContent = failed === (data.providers || []).length ? "Ни один трекер не ответил. Проверьте настройки трекеров." : "Ничего не найдено. Попробуйте другое название (в т.ч. на английском).";
-      st.className = "status error";
-    } else {
-      st.textContent = `Найдено ${searchState.items.length} за ${(data.tookMs / 1000).toFixed(1)} с` + (failed ? ` · не ответили: ${failed}` : "");
-      st.className = "status success";
-    }
-  } catch (err) { if (gen === searchGen) { st.textContent = err.message; st.className = "status error"; } }
-  finally { if (gen === searchGen) { btn.disabled = false; btn.textContent = "Найти"; } }
-}
-async function addSearchResult(r, btn, note) {
-  btn.disabled = true; btn.textContent = "Добавляю…"; note.textContent = ""; note.className = "sr-note";
-  try {
-    const res = await api("/api/search/add", { method: "POST", body: JSON.stringify({ id: r.id }) });
-    btn.textContent = "✓ Добавлено";
-    note.textContent = tr("search.status_processing", null, "Обработка в медиатеке…");
-    libraryDirty = true;
-    pollAdded(res.id, note, res.ready);
-  } catch (err) {
-    btn.disabled = false; btn.textContent = tr("search.retry", null, "Повторить");
-    note.textContent = err.message; note.className = "sr-note error";
-  }
-}
-async function pollAdded(id, note, alreadyReady) {
-  if (alreadyReady) { note.textContent = tr("search.status_ready_instant", null, "Готово — уже в медиатеке"); note.className = "sr-note success"; return; }
-  const started = Date.now();
-  for (let i = 0; i < 60; i++) {
-    const age = Date.now() - started;
-    await wait(age < 60e3 ? 4000 : age < 300e3 ? 10000 : 20000);
-    while (document.hidden) await wait(3000);
-    let st;
-    try { st = await api("/api/magnets/" + id); } catch { continue; }
-    const total = Number(st.size) || 0, done = Number(st.downloaded) || 0;
-    note.textContent = `${st.status || "Обработка"}${total > 0 ? " · " + Math.floor(Math.min(100, done / total * 100)) + "%" : ""}`;
-    if (st.statusCode === 4 || st.ready) { note.textContent = tr("search.status_ready", null, "Готово — файлы в медиатеке"); note.className = "sr-note success"; return; }
-    if (st.statusCode >= 5) { note.textContent = tr("search.status_error", { error: st.status || "Не удалось загрузить" }, "Ошибка: " + (st.status || "Не удалось загрузить")); note.className = "sr-note error"; return; }
-  }
-  note.textContent = tr("search.status_long", null, "Загрузка продолжается — следите за статусом в медиатеке.");
-}
-$("searchForm").addEventListener("submit", runSearch);
-$("searchSort").addEventListener("change", () => renderSearchResults(true));
-$("searchHideDead").addEventListener("change", () => renderSearchResults(true));
-$("searchOnlyRu").addEventListener("change", () => renderSearchResults(true));
-$("searchPreset").addEventListener("change", () => renderSearchResults(true));
-$("searchRes").addEventListener("change", () => renderSearchResults(true));
-try { const k = localStorage.getItem("searchKind"); if (k && [...$("searchKind").options].some(o => o.value === k)) $("searchKind").value = k; } catch {}
-$("searchKind").addEventListener("change", () => { try { localStorage.setItem("searchKind", $("searchKind").value); } catch {} renderSearchResults(true); });
-$("searchFilter").addEventListener("input", () => renderSearchResults(true));
-$("searchMore").addEventListener("click", () => renderSearchResults(false));
-{ const mb=$("libMenuBtn"), mn=$("libMenu");
-  const setMenu=on=>{ mn.hidden=!on; mb.setAttribute("aria-expanded",String(on)); mb.classList.toggle("open",on); };
-  mb.addEventListener("click",e=>{ e.stopPropagation(); setMenu(mn.hidden); });
-  document.addEventListener("click",e=>{ if(!mn.hidden && !mn.contains(e.target)) setMenu(false); });
-  document.addEventListener("keydown",e=>{ if(e.key==="Escape") setMenu(false); }); }
+// ---- Оболочка: боковое меню (на телефоне — выезжает), верхняя панель, вкладки статуса ---------------
+{ const side=$("smSidebar"), over=$("sidebarOverlay");
+  const setSide=on=>{ side.classList.toggle("open",on); over.hidden=!on; document.body.classList.toggle("sm-side-open",on); };
+  $("mobileMenuBtn").addEventListener("click",()=>setSide(true));
+  $("closeSidebarBtn").addEventListener("click",()=>setSide(false));
+  over.addEventListener("click",()=>setSide(false));
+  // выбор пункта в выехавшем меню закрывает его
+  side.addEventListener("click",e=>{ if(e.target.closest(".sm-nav-btn,.sm-cat,[data-go-home]")) setSide(false); });
+  document.addEventListener("keydown",e=>{ if(e.key==="Escape") setSide(false); });
+  document.querySelectorAll("[data-go-home]").forEach(b=>b.addEventListener("click",()=>{ setLibraryStatus("all"); $("showLibraryTab").click(); }));
+  const toSearch=()=>setTab("order");
+  $("topSearchBtnMobile").addEventListener("click",toSearch);
+  $("topAddBtn").addEventListener("click",()=>setTab("order"));
+  $("sideRefreshBtn").addEventListener("click",()=>{ $("refreshLibrary").click(); if($("libraryTab").classList.contains("hidden")) setTab("library"); });
+  $("showFavTab").addEventListener("click",()=>{ libraryCategory="all"; try{sessionStorage.setItem("suslik.libraryCategory","all");}catch{} setLibraryStatus("favorites"); if($("libraryTab").classList.contains("hidden")) setTab("library"); else renderLibrary(false); });
+  $("libStatusSeg").addEventListener("click",e=>{ const b=e.target.closest("[data-status]"); if(!b) return; setLibraryStatus(b.dataset.status); renderLibrary(false); });
+  $("libReadyBtn").addEventListener("click",()=>{ const r=$("libraryOnlyReady"); r.checked=!r.checked; r.dispatchEvent(new Event("change",{bubbles:true}));
+    $("libReadyBtn").classList.toggle("active",r.checked); $("libReadyBtn").setAttribute("aria-pressed",String(r.checked)); });
+  // Поиск сверху: фильтрует медиатеку; Enter — тот же запрос в «Заказать»; «/» — фокус в поле
+  const ls=$("librarySearch");
+  ls.addEventListener("focus",()=>{ if($("libraryTab").classList.contains("hidden") && ls.value.trim()) setTab("library"); });
+  ls.addEventListener("input",()=>{ if($("libraryTab").classList.contains("hidden")) setTab("library"); });
+  ls.addEventListener("keydown",e=>{ if(e.key!=="Enter") return; const q=ls.value.trim(); if(q.length<2) return; e.preventDefault();
+    $("orderInput").value=q; setTab("order"); if(typeof $("orderForm").requestSubmit==="function") $("orderForm").requestSubmit(); });
+  document.addEventListener("keydown",e=>{ if(e.key!=="/"||e.ctrlKey||e.metaKey||e.altKey) return; const t=e.target;
+    if(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if($("appPanel").classList.contains("hidden")) return; e.preventDefault(); ls.focus(); }); }
 $("refreshLibrary").addEventListener("click", () => {
   $("refreshLibrary").classList.add("loading");
   loadLibrary().finally(() => $("refreshLibrary").classList.remove("loading"));
 });
+let searchTimer = 0;
 $("librarySearch").addEventListener("input", () => {
   if ($("clearLibrarySearch")) $("clearLibrarySearch").classList.toggle("hidden", !$("librarySearch").value.trim());
-  renderLibrary(false);
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => renderLibrary(false), 150); // не на каждую букву
 });
 if ($("clearLibrarySearch")) {
   $("clearLibrarySearch").addEventListener("click", () => {
     $("librarySearch").value = "";
     $("clearLibrarySearch").classList.add("hidden");
     $("librarySearch").focus();
+    clearTimeout(searchTimer); // отложенная перерисовка от последней буквы больше не нужна
     renderLibrary(false);
   });
 }
@@ -1484,21 +1170,28 @@ function formatBytes(value) {
   while(n>=1024 && i<units.length-1){n/=1024;i++;}
   return `${n.toFixed(i===0?0:1)} ${units[i]}`;
 }
-// Одна загрузка за раз: checkSession и setTab("library") при открытой вкладке звали её одновременно
-let libraryLoading = null;
+// Снимок медиатеки для мгновенного показа при следующем открытии: сериализация всей библиотеки — не на каждое
+// изменение, а раз в 2 с после последнего
+let snapshotTimer = 0;
+function saveLibrarySnapshot() {
+  clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => { try { localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); } catch {} }, 2000);
+}
+let libraryLoading = null; // идущая загрузка: второй вызов ждёт её же, а не шлёт ещё один запрос
 function loadLibrary() {
-  if (!libraryLoading) libraryLoading = loadLibraryNow().finally(() => { libraryLoading = null; });
+  if (!libraryLoading) libraryLoading = loadLibraryOnce().finally(() => { libraryLoading = null; });
   return libraryLoading;
 }
-async function loadLibraryNow() {
+async function loadLibraryOnce() {
   const status=$("libraryStatus"), button=$("refreshLibrary");
   button.disabled=true; status.textContent=tr("library.loading", null, "Загрузка медиатеки…"); status.className="status";
   try {
-    const data=await api("/api/library");
+    const data=await api("/api/library?hls=1"); // только то, что есть на CDN
     cachedLibrary=(data.magnets || []).filter(m=>!isVoiceOverOnly(m));
-    aiTitleReadyAt=Number(data.aiTitleReadyAt)||0;
-    try { localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); } catch {}
+    saveLibrarySnapshot();
     renderLibrary();
+    // счётчики боковой панели (home.js): медиатека могла загрузиться на другой вкладке, где перерисовка отложена
+    if (typeof window.smLibraryLoaded === "function") { try { window.smLibraryLoaded(); } catch {} }
     classifyAnimation();
     status.textContent=tr("library.loaded", { count: data.total }, `Загружено раздач: ${data.total}. Список сохранён в браузере.`); status.className="status success";
   } catch(err) { status.textContent=err.message; status.className="status error"; }
@@ -1511,42 +1204,13 @@ function escapeTitle(value) {
   s = s.replace(/\b(19|20)\d{2}\b.*$/," ").replace(/[\[\](){}]/g," ").replace(/\s+/g," ").trim();
   return s || String(value || "Untitled").replace(/[._]+/g," ").trim();
 }
-const MEDIA_INFO_KEY="mediaInfoCacheV1";
-const mediaInfoInflight=new Map();
-function readMediaInfoCache(){try{return JSON.parse(localStorage.getItem(MEDIA_INFO_KEY)||"{}")||{};}catch{return {};}}
-// Не больше 600 записей: новые в конце, старые и ошибки старше 6 ч вытесняются (иначе localStorage рано или поздно переполнится).
-function writeMediaInfoCache(key,value){try{const c=readMediaInfoCache();delete c[key];c[key]=value;const now=Date.now();let keys=Object.keys(c);for(const k of keys)if(c[k]&&c[k].__failedAt&&now-c[k].__failedAt>6*3600e3)delete c[k];keys=Object.keys(c);for(const k of keys.slice(0,Math.max(0,keys.length-600)))delete c[k];localStorage.setItem(MEDIA_INFO_KEY,JSON.stringify(c));}catch{}}
-// Два анализа одновременно (столько ffprobe держит сервер): один зависший файл не задерживает остальные плитки.
-const MEDIA_INFO_PARALLEL=2;let mediaInfoRunning=0;const mediaInfoWaiting=[];
-function withMediaInfoSlot(task){return new Promise((resolve,reject)=>{const run=()=>{mediaInfoRunning++;Promise.resolve().then(task).then(resolve,reject).finally(()=>{mediaInfoRunning--;const next=mediaInfoWaiting.shift();if(next)next();});};if(mediaInfoRunning<MEDIA_INFO_PARALLEL)run();else mediaInfoWaiting.push(run);});}
 function pickMainVideo(magnet){
   const vids=(magnet.files||[]).filter(f=>f.type!=="folder" && /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i.test(f.path||""));
   const real=vids.filter(f=>!/\.iso$/i.test(f.path));
   return (real.length?real:vids).sort((a,b)=>(Number(b.size)||0)-(Number(a.size)||0))[0]||null;
 }
-function loadTileMediaInfo(magnet,line,fileArg){
-  const file=fileArg||pickMainVideo(magnet);
-  if(!file){return;}
-  const key=magnet.id+"|"+file.path;
-  line.dataset.key=key;
-  const show=m=>{if(line.dataset.key!==key)return;line.textContent=formatMediaInfo(m);line.title=file.path;line.classList.remove("media-pending");};
-  const cached=readMediaInfoCache()[key];
-  if(cached && !cached.__failedAt){show(cached);return;}
-  if(cached && Date.now()-cached.__failedAt < 6*3600e3){line.textContent="";line.classList.remove("media-pending");return;}
-  line.textContent="";line.title="";line.classList.add("media-pending");
-  let p=mediaInfoInflight.get(key);
-  if(!p){
-    p=withMediaInfoSlot(async()=>{
-      const r=await api("/api/media-metadata",{method:"POST",body:JSON.stringify({link:file.sourceLink||"",magnetId:magnet.id,path:file.path})});
-      writeMediaInfoCache(key,r.metadata);return r.metadata;
-    }).finally(()=>mediaInfoInflight.delete(key));
-    mediaInfoInflight.set(key,p);
-  }
-  p.then(show).catch(err=>{if(!/HTTP 4|сеть|network|fetch/i.test(String(err&&err.message)))writeMediaInfoCache(key,{__failedAt:Date.now()});if(line.dataset.key!==key)return;line.textContent="";line.title=err.message;line.classList.remove("media-pending");});
-}
 const VIDEO_EXT=/\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i;
 const IS_MOBILE=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"");
-const LAST_EP_KEY="lastEpisodeV1";
 // Один сезон в имени раздачи («Show.S02.1080p», «Сезон: 2», «2-й сезон»); диапазон («S01-S03», «1-3 сезон») — ничего
 // (nameSeason в Model.kt). Серии, у которых в файлах сезона нет, берут его, а не 1: иначе 2 сезон в общей плитке — «Сезон 1».
 const NAME_SEASON_RANGE=/(?:season|сезон)[a-zа-яё]*[ ._:]*\d{1,2}[ ._]*[-–][ ._]*\d|\d[ ._]*[-–][ ._]*\d{1,2}[ ._]*(?:-?[a-zа-яё]{1,2}[ ._]*)?(?:season|сезон)|(?:^|[^a-zа-яё0-9])s\d{1,2}[ ._]*[-–][ ._]*s?\d/i;
@@ -1626,12 +1290,27 @@ function collectionTypeLabel(filmCount, name) {
   return "Кинофраншиза";
 }
 // Плейлист раздачи считается один раз на объект медиатеки (плитка, тип, метки спрашивают его по нескольку раз);
-// принятый ответ ИИ меняет его — psSetAi сбрасывает кэш
+// принятый ответ ИИ меняет его (медиатека после этого загружается заново)
 const playlistCache=new WeakMap();
 function buildPlaylist(magnet){
   let pl=playlistCache.get(magnet);
-  if(!pl){ pl=applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
+  if(!pl){ pl=playlistFromLayout(magnet)||applyAiTitle(buildPlaylistByFiles(magnet), magnet); playlistCache.set(magnet,pl); }
   return pl;
+}
+// Запись каталога сайта (docs/HLS.md §21): в files только готовое, поэтому вид и номера серий прислал сервер —
+// по одним готовым файлам одна серия стала бы фильмом, а 1, 2, 7 — сериями 1, 2, 3. У приложений этих полей нет
+function playlistFromLayout(m){
+  if(!m||!m.layout) return null;
+  const placed=(m.files||[]).filter(f=>f&&Array.isArray(f.at));
+  if(!placed.length) return null;
+  if(m.layout==="movie") return {type:"movie",file:placed[0]};
+  const seasons=new Map();
+  for(const file of placed){
+    const [season,episode,title]=file.at;
+    if(!seasons.has(season)) seasons.set(season,[]);
+    seasons.get(season).push(title?{season,episode,file,title}:{season,episode,file});
+  }
+  return {type:"series",seasons:[...seasons.entries()].sort((a,b)=>a[0]-b[0]).map(([season,items])=>({season,items:items.sort((a,b)=>a.episode-b.episode||String(a.file.path).localeCompare(String(b.file.path)))}))};
 }
 function applyAiTitle(pl, m){
   const ai=m&&m.aiTitle;
@@ -1812,19 +1491,24 @@ function posterTitleUnknown(m){
 }
 function posterPathOf(m){
   const db=posterDb();
-  for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&typeof h.u==="string"&&h.u.startsWith("/api/poster/img/")) return h.u; }
+  // принятый ответ ИИ: только его постер — запомненный по названию раздачи бывает чужим фильмом
+  const ai=aiPosterQuery(m);
+  for(const q of ai?[ai]:getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&typeof h.u==="string"&&h.u.startsWith("/api/poster/img/")) return h.u; }
   return null;
 }
 // Постеры готовых раздач, которых ещё нет в сохранённых ответах: понемногу в фоне (не больше 80 за раз), плитки с одним постером сливаются.
-let fillPostersRunning=false;
-async function fillPosterPaths(){
-  if(fillPostersRunning||!cachedLibrary||!cachedLibrary.length) return;
-  fillPostersRunning=true;
+let fillPostersTask=null;
+function fillPosterPaths(){
+  if(!fillPostersTask) fillPostersTask=fillPosterPathsOnce().finally(()=>{ fillPostersTask=null; });
+  return fillPostersTask;
+}
+async function fillPosterPathsOnce(){
+  if(!cachedLibrary||!cachedLibrary.length) return;
   try{
     const todo=[...new Set(cachedLibrary.filter(m=>Number(m.statusCode)===4&&(!posterPathOf(m)||posterTitleUnknown(m))).map(m=>getPosterQueries(m)[0]).filter(Boolean))].slice(0,80);
     for(const q of todo){ await getPoster(q); await wait(120); }
     if(todo.length) renderLibrary(false);
-  }catch{} finally{ fillPostersRunning=false; }
+  }catch{}
 }
 function versionsWord(n){ return n+(n%10>=2&&n%10<=4&&!(n%100>=12&&n%100<=14)?" версии":" версий"); }
 // ---- «Какую версию включить?»: как VersionPicker на ПК (versionSections / versionLine в android/core/.../core/Model.kt) ----
@@ -1964,7 +1648,7 @@ function openVersionPicker(versions){
   const h=document.createElement("h2"); h.className="vp-title"; h.textContent="Какую версию включить?";
   const sub=document.createElement("p"); sub.className="vp-sub"; sub.textContent=tileTitle(versions[0])+" · "+versionsWord(versions.length);
   const list=document.createElement("div"); list.className="vp-list";
-  const close=()=>{ back.remove(); document.removeEventListener("keydown",onKey); if(!document.querySelector(".play-sheet.open")) document.body.style.overflow=""; };
+  const close=()=>{ back.remove(); document.removeEventListener("keydown",onKey); document.body.style.overflow=""; };
   const onKey=e=>{ if(e.key==="Escape") close(); };
   const bars=[];
   for(const section of versionSections(versions)){
@@ -1976,11 +1660,11 @@ function openVersionPicker(versions){
       const b=document.createElement("button"); b.type="button"; b.className="vp-row secondary";
       const head=document.createElement("div"); head.className="vp-head";
       const line=document.createElement("span"); line.className="vp-line"; line.textContent=[versionLine(m,section.title!=null),versionSpecs(m)].filter(Boolean).join(" • ");
-      const size=document.createElement("span"); size.className="vp-size"; size.textContent=formatBytes(m.size);
+      const size=document.createElement("span"); size.className="vp-size"; size.textContent="";
       const nm=document.createElement("div"); nm.className="vp-name"; nm.textContent=m.name; nm.title=m.name;
       const bar=document.createElement("div"); bar.className="vp-bar hidden"; bar.append(document.createElement("i"));
       head.append(line,size); b.append(head,nm,bar); bars.push([m,bar]);
-      b.addEventListener("click",()=>{ close(); openMagnet(m); });
+      b.addEventListener("click",()=>{ close(); goWatch(m.id); });
       list.append(b);
     }
   }
@@ -1998,8 +1682,6 @@ function openVersionPicker(versions){
     }
   });
 }
-function readLastEpisode(id){try{return (JSON.parse(localStorage.getItem(LAST_EP_KEY)||"{}")||{})[id]||null;}catch{return null;}}
-function saveLastEpisode(id,path){try{const c=JSON.parse(localStorage.getItem(LAST_EP_KEY)||"{}")||{};c[id]=path;localStorage.setItem(LAST_EP_KEY,JSON.stringify(c));}catch{}}
 let toastTimer=null;
 function showToast(text,isError){
   let t=document.getElementById("playToast");
@@ -2010,26 +1692,8 @@ function showToast(text,isError){
 }
 const IS_ANDROID=/Android/i.test(navigator.userAgent||"");
 const IS_IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent||"");
-let playSheetToken=0;
-// Browsers on Android/iOS cannot play most .mkv/HEVC files, so hand the URL to a player app.
-function androidIntent(url){
-  const u=new URL(url,location.href);
-  return "intent://"+u.host+u.pathname+u.search+"#Intent;scheme="+u.protocol.replace(":","")+";action=android.intent.action.VIEW;type=video/*;S.browser_fallback_url="+encodeURIComponent(url)+";end";
-}
-function playerHref(url){
-  if(IS_ANDROID) return androidIntent(url);
-  if(IS_IOS) return "vlc-x-callback://x-callback-url/stream?url="+encodeURIComponent(url);
-  return "potplayer://"+url;
-}
-function playerLabel(){return IS_ANDROID?"▶ Плеер":(IS_IOS?"▶ VLC":"▶ PotPlayer");}
-// ---- Окно фильма: как PlayDialog на ПК (desktop/.../PlayDialog.kt), на узком экране — шторка PlaySheet из Android ----
 const PS_ICON_MINE='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>';
 const PS_ICON_FAV='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>';
-const PS_ICON_PLAY='<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a1 1 0 0 0 1.5.86l12.2-7.4a1 1 0 0 0 0-1.72L8.5 3.74A1 1 0 0 0 7 4.6z"/></svg>';
-const PS_ICON_CLOSE='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-const PS_ICON_INFO='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
-/** Пунктов в одном плейлисте сервера не больше (routes/mirror.js PLAYLIST_MAX_ITEMS). */
-const PLAYLIST_MAX=200;
 // Прогресс по аккаунту (/api/sync, только при входе через Discord): «id|путь» -> {pos, len, at}. Не чаще раза в минуту.
 let watchMap=null, watchMapAt=0, watchTask=null;
 function loadWatch(){
@@ -2047,376 +1711,18 @@ function lastWatched(m){
   for(const f of m.files||[]){ if(f.type==="folder") continue; const w=watchOf(m.id,f); if(w&&(!best||w.at>best.w.at)) best={file:f,w}; }
   return best;
 }
-function clockText(ms){ const t=Math.max(0,Math.floor(ms/1000)),h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60,p=n=>String(n).padStart(2,"0"); return h?h+":"+p(m)+":"+p(s):p(m)+":"+p(s); }
-function durationText(ms){ const min=Math.max(1,Math.floor(ms/60000)); return min>=60?Math.floor(min/60)+" ч "+min%60+" мин":min+" мин"; }
-const TRACK_PREFIX=/^\s*(?:\[[^\]]*\]\s*|\([^)]*\)\s*|(?:фильм|серия|часть|part|movie|vol|cd|диск)?\s*\d{1,3}[\s._-]*)+/i;
-// Название и подробности фильма сборника (extractTrilogyFilmInfo на ПК): «Тайная комната», «2002 • 2:41:03»
-function psFilmInfo(magnet,ep,i){
-  const raw=ep.file.name||String(ep.file.path||"").split("/").pop();
-  const noExt=raw.replace(/\.[a-z0-9]{2,5}$/i,"");
-  const cleaned=escapeTitle(noExt.replace(TRACK_PREFIX,"").trim()||noExt);
-  const base=displayTitle(magnet);
-  let title=base&&cleaned.toLowerCase().startsWith(base.toLowerCase())?cleaned.slice(base.length).replace(/^[\s\-:·.–]+|[\s\-:·.–]+$/g,""):"";
-  title=title||cleaned||(ep.title?escapeTitle(String(ep.title).replace(TRACK_PREFIX,"")):"")||"Фильм "+(i+1);
-  const w=watchOf(magnet.id,ep.file);
-  return {title,details:[extractYear(raw),w&&w.len>0?clockText(w.len):formatBytes(Number(ep.file.size)||0)].filter(Boolean).join(" • ")};
-}
-// Что играет файл сериала или сборника: подпись и плейлист с него до конца — через все сезоны (на ПК очередь тоже на весь
-// сериал; внешний плеер начинает с первого пункта, поэтому раньше выбранного в плейлисте ничего нет)
-function psTarget(magnet,pl,file){
-  if(!magnet||!pl||pl.type!=="series"||!file) return null;
-  const all=pl.seasons.flatMap(s=>s.items.map(e=>({s,e})));
-  const at=all.findIndex(x=>x.e.file===file||x.e.file.path===file.path); if(at<0) return null;
-  const {s,e}=all[at];
-  const label=isCollection(pl,magnet)?tileTitle(magnet)+" • "+psFilmInfo(magnet,e,at).title
-    :displayTitle(magnet)+" · "+(s.season===0?"Спец.":"S"+String(s.season).padStart(2,"0"))+"E"+String(e.episode).padStart(2,"0");
-  const items=all.slice(at,at+PLAYLIST_MAX).map(x=>({index:magnet.files.indexOf(x.e.file),link:x.e.file.sourceLink})).filter(x=>x.index>=0&&x.link);
-  return {label,req:{magnetId:magnet.id,items}};
-}
-// Что открывает плитка или выбранная версия (versionTarget на ПК): фильм; сериал и сборник — с того, где остановились
-// (по аккаунту, иначе последнее открытое в этом браузере), иначе с первого
-function startFile(magnet,pl){
-  if(pl.type!=="series") return pl.file||null;
-  const all=pl.seasons.flatMap(s=>s.items);
-  const lw=lastWatched(magnet), saved=lw?lw.file.path:readLastEpisode(magnet.id);
-  return ((saved&&all.find(e=>e.file.path===saved))||all[0]).file;
-}
-async function openMagnet(magnet){
-  let pl; try{ pl=buildPlaylist(magnet); }catch{ return; }
-  await loadWatch();
-  const file=startFile(magnet,pl);
-  if(!file){ openLibraryModal(magnet); return; }
-  const t=psTarget(magnet,pl,file);
-  playFile(file,t?t.label:displayTitle(magnet),t?t.req:null,magnet);
-}
-function psSyncShelf(s){
-  const m=s._magnet;
-  for(const b of s.querySelectorAll(".ps-shelf > .ps-btn[data-act]")){
-    const mine=b.dataset.act==="mine", on=Boolean(m&&(mine?m.mine:m.favorite));
-    b.hidden=!m; b.classList.toggle("on",on); b.setAttribute("aria-pressed",String(on));
-    b.innerHTML=(mine?PS_ICON_MINE:PS_ICON_FAV)+"<span>"+(mine?(on?"Из моей медиатеки":"В мою медиатеку"):(on?"Из избранного":"В избранное"))+"</span>";
-  }
-}
-async function psToggle(s,kind){
-  const m=s._magnet; if(!m) return;
-  const next=!(kind==="mine"?m.mine:m.favorite);
-  try{
-    if(kind==="mine") await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,mine:next})});
-    else await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,favorite:next})});
-    for(const x of cachedLibrary) if(x.id===m.id) x[kind==="mine"?"mine":"favorite"]=next;
-    m[kind==="mine"?"mine":"favorite"]=next;
-    try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
-    renderLibrary(false);
-  }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSyncShelf(s);
-}
-// «Определить через ИИ» (services/aititle.js). Все раздачи плитки (версии и сезоны, слитые по названию) — одним
-// запросом: кнопка, пока у своих раздач плитки нет ответа; потом предложение по каждой — «Принять» / «Отклонить».
-// На ПК это в меню плитки по правой кнопке; у сайта такого меню нет, поэтому строка внизу окна фильма.
-let libraryVersionsOf=new Map(); // id первой раздачи плитки -> все её версии (из groupLibraryVersions)
-function psGroupOf(m){
-  if(!m) return [];
-  for(const g of libraryVersionsOf.values()) if(g.some(x=>x.id===m.id)) return g;
-  return [m];
-}
-const AI_KIND={movie:"фильм",series:"сериал",collection:"сборник"};
-// «Дюна» (Dune, 2021) · фильм — оригинал и год видно до «Принять»: по ним ищется постер
-const aiOrig=a=>{const o=a.original&&a.original!==a.base?a.original:"";return o||a.year?" ("+[o,a.year].filter(Boolean).join(", ")+")":"";};
-const aiWhat=a=>"«"+a.base+"»"+aiOrig(a)+(a.kind&&AI_KIND[a.kind]?" · "+AI_KIND[a.kind]:"")+(a.season!=null?", сезон "+a.season:"");
-function psSyncAi(s){
-  const box=s.querySelector(".ps-ai"), m=s._magnet;
-  box.replaceChildren();
-  const group=psGroupOf(m).map(x=>cachedLibrary.find(y=>y.id===x.id)||x);
-  const btn=(text,fn,cls)=>{const b=document.createElement("button");b.type="button";b.className="ps-ai-btn secondary"+(cls?" "+cls:"");b.textContent=text;b.addEventListener("click",fn);return b;};
-  const note=(t,cls)=>{const p=document.createElement("div");p.className="ps-ai-note"+(cls?" "+cls:"");p.textContent=t;return p;};
-  // stale — ответ до появления типа раздачи: его можно спросить заново
-  // none старше часа сервер спросит заново
-  const ask=group.filter(x=>x.canAiTitle&&(!x.aiTitle||x.aiTitle.stale||(x.aiTitle.status==="none"&&Date.now()-x.aiTitle.at>3600000)));
-  const shown=group.filter(x=>x.aiTitle&&(x.aiTitle.status==="suggested"||x.aiTitle.status==="accepted"||(x.aiTitle.status==="none"&&x.canAiTitle&&!x.aiTitle.stale)));
-  if(!ask.length&&!shown.length){box.classList.add("hidden");return;}
-  box.classList.remove("hidden");
-  const many=group.length>1;
-  for(const x of shown){
-    const a=x.aiTitle, row=document.createElement("div"); row.className="ps-ai-row";
-    const text=document.createElement("div"); text.className="ps-ai-text";
-    if(many) text.append(note(escapeTitle(x.name),"ps-ai-src"));
-    if(a.status==="none") text.append(note("ИИ не смог определить эту раздачу."));
-    else text.append(note((a.status==="accepted"?"Название от ИИ: ":"ИИ предлагает: ")+aiWhat(a)));
-    row.append(text);
-    if(a.status!=="none"&&x.canAiTitle){
-      const bs=document.createElement("div"); bs.className="ps-ai-btns";
-      if(a.status==="suggested") bs.append(btn("Принять",()=>psDecideAi(s,x,true),"on"),btn("Отклонить",()=>psDecideAi(s,x,false)));
-      else bs.append(btn("Отменить",()=>psDecideAi(s,x,false)));
-      row.append(bs);
-    }
-    box.append(row);
-  }
-  const pending=shown.filter(x=>x.canAiTitle&&x.aiTitle.status==="suggested");
-  if(pending.length>1) box.append(btn("Принять все ("+pending.length+")",()=>psDecideAll(s,pending),"on"));
-  if(ask.length){
-    const left=aiTitleReadyAt-Date.now();
-    const b=btn("✨ Определить название через ИИ"+(ask.length>1?" ("+ask.length+" раздачи)":""),()=>psAskAi(s,b,ask),"ps-ai-ask");
-    if(left>0){
-      b.disabled=true;b.textContent="✨ ИИ — через "+Math.ceil(left/60000)+" мин";
-      // пока карточка открыта, кнопка сама оживает по окончании кулдауна
-      clearTimeout(s._aiTimer);
-      s._aiTimer=setTimeout(()=>{ if(s.isConnected&&s._magnet===m) psSyncAi(s); },Math.min(left,60000)+200);
-    }
-    box.append(b);
-  }
-}
-function psSetAi(id,ai){
-  for(const x of cachedLibrary) if(x.id===id){ x.aiTitle=ai; playableKindCache.delete(x); playlistCache.delete(x); } // тип раздачи мог смениться
-}
-function psSaveAi(){
-  try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
-  renderLibrary(false);
-}
-async function psAskAi(s,b,list){
-  b.disabled=true; b.textContent="✨ Спрашиваем ИИ…";
-  try{
-    const r=await fetch(apiUrl("/api/library/ai-title"),{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:list.map(x=>x.id)})});
-    const d=await r.json().catch(()=>({}));
-    if(r.status===429&&d.retryAfterSec){
-      if(d.reason==="cooldown") aiTitleReadyAt=Date.now()+d.retryAfterSec*1000;
-      showToast(d.reason==="cooldown"?"ИИ можно спросить через "+Math.ceil(d.retryAfterSec/60)+" мин":(d.error||"Лимит на сегодня исчерпан"),false);
-    } else if(!r.ok) showToast(d.error||"Не удалось спросить ИИ",true);
-    else {
-      aiTitleReadyAt=Number(d.aiTitleReadyAt)||0; // у админа кулдауна нет: 0
-      const res=Array.isArray(d.results)?d.results:[];
-      for(const x of res) psSetAi(x.id,x.aiTitle);
-      psSaveAi();
-      const ok=res.filter(x=>x.aiTitle&&x.aiTitle.status==="suggested").length;
-      showToast(ok?"ИИ предложил название — проверьте и примите в карточке":"ИИ не смог определить эту раздачу",!ok);
-    }
-  }catch{ showToast("Не удалось спросить ИИ",true); }
-  psSyncAi(s);
-}
-async function psDecideAi(s,x,accept){
-  try{
-    const d=await api("/api/library/"+x.id+"/ai-title/decision",{method:"POST",body:JSON.stringify({accept})});
-    psSetAi(x.id,d.aiTitle); psSaveAi(); psFillTitle(s);
-  }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSyncAi(s);
-}
-async function psDecideAll(s,list){
-  try{
-    const d=await api("/api/library/ai-title/decision",{method:"POST",body:JSON.stringify({decisions:list.map(x=>({id:x.id,accept:true}))})});
-    for(const x of d.results||[]) psSetAi(x.id,x.aiTitle);
-  }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSaveAi(); psFillTitle(s); psSyncAi(s);
-}
-// Заголовок карточки после «Принять»: принятое название ИИ
-function psFillTitle(s){
-  const m=s._magnet; if(!m) return;
-  const cur=cachedLibrary.find(x=>x.id===m.id); if(cur) s._magnet=cur;
-  const t=tileTitle(s._magnet);
-  s.querySelector(".ps-title").textContent=t; s.querySelector(".ps-coll-title").textContent=t;
-}
-const psInfoCache=new Map();
-// Шапка: постер, название, год, тип, длительность, рейтинг, описание; у сборника на ПК — своя (подпись и список фильмов)
-function psHead(s,magnet,label,token){
-  const base=magnet?displayTitle(magnet):label;
-  const title=magnet?tileTitle(magnet):label;
-  s.querySelector(".ps-title").textContent=title; s.querySelector(".ps-coll-title").textContent=title;
-  const chips=s.querySelector(".ps-chips"), over=s.querySelector(".ps-overview");
-  chips.replaceChildren(); over.textContent="";
-  s._poster=null; for(const img of s.querySelectorAll(".ps-poster img")) img.removeAttribute("src");
-  const chip=(t,c)=>{const e=document.createElement("span");e.className=c||"ps-chip";e.textContent=t;if(!t)e.classList.add("hidden");chips.append(e);return e;};
-  const yearChip=chip(magnet?String(releaseYear(magnet)||""):"");
-  let type=""; try{ type=magnet?getItemSpecs(magnet).type:""; }catch{}
-  chip(type);
-  const films=s.dataset.kind==="collection"?s._pl.seasons.flatMap(x=>x.items):[];
-  if(films.length) chip(filmCountRu(films.length),"ps-chip ps-chip-films");
-  s._durChip=chip("");
-  const rating=chip("","ps-rating");
-  if(films.length){
-    const kind=collectionTypeLabel(films.length,magnet.name||"");
-    const years=films.map(e=>extractYear(e.file.name||String(e.file.path||"").split("/").pop())).filter(Boolean);
-    const lo=Math.min(...years), hi=Math.max(...years);
-    s.querySelector(".ps-coll-sub").textContent=kind+" • "+filmCountRu(films.length)+(years.length?" • "+(lo===hi?lo:lo+"–"+hi):"");
-    s.querySelector(".ps-coll-note span").textContent=(kind==="Сборник"?"Найден ":"Найдена ")+kind.toLowerCase()+". Выберите фильм для просмотра.";
-  }
-  const pq=(magnet&&aiPosterQuery(magnet))||base; // постер и описание — по оригиналу с годом, если ИИ его дал
-  getPoster(pq).then(u=>{
-    if(!u||token!==playSheetToken) return;
-    s._poster=apiUrl(u); for(const img of s.querySelectorAll(".ps-poster img, .ps-film-art img")) img.src=s._poster;
-  }).catch(()=>{});
-  if(!psInfoCache.has(pq.toLowerCase())) psInfoCache.set(pq.toLowerCase(),api("/api/poster?hero=1&q="+encodeURIComponent(pq)).then(info=>{
-    if(info && typeof info.animation === "boolean") recordAnimation(base, info.animation);
-    return info;
-  }).catch(()=>null));
-  psInfoCache.get(pq.toLowerCase()).then(info=>{
-    if(!info||token!==playSheetToken) return;
-    if(info.overview) over.textContent=info.overview;
-    if(info.year){yearChip.textContent=info.year;yearChip.classList.remove("hidden");}
-    if(info.rating){rating.textContent="★ "+Number(info.rating).toFixed(1);rating.classList.remove("hidden");}
-  });
-}
-// Сериал: «Сезон» и «Серия»; сборник: на ПК список фильмов, на телефоне поле «Фильм», как в Android
-function psBuildPicker(s,magnet,pl){
-  const box=s.querySelector(".ps-pick"), films=s.querySelector(".ps-films");
-  box.replaceChildren(); films.replaceChildren(); s._selects=null;
-  const kind=s.dataset.kind;
-  if(kind!=="series"&&kind!=="collection"){box.classList.add("hidden");return;}
-  const mk=(title)=>{const l=document.createElement("label");l.className="ps-field";const t=document.createElement("span");t.textContent=title;const sel=document.createElement("select");sel.setAttribute("aria-label",title);l.append(t,sel);box.append(l);return sel;};
-  const opt=(sel,value,text)=>{const o=document.createElement("option");o.value=String(value);o.textContent=text;sel.append(o);};
-  const pick=file=>psPick(s,magnet,pl,file);
-  if(kind==="collection"){
-    const list=pl.seasons.flatMap(x=>x.items), sel=mk("Фильм");
-    list.forEach((ep,i)=>{
-      const info=psFilmInfo(magnet,ep,i);
-      opt(sel,i,(i+1)+". "+info.title);
-      const row=document.createElement("button"); row.type="button"; row.className="ps-film secondary"; row.setAttribute("role","radio"); row._ep=ep; row._i=i;
-      row.innerHTML='<span class="ps-film-art"><img alt="" decoding="async"></span><span class="ps-film-num"></span><span class="ps-film-text"><b></b><small></small></span><span class="ps-film-radio"></span>';
-      row.querySelector(".ps-film-num").textContent=String(i+1);
-      row.querySelector("b").textContent=info.title; row.querySelector("small").textContent=info.details;
-      if(s._poster) row.querySelector("img").src=s._poster;
-      row.addEventListener("click",()=>pick(ep.file));
-      films.append(row);
-    });
-    sel.addEventListener("change",()=>{const ep=list[Number(sel.value)];if(ep)pick(ep.file);});
-    s._selects={film:sel,list};
-  } else {
-    const sf=mk("Сезон"), ef=mk("Серия");
-    for(const x of pl.seasons) opt(sf,x.season,x.season===0?"Спец. материалы":x.season+" сезон");
-    const fill=season=>{ef.replaceChildren();season.items.forEach((e,i)=>opt(ef,i,e.title?e.episode+". "+e.title:e.episode+" серия"));};
-    sf.addEventListener("change",()=>{const season=pl.seasons.find(x=>String(x.season)===sf.value)||pl.seasons[0];fill(season);pick(season.items[0].file);});
-    ef.addEventListener("change",()=>{const season=pl.seasons.find(x=>String(x.season)===sf.value)||pl.seasons[0];const it=season.items[Number(ef.value)];if(it)pick(it.file);});
-    s._selects={season:sf,episode:ef,fill};
-  }
-  box.classList.remove("hidden");
-}
-// Выбранное в полях и в списке фильмов — то, что сейчас откроется
-function psSyncSelection(s){
-  const sel=s._selects, f=s._file; if(!sel||!f) return;
-  if(sel.film){
-    const i=sel.list.findIndex(e=>e.file.path===f.path);
-    sel.film.value=String(Math.max(0,i));
-    for(const row of s.querySelectorAll(".ps-film")){ const on=row._i===i; row.classList.toggle("on",on); row.setAttribute("aria-checked",String(on)); }
-    return;
-  }
-  for(const season of s._pl.seasons){
-    const i=season.items.findIndex(e=>e.file.path===f.path); if(i<0) continue;
-    sel.season.value=String(season.season); sel.fill(season); sel.episode.value=String(i); return;
-  }
-}
-function psPick(s,magnet,pl,file){
-  const t=psTarget(magnet,pl,file); if(!t) return;
-  psLoad(s,file,t.label,t.req,magnet);
-}
-// Где остановились (по аккаунту): карточка «С 10:54» с полосой, длительность в шапке, длительность фильмов сборника
-function psWatchInfo(s){
-  const m=s._magnet, f=s._file, card=s.querySelector(".ps-resume");
-  const w=m&&f?watchOf(m.id,f):null;
-  const resume=Boolean(w&&w.pos>=5000&&!watchDone(w));
-  card.classList.toggle("hidden",!resume);
-  if(resume){
-    const pct=Math.round(watchFraction(w)*100);
-    card.querySelector("b").textContent="С "+clockText(w.pos);
-    card.querySelector(".ps-bar i").style.width=pct+"%"; card.querySelector("em").textContent=pct+"%";
-  }
-  if(s._durChip){ const len=w&&w.len>0?w.len:0; s._durChip.textContent=len?durationText(len):""; s._durChip.classList.toggle("hidden",!len); }
-  if(m) for(const row of s.querySelectorAll(".ps-film")) row.querySelector("small").textContent=psFilmInfo(m,row._ep,row._i).details;
-}
-let psFileToken=0;
-async function psLoad(s,file,label,playlistReq,magnet){
-  const open=playSheetToken, mine=++psFileToken, live=()=>open===playSheetToken&&mine===psFileToken;
-  s._file=file; s._label=label;
-  psSyncShelf(s); psSyncAi(s); psSyncSelection(s); psWatchInfo(s);
-  const sub=s.querySelector(".ps-status"); sub.textContent="Готовим к просмотру…"; sub.classList.remove("err");
-  fillWatch(s,null,"Готовим к просмотру…");
-  const name=file.name||String(file.path||"video").split("/").pop();
-  let mUrl=null,err=null,playlist=null;
-  try{mUrl=await signedMirror(file.sourceLink,name);}catch(e){err=e;}
-  if(!live()) return;
-  // PotPlayer и приложение Android: этот файл и все следующие (серии до конца сериала, фильмы сборника)
-  if(mUrl&&(IS_DESKTOP||nativeApp())&&playlistReq&&playlistReq.items.length>1){
-    sub.textContent="Готовим плейлист…";
-    try{
-      const r=await api("/api/playlist",{method:"POST",body:JSON.stringify({magnetId:playlistReq.magnetId,title:label,items:playlistReq.items})});
-      playlist=r&&r.url||null;
-    }catch{}
-    if(!live()) return;
-  }
-  fillWatch(s,mUrl,"Смотреть",playlist);
-  sub.textContent=mUrl?"Можно смотреть":(err?.message||"Не удалось открыть фильм");
-  sub.classList.toggle("err",!mUrl);
-  if(mUrl&&magnet&&s.dataset.kind!=="movie") saveLastEpisode(magnet.id,file.path);
-}
-function ensurePlaySheet(){
-  let s=document.getElementById("playSheet");
-  if(s) return s;
-  s=document.createElement("div");s.id="playSheet";s.className="play-sheet";s.setAttribute("role","dialog");s.setAttribute("aria-modal","true");
-  // One way to watch: through our server. The direct media link stays on the server (security audit 25.10).
-  s.innerHTML='<div class="play-sheet-card ps-card"><div class="ps-grip" aria-hidden="true"></div>'+
-    '<button type="button" class="ps-close secondary sheet-cancel" aria-label="Закрыть">'+PS_ICON_CLOSE+'</button>'+
-    '<div class="ps-top"><div class="ps-poster"><img alt="" decoding="async"></div><div class="ps-info"><div class="play-sheet-title ps-title"></div><div class="ps-chips"></div><p class="ps-overview"></p></div></div>'+
-    '<div class="ps-coll"><div class="ps-poster"><img alt="" decoding="async"></div><div class="ps-coll-main"><div class="ps-coll-title"></div><div class="ps-coll-sub"></div>'+
-      '<div class="ps-coll-note">'+PS_ICON_INFO+'<span></span></div><div class="ps-films" role="radiogroup" aria-label="Фильм"></div></div></div>'+
-    '<div class="play-sheet-sub ps-status"></div>'+
-    '<div class="ps-resume hidden"><div class="ps-resume-top"><span class="ps-resume-ic">'+PS_ICON_PLAY+'</span><span class="ps-resume-text"><b></b><small>здесь вы остановились</small></span></div>'+
-      '<div class="ps-resume-bar"><span class="ps-bar"><i></i></span><em></em></div></div>'+
-    '<a class="sheet-btn ps-watch disabled" data-act="player" rel="noopener noreferrer">'+PS_ICON_PLAY+'<span></span></a>'+
-    '<div class="ps-pick hidden"></div>'+
-    '<div class="ps-shelf"><button type="button" class="ps-btn secondary" data-act="mine"></button><button type="button" class="ps-btn secondary" data-act="fav"></button></div>'+
-    '<div class="ps-ai hidden"></div>'+
-    '<button type="button" class="ps-close-bottom secondary sheet-cancel">Закрыть</button></div>';
-  const close=()=>{playSheetToken++;s.classList.remove("open");document.body.style.overflow="";};
-  s.addEventListener("click",e=>{if(e.target===s)close();});
-  s.querySelectorAll(".sheet-cancel").forEach(b=>b.addEventListener("click",close));
-  s.querySelectorAll(".ps-shelf .ps-btn").forEach(b=>b.addEventListener("click",()=>psToggle(s,b.dataset.act)));
-  s.querySelectorAll("a.sheet-btn").forEach(a=>a.addEventListener("click",e=>{
-    if(a.classList.contains("disabled")||!a.getAttribute("href")){e.preventDefault();return;}
-    setTimeout(close,400);
-  }));
-  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&s.classList.contains("open"))close();});
-  document.body.append(s);return s;
-}
-function fillWatch(s,url,text,playlist){
-  const player=s.querySelector('[data-act="player"]');
-  player.querySelector("span").textContent=text;
-  delete player.dataset.playlist; delete player.dataset.mediaUrl;
-  if(!url){player.classList.add("disabled");player.removeAttribute("href");return;}
-  player.dataset.mediaUrl=url;
-  if(playlist&&IS_DESKTOP) player.href="potplayer://"+playlist;
-  else { player.href=playerHref(url); if(playlist) player.dataset.playlist=playlist; }
-  player.classList.remove("disabled");
-}
-async function openPlaySheet(file,label,playlistReq,magnet){
-  const s=ensurePlaySheet(), token=++playSheetToken;
-  s.classList.add("open");document.body.style.overflow="hidden";
-  let pl=null; try{ pl=magnet?buildPlaylist(magnet):null; }catch{}
-  // подпись и плейлист сериала или сборника — всегда свои, как их строит выбор серии в окне
-  const t=psTarget(magnet,pl,file);
-  if(t){ label=t.label; playlistReq=t.req; }
-  s.dataset.kind=!magnet?"file":t?(isCollection(pl,magnet)?"collection":"series"):"movie";
-  s._pl=pl; s._magnet=magnet||null; s._file=null;
-  s.querySelector(".ps-card").scrollTop=0;
-  psHead(s,magnet,label,token);
-  psBuildPicker(s,magnet,pl);
-  psLoad(s,file,label,playlistReq,magnet);
-  if(magnet&&!watchMap) loadWatch().then(()=>{ if(token===playSheetToken) psWatchInfo(s); });
-}
-function playFile(file,label,playlistReq,magnet){
-  if(!file||!file.sourceLink){showToast("Ссылка на файл ещё не готова — нажмите «Обновить» в библиотеке.",true);return;}
-  openPlaySheet(file,label,playlistReq,magnet);
-}
-function makeSelect(label){const s=document.createElement("select");s.setAttribute("aria-label",label);return s;}
+// У сайта одно место просмотра — страница фильма /watch/<id> (watch.js). Окон файлов и фильма нет с 22.11.
+// Без пути страница сама открывает то, на чём остановились.
+function goWatch(id,path){ location.href="watch/"+encodeURIComponent(id)+(path?"?f="+encodeURIComponent(path):""); }
 function setupTilePlayback(magnet,tile,art,info){
   const pl=buildPlaylist(magnet);
   if(pl.type==="movie"&&!pl.file) return;
-  const mediaLine=document.createElement("div");mediaLine.className="file-meta tile-media";
   const playBtn=document.createElement("button");playBtn.type="button";playBtn.className="tile-play";playBtn.textContent="▶";
   playBtn.setAttribute("aria-label","Смотреть");
   playBtn.title="Смотреть";
-  // the episode last opened (or the first one) for the media line; the click asks the account where it was left (startFile)
-  const current=startFile(magnet,pl);
-  playBtn.addEventListener("click",e=>{e.stopPropagation();openMagnet(magnet);});
+  playBtn.addEventListener("click",e=>{e.stopPropagation();goWatch(magnet.id);});
   playBtn.addEventListener("keydown",e=>e.stopPropagation());
   art.append(playBtn);
-  const stEl=info.querySelector(".tile-status"); if(stEl) stEl.after(mediaLine); else info.append(mediaLine);
-  whenVisible(tile, ()=>loadTileMediaInfo(magnet,mediaLine,current));
 }
 // Плитки переиспользуются, если раздача не изменилась: обновление списка (снимок -> сервер, поиск, избранное) не
 // пересоздаёт их и не перезапускает анимацию — ничего не моргает. Новые плитки плавно выезжают по очереди,
@@ -2428,16 +1734,50 @@ let libraryCategory = (function() {
 if (catChipsWrap && libraryCategory !== "all") {
   catChipsWrap.querySelectorAll(".cat-chip").forEach(c => c.classList.toggle("active", (c.dataset.cat || "all") === libraryCategory));
 }
+// Вкладки над каталогом: все / начатые / не начатые / избранное. Прогресс — с аккаунта (/api/sync, его берёт home.js).
+let libraryStatusFilter = (function() {
+  try { const v = sessionStorage.getItem("suslik.libraryStatus"); return ["watching", "unwatched", "favorites"].includes(v) ? v : "all"; } catch { return "all"; }
+})();
+function setLibraryStatus(s) {
+  libraryStatusFilter = ["watching", "unwatched", "favorites"].includes(s) ? s : "all";
+  try { sessionStorage.setItem("suslik.libraryStatus", libraryStatusFilter); } catch {}
+  document.querySelectorAll("#libStatusSeg [data-status]").forEach(b => b.classList.toggle("active", b.dataset.status === libraryStatusFilter));
+}
+setLibraryStatus(libraryStatusFilter);
+// Доля просмотренного по раздаче (последний открытый файл), 0 — не начинали
+// Прогресс просмотра (/api/sync, home.js). До его прихода — сохранённый в браузере: первая отрисовка сразу с полосками,
+// и плитки не пересоздаются, когда тот же прогресс приходит с сервера (иначе они мигают при обновлении страницы)
+const WATCH_FRAC_KEY = "suslik.watchFrac.v1";
+let savedWatchFrac = null;
+function magnetWatchFraction(id) {
+  try {
+    if (window.smWatchOf) return window.smWatchOf(id) || 0;
+    if (!savedWatchFrac) savedWatchFrac = JSON.parse(localStorage.getItem(WATCH_FRAC_KEY) || "{}") || {};
+    return Number(savedWatchFrac[String(id)]) || 0;
+  } catch { return 0; }
+}
+const CATEGORY_TITLES = { all: "Вся медиатека", mine: "Моя медиатека", movie: "Фильмы", series: "Сериалы", anime: "Аниме", cartoon: "Мультфильмы", other: "Другое" };
+function titlesWord(n) { const t = n % 100, u = n % 10; return n + " " + (t >= 11 && t <= 14 ? "названий" : u === 1 ? "название" : u >= 2 && u <= 4 ? "названия" : "названий"); }
 let libraryPage = 0, libraryFilterSig = "";
 // Страница — 3 ряда постеров на компьютере и 5 на телефоне: сколько их в ряду, столько и ставится (колонки считает сама сетка).
 let libraryLastPageSize = 0;
+let gridCols = { width: 0, cols: 0 };
 function libraryPageSize() {
   const phone = IS_ANDROID || IS_IOS || window.matchMedia("(max-width: 600px)").matches;
   const rows = phone ? 5 : 3;
   if (libraryViewMode === "list") return rows * (phone ? 2 : 4);
-  const grid = $("libraryResults");
-  let cols = 0;
-  try { grid.className = "library-grid"; cols = getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length; } catch {}
+  // число колонок сетки зависит только от ширины окна: замер (с перестановкой класса и пересчётом раскладки) — раз на ширину
+  const width = window.innerWidth;
+  let cols = gridCols.width === width ? gridCols.cols : 0;
+  if (!cols) {
+    const grid = $("libraryResults");
+    try {
+      grid.className = "library-grid";
+      const tpl = getComputedStyle(grid).gridTemplateColumns;
+      cols = tpl && tpl !== "none" ? tpl.split(" ").filter(Boolean).length : 0; // «none» — сетка скрыта, не запоминаем
+    } catch {}
+    if (cols) gridCols = { width, cols };
+  }
   return (cols || (phone ? 2 : 6)) * rows;
 }
 (function () {
@@ -2483,15 +1823,32 @@ function getAnimDb() {
   }
   return animDbCache;
 }
+let animVersion = 0; // меняется, когда узнали новое о мультфильмах: категории плиток пересчитываются
+let animSaveTimer = 0;
 function recordAnimation(query, isAnim) {
   if (typeof isAnim !== "boolean") return;
   const key = String(query || "").trim().toLowerCase();
   if (!key) return;
   const db = getAnimDb();
+  const old = db[key];
+  // то же и не старше месяца — ничего не менять: иначе каждый старт переписывал бы весь animCacheV1
+  if (old && old.a === isAnim && Date.now() - old.t < 30 * 864e5) return;
+  if (!old || old.a !== isAnim) animVersion++;
   db[key] = { a: isAnim, t: Date.now() };
-  try { localStorage.setItem(ANIM_KEY, JSON.stringify(db)); } catch {}
+  // до 80 ответов подряд — одна запись, а не 80 сериализаций
+  clearTimeout(animSaveTimer);
+  animSaveTimer = setTimeout(() => { try { localStorage.setItem(ANIM_KEY, JSON.stringify(db)); } catch {} }, 1000);
 }
+// Запросы постера раздачи: разбор файлов (pickMainVideo) — один раз на объект раздачи и её ответ ИИ
+const posterQueriesCache = new WeakMap();
 function getPosterQueries(m) {
+  const hit = posterQueriesCache.get(m);
+  if (hit && hit.ai === m.aiTitle) return hit.q;
+  const q = computePosterQueries(m);
+  posterQueriesCache.set(m, { ai: m.aiTitle, q });
+  return q;
+}
+function computePosterQueries(m) {
   const base = displayTitle(m);
   const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
@@ -2527,7 +1884,17 @@ function isCartoon(m) {
   if (CARTOON_REGEX.test(name) || CARTOON_REGEX.test(base)) return true;
   return isAnimationKnown(m);
 }
+// Категория плитки: считается по всей медиатеке на каждую перерисовку и в боковой панели — запоминается
+// до нового знания о мультфильмах
+const categoryCache = new WeakMap();
 function getItemCategory(m) {
+  const hit = categoryCache.get(m);
+  if (hit && hit.v === animVersion && hit.ai === m.aiTitle) return hit.c;
+  const c = computeItemCategory(m);
+  categoryCache.set(m, { v: animVersion, ai: m.aiTitle, c });
+  return c;
+}
+function computeItemCategory(m) {
   if (isAnime(m)) return "anime";
   if (isCartoon(m)) return "cartoon";
   const pl = buildPlaylist(m);
@@ -2539,10 +1906,14 @@ function getItemCategory(m) {
 
 let classifyAnimationRunning = false;
 async function classifyAnimation() {
-  fillPosterPaths();
   if (classifyAnimationRunning || !cachedLibrary || !cachedLibrary.length) return;
   classifyAnimationRunning = true;
   try {
+    // ответы о постерах уже говорят, мультфильм ли это: не спрашивать сервер дважды о том же
+    await fillPosterPaths();
+    const pdb = posterDb();
+    const known = getAnimDb();
+    for (const [q, h] of Object.entries(pdb)) if (h && typeof h.a === "boolean" && !known[q]) recordAnimation(q, h.a); // только новое
     const db = getAnimDb();
     const now = Date.now();
     const todo = [];
@@ -2630,9 +2001,35 @@ function getItemSpecs(m) {
   return { quality, codec, type, cat };
 }
 
-function tileSig(m){ return JSON.stringify([(serverTagMap[m.id]||[]).join(),m.name,m.aiTitle||null,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode]); }
+function tileSig(m){ return JSON.stringify([m.seasons||0,(serverTagMap[m.id]||[]).join(),m.name,m.aiTitle||null,m.status,m.statusCode,m.size,m.downloaded,Boolean(m.favorite),Boolean(m.mine),m.canRemove!==false,(m.files||[]).length,libraryViewMode,Math.round(magnetWatchFraction(m.id)*100)]); }
 
+// Рендер медиатеки откладывается до следующего кадра и склеивается: снимок, ответ сервера, прогресс, постеры и
+// категории за одно открытие страницы дают одну перерисовку, а не 4–8. Пока медиатека скрыта — только отметка,
+// перерисовка при показе (setTab).
+let renderPending = null; // null — не нужен; иначе animate
+let renderFrame = 0;
+function libraryShown(){ const tab=$("libraryTab"), app=$("appPanel"); return !!tab && !tab.classList.contains("hidden") && !!app && !app.classList.contains("hidden"); }
 function renderLibrary(animate=true) {
+  renderPending = Boolean(renderPending) || Boolean(animate);
+  if (renderFrame || !libraryShown()) return;
+  renderFrame = requestAnimationFrame(flushLibraryRender);
+}
+function flushLibraryRender() {
+  renderFrame = 0;
+  if (renderPending === null || !libraryShown()) return;
+  const animate = renderPending;
+  renderPending = null;
+  renderLibraryNow(animate);
+}
+// Поиск по медиатеке: «ё» как «е», точки, подчёркивания и скобки — как пробелы («the odyssey» находит «The.Odyssey»)
+const searchNorm = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[._\-–—:;,!?'"«»()[\]{}|/\\]+/g, " ").replace(/\s+/g, " ").trim();
+// Где ищем: название на плитке (русское из ответа о постере — «Пассажиры» у «Passengers.2016…»), имя раздачи,
+// принятое название ИИ и оригинальное, пути файлов
+function searchText(m) {
+  const ai = m.aiTitle && m.aiTitle.status === "accepted" ? [m.aiTitle.base, m.aiTitle.original] : [];
+  return searchNorm([tileTitle(m), displayTitle(m), m.name, ...ai, ...(m.files || []).map(f => f.path)].filter(Boolean).join(" \n "));
+}
+function renderLibraryNow(animate=true) {
   const target=$("libraryResults"), query=$("librarySearch") ? $("librarySearch").value.trim().toLowerCase() : "";
   const before=new Map(); for(const [id,t] of libraryTiles) if(t.tile.isConnected){ const r=t.tile.getBoundingClientRect(); before.set(id,{x:r.left,y:r.top}); }
   const prevTiles=libraryTiles, nodes=[]; libraryTiles=new Map();
@@ -2645,13 +2042,15 @@ function renderLibrary(animate=true) {
   const onlyReady = Boolean($("libraryOnlyReady") && $("libraryOnlyReady").checked);
   const sort = $("librarySort") ? $("librarySort").value : "newest";
 
+  const needle = searchNorm(query);
   let filtered = cachedLibrary.filter(m => {
-    // принятое название ИИ (и оригинальное) ищется так же, как имя раздачи
-    const aiNames = m.aiTitle && m.aiTitle.status === "accepted" ? [m.aiTitle.base, m.aiTitle.original] : [];
-    if (query && !m.name.toLowerCase().includes(query) && !aiNames.some(n => n && String(n).toLowerCase().includes(query)) && !m.files.some(f => f.path.toLowerCase().includes(query))) return false;
+    if (needle && !searchText(m).includes(needle)) return false;
     if (onlyReady && Number(m.statusCode) !== 4) return false;
     if (activeCategory === "mine") { if (!m.mine) return false; }
     else if (activeCategory !== "all" && getItemCategory(m) !== activeCategory) return false;
+    if (libraryStatusFilter === "favorites" && !m.favorite) return false;
+    if (libraryStatusFilter === "watching" && !(magnetWatchFraction(m.id) > 0)) return false;
+    if (libraryStatusFilter === "unwatched" && magnetWatchFraction(m.id) > 0) return false;
     return true;
   });
 
@@ -2668,15 +2067,19 @@ function renderLibrary(animate=true) {
   // Страница — 3 ряда постеров (на телефоне 5); новый поиск, категория или фильтр — снова с первой.
   const pageSize = libraryPageSize();
   libraryLastPageSize = pageSize;
-  const filterSig = [query, activeCategory, sort, onlyReady].join("|");
+  const filterSig = [query, activeCategory, sort, onlyReady, libraryStatusFilter].join("|");
   if (filterSig !== libraryFilterSig) { libraryFilterSig = filterSig; libraryPage = 0; }
   const grouped = groupLibraryVersions(allMagnets);
   const versionsOf = grouped.versions;
-  libraryVersionsOf = versionsOf;
   const pageCount = Math.max(1, Math.ceil(grouped.shown.length / pageSize));
   libraryPage = Math.min(Math.max(0, libraryPage), pageCount - 1);
   const magnets = grouped.shown.slice(libraryPage * pageSize, (libraryPage + 1) * pageSize);
   renderLibraryPager(pageCount);
+  if ($("catalogHeading")) {
+    $("catalogHeading").textContent = libraryStatusFilter === "favorites" && activeCategory === "all" ? "Избранное" : (CATEGORY_TITLES[activeCategory] || CATEGORY_TITLES.all);
+    const plain = activeCategory === "all" && libraryStatusFilter === "all" && !query && !onlyReady;
+    $("catalogCountLabel").textContent = !cachedLibrary.length ? "" : plain ? titlesWord(grouped.shown.length) : "Показано: " + grouped.shown.length;
+  }
 
   target.className = libraryViewMode === "list" ? "library-results library-list" : "library-grid";
 
@@ -2685,6 +2088,7 @@ function renderLibrary(animate=true) {
     const empty=document.createElement("div"); empty.className="panel"; empty.textContent=cachedLibrary.length ? (activeCategory==="mine" && !query ? tr("library.empty_mine", null, "В «Моей медиатеке» пока пусто. Нажмите закладку на карточке фильма, чтобы добавить его сюда.") : tr("library.no_matches", null, "Совпадений не найдено.")) : tr("library.empty", null, "Медиатека пока пуста. Нажмите «Обновить», чтобы загрузить список фильмов."); target.append(empty); return;
   }
   let fresh=0;
+  const carryAnim=[]; // [новая плитка, время анимации старой]
   for (const magnet of magnets) {
     const versions=versionsOf.get(magnet.id)||null;
     const sig=tileSig(magnet)+(versions?"|v"+versions.map(v=>v.id).join(","):""), old=prevTiles.get(magnet.id);
@@ -2700,10 +2104,17 @@ function renderLibrary(animate=true) {
     }
     const tile=document.createElement("div"); tile.setAttribute("role","button"); tile.tabIndex=0;
     // Анимация только у действительно новых плиток; при первом показе — каскадом, потом — сразу.
-    const shouldAnimate=Boolean(animate&&!before.size);
+    // Плитка ещё проявляется (снимок из браузера), а свежие данные её изменили (прогресс, серии): новая продолжает
+    // проявление с того же места — иначе она сразу чёткая среди проявляющихся и мигает.
+    const oldEnter=old && old.tile.isConnected && old.tile.classList.contains("tile-enter") ? old.tile : null;
+    const shouldAnimate=Boolean(animate&&!before.size) || Boolean(oldEnter);
     tile.className="library-tile"+(shouldAnimate?" tile-enter":"");
     if(shouldAnimate){
-      tile.style.setProperty("--tile-index", String(fresh++));
+      if(oldEnter){
+        tile.style.setProperty("--tile-index", oldEnter.style.getPropertyValue("--tile-index")||"0");
+        const a=oldEnter.getAnimations ? oldEnter.getAnimations().find(x=>x.animationName==="mosaic-clear") : null;
+        if(a && a.currentTime!=null) carryAnim.push([tile,a.currentTime]);
+      } else tile.style.setProperty("--tile-index", String(fresh++));
       tile.addEventListener("animationend",e=>{ if(e.target===tile) tile.classList.remove("tile-enter"); });
     }
     const art=document.createElement("div"); art.className="tile-art";
@@ -2711,9 +2122,7 @@ function renderLibrary(animate=true) {
 
     const specs = getItemSpecs(magnet);
     const badges = document.createElement("div"); badges.className = "tile-badges";
-    if (specs.quality) { const q = document.createElement("span"); q.className = "tile-badge badge-quality"; q.textContent = specs.quality; badges.append(q); }
     if (specs.type) { const tp = document.createElement("span"); tp.className = "tile-badge badge-type"; tp.textContent = specs.type; badges.append(tp); }
-    for (const t of collapseTags(getItemTags(magnet))) { const x = document.createElement("span"); x.className = "tile-badge badge-tag " + (t.startsWith("Dolby") ? "badge-dv" : t === "HDR" ? "badge-hdr" : "badge-dts"); x.textContent = t; badges.append(x); }
     if (versions) { const vb = document.createElement("span"); vb.className = "tile-badge badge-type badge-ver"; vb.textContent = versionsWord(versions.length); badges.append(vb); }
     art.append(badges);
     const videoFile = (magnet.files || []).find(f => /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i.test(f.path || ""));
@@ -2725,12 +2134,17 @@ function renderLibrary(animate=true) {
     }
     const cachedPoster=posterPathOf(magnet);
     if(cachedPoster && !art.querySelector("img")){
-      const img=document.createElement("img"); img.alt="Постер: "+(posterQueries[0]||magnet.name); img.decoding="async";
-      img.className="poster-loaded";
+      const img=document.createElement("img"); img.alt="Постер: "+(posterQueries[0]||magnet.name); img.decoding="async"; img.classList.add("poster-fast");
       const pm=/\/api\/poster\/img\/w500\/([A-Za-z0-9_-]+\.(?:jpg|png|webp))$/.exec(cachedPoster);
       if(pm){ img.srcset=`${apiUrl("/api/poster/img/w342/"+pm[1])} 342w, ${apiUrl(cachedPoster)} 500w`; img.sizes="(max-width:600px) 48vw, 260px"; }
       img.src=apiUrl(cachedPoster);
       img.onerror=()=>{ img.remove(); art.classList.add("poster-missing"); };
+      // уже в памяти браузера — сразу; иначе проявляется целиком после декодирования, а не прорисовывается кусками
+      if(img.complete && img.naturalWidth) img.classList.add("poster-loaded");
+      else {
+        const show=()=>requestAnimationFrame(()=>img.classList.add("poster-loaded"));
+        img.addEventListener("load",()=>{ (img.decode ? img.decode() : Promise.resolve()).then(show,show); },{once:true});
+      }
       art.prepend(img);
     }
     whenVisible(tile, ()=>(async()=>{
@@ -2763,7 +2177,7 @@ function renderLibrary(animate=true) {
           if(kind==="mine") await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:magnet.id,mine:next})});
           else await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:magnet.id,favorite:next})});
           for(const m of cachedLibrary) if(m.id===magnet.id) m[kind]=next;
-          try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
+          saveLibrarySnapshot();
           renderLibrary(false);
         }catch(err){ b.disabled=false; b.classList.remove("pop"); b.title="Ошибка: "+(err.message||"не удалось"); }
       });
@@ -2777,29 +2191,34 @@ function renderLibrary(animate=true) {
     const info=document.createElement("div"); info.className="tile-info";
     // Как на ПК и в Android: название без тегов раздачи (принятое от ИИ, если есть); полное имя — во всплывающей подсказке
     const name=document.createElement("strong"); name.textContent=tileTitle(magnet); name.title=magnet.name||"";
-    // «год • тип · размер» — как под плиткой в Android и в подробностях плитки на ПК
+    // «год • тип» под плиткой (без веса и качества)
     const yearM=/(?:^|[^\d])((?:19|20)\d{2})(?!\d)/.exec(magnet.name||"");
     const sub=document.createElement("div"); sub.className="file-meta tile-sub";
-    sub.textContent=[yearM?yearM[1]:"", specs.type].filter(Boolean).join(" • ")+(Number(magnet.size)?(yearM||specs.type?" · ":"")+formatBytes(magnet.size):"");
+    const subL=document.createElement("span"); subL.className="tile-sub-main"; subL.textContent=[yearM?yearM[1]:"", specs.type].filter(Boolean).join(" · ")||"—";
+    const subR=document.createElement("span"); subR.className="tile-sub-size"; subR.textContent="";
+    sub.append(subL,subR);
+    const wf=magnetWatchFraction(magnet.id);
+    if(wf>0 && Number(magnet.statusCode)===4){ const wt=document.createElement("div"); wt.className="tile-watch"; const wi=document.createElement("i"); wi.style.width=Math.round(Math.min(1,wf)*100)+"%"; wt.append(wi); art.append(wt); }
     const more=document.createElement("div"); more.className="tile-more"+(Number(magnet.statusCode)<4?" open":"");
     const statusText=Number(magnet.statusCode)===4?"Готово":(total>0&&Number(magnet.statusCode)<4?Math.floor(Math.max(0,Math.min(100,done/total*100)))+"% · ":"")+(magnet.status||"Обработка");
     const st=document.createElement("span"); st.className="tile-status"+(Number(magnet.statusCode)===4?" ready":""); st.textContent=statusText;
     info.append(name,more); more.append(sub,st);
     if(magnet.canRemove!==false){
       const downloading=Number(magnet.statusCode)<4;
-      const label=downloading?"✕ Отменить":"🗑 Удалить";
+      const allSeasons=!downloading&&Number(magnet.seasons)>1;
+      const label=downloading?"✕ Отменить":allSeasons?"🗑 Удалить все сезоны":"🗑 Удалить";
       const rm=document.createElement("button"); rm.type="button"; rm.className="tile-remove"+(downloading?" cancel":"");
       rm.textContent=label; rm.title=downloading?"Отменить загрузку":"Удалить из библиотеки"; rm.setAttribute("aria-label",rm.title);
       let armTimer=null;
       rm.addEventListener("click",async e=>{
         e.stopPropagation();
         // Подтверждение вторым нажатием: окна confirm() в WebView приложения не показываются.
-        if(!rm.classList.contains("armed")){ rm.classList.add("armed"); rm.textContent="Точно? Нажмите ещё раз"; armTimer=setTimeout(()=>{rm.classList.remove("armed");rm.textContent=label;},4000); return; }
+        if(!rm.classList.contains("armed")){ rm.classList.add("armed"); rm.textContent=allSeasons?"Точно все сезоны? Нажмите ещё раз":"Точно? Нажмите ещё раз"; armTimer=setTimeout(()=>{rm.classList.remove("armed");rm.textContent=label;},4000); return; }
         clearTimeout(armTimer); rm.disabled=true; rm.textContent=downloading?"Отмена…":"Удаление…";
         try{
-          await api(`/api/magnets/${magnet.id}/${downloading?"cancel":"delete"}`,{method:"POST"});
+          await api(downloading?`/api/magnets/${magnet.id}/cancel`:`/api/cards/${magnet.id}/delete`,{method:"POST"});
           cachedLibrary=cachedLibrary.filter(x=>x.id!==magnet.id);
-          try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
+          saveLibrarySnapshot();
           renderLibrary(false);
         }catch(err){ rm.disabled=false; rm.classList.remove("armed"); rm.textContent="Ошибка: "+(err.message||"не удалось").slice(0,60); setTimeout(()=>{rm.textContent=label;},4000); }
       });
@@ -2808,33 +2227,35 @@ function renderLibrary(animate=true) {
     }
     tile.append(art,info);
     if(Number(magnet.statusCode)===4 && !versions) setupTilePlayback(magnet,tile,art,info);
-    const openTile=()=>{ if(versions) openVersionPicker(versions); else openLibraryModal(magnet); };
+    const openTile=()=>{ if(versions) openVersionPicker(versions); else goWatch(magnet.id); };
     tile.addEventListener("click",openTile);
     tile.addEventListener("keydown",e=>{if(e.target===tile&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openTile();}});
     nodes.push(tile); libraryTiles.set(magnet.id,{tile,sig});
   }
   target.replaceChildren(...nodes);
+  for(const [tile,t] of carryAnim){
+    try { const a=tile.getAnimations().find(x=>x.animationName==="mosaic-clear"); if(a) a.currentTime=t; } catch {}
+  }
   // Скрытые поиском плитки тоже держим: при стирании запроса они вернутся без перестройки.
-  for(const [id,t] of prevTiles) if(!libraryTiles.has(id) && cachedLibrary.some(m=>m.id===id && tileSig(m)===t.sig)) libraryTiles.set(id,t);
-  // FLIP: оставшиеся плитки плавно переезжают со старого места на новое.
+  if(prevTiles.size){
+    const byId=new Map(cachedLibrary.map(m=>[m.id,m]));
+    for(const [id,t] of prevTiles){ if(libraryTiles.has(id)) continue; const m=byId.get(id); if(m && tileSig(m)===t.sig) libraryTiles.set(id,t); }
+  }
+  // FLIP: оставшиеся плитки плавно переезжают со старого места на новое. Сначала все замеры, потом все сдвиги —
+  // иначе каждая плитка вызывала бы пересчёт раскладки.
   if(before.size && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+    const moves=[];
     for(const [id,t] of libraryTiles){
       const b=before.get(id); if(!b || !t.tile.isConnected) continue;
       const r=t.tile.getBoundingClientRect(), dx=b.x-r.left, dy=b.y-r.top;
-      if(!dx && !dy) continue;
-      t.tile.style.transition="none"; t.tile.style.transform=`translate(${dx}px,${dy}px)`;
-      requestAnimationFrame(()=>requestAnimationFrame(()=>{ t.tile.style.transition="transform .5s cubic-bezier(.22,.8,.24,1)"; t.tile.style.transform="";
-        setTimeout(()=>{ t.tile.style.transition=""; },520); }));
+      if(dx || dy) moves.push([t.tile,dx,dy]);
     }
+    for(const [tile,dx,dy] of moves){ tile.style.transition="none"; tile.style.transform=`translate(${dx}px,${dy}px)`; }
+    if(moves.length) requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      for(const [tile] of moves){ tile.style.transition="transform .5s cubic-bezier(.22,.8,.24,1)"; tile.style.transform=""; }
+      setTimeout(()=>{ for(const [tile] of moves) tile.style.transition=""; },520);
+    }));
   }
-}
-function formatMediaInfo(m){
-  const parts=[];
-  if(m.width&&m.height) parts.push(m.width+"×"+m.height);
-  parts.push(m.bitrateMbps?m.bitrateMbps+" Мбит/с":"битрейт н/д");
-  if(m.codec) parts.push(String(m.codec).toUpperCase());
-  if(m.frameRate&&/^\d+\/\d+$/.test(m.frameRate)){const [a,b]=m.frameRate.split("/").map(Number);if(b&&a/b>0)parts.push((Math.round(a/b*100)/100)+" fps");}
-  return parts.join(" · ");
 }
 // Ленивая работа для плиток: постер и анализ видео запрашиваются, только когда плитка подходит к экрану.
 const lazyIO = ("IntersectionObserver" in window) ? new IntersectionObserver(entries=>{
@@ -2869,160 +2290,15 @@ async function getPoster(title) {
   // no-cache: ответ без title_ru мог остаться в кэше браузера (неделя)
   const task=api("/api/poster?q="+encodeURIComponent(title),{cache:"no-cache"}).then(data=>{
     const u=typeof data.poster==="string" && data.poster.startsWith("/api/poster/img/") ? data.poster : (data.poster||null);
-    posterDb()[key]={u,t:Date.now(),r:typeof data.title_ru==="string"?data.title_ru.trim():""}; savePosterDb();
+    posterDb()[key]={u,t:Date.now(),r:typeof data.title_ru==="string"?data.title_ru.trim():"",...(typeof data.animation==="boolean"?{a:data.animation}:{})}; savePosterDb();
     if (data && typeof data.animation === "boolean") recordAnimation(title, data.animation);
     return u;
   }).catch(()=>null);
   posterCache.set(key,task); return task;
 }
-async function signedMirror(link,name=""){
-  // Players have no session cookie, so the server signs a time-limited mirror URL for this link.
-  // No silent fallback to an unsigned URL: it would look fine but return 401 in every external player.
-  const r=await api("/api/file/mirror-url?link="+encodeURIComponent(link)+(name?"&name="+encodeURIComponent(name):""));
-  if(!r||!r.url) throw new Error("Сервер не подготовил фильм к просмотру. Попробуйте ещё раз.");
-  return r.url;
-}
-const IS_DESKTOP=!IS_ANDROID&&!IS_IOS;
-// ---- Contract with the Android app -------------------------------------------------------
-// The app announces itself with window.__suslikApp (>=2) and a SuslikNative bridge, and understands one
-// call: nativePlay({url, title, playlist}). The site decides what is playable; the app does not scrape buttons.
-function nativeApp(){return Number(window.__suslikApp||0)>=2&&!!window.SuslikNative;}
-function nativePlay(payload){
-  const n=window.SuslikNative,msg=JSON.stringify(payload);
-  if(typeof n.postMessage==="function") n.postMessage(msg); else n.playJson(msg);
-}
-function titleForLink(a){
-  if(a.closest(".play-sheet")) return (document.querySelector(".play-sheet-title")||{}).textContent||document.title;
-  const row=a.closest(".file-row,.magnet-card,[data-play-title]");
-  const t=row&&(row.dataset.playTitle||(row.querySelector(".file-path,.result-title")||{}).textContent);
-  return String(t||document.title||"Видео").trim().slice(0,180);
-}
-document.addEventListener("click",e=>{
-  if(!nativeApp()) return;
-  const a=e.target&&e.target.closest?e.target.closest("a"):null;
-  if(!a) return;
-  const isPlay=a.matches('[data-act="player"]');
-  const url=a.dataset.mediaUrl||a.href;
-  if(!isPlay||!/^https?:\/\//i.test(url||"")) return;
-  e.preventDefault();e.stopImmediatePropagation();
-  nativePlay({url,title:titleForLink(a),playlist:a.dataset.playlist||null});
-},true);
-
-function openLibraryModal(magnet) {
-  $("modalTitle").textContent=magnet.name;
-  $("modalMeta").textContent=`${magnet.status} · ID ${magnet.id} · ${formatBytes(magnet.size)} · ${magnet.files.length} file/folder entries`;
-  const target=$("modalFiles"); target.replaceChildren();
-  // Blu-ray main featurette shortcut: largest available M2TS stream.
-  const mainM2ts=(magnet.files||[])
-    .filter(f=>f.type!=="folder" && /\.m2ts$/i.test(String(f.path||f.name||"")) && f.sourceLink)
-    .sort((a,b)=>(Number(b.size)||0)-(Number(a.size)||0))[0];
-  if(mainM2ts){
-    const quickWrap=document.createElement("div");quickWrap.className="file-row";
-    const quickPlay=document.createElement("button");quickPlay.type="button";quickPlay.className="button";
-    quickPlay.textContent="▶ Запустить основной фильм (M2TS · "+formatBytes(mainM2ts.size)+")";
-    quickPlay.title=String(mainM2ts.path||mainM2ts.name||"");
-    const m2tsName=String(mainM2ts.name||String(mainM2ts.path||"main.m2ts").split("/").pop()||"main.m2ts");
-    quickPlay.addEventListener("click",()=>openPlaySheet(mainM2ts,m2tsName));
-    quickWrap.append(quickPlay);target.append(quickWrap);
-  }
-  const query=$("librarySearch").value.trim().toLowerCase();
-  const files=magnet.files.filter(f=>!query||f.path.toLowerCase().includes(query));
-  if(!files.length){const empty=document.createElement("p");empty.className="file-meta";empty.textContent=tr("library.files_pending", null, "Файлы этой раздачи ещё подготавливаются. Пожалуйста, подождите немного.");target.append(empty);}
-  const folderState = new Map();
-  const rows = [];
-  const folderPaths = files.filter(f=>f.type==="folder").map(f=>String(f.path||"").replace(/\/+$/,"")).sort((a,b)=>a.length-b.length);
-  for(const file of files){
-    const filePath=String(file.path||"");
-    const row=document.createElement("div");row.className="file-row mosaic-item";row.style.setProperty("--tile-index", String(target.children.length));
-    row.dataset.filePath=filePath;row.dataset.fileType=file.type==="folder"?"folder":"file";
-    const parentFolders=folderPaths.filter(folder=>folder!==filePath && filePath.startsWith(folder+"/"));
-    const depth=parentFolders.length;
-    row.dataset.depth=String(depth);
-    row.dataset.parentFolders=JSON.stringify(parentFolders);
-    const left=document.createElement("div");left.className="file-path";left.style.paddingLeft=`${depth*18}px`;
-    if(depth>0){const level=document.createElement("span");level.className="file-depth";level.textContent=`L${depth}`;level.title=`Уровень вложенности: ${depth}`;left.append(level);}
-    const icon=document.createElement("span");icon.textContent=file.type==="folder"?"📁 ":(VIDEO_EXT.test(filePath)?"🎬 ":"📄 ");
-    if(file.type==="folder"){
-      const toggle=document.createElement("button");toggle.type="button";toggle.className="folder-toggle secondary";toggle.setAttribute("aria-expanded","false");toggle.textContent="▸";
-      toggle.title="Раскрыть папку";
-      folderState.set(filePath,false);
-      toggle.addEventListener("click",()=>{
-        const expanded=!folderState.get(filePath);folderState.set(filePath,expanded);
-        toggle.textContent=expanded?"▾":"▸";toggle.setAttribute("aria-expanded",String(expanded));toggle.title=expanded?"Свернуть папку":"Раскрыть папку";
-        updateFolderVisibility();
-      });
-      left.append(toggle);
-    }
-    const path=document.createElement("span");path.textContent=filePath;left.append(icon,path);row.append(left);
-    rows.push(row);    const right=document.createElement("div");right.style.cssText="display:flex;align-items:center;gap:8px;flex-wrap:wrap";
-    if(file.size){const size=document.createElement("span");size.className="file-meta";size.textContent=formatBytes(file.size);right.append(size);}
-    if(file.sourceLink){
-      const name=String(file.path||file.name||"").split("/").pop();
-      const watch=document.createElement("button");watch.type="button";watch.className="secondary";watch.textContent="▶ Смотреть";
-      watch.addEventListener("click",()=>openPlaySheet(file,name));right.append(watch);
-    }
-    row.append(right);
-  }
-  function updateFolderVisibility(){
-    for(const row of rows){
-      const parents=JSON.parse(row.dataset.parentFolders||"[]");
-      const visible=parents.every(folder=>folderState.get(folder)===true);
-      row.classList.toggle("folder-collapsed",!visible);
-      row.setAttribute("aria-hidden",String(!visible));
-    }
-  }
-  updateFolderVisibility();
-  for(const row of rows) target.append(row);
-  $("libraryModal").classList.remove("hidden");document.body.style.overflow="hidden";
-}
-function closeLibraryModal(){$("libraryModal").classList.add("hidden");document.body.style.overflow="";}
-$("closeLibraryModal").addEventListener("click",closeLibraryModal);
-$("libraryModal").addEventListener("click",e=>{if(e.target===$("libraryModal"))closeLibraryModal();});
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closeLibraryModal();});
+// «Назад» со страницы фильма может вернуть сохранённую браузером страницу: там старые прогресс и отметки
+window.addEventListener("pageshow",e=>{ if(e.persisted&&webLibraryNeeded()&&cachedLibrary.length) loadLibrary(); });
 try { const snapshot=webLibraryNeeded()?JSON.parse(localStorage.getItem(LIBRARY_SNAPSHOT_KEY)||"null"):null; if(snapshot && Array.isArray(snapshot.magnets)){ cachedLibrary=snapshot.magnets.filter(m=>!isVoiceOverOnly(m)); renderLibrary(); classifyAnimation(); const when=new Date(snapshot.savedAt).toLocaleString(); $("libraryStatus").textContent=tr("library.snapshot_loaded", { when }, `Показана сохранённая копия медиатеки от ${when}. Нажмите «Обновить», чтобы синхронизировать список.`); } } catch {}
-renderHistory();
-// Обновить active magnet entries in the local history automatically. Poll conservatively.
-let historyPollBusy = false;
-async function refreshActiveHistory() {
-  if (historyPollBusy || document.hidden) return;
-  historyPollBusy = true;
-  try {
-    const active = readHistory().filter(item => item.magnetId && !item.ready && !item.cancelled && !item.failed).slice(0, 12);
-    for (const item of active) {
-      try {
-        const status = await api(`/api/magnets/${item.magnetId}`);
-        const size = Number(status.size) || 0;
-        const downloaded = Number(status.downloaded) || 0;
-        const ready = Boolean(status.ready || Number(status.statusCode) === 4);
-        const failed = Number(status.statusCode) >= 5;
-        updateHistory(item.value, {
-          title: status.filename || item.title || "Загрузка по magnet-ссылке",
-          status: ready ? "Готово" : (failed ? (status.status || "Ошибка") : (status.status || "Загружается")),
-          percent: ready ? 100 : (size > 0 ? Math.floor(Math.min(100, downloaded / size * 100)) : null),
-          ready,
-          failed,
-          lastCheckedAt: Date.now()
-        });
-      } catch (err) {
-        // Keep the last known state on transient network/API errors.
-      }
-    }
-  } finally { historyPollBusy = false; }
-}
-// Опрос статуса загрузок: 5 с первые 2 минуты, затем 15 с, после 10 минут — 30 с. Нет активных загрузок — нет запросов.
-let historyPollTimer=null, historyPollSince=Date.now();
-function hasActiveHistory(){ try { return readHistory().some(item => item.magnetId && !item.ready && !item.cancelled && !item.failed); } catch { return false; } }
-function scheduleHistoryPoll(){
-  clearTimeout(historyPollTimer); historyPollTimer=null;
-  if (document.hidden || !hasActiveHistory()) return;
-  const age=Date.now()-historyPollSince;
-  historyPollTimer=setTimeout(async()=>{ historyPollTimer=null; await refreshActiveHistory(); scheduleHistoryPoll(); }, age<120e3?5000:age<600e3?15000:30000);
-}
-// Новая загрузка в истории: снова начинаем с частого опроса, если опрос сейчас не запланирован.
-window.ensureHistoryPoll=()=>{ if(!historyPollTimer && !historyPollBusy){ historyPollSince=Date.now(); scheduleHistoryPoll(); } };
-refreshActiveHistory().finally(scheduleHistoryPoll);
-document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ refreshActiveHistory().finally(scheduleHistoryPoll); } else clearTimeout(historyPollTimer); });
-
 checkSession();
 </script>
 
@@ -3031,29 +2307,10 @@ checkSession();
   var isAndroid = /Android/i.test(navigator.userAgent || "");
   if (!isAndroid) return;
   document.documentElement.classList.add("android-device");
-  var hidePotPlayer = function (root) {
-    if (!root || !root.querySelectorAll) return;
-    root.querySelectorAll("button,a,[role='button']").forEach(function (el) {
-      if (/potplayer/i.test((el.textContent || "") + " " + (el.getAttribute("aria-label") || ""))) {
-        el.remove();
-      }
-    });
-  };
-  hidePotPlayer(document);
-  new MutationObserver(function (records) {
-    records.forEach(function (record) {
-      record.addedNodes.forEach(function (node) {
-        if (node.nodeType === 1) {
-          if (/potplayer/i.test(node.textContent || "")) hidePotPlayer(node.parentNode || node);
-          hidePotPlayer(node);
-        }
-      });
-    });
-  }).observe(document.documentElement, { childList: true, subtree: true });
 })();
 </script>
 
-<script src="redesign.js?v=6" defer></script>
-<script src="home.js?v=8" defer></script>
+<script src="home.js?v=13" defer></script>
+<script src="order.js?v=3" defer></script>
 </body>
 </html>

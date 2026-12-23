@@ -12,7 +12,8 @@ const { verifyActivityToken } = require("../services/activity");
 function clientKey(req) {
   const auth = String(req.get("Authorization") || "");
   const m = /^Bearer\s+(sa_[0-9a-f]{20,80})$/i.exec(auth);
-  if (m && verifyActivityToken(m[1])) return "sa:" + crypto.createHash("sha256").update(m[1]).digest("hex").slice(0, 32);
+  const actUser = m ? verifyActivityToken(m[1]) : null;
+  if (actUser && actUser.id) return "sa:" + crypto.createHash("sha256").update(String(actUser.id)).digest("hex").slice(0, 32);
   return ipKey(req);
 }
 
@@ -72,6 +73,24 @@ const mirrorUrlLimiter = rateLimit({
   handler: (req, res, next, options) => res.status(options.statusCode).json({ error: "Слишком много запросов." })
 });
 
+// HLS (docs/HLS.md §12): master.m3u8 и админка, отдельно — запросы кодировщика и CDN к /internal/hls; как mirrorUrlLimiter
+const hlsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  handler: (req, res, next, options) => res.status(options.statusCode).json({ error: "Слишком много запросов." })
+});
+
+const hlsInternalLimiter = rateLimit({
+  keyGenerator: ipKey,
+  windowMs: 60 * 1000,
+  limit: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  handler: (req, res, next, options) => res.status(options.statusCode).json({ error: "Слишком много запросов." })
+});
+
 const searchLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 15,
@@ -104,7 +123,8 @@ const anonReportLimiter = rateLimit({
   limit: 5,
   standardHeaders: "draft-7",
   legacyHeaders: false,
-  skip: req => !!(req.session && req.session.authenticated)
+  // вошедший — тем же resolveAuth, что у API (отозванный сеанс — уже аноним; приложение с X-Device-Token — нет)
+  skip: req => !!require("./auth").resolveAuth(req)
 });
 
 // Служебные запросы по X-Update-Token (выпуск, статус, отчёты) и первая загрузка беты по коду: CI и владелец шлют их
@@ -189,6 +209,8 @@ module.exports = {
   posterLimiter,
   mediaInfoLimiter,
   mirrorUrlLimiter,
+  hlsLimiter,
+  hlsInternalLimiter,
   searchLimiter,
   mirrorLimiter,
   reportLimiter,

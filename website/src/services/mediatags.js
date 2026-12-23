@@ -60,6 +60,17 @@ function tagsFromStreams(streams) {
   return tags;
 }
 
+/** Кодеки звуковых дорожек (без повторов, нижний регистр): для direct_ok в hls.js — метки ставятся только для DTS. */
+function audioCodecsFromStreams(streams) {
+  const out = [];
+  for (const s of Array.isArray(streams) ? streams : []) {
+    if (!s || s.codec_type !== "audio") continue;
+    const c = String(s.codec_name || "").toLowerCase().trim().slice(0, 32);
+    if (c && !out.includes(c)) out.push(c);
+  }
+  return out.slice(0, 16);
+}
+
 function probeTags(url) {
   return new Promise((resolve, reject) => {
     const args = ["-v", "error", "-rw_timeout", "12000000", "-user_agent", "Mozilla/5.0", "-analyzeduration", "10000000",
@@ -83,12 +94,14 @@ function probeTags(url) {
         const durationSec = Math.round(Number(format.duration || (v && v.duration)) || 0);
         const rawBitrate = Number(format.bit_rate || (v && v.bit_rate)) || 0;
         const bitrateMbps = rawBitrate > 0 ? Math.round((rawBitrate / 1000000) * 10) / 10 : 0;
-        const meta = (v || durationSec || bitrateMbps) ? {
+        const acodecs = audioCodecsFromStreams(streams);
+        const meta = (v || durationSec || bitrateMbps || acodecs.length) ? {
           w: v ? (Number(v.width) || 0) : 0,
           h: v ? (Number(v.height) || 0) : 0,
           codec: v ? (v.codec_name || "") : "",
           durationSec,
-          bitrateMbps
+          bitrateMbps,
+          acodecs
         } : null;
         resolve({ tags, meta });
       } catch { reject(new Error("Не удалось разобрать ответ ffprobe.")); }
@@ -99,6 +112,8 @@ function probeTags(url) {
 const mainFileMemo = new WeakMap();
 const linkHashMemo = new Map();
 const profileCache = new Map();
+let storeRev = 0;
+let snapshotMemo = null;
 
 function getMainFileMemoized(m) {
   if (!m || !Array.isArray(m.files)) return null;
@@ -128,8 +143,10 @@ async function work() {
         const direct = await resolveDirectUrl(parsed);
         const res = await withFfprobeSlot(() => probeTags(direct.toString()), { background: true });
         store.set(job.id, { t: res.tags, meta: res.meta, at: Date.now() });
+        storeRev++;
       } catch (err) {
         store.set(job.id, { f: Date.now(), n: ((prev && prev.n) || 0) + 1 });
+        storeRev++;
         console.warn(`[tags] раздача ${job.id}: ${err.userMessage || err.message}`.slice(0, 200));
       }
       persist();
@@ -145,6 +162,18 @@ async function work() {
  * известные метки. [prune] — только когда список настоящий (не устаревшая копия и не пустой).
  */
 function snapshot(magnets, prune) {
+  const pendingNow = queue.length + (running ? 1 : 0);
+  if (
+    snapshotMemo &&
+    snapshotMemo.magnets === magnets &&
+    snapshotMemo.storeRev === storeRev &&
+    snapshotMemo.storeSize === store.size &&
+    snapshotMemo.metaSize === mediaMetadataCache.size &&
+    snapshotMemo.pending === pendingNow &&
+    (!prune || snapshotMemo.pruned)
+  ) {
+    return snapshotMemo.result;
+  }
   if (prune) {
     // раздача пропала из списка — запись удаляется, только если её нет дольше GONE_MS (сбой AllDebrid не стирает разбор)
     const present = new Set(magnets.map(m => String(m.id)));
@@ -155,7 +184,13 @@ function snapshot(magnets, prune) {
       if (!missingSince.has(id)) missingSince.set(id, now);
       else if (now - missingSince.get(id) > GONE_MS) { store.delete(id); profileCache.delete(id); missingSince.delete(id); dropped = true; }
     }
-    if (dropped) persist();
+    for (const id of [...profileCache.keys()]) {
+      if (!present.has(id)) profileCache.delete(id);
+    }
+    if (dropped) {
+      storeRev++;
+      persist();
+    }
   }
   for (const m of magnets) {
     if (Number(m.statusCode) !== 4) continue;
@@ -222,12 +257,24 @@ function snapshot(magnets, prune) {
           streams,
           tags: tagList
         });
+        if (profileCache.size >= 5000) profileCache.delete(profileCache.keys().next().value);
         profileCache.set(idStr, { sig, profile: prof });
         profiles[m.id] = prof;
       }
     }
   }
-  return { tags, profiles, pending: queue.length + (running ? 1 : 0) };
+  const finalPending = queue.length + (running ? 1 : 0);
+  const result = { tags, profiles, pending: finalPending };
+  snapshotMemo = {
+    magnets,
+    storeRev,
+    storeSize: store.size,
+    metaSize: mediaMetadataCache.size,
+    pending: finalPending,
+    pruned: Boolean(prune),
+    result
+  };
+  return result;
 }
 
 const RESOLUTION_SCORES = {
@@ -429,6 +476,7 @@ function buildMediaVariant({
 module.exports = {
   snapshot,
   tagsFromStreams,
+  audioCodecsFromStreams,
   pickMainFile,
   store,
   buildMediaVariant,
