@@ -11,6 +11,7 @@ const { libraryChanged } = require("./services/library");
 // Routers
 const authRoutes = require("./routes/auth");
 const libraryRoutes = require("./routes/library");
+const cardsRoutes = require("./routes/cards");
 const favoritesRoutes = require("./routes/favorites");
 const magnetsRoutes = require("./routes/magnets");
 const searchRoutes = require("./routes/search");
@@ -33,6 +34,8 @@ const orders = require("./services/orders");
 
 function createApp() {
   const app = express();
+  // Постоянные записи каталога (docs/HLS.md §21): до первых событий HLS и первой чистки данных
+  if (config.HLS_ENABLED) require("./services/cards").init();
 
   app.disable("x-powered-by");
 
@@ -81,7 +84,7 @@ function createApp() {
   }
 
   // Something changed through the site/apps: the short library cache is dropped
-  const LIBRARY_CHANGES = /^\/api\/(?:magnets|torrents|search\/add)(?:\/|$)/;
+  const LIBRARY_CHANGES = /^\/api\/(?:magnets|torrents|search\/add|cards)(?:\/|$)/;
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD" && LIBRARY_CHANGES.test(req.path)) {
       res.on("finish", () => {
@@ -111,6 +114,7 @@ function createApp() {
   // Mount API routes
   app.use(authRoutes);
   app.use(libraryRoutes);
+  app.use(cardsRoutes);
   app.use(favoritesRoutes);
   app.use(magnetsRoutes);
   app.use(searchRoutes);
@@ -144,7 +148,7 @@ function createApp() {
           if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);
         } else if (
           /\.woff2$/i.test(filePath) ||
-          (/\.(?:css|js)$/i.test(filePath) && res.req && res.req.query && res.req.query.v)
+          (/\.(?:css|js|json)$/i.test(filePath) && res.req && res.req.query && res.req.query.v)
         ) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         }
@@ -152,9 +156,15 @@ function createApp() {
     })
   );
 
-  // SPA fallback
+  // Страница привязки устройства /link — та же главная. Остальные неизвестные адреса — на главную: по чужому пути
+  // («/ api/…» с пробелом) её скрипты и запросы «api/…» уходили не туда, и оставалась пустая заставка.
+  // Относительный адрес: сайт может стоять под путём (/media/, docs/MIGRATION.md)
   app.get("*path", (req, res, next) => {
     if (req.path.startsWith("/api/")) return res.status(404).json({ error: "Не найдено." });
+    if (!/^\/link\/?$/.test(req.path)) {
+      const depth = (req.path.match(/\//g) || []).length - 1;
+      return res.redirect(302, "../".repeat(depth) || "./");
+    }
     if (sendPrecompressed(req, res, "index.html")) return;
     const page = precompressed("index.html");
     if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);

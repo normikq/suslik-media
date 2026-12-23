@@ -165,7 +165,8 @@ test('интеграция: образец → v1 и v1-copy через загл
       assert.equal(x.fps, 23.976);
     }
     assert.deepEqual(m.audio.map((a) => [a.dir, a.src_index, a.codec, a.channels, a.language, a.name, a.default]),
-      [['a0', 1, 'mp4a.40.2', 2, 'ru', 'Русский (Дубляж)', true], ['a1', 2, 'mp4a.40.2', 2, 'en', 'English', false]]);
+      // оригинал первым, дубляж — по умолчанию (plan.orderAudio)
+      [['a0', 2, 'mp4a.40.2', 2, 'en', 'English', false], ['a1', 1, 'mp4a.40.2', 2, 'ru', 'Русский (Дубляж)', true]]);
     assert.deepEqual(m.subtitles, [{ dir: 's0', src_index: 3, language: 'ru', name: 'Русские (полные)', forced: false }]);
     assert.deepEqual(m.skipped, []);
     assert.equal(m.tonemapped, false);

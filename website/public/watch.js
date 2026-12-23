@@ -56,13 +56,34 @@
     return pl.file ? [{ season: null, episode: null, file: pl.file }] : [];
   }
 
+  /** Путь этого файла или прежний путь его места (обновлённая раздача, docs/HLS.md §21). */
+  function samePlace(file, path) { return file.path === path || (Array.isArray(file.was) && file.was.includes(path)); }
+
+  /**
+   * Прежний адрес части сериала (/watch/<id 2 сезона>, docs/HLS.md §21.6) → { q, own: её пункты }. Путь и номер сезона
+   * там значили её файл, а не одноимённый файл первого сезона.
+   */
+  function fromOldAddress(pl, others, id, q) {
+    const mine = x => Array.isArray(x.file.from) && x.file.from.some(k => k.startsWith(id + "|"));
+    const own = flatItems(pl).filter(mine);
+    const out = Object.assign({}, q);
+    if (q.f) {
+      const hit = flatItems(pl).concat(others || []).find(x => Array.isArray(x.file.from) && x.file.from.includes(id + "|" + q.f));
+      if (hit) out.f = hit.file.path;
+    } else if (own.length && (q.s != null || q.e != null)) {
+      const seasons = [...new Set(own.map(x => x.season))];
+      if (seasons.length === 1) out.s = seasons[0];
+    }
+    return { q: out, own };
+  }
+
   /** Что открыть: ?f — по пути, ?s&e — серия, иначе сохранённый путь (savedPath), иначе первый пункт. */
   function pickItem(pl, q, savedPath) {
     const all = flatItems(pl);
     if (!all.length) return null;
     q = q || {};
     if (q.f) {
-      const hit = all.find(x => x.file.path === q.f);
+      const hit = all.find(x => x.file.path === q.f) || all.find(x => samePlace(x.file, q.f));
       if (hit) return hit;
     }
     if (q.s != null || q.e != null) {
@@ -73,7 +94,7 @@
       }
     }
     if (savedPath) {
-      const hit = all.find(x => x.file.path === savedPath);
+      const hit = all.find(x => x.file.path === savedPath) || all.find(x => samePlace(x.file, savedPath));
       if (hit) return hit;
     }
     return all[0];
@@ -227,12 +248,10 @@
     return (i === 0 ? String(Math.round(n)) : n.toFixed(1).replace(".", ",")) + " " + units[i];
   }
 
-  /** Подпись версии: «4K · HDR · 58,2 ГБ». */
-  function versionLabel(m, tags) {
-    const parts = [qualityOf(m)].concat(tags || []).filter(Boolean);
-    const size = formatBytes(m && m.size);
-    if (size) parts.push(size);
-    return parts.length ? parts.join(" · ") : String((m && m.name) || "Версия");
+  /** Подпись версии: «4K» (без веса и меток звука); одинаковые различает номер. */
+  function versionLabel(m, tags, n) {
+    const q = qualityOf(m);
+    return (q || "Версия") + (n ? " " + n : "");
   }
 
   const groupDigits = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
@@ -337,12 +356,14 @@
       document.title = "Вход — Suslik Media";
       return only("wpLogin");
     }
+    const watchReady = loadWatch(); // прогресс — одновременно с медиатекой, а не после неё
     let lib;
     try { lib = await api("/api/library?hls=1"); } catch (e) { return showMissing(e.message); } // только то, что есть на CDN
     const L = root.SuslikLibrary;
     const list = (lib.magnets || []).filter(m => !L.isVoiceOverOnly(m));
     L.setPosterDb(readJson(POSTER_STORE_KEY));
-    const m = list.find(x => String(x.id) === P.id);
+    // запись могла слиться с другой: прежние адреса /watch/<id> открывают её же
+    const m = list.find(x => String(x.id) === P.id) || list.find(x => Array.isArray(x.aliases) && x.aliases.includes(P.id));
     if (!m) return showMissing();
     if (Number(m.statusCode) !== 4) return showMissing("Раздача ещё не готова: " + (m.status || "скачивается") + ". Загляните позже.");
     let pl;
@@ -353,6 +374,17 @@
       pl = { type: "movie", file: main.file };
       others = otherFiles(pl, m.files);
     }
+    let q = parseQuery(location.search);
+    let part = [];
+    if (String(m.id) !== P.id) {
+      const old = fromOldAddress(pl, others, P.id, q);
+      q = old.q;
+      part = old.own;
+      const keep = new URLSearchParams();
+      for (const k of ["f", "s", "e", "t"]) if (q[k] != null) keep.set(k, String(q[k]));
+      const search = keep.toString();
+      history.replaceState(history.state, "", P.siteBase + "/watch/" + encodeURIComponent(m.id) + (search ? "?" + search : ""));
+    }
     const kind = kindOf(pl, pl && L.isCollection(pl, m));
     if (kind === "none") return showMissing("В раздаче нет видео, которое можно открыть.");
     Object.assign(S, { m, pl, others, kind, list, L, title: L.tileTitle(m), aiReadyAt: Number(lib.aiTitleReadyAt) || 0 });
@@ -362,19 +394,18 @@
     renderVersions();
     renderShelf();
     renderAi();
-    loadTags();
     loadDetails();
 
     // Где остановились — до выбора серии (без ?s&e/?f): не дольше 3 с
-    const q = parseQuery(location.search);
     let watchLate = false;
-    const watchReady = loadWatch();
     await Promise.race([watchReady, new Promise(r => setTimeout(() => { watchLate = true; r(); }, 3000))]);
     let saved = null;
     if (kind !== "movie") {
       let best = null;
-      for (const it of flatItems(pl)) { const w = S.watch.get(m.id + "|" + it.file.path); if (w && (!best || w.at > best.at)) best = { at: w.at, path: it.file.path }; }
-      saved = best ? best.path : readJson(LAST_EP_KEY)[m.id] || null;
+      // прежний адрес сезона открывает этот сезон, адрес сериала — где остановились
+      const scope = part.length ? part : flatItems(pl);
+      for (const it of scope) { const w = S.watch.get(m.id + "|" + it.file.path); if (w && (!best || w.at > best.at)) best = { at: w.at, path: it.file.path }; }
+      saved = best ? best.path : part.length ? part[0].file.path : readJson(LAST_EP_KEY)[m.id] || null;
     }
     const item = pickAny(q, saved);
     if (kind !== "movie" && !location.search.match(/[?&](?:s|e|f)=/)) {
@@ -419,10 +450,8 @@
     $("wpOrig").textContent = orig && orig.toLowerCase() !== title.toLowerCase() ? orig : "";
     show($("wpOrig"), $("wpOrig").textContent !== "");
     S.shownTitle = title;
-    const tags = S.L.collapseTags(S.L.getItemTags(S.m));
-    const quality = [qualityOf(S.m)].concat(tags).filter(Boolean).join(", ");
     const rows = factRows(d && d.found ? d : {}, {
-      year: S.L.releaseYear(S.m), quality, sizeText: formatBytes(S.m.size), kind: S.kind
+      year: S.L.releaseYear(S.m), kind: S.kind
     });
     const tb = $("wpFacts");
     tb.replaceChildren();
@@ -433,7 +462,7 @@
     }
     const badges = $("wpBadges");
     badges.replaceChildren();
-    for (const b of [qualityOf(S.m)].concat(tags).filter(Boolean)) badges.append(el("span", "wp-badge", b));
+    show(badges, false); // качество и метки звука на странице не показываем
     if (d && d.overview) {
       $("wpAboutTitle").textContent = aboutTitle(title, S.kind);
       $("wpOverview").textContent = d.overview;
@@ -444,9 +473,10 @@
 
   // «Смотрите также»: готовые раздачи той же категории (если мало — любые), до 6 штук
   function renderRelated() {
-    const L = S.L, cat = L.getItemCategory ? L.getItemCategory(S.m) : null;
+    const L = S.L, anim = readJson("animCacheV1") || {}; // ответы о мультфильмах, их собирает главная
+    const cat = L.getItemCategory ? L.getItemCategory(S.m, anim) : null;
     const ready = S.list.filter(x => x.id !== S.m.id && Number(x.statusCode) === 4);
-    const same = cat ? ready.filter(x => L.getItemCategory(x) === cat) : [];
+    const same = cat ? ready.filter(x => L.getItemCategory(x, anim) === cat) : [];
     const picked = same.concat(ready.filter(x => same.indexOf(x) < 0)).slice(0, 6);
     if (!picked.length) return;
     const grid = $("wpRelatedGrid");
@@ -465,7 +495,7 @@
       }
       art.append(img);
       const year = L.releaseYear ? L.releaseYear(x) : null;
-      a.append(art, el("span", "wp-rel-title", L.tileTitle(x)), el("span", "wp-rel-sub", [year, formatBytes(x.size)].filter(Boolean).join(" · ")));
+      a.append(art, el("span", "wp-rel-title", L.tileTitle(x)), el("span", "wp-rel-sub", year ? String(year) : ""));
       grid.append(a);
     }
     show($("wpRelated"), true);
@@ -500,15 +530,6 @@
       $("wpFactsNote").textContent = "Подробности о фильме сервер пока не нашёл.";
       show($("wpFactsNote"), !info.overview);
     } catch (e) { /* без описания */ }
-  }
-
-  function loadTags() {
-    api("/api/tags").then(r => {
-      if (!r || !r.tags) return;
-      S.L.setServerTags(r.tags); // метки сервера по самому файлу (ffprobe) точнее, чем по названию
-      renderHead(S.details || {});
-      renderVersions();
-    }).catch(() => {});
   }
 
   function loadWatch() {
@@ -609,9 +630,13 @@
     box.replaceChildren();
     show($("wpVersionsBox"), Boolean(group && group.length > 1));
     if (!group || group.length < 2) return;
+    const seen = new Map();
+    const sameQ = new Map();
+    for (const v of group) sameQ.set(qualityOf(v), (sameQ.get(qualityOf(v)) || 0) + 1);
     for (const v of group) {
-      const tags = S.L.collapseTags(S.L.getItemTags(v));
-      const a = el("a", "wp-chip" + (v.id === S.m.id ? " on" : ""), versionLabel(v, tags));
+      const q = qualityOf(v);
+      const n = sameQ.get(q) > 1 ? (seen.set(q, (seen.get(q) || 0) + 1), seen.get(q)) : 0;
+      const a = el("a", "wp-chip" + (v.id === S.m.id ? " on" : ""), versionLabel(v, null, n));
       a.href = "./" + encodeURIComponent(v.id);
       a.title = v.name || "";
       if (v.id === S.m.id) a.setAttribute("aria-current", "page");
@@ -673,7 +698,8 @@
   // ---------- Плеер ----------
 
   function pickAny(q, saved) {
-    return (q.f && S.others.find(x => x.file.path === q.f)) || pickItem(S.pl, q, saved);
+    const exact = q.f && flatItems(S.pl).concat(S.others).find(x => x.file.path === q.f);
+    return exact || (q.f && S.others.find(x => samePlace(x.file, q.f))) || pickItem(S.pl, q, saved);
   }
   function watchEntry(item) { return S.watch.get(S.m.id + "|" + item.file.path) || null; }
 
@@ -769,7 +795,11 @@
   // Адрес зеркала (подписанный, 12 ч) для внешнего плеера — один раз на файл
   function mirrorUrl(item) {
     const f = item.file;
-    if (!f.sourceLink) return Promise.reject(new Error("Ссылка на файл ещё не готова — обновите медиатеку."));
+    if (!f.sourceLink) {
+      return Promise.reject(new Error(Array.isArray(f.at) || S.m.gone
+        ? "Файла больше нет в облаке: его можно смотреть только на сайте."
+        : "Ссылка на файл ещё не готова — обновите медиатеку."));
+    }
     if (!S.mirror.has(f.path)) {
       const name = f.name || basename(f.path) || "video";
       const job = api("/api/file/mirror-url?link=" + encodeURIComponent(f.sourceLink) + "&name=" + encodeURIComponent(name))
@@ -820,7 +850,8 @@
     if (audio.length > 1) {
       audio.forEach((t, i) => {
         const on = t.index === state.audioIndex;
-        const b = el("button", "wp-choice" + (on ? " on" : ""), trackLabel(t, i));
+        // название — уже готовое от сервера (master.m3u8, services/track-name.js)
+        const b = el("button", "wp-choice" + (on ? " on" : ""), (t && typeof t.name === "string" && t.name.trim()) || trackLabel(t, i));
         b.type = "button";
         b.setAttribute("role", "radio");
         b.setAttribute("aria-checked", String(on));
@@ -894,7 +925,7 @@
   }
 
   return {
-    sitePaths, parseQuery, kindOf, flatItems, otherFiles, resumeSec, clockText, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
+    sitePaths, parseQuery, kindOf, flatItems, otherFiles, fromOldAddress, resumeSec, clockText, pickItem, nextItem, itemQuery, shortName, headingText, documentTitle,
     watchBadge, trackLabel, qualityOptions, subtitleOptions, overlayFor, playerHref, qualityOf, versionLabel,
     formatBytes, runtimeText, dateText, factRows, aboutTitle
   };

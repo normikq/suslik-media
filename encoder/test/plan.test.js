@@ -210,7 +210,7 @@ test('масштаб на видеокарте (gpuScale): scale_cuda, кадр�
   const retry = { ...plan, gpu: false };
   const r = buildFfmpegArgs(g, retry, '/src.mkv', '/w');
   assert.ok(!r.includes('-hwaccel_output_format'));
-  assert.match(r[r.indexOf('-filter_complex') + 1], /^\[0:0\]format=yuv420p,split=2/);
+  assert.match(r[r.indexOf('-filter_complex') + 1], /^\[0:0\]scale=1920:1080,format=yuv420p,split=2/);
 });
 
 test('самопроверка scale_cuda: без ffmpeg — причина, а не исключение', async () => {
@@ -235,10 +235,10 @@ test('v1 в 10 битах: main10, p010le, у 720p свои cq и пресет; 
   assert.match(s, /-preset p2 -tune hq -profile:v main10 -rc vbr -cq 25 .*-maxrate \d+/);
   // на CPU (повтор после сбоя) — тот же формат
   const c = buildFfmpegArgs(t, { ...sdr, gpu: false }, '/src.mkv', '/w');
-  assert.ok(c[c.indexOf('-filter_complex') + 1].startsWith('[0:0]format=p010le,split=2'));
+  assert.ok(c[c.indexOf('-filter_complex') + 1].startsWith('[0:0]scale=1920:1080,format=p010le,split=2'));
   // HDR: libplacebo сразу в p010le
   const h = buildFfmpegArgs({ ...t, tonemapPath: { mode: 'libplacebo', device: { index: 0 } } }, { ...buildPlan(probeReq, 'v1'), tonemapPath: 'libplacebo' }, '/src.mkv', '/w');
-  assert.match(h[h.indexOf('-filter_complex') + 1], /libplacebo=w=1920:h=\d+:format=p010le:.*,format=p010le,split=2/);
+  assert.match(h[h.indexOf('-filter_complex') + 1], /libplacebo=w=1920:h=\d+:format=p010le:.*,split=2/);
   // единственная ступень (исходник 720p) — настройки верхней
   const one = buildFfmpegArgs(t, buildPlan(copyProbe(1280, 720), 'v1'), '/src.mkv', '/w').join(' ');
   assert.match(one, /-preset p4 -tune hq -profile:v main10 -rc vbr -cq 23 /);
@@ -278,4 +278,24 @@ test('потолок битрейта по исходнику: 1080p ≤ 70 % в
   const a = buildFfmpegArgs({ ...cfg, tenBit: true, cq720: 25, nvencPreset720: 'p2' }, buildPlan(ayda, 'v1'), '/src.mkv', '/w').join(' ');
   assert.match(a, /-maxrate 2510200 -bufsize 5020400/);
   assert.match(a, /-maxrate 1004080 -bufsize 2008160/);
+});
+
+test('звук: до 8 дорожек — оригинал, дубляж, русские студии, прочие, комментарии; по умолчанию — как в файле', () => {
+  const t = (index, language, title, d = false) => ({ index, codec_type: 'audio', language, title, default: d, channels: 6 });
+  const audio = [
+    t(1, 'rus', 'Dub | DD 5.1 @ 640 kbps - Blu-ray EUR', true), t(2, 'rus', 'Dub | DTS 5.1 - Custom'),
+    t(3, 'rus', 'AVO | DTS 5.1 - Yu.Serbin'), t(4, 'rus', 'MVO | LostFilm'), t(5, 'rus', 'AVO | V.Nazarov'),
+    t(6, 'ukr', 'Дубляж'), t(7, 'rus', 'Комментарии режиссёра'), t(8, 'eng', 'Original | TrueHD Atmos 7.1'),
+    t(9, 'eng', 'Commentary'), t(10, 'rus', 'P | Jaskier'),
+  ];
+  const probe = JSON.parse(JSON.stringify(probeReq));
+  probe.streams = [probe.streams.find((s) => s.codec_type === 'video'), ...audio];
+  const plan = buildPlan(probe, 'v1');
+  assert.deepEqual(plan.audio.map((a) => a.src_index), [8, 1, 2, 3, 4, 5, 10, 6], 'оригинал не теряется, комментарии — за пределом');
+  assert.deepEqual(plan.audio.map((a) => a.dir), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
+  assert.equal(plan.audio.find((a) => a.default).src_index, 1, 'по умолчанию — дубляж, как отмечено в файле');
+  assert.deepEqual(plan.skipped.filter((s) => s.reason === 'limit').map((s) => s.src_index), [7, 9]);
+  // без пометки «Original»: оригинал — первая не русская дорожка
+  probe.streams = [probe.streams[0], t(1, 'rus', 'Дубляж', true), t(2, 'rus', 'MVO'), t(3, 'eng', '')];
+  assert.deepEqual(buildPlan(probe, 'v1').audio.map((a) => a.src_index), [3, 1, 2]);
 });

@@ -131,6 +131,7 @@ const VARIANT_OFFSETS_FILE = path.join(DATA_DIR, "variant-offsets.json"); // п�
 const HLS_ASSETS_FILE = path.join(DATA_DIR, "hls-assets.json");
 const HLS_ALIASES_FILE = path.join(DATA_DIR, "hls-aliases.json");
 const HLS_QUEUE_FILE = path.join(DATA_DIR, "hls-queue.json");
+const CARDS_FILE = path.join(DATA_DIR, "cards.json"); // постоянные записи каталога (services/cards.js)
 
 // Заказ фильмов (docs/AI-ORDER.md, services/orders.js): заказы и индекс «фильм TMDB → раздачи»
 const ORDERS_FILE = path.join(DATA_DIR, "orders.json");
@@ -232,6 +233,7 @@ module.exports = {
   HLS_ASSETS_FILE,
   HLS_ALIASES_FILE,
   HLS_QUEUE_FILE,
+  CARDS_FILE,
   ORDERS_FILE,
   TMDB_INDEX_FILE,
   OWNER_USER_ID,

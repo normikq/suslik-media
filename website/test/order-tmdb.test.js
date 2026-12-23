@@ -317,6 +317,26 @@ test("(n) запрос — название до подзаголовка: ед�
   assert.equal(res.film.id, 9);
 });
 
+test("(n2) «Властелин колец»: дословно — мультфильм 1978, но трилогия с подзаголовками популярнее — спросить", async () => {
+  t._reset();
+  const old = { id: 123, title: "Властелин колец", original_title: "The Lord of the Rings", release_date: "1978-11-15", popularity: 12 };
+  const fellowship = { id: 120, title: "Властелин колец: Братство кольца", original_title: "The Lord of the Rings: The Fellowship of the Ring", release_date: "2001-12-18", popularity: 110 };
+  const king = { id: 122, title: "Властелин колец: Возвращение короля", original_title: "The Lord of the Rings: The Return of the King", release_date: "2003-12-01", popularity: 95 };
+  const { fn } = makeFake({ searchMovie: [old, fellowship, king], movies: { 123: { ...old, runtime: 132 }, 120: { ...fellowship, runtime: 178 }, 122: { ...king, runtime: 201 } } });
+  t._setHttp(fn);
+  const res = await t.resolveFilm({ kind: "movie", titles: ["властелин колец"], year: null });
+  assert.equal(res.status, "many");
+  assert.deepEqual(res.choices.map(c => c.id).sort(), [120, 122, 123]);
+  // продолжение примерно так же популярно, как точное совпадение («Дюна» и «Дюна: Часть вторая») — берётся точное
+  t._reset();
+  const dune = { id: 438631, title: "Дюна", original_title: "Dune", release_date: "2021-09-15", popularity: 60 };
+  const two = { id: 693134, title: "Дюна: Часть вторая", original_title: "Dune: Part Two", release_date: "2024-02-27", popularity: 90 };
+  t._setHttp(makeFake({ searchMovie: [dune, two], movies: { 438631: { ...dune, runtime: 155 } } }).fn);
+  const d = await t.resolveFilm({ kind: "movie", titles: ["дюна"], year: null });
+  assert.equal(d.status, "one");
+  assert.equal(d.film.id, 438631);
+});
+
 test("(o) сериал и год не первого сезона: находится и берётся сезон этого года", async () => {
   t._reset();
   const show = { id: 1396, name: "Во все тяжкие", original_name: "Breaking Bad", first_air_date: "2008-01-20", popularity: 90 };

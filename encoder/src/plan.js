@@ -2,7 +2,7 @@
 
 // План кодирования и аргументы ffmpeg для профилей v1 и v1-copy (docs/HLS.md §4, §5).
 // Одна команда ffmpeg: исходник читается по HTTP один раз, на выходе — отдельный HLS-плейлист
-// на каждую дорожку (1080p/, 720p/, a0…a3/) и subs.vtt на каждые субтитры (s0…s5/).
+// на каждую дорожку (1080p/, 720p/, a0…a7/) и subs.vtt на каждые субтитры (s0…s5/).
 
 const path = require('node:path');
 const { TEXT_SUBS, inputNetArgs, parseRate, isHdr } = require('./probe');
@@ -10,7 +10,9 @@ const { lang2, trackName } = require('./langs');
 const { libplaceboFilter, vulkanArgs, doviNeedsRpu, tonemapPathFor } = require('./tonemap');
 
 const SEG = 6;            // длина сегмента и шаг ключевых кадров, с
-const MAX_AUDIO = 4;
+// звуковых дорожек исходника на сайте (было 4 — в русских раздачах оригинал обычно последний и не попадал); AAC стерео
+// 128 кбит/с — ~115 МБ на 2 часа, место не жалко
+const MAX_AUDIO = 8;
 const MAX_SUBS = 6;
 const AUDIO_BITRATE = 128000; // 160 → 128 кбит/с (21.11): стерео AAC-LC, как у внешних озвучек (audiojob.js)
 const TIERS = [
@@ -157,6 +159,30 @@ function doviInfo(v, rawV) {
  * @param probe   normalizeProbe(...) (+ raw: ответ ffprobe как есть)
  * @param profile 'v1' | 'v1-copy'
  */
+// ---- Порядок звуковых дорожек: оригинал → дубляж → русские студии → прочие → комментарии ----
+const ORIGINAL_RE = /original|оригинал/i;
+const DUB_RE = /дубл|(?:^|[\s|(\[,;:-])(?:dub|dubbing|d|пд)(?=$|[\s|)\],;:-])/i;
+const COMMENT_RE = /коммент|comment/i;
+const CYRILLIC_RE = /[а-яё]/i;
+const isRussian = (s) => lang2(s.language) === 'ru' || (!lang2(s.language) && CYRILLIC_RE.test(s.title || ''));
+
+/**
+ * Дорожки по важности (внутри группы — как в файле). Оригинал — с пометкой «Original/Оригинал», иначе первая не
+ * русская (язык указан, не комментарии и не дубляж): кодировщик не знает язык фильма, а у русских раздач оригинал
+ * почти всегда отдельной английской дорожкой.
+ */
+function orderAudio(list) {
+  const comment = (s) => COMMENT_RE.test(s.title || '');
+  let original = list.find((s) => ORIGINAL_RE.test(s.title || '') && !comment(s));
+  if (!original) original = list.find((s) => lang2(s.language) && !isRussian(s) && !comment(s) && !DUB_RE.test(s.title || ''));
+  const rest = list.filter((s) => s !== original);
+  const dubs = rest.filter((s) => isRussian(s) && !comment(s) && DUB_RE.test(s.title || ''));
+  const studios = rest.filter((s) => isRussian(s) && !comment(s) && !dubs.includes(s));
+  const other = rest.filter((s) => !isRussian(s) && !comment(s));
+  const comments = rest.filter(comment);
+  return [...(original ? [original] : []), ...dubs, ...studios, ...other, ...comments];
+}
+
 function buildPlan(probe, profile, raw = {}) {
   const rawById = new Map((raw.streams || []).map((s) => [s.index, s]));
   const v = probe.streams.find((s) => s.codec_type === 'video');
@@ -180,13 +206,16 @@ function buildPlan(probe, profile, raw = {}) {
     throw Object.assign(new Error(`неизвестный профиль ${profile}`), { retryable: false });
   }
 
-  const audioSrc = probe.streams.filter((s) => s.codec_type === 'audio');
-  const audio = audioSrc.slice(0, MAX_AUDIO).map((s, i) => ({
+  const audioSrc = orderAudio(probe.streams.filter((s) => s.codec_type === 'audio'));
+  const kept = audioSrc.slice(0, MAX_AUDIO);
+  const audio = kept.map((s, i) => ({
     dir: `a${i}`, src_index: s.index, language: lang2(s.language), name: trackName(s.language, s.title, 'audio', i), default: false,
   }));
   for (const s of audioSrc.slice(MAX_AUDIO)) skipped.push({ src_index: s.index, reason: 'limit' });
   if (audio.length) {
-    const defIdx = audioSrc.slice(0, MAX_AUDIO).findIndex((s) => s.default);
+    // по умолчанию — как отмечено в файле (обычно дубляж); не отмечено или не вошло — первая русская
+    let defIdx = kept.findIndex((s) => s.default);
+    if (defIdx < 0) defIdx = kept.findIndex((s) => isRussian(s));
     audio[defIdx >= 0 ? defIdx : 0].default = true;
   }
 
@@ -287,23 +316,25 @@ function buildFfmpegArgs(cfg, plan, src, outDir) {
       args.push('-map', label, ...videoEncoderArgs(cfg, t, plan.fps, false, tenBit), ...commonOut, ...hlsOut(dir, 'video.m4s'));
     }
   } else if (plan.profile === 'v1') {
-    const top = plan.video[0];
+    const [top, ...rest] = plan.video;
     const pre = [];
     if (plan.interlaced) pre.push('bwdif=mode=send_frame:deint=interlaced');
     if (tm === 'libplacebo') {
-      // HDR (PQ/HLG, DV с RPU) → SDR bt709, уже в размере верхней ступени, yuv420p
+      // HDR (PQ/HLG, DV с RPU) → SDR bt709, уже в размере верхней ступени и нужном pixFmt
       pre.push(libplaceboFilter(top.width, top.height, pixFmt));
     } else if (tm === 'cpu') {
       // HDR (PQ/HLG, DV с базой HDR10) → SDR bt709; уменьшаем до тонмаппинга, чтобы float32 считался не на 4K
       pre.push(`scale=${top.width}:${top.height}`, 'format=yuv420p10le',
         'zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=hable:desat=0',
-        'zscale=t=bt709:m=bt709:r=tv');
+        'zscale=t=bt709:m=bt709:r=tv', `format=${pixFmt}`);
+    } else {
+      // сначала уменьшаем до верхней ступени (чтобы 720p сжималась с 1080p, а не с 4K), потом формат
+      pre.push(`scale=${top.width}:${top.height}`, `format=${pixFmt}`);
     }
-    pre.push(`format=${pixFmt}`);
     const n = plan.video.length;
     let graph = `[0:${plan.srcVideoIndex}]${pre.join(',')}`;
-    graph += n > 1 ? `,split=${n}${plan.video.map((_, i) => `[s${i}]`).join('')};` : '[s0];';
-    graph += plan.video.map((t, i) => `[s${i}]scale=${t.width}:${t.height},setsar=1[v${i}]`).join(';');
+    graph += n > 1 ? `,split=${n}${plan.video.map((_, i) => `[s${i}]`).join('')};[s0]setsar=1[v0]` : ',setsar=1[v0]';
+    rest.forEach((t, k) => { graph += `;[s${k + 1}]scale=${t.width}:${t.height},setsar=1[v${k + 1}]`; });
     args.push('-filter_complex', graph);
     plan.video.forEach((t, i) => {
       const dir = path.join(outDir, t.dir);
@@ -343,4 +374,4 @@ function planDirs(plan) {
   return [...plan.video, ...plan.audio, ...plan.subs].map((x) => x.dir);
 }
 
-module.exports = { buildPlan, buildFfmpegArgs, planDirs, gpuPathOk, sourceVideoBps, applySourceCaps, videoTiers, SEG, AUDIO_BITRATE, MAX_AUDIO, MAX_SUBS };
+module.exports = { buildPlan, orderAudio, buildFfmpegArgs, planDirs, gpuPathOk, sourceVideoBps, applySourceCaps, videoTiers, SEG, AUDIO_BITRATE, MAX_AUDIO, MAX_SUBS };

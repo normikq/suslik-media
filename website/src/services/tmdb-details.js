@@ -46,8 +46,9 @@ let httpGet = async (url, params) => {
   return r.data;
 };
 
-/** Что искать для раздачи: { query, year, kind: "movie"|"tv"|null }. Как aiPosterQuery / displayTitle на сайте. */
-function lookupOf(m) {
+const lookupMemo = new WeakMap();
+
+function computeLookupOf(m) {
   const ai = m && m.aiTitle;
   const accepted = ai && ai.status === "accepted";
   let kind = null;
@@ -65,6 +66,20 @@ function lookupOf(m) {
     }
   }
   return { query: base.trim(), year: year || null, kind };
+}
+
+/** Что искать для раздачи: { query, year, kind: "movie"|"tv"|null }. Как aiPosterQuery / displayTitle на сайте. */
+function lookupOf(m) {
+  if (!m || typeof m !== "object") return computeLookupOf(m);
+  const ai = m.aiTitle;
+  const aiKey = ai && ai.status === "accepted"
+    ? `1|${ai.kind || ""}|${ai.original || ""}|${ai.base || ""}|${ai.year || ""}`
+    : "0";
+  const hit = lookupMemo.get(m);
+  if (hit && hit.aiKey === aiKey && hit.name === m.name && hit.files === m.files) return hit.value;
+  const value = computeLookupOf(m);
+  lookupMemo.set(m, { aiKey, name: m.name, files: m.files, value });
+  return value;
 }
 
 // Свой поиск (постер не нашёлся): тот же выбор, что у постера (posters.pickTmdb) — год известен, другой год не берём;
@@ -169,7 +184,9 @@ function parseDetails(d, type) {
 function keyOf(l) {
   // p2: с 21.11 фильм берётся тот же, что у постера; прежние записи (свой поиск, «Opera Ayda» вместо «Айда!») не читаются
   // p3: с 22.11 год известен — фильм другого года не берётся (posters.pickTmdb); записи p2 с чужим годом не читаются
-  return `p3|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
+  // p4: с 23.11 при принятом ответе ИИ запросы по названию раздачи не используются: под тем же ключом лежал чужой
+  // фильм («Охота» 2012 → сериал 2014)
+  return `p4|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
 }
 
 // Фильм TMDB постера: те же запросы, что у сайта (library-model getPosterQueries), и тот же поиск и кэш (posters.tmdbRef).
@@ -180,6 +197,10 @@ let posterRef = (q) => require("./posters").tmdbRef(q);
 async function posterMatch(m) {
   let queries = [];
   try { queries = model.getPosterQueries(m) || []; } catch { /* без файлов */ }
+  // Принятый ответ ИИ называет фильм, год и тип: остальные запросы (название раздачи без года) нашли бы чужое —
+  // «Охота» (фильм 2012) становилась сериалом 2014. Не нашлось по ответу ИИ — свой поиск с годом и типом (findMatch)
+  const ai = model.aiPosterQuery(m);
+  if (ai) queries = [ai];
   for (const q of queries) {
     try {
       const ref = await posterRef(q);

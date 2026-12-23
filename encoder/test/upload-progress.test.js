@@ -42,6 +42,7 @@ test('выгрузка: сетевой сбой rsync — повтор в ту �
     let fails = 2;
     up._setRun(async (bin, args) => {
       calls.push([bin, args[args.length - 1]]);
+      if (bin === 'rsync') assert.ok(args.includes('--timeout=120'), 'приёмник на CDN не висит после обрыва');
       if (bin === 'rsync') return fails-- > 0 ? { code: 10, stdout: '', stderr: 'rsync error: error in socket IO (code 10)' } : { code: 0, stdout: '', stderr: '' };
       return { code: 0, stdout: 'ok 0123456789abcdef/v1 100\n', stderr: '' };
     });

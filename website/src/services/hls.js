@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const { EventEmitter } = require("events");
 const config = require("../config");
 const store = require("./hls-store");
+const { audioDisplayNames } = require("./track-name");
 
 // ---- HLS: серверное ядро (docs/HLS.md, задача T3) ------------------------------------------------------------
 // Идентификаторы (§4), подписи CDN и master.m3u8 (§6), переиспользование ассетов (§8), direct_ok (§9),
@@ -21,6 +22,7 @@ const SHIFT_MAX_MS = 120 * 1000; // §8: |Δ| > 2 мин — другой мон
 const COPY_MAX_BITRATE = 8_000_000; // §5 v1-copy: средний битрейт ≤ 8 Мбит
 const COPY_MAX_KEYINT_S = 11; // §5: у BDRip часто 10,0–10,5 с (keyint 250 при 23,976) — с порогом 10 они не проходили в v1-copy
 const VIDEO_EXT = /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|wmv|mpg|mpeg)$/i;
+const SAMPLE_RE = /(?:^|[^a-z])sample(?:[^a-z]|$)/i;
 const HEX16 = /^[0-9a-f]{16}$/;
 const HEX64 = /^[0-9a-f]{64}$/i;
 // §17 холодный архив
@@ -41,7 +43,8 @@ const sec = now => Math.floor(now / 1000);
 const EXT_DIR_RE = /^x[0-7]$/; // §18: папки внешних озвучек внутри профиля
 
 // События для связанных модулей (внешние озвучки §18, services/hls-audio.js) без жёсткой связности:
-// "profile-ready" { hls_id, profile } — после done видео-профиля.
+// "profile-ready" { hls_id, profile } — после done видео-профиля; "probe" { ad_id, path, size, fingerprint } — отпечаток файла;
+// "job-removed" { ad_id, path, hls_id, running } — видео-задание снято (админка или отмена заказа): заказ не ставит его снова.
 const events = new EventEmitter();
 function emit(name, payload) {
   try {
@@ -51,6 +54,13 @@ function emit(name, payload) {
   }
 }
 const normPath = p => String(p ?? "").replace(/\\/g, "/");
+// Постоянные записи каталога (§21); HLS выключен — их нет. require здесь: cards сам зависит от этого модуля
+let _cards;
+const catalogue = () => {
+  if (!config.HLS_ENABLED) return null;
+  if (_cards === undefined) _cards = require("./cards");
+  return _cards;
+};
 
 // §18: пока для только что готовой v1-copy подбираются внешние озвучки (hls-audio ходит в AllDebrid), видео-задания
 // ассета (v1, приоритет 4) не выдаются: иначе единственный воркер сразу берёт долгое v1, задание «звук» для v1-copy
@@ -250,11 +260,13 @@ function computeDirectOk(path, tagsEntry) {
   return { direct_ok: ok, direct: { ext, vcodec, acodec: has ? acodec : "" } };
 }
 
+let _mediatags;
 /** direct_ok по кэшу media-tags.json (ключ — id раздачи). */
 function directFor(adId, path) {
   let entry = null;
   try {
-    entry = require("./mediatags").store.get(String(adId)) || null;
+    if (_mediatags === undefined) _mediatags = require("./mediatags");
+    entry = _mediatags.store.get(String(adId)) || null;
   } catch {}
   return computeDirectOk(path, entry);
 }
@@ -299,8 +311,10 @@ function readyProfile(a) {
 function coldProfile(a) {
   if (!a?.profiles) return null;
   const p = a.active_profile;
-  if (p && a.profiles[p]?.status === "cold") return p;
-  return ["v1", "v1-copy"].find(x => a.profiles[x]?.status === "cold") || null;
+  // lost — архив её не отдал, а источника в облаке нет (§21): запись остаётся, играть и переиспользовать нечего
+  const cold = x => a.profiles[x]?.status === "cold" && !a.profiles[x].lost;
+  if (p && cold(p)) return p;
+  return ["v1", "v1-copy"].find(cold) || null;
 }
 
 /**
@@ -332,17 +346,15 @@ function availableProfile(a) {
 
 /** Обновить last_access (master.m3u8, T4). */
 function touch(id, now = Date.now()) {
-  const a = store.getAsset(id);
-  if (!a) return false;
-  a.last_access = sec(now);
-  store.putAsset(id, a);
-  return true;
+  return store.touchAsset(id, sec(now));
 }
 
+let _aititle;
 /** canonical_id и edition раздачи: только подтверждённый владельцем ответ ИИ (как isSameMovieRelease). */
 function reuseInfoFor(adId) {
   try {
-    const r = require("./aititle").resultFor(adId);
+    if (_aititle === undefined) _aititle = require("./aititle");
+    const r = _aititle.resultFor(adId);
     if (r && r.status === "accepted" && r.canonical_id) return { canonical_id: r.canonical_id, edition: r.edition || "default" };
   } catch {}
   return { canonical_id: null, edition: null };
@@ -458,11 +470,19 @@ function enqueue(opts, now = Date.now()) {
   return { job, created: true };
 }
 
+/** Является ли путь видеофайлом для очереди (подходящее расширение, не sample). */
+function isVideoPath(p) {
+  if (typeof p !== "string" || !VIDEO_EXT.test(p)) return false;
+  const norm = normPath(p);
+  const slash = norm.lastIndexOf("/");
+  const base = slash >= 0 ? norm.slice(slash + 1) : norm;
+  return !SAMPLE_RE.test(base);
+}
+
 /** Видеофайлы раздачи для очереди (без sample). */
 function videoFiles(files) {
   return (Array.isArray(files) ? files : []).filter(f =>
-    f && typeof f.path === "string" && (f.type === undefined || f.type === "file") &&
-    VIDEO_EXT.test(f.path) && !/(?:^|[^a-z])sample(?:[^a-z]|$)/i.test(normPath(f.path).split("/").pop()));
+    f && (f.type === undefined || f.type === "file") && isVideoPath(f.path));
 }
 
 /**
@@ -533,8 +553,8 @@ function onLibrary(magnets, now = Date.now()) {
 
 /** Задание, которое сейчас кодирует ассет (в аренде), кроме exceptId. */
 function liveEncoder(assetId, exceptId, nowS) {
-  for (const j of store.allJobs().values()) {
-    if (j.job_id !== exceptId && !store.isAudioJob(j) && j.hls_id === assetId && j.profile && j.state === "running" && (j.leased_until || 0) > nowS) return j;
+  for (const j of store.jobsForHls(assetId)) {
+    if (j.job_id !== exceptId && !store.isAudioJob(j) && j.profile && j.state === "running" && (j.leased_until || 0) > nowS) return j;
   }
   return null;
 }
@@ -570,6 +590,7 @@ function audioSnapshot(j) {
 function next(now = Date.now(), { kinds = null } = {}) {
   const t = sec(now);
   let best = null;
+  let bestSnap = null;
   const gone = new Set();
   for (const j of [...store.allJobs().values()]) {
     if (j.state === "running" && (j.leased_until || 0) <= t) {
@@ -578,9 +599,11 @@ function next(now = Date.now(), { kinds = null } = {}) {
       store.putJob(j.job_id, j);
     }
     if (j.state !== "queued" || (j.leased_until || 0) > t) continue;
-    if (kinds && !kinds.has(store.isAudioJob(j) ? "audio" : "video")) continue;
-    if (store.isAudioJob(j)) {
-      const snap = audioSnapshot(j);
+    const isAudio = store.isAudioJob(j);
+    if (kinds && !kinds.has(isAudio ? "audio" : "video")) continue;
+    let snap = null;
+    if (isAudio) {
+      snap = audioSnapshot(j);
       if (snap.gone) {
         store.deleteJob(j.job_id);
         gone.add(j.hls_id);
@@ -590,15 +613,17 @@ function next(now = Date.now(), { kinds = null } = {}) {
     } else if (j.hls_id && videoHeld(j.hls_id, now)) {
       continue; // §18: для v1-copy ещё подбираются озвучки
     }
-    if (!best || jobOrder(j, best) < 0) best = j;
+    if (!best || jobOrder(j, best) < 0) {
+      best = j;
+      bestSnap = snap;
+    }
   }
   for (const id of gone) settleCopy(id);
   if (!best) return null;
   if (store.isAudioJob(best)) {
     // что именно и с каким сдвигом выдано воркеру: audio-done пишет в manifest этот сдвиг
-    const snap = audioSnapshot(best);
-    best.tracks = snap.tracks;
-    best.duration_ms = snap.duration_ms;
+    best.tracks = bestSnap.tracks;
+    best.duration_ms = bestSnap.duration_ms;
   }
   best.state = "running";
   best.leased_until = t + LEASE_S;
@@ -658,6 +683,7 @@ function handleProbe(jobOrId, body, now = Date.now()) {
   const dur = Number(body.duration_ms);
   const durationMs = Number.isFinite(dur) && dur > 0 ? Math.round(dur) : null;
   const t = sec(now);
+  emit("probe", { ad_id: String(job.ad_id), path: job.path, size: job.size, fingerprint: fp });
 
   // Перекодирование по команде админа (reencode): без переиспользования, всегда v1 из этого файла
   if (job.force && job.hls_id) {
@@ -685,7 +711,7 @@ function handleProbe(jobOrId, body, now = Date.now()) {
     const a = store.getAsset(job.hls_id);
     if (a && (!a.fingerprint || a.fingerprint === fp)) {
       const ps = a.profiles?.[job.profile]?.status;
-      if (ps === "ready" || ps === "cold") return finishAlias(job, job.hls_id, store.getAlias(job.ad_id, job.path)?.shift_ms || 0, true);
+      if (ps === "ready" || (ps === "cold" && !a.profiles[job.profile].lost)) return finishAlias(job, job.hls_id, store.getAlias(job.ad_id, job.path)?.shift_ms || 0, true);
       if (liveEncoder(job.hls_id, job.job_id, t)) return waitJob(job, t);
       if (!a.fingerprint) a.fingerprint = fp;
       if (!a.duration_ms && durationMs) a.duration_ms = durationMs;
@@ -758,16 +784,17 @@ function progress(body, now = Date.now()) {
     job.encode_speed = Math.round(speed * 100) / 100;
     recordEta("encode", PROFILES.has(body.profile) ? body.profile : job.profile, speed, true);
   }
-  store.putJob(job.job_id, job);
+  store.touchJobProgress(job.job_id);
   return publicJob(job);
 }
 
+let _orderEta;
 // Замеры для прогноза заказов (services/order-eta.js); сбой прогноза не мешает кодированию
 function recordEta(kind, profile, value, live = false) {
   try {
-    const eta = require("./order-eta");
-    if (kind === "encode") eta.recordEncodeSpeed(profile, value, { live });
-    else if (kind === "upload") eta.recordUploadBps(value);
+    if (_orderEta === undefined) _orderEta = require("./order-eta");
+    if (kind === "encode") _orderEta.recordEncodeSpeed(profile, value, { live });
+    else if (kind === "upload") _orderEta.recordUploadBps(value);
   } catch (err) {
     console.warn("[hls] прогноз заказов:", err.message);
   }
@@ -842,8 +869,8 @@ function settleCopy(id) {
   const missing = (Array.isArray(copy.manifest?.audio) ? copy.manifest.audio : [])
     .map(x => x?.external?.key)
     .filter(k => k && ext[k] && !inV1.some(y => y.external?.key === k));
-  const held = copy.status === "ready" && missing.length > 0 && [...store.allJobs().values()].some(j =>
-    store.isAudioJob(j) && j.hls_id === String(id) && j.profile === "v1" && j.state !== "failed" &&
+  const held = copy.status === "ready" && missing.length > 0 && store.jobsForHls(id).some(j =>
+    store.isAudioJob(j) && j.profile === "v1" && j.state !== "failed" &&
     (j.keys || []).some(k => missing.includes(k)));
   if (held) {
     if (a.active_profile !== "v1-copy") {
@@ -893,7 +920,9 @@ function failed(body, now = Date.now()) {
  */
 function pendingDeletes() {
   const items = [];
-  for (const [id, a] of store.allAssets()) {
+  for (const id of store.pendingDeleteIds()) {
+    const a = store.getAsset(id);
+    if (!a) continue;
     const whole = Array.isArray(a.pending_delete) ? a.pending_delete : [];
     for (const profile of whole) {
       const item = { hls_id: id, profile };
@@ -1018,6 +1047,7 @@ function requestRestore(id, profile, now = Date.now(), opts = {}) {
   if (!v) throw new HlsError("unknown_profile", "У ассета нет такого профиля.", 404);
   if (v.status !== "cold" || (a.pending_delete || []).includes(p)) throw new HlsError("not_cold", "Версии нет в архиве.", 409);
   const already = !!v.restore_requested_at;
+  delete v.lost; // админ просит попробовать ещё раз
   if (!already) {
     v.restore_requested_at = sec(now);
     v.restore_attempts = 0;
@@ -1046,7 +1076,21 @@ function giveUpRestore(id, a, profile, reason, now) {
   const s = a.source && a.source.ad_id != null && a.source.path ? a.source : null;
   const uf = user && v.restore_file ? v.restore_file : null;
   const sameAsSource = uf && s && String(s.ad_id) === uf.ad_id && normPath(s.path) === uf.path;
-  const file = uf && !sameAsSource ? uf : s ? { ad_id: String(s.ad_id), path: s.path, size: s.size, hash: s.hash, hls_id: id } : null;
+  let file = uf && !sameAsSource ? uf : s ? { ad_id: String(s.ad_id), path: s.path, size: s.size, hash: s.hash, hls_id: id } : null;
+  const cards = catalogue();
+  if (cards && file) {
+    const src = cards.liveSource(file.ad_id, file.path);
+    if (!src) {
+      // раздачи в облаке уже нет: кодировать не из чего, а удалить запись — потерять единственную связь с видео (§21)
+      clearRestore(v);
+      if (reason === "нет ответа") v.restore_error = reason; // CDN молчал, копия цела: попросим при следующем «Смотреть»
+      else Object.assign(v, { lost: true, restore_error: reason });
+      store.putAsset(id, a);
+      console.warn(`[hls] возврат ${id}/${profile} из архива не удался (${reason}), источника в облаке нет: запись сохранена`);
+      return;
+    }
+    if (!src.same) file = { ...file, ad_id: src.ad_id, path: src.path, size: src.size || file.size, hash: src.hash };
+  }
   v.archived = false;
   console.warn(`[hls] возврат ${id}/${profile} из архива не удался (${reason}): кодируем заново`);
   const info = { canonical_id: a.canonical_id || null, edition: a.edition || null, episode: a.episode || null };
@@ -1080,7 +1124,9 @@ function checkRestoreTimeout(id, a, p, now = Date.now()) {
 
 /** Тайм-ауты всех запросов возврата (при опросе pending-restores). */
 function checkRestoreTimeouts(now = Date.now()) {
-  for (const [id, a] of [...store.allAssets()]) {
+  for (const id of store.pendingRestoreIds()) {
+    const a = store.getAsset(id);
+    if (!a) continue;
     for (const p of Object.keys(a.profiles || {})) {
       if (checkRestoreTimeout(id, a, p, now)) break;
     }
@@ -1091,9 +1137,12 @@ function checkRestoreTimeouts(now = Date.now()) {
 function pendingRestores(now = Date.now()) {
   checkRestoreTimeouts(now);
   const items = [];
-  for (const [id, a] of store.allAssets()) {
+  for (const id of store.pendingRestoreIds()) {
+    const a = store.getAsset(id);
+    if (!a) continue;
+    const pendingDel = Array.isArray(a.pending_delete) ? a.pending_delete : [];
     for (const [p, v] of Object.entries(a.profiles || {})) {
-      if (v?.status === "cold" && v.restore_requested_at && !(a.pending_delete || []).includes(p)) {
+      if (v?.status === "cold" && v.restore_requested_at && !pendingDel.includes(p)) {
         items.push({ hls_id: id, profile: p, requested_at: v.restore_requested_at });
       }
     }
@@ -1103,7 +1152,7 @@ function pendingRestores(now = Date.now()) {
 }
 
 function clearRestore(v) {
-  for (const k of ["restore_requested_at", "restore_attempts", "restore_timeouts", "restore_error", "restore_user", "restore_file"]) delete v[k];
+  for (const k of ["restore_requested_at", "restore_attempts", "restore_timeouts", "restore_error", "restore_user", "restore_file", "lost"]) delete v[k];
 }
 
 /**
@@ -1196,7 +1245,7 @@ function statusFor(adId, path, now = Date.now()) {
         if (checkRestoreTimeout(al.hls_id, a, cold, now)) return statusFor(adId, path, now);
         return { ...res, status: "restoring", profile: cold, shift_ms: al.shift_ms || 0, eta: restoreEta(v, now) };
       }
-      const enc = [...store.allJobs().values()].find(j => !store.isAudioJob(j) && j.hls_id === al.hls_id && j.profile && j.state !== "failed");
+      const enc = store.jobsForHls(al.hls_id).find(j => !store.isAudioJob(j) && j.profile && j.state !== "failed");
       if (enc) {
         return { ...res, status: "encoding", profile: enc.profile, shift_ms: al.shift_ms || 0, eta: enc.eta_s ?? null, progress: enc.progress ?? 0, state: enc.state };
       }
@@ -1217,12 +1266,15 @@ function enabledFor(userId) {
   return !config.HLS_BETA_USERS.length || config.HLS_BETA_USERS.includes(String(userId ?? ""));
 }
 
-/** Раздача удалена (cleanup.forget): алиасы и задания этого adId. Ассеты остаются. */
-function forgetMagnet(adId) {
+/**
+ * Раздача удалена (cleanup.forget): алиасы и задания этого adId. Ассеты остаются. keepAliases — её держит запись
+ * каталога (§21): снимаются только задания.
+ */
+function forgetMagnet(adId, { keepAliases = false } = {}) {
   const key = String(adId);
   lastStatus.delete(key);
-  const res = { aliases: store.deleteAliasesOf(key), jobs: store.deleteJobsOf(key) };
-  dropOrphanEncodings();
+  const res = { aliases: keepAliases ? 0 : store.deleteAliasesOf(key), jobs: store.deleteJobsOf(key) };
+  if (res.jobs > 0) dropOrphanEncodings();
   return res;
 }
 
@@ -1231,12 +1283,15 @@ function forgetMagnet(adId) {
  * ассета: иначе v1 после v1-copy больше не ставится, а пустой ассет мешает закодировать файл заново. → сколько убрано.
  */
 function dropOrphanEncodings() {
-  const jobs = [...store.allJobs().values()].filter(j => !store.isAudioJob(j));
   let n = 0;
   for (const [id, a] of [...store.allAssets()]) {
-    for (const [name, v] of Object.entries(a.profiles || {})) {
+    const profiles = a.profiles;
+    if (!profiles) continue;
+    let hlsJobs = null;
+    for (const [name, v] of Object.entries(profiles)) {
       if (v?.status !== "encoding") continue;
-      if (jobs.some(j => j.hls_id === id && (j.profile || null) === name)) continue;
+      if (!hlsJobs) hlsJobs = store.jobsForHls(id);
+      if (hlsJobs.some(j => !store.isAudioJob(j) && (j.profile || null) === name)) continue;
       n++;
       if (dropProfile(id, a, name)) break; // ассет удалён
     }
@@ -1253,7 +1308,7 @@ function ensureV1(id, file, now = Date.now()) {
   if (!a || a.profiles?.["v1-copy"]?.status !== "ready" || a.profiles.v1 || (a.pending_delete || []).includes("v1-copy")) return null;
   if (!copyNeedsV1(a.profiles["v1-copy"])) return null; // HEVC-копия — окончательная
   if (!file || file.ad_id == null || !file.path) return null;
-  const mine = [...store.allJobs().values()].filter(j => !store.isAudioJob(j) && j.hls_id === String(id) && j.profile === "v1");
+  const mine = store.jobsForHls(id).filter(j => !store.isAudioJob(j) && j.profile === "v1");
   if (mine.some(j => j.state !== "failed")) return null;
   // упавшее задание (например, на удалённую раздачу) иначе подхватил бы enqueue по hls_id со старым файлом
   for (const j of mine) store.deleteJob(j.job_id);
@@ -1280,7 +1335,9 @@ function copyNeedsV1(copy) {
 /** Из чего кодировать v1: источник ассета, пока его раздача есть (у файла есть алиас), иначе file — файл, который смотрят. */
 function v1Source(a, file) {
   const s = a?.source;
-  return s && s.ad_id != null && s.path && store.getAlias(String(s.ad_id), s.path) ? s : file;
+  if (!s || s.ad_id == null || !s.path || !store.getAlias(String(s.ad_id), s.path)) return file;
+  // алиасы удалённой раздачи теперь остаются (§21): есть ли она, знает запись каталога
+  return catalogue()?.isPresent(s.ad_id) === false ? file : s;
 }
 
 /** Строка кодека видео версии из manifest ("hvc1.2.4.L120.90" — HEVC Main10 с 21.11, "avc1.640028"…) или "". */
@@ -1309,7 +1366,7 @@ const cleanName = v => String(v ?? "").replace(/[\u0000-\u001f"\u007f]/g, " ").r
 
 /**
  * manifest.json профиля (воркер присылает его целиком в done) → только поля, нужные master.m3u8. Без видео → null.
- * Видео до 4 (у исходника ≤720p — только 720p/, у v1-copy — одна дорожка, кодек может быть avc1), звук до 4, субтитры до 6.
+ * Видео до 4 (у исходника ≤720p — только 720p/, у v1-copy — одна дорожка, кодек может быть avc1), звук до 8, субтитры до 6.
  */
 function cleanManifest(m) {
   if (!m || typeof m !== "object") return null;
@@ -1329,7 +1386,7 @@ function cleanManifest(m) {
   const lang = v => (LANG_RE.test(String(v ?? "")) ? String(v).toLowerCase() : null);
   const audio = (Array.isArray(m.audio) ? m.audio : [])
     .filter(a => a && DIR_RE.test(String(a.dir)))
-    .slice(0, 4)
+    .slice(0, 8) // кодировщик: до 8 дорожек исходника (encoder/src/plan.js MAX_AUDIO)
     .map(a => ({
       dir: String(a.dir),
       codec: CODEC_RE.test(String(a.codec)) ? String(a.codec) : "mp4a.40.2",
@@ -1362,18 +1419,26 @@ function masterPlaylist(id, exp, opts = {}) {
   const profile = liveProfile(a) || archiveStreamProfile(a);
   const man = profile ? a.profiles[profile].manifest : null;
   if (!man || !Array.isArray(man.video) || !man.video.length) throw new HlsError("not_ready", "HLS ещё не готов.", 404);
-  const url = rel => signHlsUrl(id, profile, `${rel}/index.m3u8`, exp, opts);
+  const base = String(opts.cdnUrl ?? config.HLS_CDN_URL).replace(/\/+$/, "");
+  const secret = opts.secret ?? config.HLS_SIGN_SECRET;
+  if (!base || !secret) throw new HlsError("not_configured", "HLS_CDN_URL или HLS_SIGN_SECRET не заданы.", 503);
+  if (!HEX16.test(id) || !PROFILES.has(profile)) throw new HlsError("bad_request", "Неверный hls_id или профиль.");
+  const urlPrefix = `${base}/hls/${signCdn(exp, id, secret)}/${exp}/${id}/${profile}/`;
+  const url = rel => `${urlPrefix}${normPath(`${rel}/index.m3u8`).split("/").filter(s => s && s !== "." && s !== "..").map(encodeURIComponent).join("/")}`;
   const yn = b => (b ? "YES" : "NO");
   const lines = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS"];
   const audio = man.audio || [];
   const subs = man.subtitles || [];
   const defAudio = audio.findIndex(x => x.default);
   const usedNames = new Map();
+  // дорожки из файла — коротко и по-русски («Русский (Dub | DD 5.1 @ 640 kbps - Blu-ray EUR)» → «Дубляж»): в манифесте
+  // остаётся исходное имя, правило — services/track-name.js
+  const shown = audioDisplayNames(audio.map(x => ({ name: x.external ? "" : x.name, language: x.language })));
   audio.forEach((x, i) => {
     // внешняя озвучка — с текущим названием и языком из ext_audio (переименование не требует перекодирования);
     // одинаковые NAME в группе запрещены (RFC 8216 §4.3.4.1.1) — «Русская», «Русская 2»
     const e = x.external && a.ext_audio && typeof a.ext_audio === "object" ? a.ext_audio[x.external.key] : null;
-    const base = cleanName((e && e.name) || x.name) || x.dir;
+    const base = cleanName(e ? e.name || x.name : shown[i] || x.name) || x.dir;
     const k = base.toLowerCase();
     const cnt = (usedNames.get(k) || 0) + 1;
     usedNames.set(k, cnt);
@@ -1450,11 +1515,16 @@ function reencode(opts, now = Date.now()) {
     replaces = store.assetsByReuseKey(key).find(x => availableProfile(store.getAsset(x))) || null;
   }
   // перекодирование этого файла или этого ассета уже в очереди — второе не ставим
-  for (const j of store.allJobs().values()) {
-    if (!j || !j.force || j.state === "failed") continue;
-    const sameFile = String(j.ad_id) === adId && j.path === path;
-    const sameAsset = j.hls_id === id || (replaces && (j.replaces === replaces || j.hls_id === replaces));
-    if (sameFile || sameAsset) throw new HlsError("already_queued", "Перекодирование уже в очереди.", 409);
+  const isForceActive = j => !!j && j.force && j.state !== "failed";
+  if (isForceActive(store.jobForFile(adId, path)) ||
+      store.jobsForHls(id).some(isForceActive) ||
+      (replaces && store.jobsForHls(replaces).some(isForceActive))) {
+    throw new HlsError("already_queued", "Перекодирование уже в очереди.", 409);
+  }
+  if (replaces) {
+    for (const j of store.allJobs().values()) {
+      if (isForceActive(j) && j.replaces === replaces) throw new HlsError("already_queued", "Перекодирование уже в очереди.", 409);
+    }
   }
   const t = sec(now);
   for (const j of [store.jobForFile(adId, path), store.jobForHls(id)]) {
@@ -1516,8 +1586,8 @@ function requestDelete(id, profile, now = Date.now()) {
   const t = sec(now);
   const names = profile ? [profile] : Object.keys(a.profiles || {});
   if (!profile) {
-    for (const j of [...store.allJobs().values()]) {
-      if (j.hls_id === id && !(j.state === "running" && (j.leased_until || 0) > t)) store.deleteJob(j.job_id);
+    for (const j of store.jobsForHls(id)) {
+      if (!(j.state === "running" && (j.leased_until || 0) > t)) store.deleteJob(j.job_id);
     }
     if (!names.length) {
       store.deleteAsset(id);
@@ -1558,13 +1628,13 @@ function dropEncodingOf(job) {
   if (!job.hls_id || !job.profile) return;
   const a = store.getAsset(job.hls_id);
   if (!a || a.profiles?.[job.profile]?.status !== "encoding") return;
-  const jobs = [...store.allJobs().values()];
-  if (jobs.some(j => !store.isAudioJob(j) && j.hls_id === job.hls_id && j.profile === job.profile)) return;
+  const jobs = store.jobsForHls(job.hls_id);
+  if (jobs.some(j => !store.isAudioJob(j) && j.profile === job.profile)) return;
   delete a.profiles[job.profile];
   if (Array.isArray(a.pending_delete_paths)) a.pending_delete_paths = a.pending_delete_paths.filter(p => p && p.profile !== job.profile);
   const own = store.fileKey(job.ad_id, job.path);
   const empty = !Object.keys(a.profiles).length && !(a.pending_delete || []).length &&
-    !jobs.some(j => j.hls_id === job.hls_id) && !store.aliasesOf(job.hls_id).some(k => k !== own);
+    !jobs.length && !store.aliasesOf(job.hls_id).some(k => k !== own);
   if (empty) store.deleteAsset(job.hls_id); // вместе с алиасом файла задания
   else store.putAsset(job.hls_id, a);
 }
@@ -1578,8 +1648,9 @@ function dropAudioOf(job, wasRunning) {
   const a = store.getAsset(job.hls_id);
   const ext = a?.ext_audio && typeof a.ext_audio === "object" ? a.ext_audio : null;
   if (!ext) return;
+  const hlsJobs = store.jobsForHls(job.hls_id);
   const inManifest = key => Object.values(a.profiles || {}).some(v => (v?.manifest?.audio || []).some(x => x.external?.key === key));
-  const inJobs = key => [...store.allJobs().values()].some(j => store.isAudioJob(j) && j.hls_id === job.hls_id && (j.keys || []).includes(key));
+  const inJobs = key => hlsJobs.some(j => store.isAudioJob(j) && (j.keys || []).includes(key));
   const v = a.profiles?.[job.profile];
   const onCdn = !!v && v.status === "ready" && !(a.pending_delete || []).includes(job.profile);
   let changed = false;
@@ -1610,7 +1681,10 @@ function removeJob(job, now) {
   if (store.isAudioJob(job)) {
     dropAudioOf(job, taken);
     settleCopy(job.hls_id);
-  } else dropEncodingOf(job);
+  } else {
+    dropEncodingOf(job);
+    emit("job-removed", { ad_id: String(job.ad_id), path: job.path, hls_id: job.hls_id, running: live });
+  }
   return live ? "running" : "queued";
 }
 
@@ -1674,7 +1748,22 @@ function adminExternal(a) {
 
 /** Состояние для админки: очередь, ассеты с профилями и размерами, последнее cdn-stats. */
 function adminState(now = Date.now()) {
-  const jobs = [...store.allJobs().values()].sort(jobOrder).map(j => ({
+  const rawJobs = [];
+  let queued = 0;
+  let running = 0;
+  let failedCount = 0;
+  const encJobMap = new Map();
+  for (const j of store.allJobs().values()) {
+    rawJobs.push(j);
+    if (j.state === "queued") queued++;
+    else if (j.state === "running") running++;
+    else if (j.state === "failed") failedCount++;
+    if (!store.isAudioJob(j) && j.hls_id) {
+      const ek = `${j.hls_id}|${j.profile || "v1"}`;
+      if (!encJobMap.has(ek)) encJobMap.set(ek, j);
+    }
+  }
+  const jobs = rawJobs.sort(jobOrder).map(j => ({
     ...(store.isAudioJob(j) ? adminAudioJob(j) : publicJob(j)),
     state: j.state,
     attempts: j.attempts || 0,
@@ -1692,7 +1781,7 @@ function adminState(now = Date.now()) {
   const t = sec(now);
   // версия «encoding» показывается по её заданию: взято воркером — кодируется, ждёт — в очереди, упало — ошибка
   const encState = (id, name) => {
-    const j = [...store.allJobs().values()].find(x => !store.isAudioJob(x) && x.hls_id === id && (x.profile || "v1") === name);
+    const j = encJobMap.get(`${id}|${name}`);
     if (!j) return "encoding";
     if (j.state === "failed") return "failed";
     return j.state === "running" && (j.leased_until || 0) > t ? "encoding" : "queued";
@@ -1745,7 +1834,6 @@ function adminState(now = Date.now()) {
       external: adminExternal(a)
     };
   }).sort((x, y) => (y.last_access || 0) - (x.last_access || 0));
-  const count = st => jobs.filter(j => j.state === st).length;
   return {
     enabled: !!config.HLS_ENABLED,
     configured: {
@@ -1756,7 +1844,7 @@ function adminState(now = Date.now()) {
       archive_stream: !!config.HLS_ARCHIVE_STREAM
     },
     now: sec(now),
-    totals: { jobs: jobs.length, queued: count("queued"), running: count("running"), failed: count("failed"), assets: assets.length, ready, bytes, ...arch },
+    totals: { jobs: jobs.length, queued, running, failed: failedCount, assets: assets.length, ready, bytes, ...arch },
     queue: jobs,
     assets,
     cdn: getCdnStats()
@@ -1800,6 +1888,7 @@ module.exports = {
   readyProfile,
   liveProfile,
   archiveStreamProfile,
+  isVideoPath,
   videoFiles,
   // данные
   directFor,

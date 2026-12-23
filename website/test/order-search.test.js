@@ -207,7 +207,7 @@ describe("scoreCandidate", () => {
     assert.ok(onwave.score > lost.score);
 
     const cand = { title: RT_TITLE, size: 8 * GB, seeders: 20 };
-    assert.equal(score(cand, film, {}, { res_1080: 0 }).score, score(cand, film, {}).score - 150);
+    assert.equal(score(cand, film, {}, { res_1080: 0 }).score, score(cand, film, {}).score - 300);
   });
 
   it("проверяет сезон и серии для сериалов", () => {
@@ -309,7 +309,27 @@ describe("find", () => {
     }));
     assert.ok(calls <= 4);
     assert.ok(maxActive <= 2);
-    for (const o of optsSeen) assert.deepEqual(o, { providers: ["rutracker", "kinozal"] });
+    for (const o of optsSeen) assert.deepEqual(o.providers, ["rutracker", "kinozal"]);
+  });
+
+  it("(d0) зависший трекер не отнимает ответы остальных", async () => {
+    const t0 = Date.now();
+    const res = await find(film, {}, baseOpts({
+      providersList: ["rutracker", "kinozal", "rutor"],
+      deadlineMs: 1000,
+      // как search.js: ответ трекера — сразу через onProvider, весь ответ — когда ответят все (Rutor молчит дольше срока)
+      search: (_q, o) => {
+        setTimeout(() => o.onProvider({ results: [row({ id: "r1", title: BD, infoHash: H1 })], providers: [{ name: "RuTracker", ok: true, count: 1, ms: 5 }] }), 20);
+        setTimeout(() => o.onProvider({ results: [], providers: [{ name: "Kinozal", ok: true, count: 0, ms: 5 }] }), 30);
+        return new Promise(r => setTimeout(() => r({ results: [], providers: [] }), 5000).unref());
+      }
+    }));
+    assert.ok(Date.now() - t0 < 1500);
+    assert.equal(res.candidates.length, 1);
+    assert.equal(res.allFailed, false);
+    const rutor = res.providers.find(p => /rutor/i.test(p.name));
+    assert.equal(rutor.ok, false);
+    assert.equal(rutor.error, "не успел ответить");
   });
 
   it("(d) завершается по дедлайну с timedOut и allFailed", async () => {
@@ -352,7 +372,7 @@ describe("find", () => {
     assert.deepEqual(err.candidates, []);
   });
 
-  it("(f) поднимает раздачу из libraryHashes и сортирует по score", async () => {
+  it("(f) отмечает раздачу из libraryHashes, но не поднимает её: порядок — по score", async () => {
     const res = await find(film, {}, baseOpts({
       libraryHashes: new Set([H2]),
       search: async () => ({
@@ -363,8 +383,9 @@ describe("find", () => {
         providers: prov()
       })
     }));
-    assert.equal(res.candidates[0].infoHash, H2);
-    assert.equal(res.candidates[0].in_library, true);
+    const lib = res.candidates.find(c => c.infoHash === H2);
+    assert.equal(lib && lib.in_library, true);
+    assert.equal(res.candidates.find(c => c.infoHash === H1).in_library, false);
     for (let i = 1; i < res.candidates.length; i++) {
       assert.ok(res.candidates[i - 1].score >= res.candidates[i].score);
     }
@@ -465,6 +486,49 @@ describe("scoreCandidate: раздачи с битрейтом ×2 вырыва�
     assert.ok(onwave.reasons.some(r => /^есть/.test(r) && /OnWave/i.test(r)));
   });
 
+  it("имена сцены: название до технической пометки, год перед ней отрезается", () => {
+    const robot = { type: "tv", id: 62560, title: "Мистер Робот", original: "Mr. Robot", year: 2015, directors: [] };
+    for (const t of ["Mr.Robot.S01.1080p.BluRay.x264-ROVERS", "Mr.Robot.S01.1080p.WEB-DL", "Mr Robot S01 1080p", "Mr. Robot (2015) S01 1080p WEB-DL"]) {
+      assert.equal(matchFilm(parseReleaseTitle(t, "rutor"), robot).ok, true, t);
+    }
+    const dune = { type: "movie", title: "Дюна", original: "Dune", year: 2021 };
+    assert.equal(matchFilm(parseReleaseTitle("Dune.2021.1080p.BluRay.x264", "rutor"), dune).ok, true);
+    assert.deepEqual(parseReleaseTitle("Blade Runner 2049 / Бегущий по лезвию 2049 (2017) BDRip 1080p", "rutor").titles, ["Blade Runner 2049", "Бегущий по лезвию 2049"]);
+    assert.deepEqual(parseReleaseTitle("Мистер Робот / Mr. Robot [S01] (2015) WEB-DL 1080p | LostFilm", "rutor").titles, ["Мистер Робот", "Mr. Robot"]);
+  });
+
+  it("Full HD с малым числом сидов выше SD и 720p с большим", () => {
+    const robot = { type: "tv", id: 62560, title: "Мистер Робот", original: "Mr. Robot", year: 2015, runtime_min: 49, season_episodes: 10, directors: [] };
+    const want = { season: 1 };
+    const sc = (title, gb, seeders) => scoreCandidate({ title, size: gb * GB, seeders }, robot, want, undefined, { maxGb: 40 }).score;
+    const full = sc("Мистер Робот / Mr. Robot / Сезон: 1 / Серии: 1-10 из 10 [2015, США, драма, WEB-DL 1080p] MVO (LostFilm)", 22, 3);
+    const sd = sc("Мистер Робот / Mr. Robot / Сезон: 1 / Серии: 1-10 из 10 [2015, США, драма, BDRip] MVO (Кубик в Кубе)", 9.8, 83);
+    const hd = sc("Мистер Робот (1 сезон: 1-10 серии из 10) / Mr. Robot / 2015 / ПМ (NewStudio) / WEB-DL (720p)", 16, 4);
+    assert.ok(full > hd && hd > sd, `1080p ${full} > 720p ${hd} > SD ${sd}`);
+    // kinozal.me/details.php?id=1374845: 1080p ~5 Мбит/с, пять озвучек, 1 сид — выше 720p со 100 сидами
+    const kinozal = sc("Мистер Робот (1 сезон: 1-10 серии из 10) / Mr. Robot / 2015 / ПМ (LostFilm, NewStudio, BaibaKo), ПД (Кубик в кубе, Gears Media), СТ / WEB-DL (1080p)", 24.08, 1);
+    const popular720 = sc("Мистер Робот (1 сезон: 1-10 серии из 10) / Mr. Robot / 2015 / ПМ (NewStudio) / WEB-DL (720p)", 16, 100);
+    assert.ok(kinozal > popular720, `1080p с 1 сидом ${kinozal} > 720p со 100 сидами ${popular720}`);
+    const lowSeedsFull = sc("Мистер Робот / Mr. Robot [01x01-10 из 10] (2015) WEB-DL 1080p | NewStudio", 19, 5);
+    assert.ok(lowSeedsFull > sd, `1080p без сезона в названии ${lowSeedsFull} > SD ${sd}`);
+  });
+
+  it("раздача из нескольких сезонов: лимит — на нужный сезон, ниже отдельного сезона, выше отдельного 720p", () => {
+    const robot = { type: "tv", id: 62560, title: "Мистер Робот", original: "Mr. Robot", year: 2015, runtime_min: 49, season_episodes: 10, seasons: 4, directors: [] };
+    const sc = (title, gb, seeders = 20) => scoreCandidate({ title, size: gb * GB, seeders }, robot, { season: 2 }, undefined, { maxGb: 40, maxPackGb: 300 });
+    const pack = sc("Мистер Робот / Mr. Robot / Сезоны: 1-4 / Серии: 1-45 из 45 [2015-2019, США, драма, WEB-DL 1080p] MVO (LostFilm) + Original", 110);
+    assert.equal(pack.rejected, null);
+    assert.ok(pack.reasons.some(r => /сезон 2 из раздачи сезонов 1–4/.test(r)), pack.reasons.join("; "));
+    const single = sc("Мистер Робот / Mr. Robot / Сезон: 2 / Серии: 1-12 из 12 [2016, США, драма, WEB-DL 1080p] MVO (LostFilm) + Original", 28);
+    const hd = sc("Мистер Робот (2 сезон: 1-12 серии из 12) / Mr. Robot / 2016 / ПМ (LostFilm) / WEB-DL (720p)", 16, 100);
+    assert.ok(single.score > pack.score && pack.score > hd.score, `сезон ${single.score} > набор ${pack.score} > 720p ${hd.score}`);
+    // доля сезона больше лимита или весь набор больше ORDER_PACK_MAX_GB
+    assert.match(sc("Мистер Робот / Mr. Robot / Сезоны: 1-2 [2015-2016, США, драма, BDRemux 1080p] MVO", 120).rejected, /сезон из набора больше 40/);
+    assert.match(sc("Мистер Робот / Mr. Robot / Сезоны: 1-4 / Серии: 1-45 из 45 [2015-2019, США, драма, BDRip 1080p] MVO", 310).rejected, /набор сезонов больше 300/);
+    // нужного сезона в наборе нет
+    assert.match(sc("Мистер Робот / Mr. Robot / Сезоны: 3-4 [2017-2019, США, драма, WEB-DL 1080p] MVO", 60).rejected, /другой сезон/);
+  });
+
   it("пережатый 1080p (меньше 7 Мбит/с) получает штраф", () => {
     const cand = {
       title: "Бьютифул / Biutiful (Алехандро Гонсалес Иньярриту) [2010, Мексика, драма, BDRip 1080p] Dub",
@@ -473,7 +537,7 @@ describe("scoreCandidate: раздачи с битрейтом ×2 вырыва�
     };
     const s = score(cand);
     const off = scoreCandidate(cand, film, {}, { bitrate_low: 0 }, { maxGb: 40 });
-    assert.equal(Math.round((s.score - off.score) * 10) / 10, -150);
+    assert.equal(Math.round((s.score - off.score) * 10) / 10, -80);
   });
 
   it("вес до 3× потолка не штрафуется", () => {

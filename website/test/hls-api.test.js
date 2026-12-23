@@ -280,8 +280,9 @@ test("GET /api/hls/:id/master.m3u8: подпись, срок, 404 и содер�
     assert.match(line, /VIDEO-RANGE=SDR/);
     assert.match(line, /AUDIO="aud",SUBTITLES="sub"/);
   }
-  assert.match(audLines[0], /NAME="Русский \(Дубляж\)",LANGUAGE="ru",DEFAULT=YES/);
-  assert.match(audLines[1], /NAME="English",LANGUAGE="en",DEFAULT=NO/);
+  // оригинал первым, дубляж — по умолчанию; в манифесте «Русский (Дубляж)», плееру — коротко (services/track-name.js)
+  assert.match(audLines[0], /NAME="English",LANGUAGE="en",DEFAULT=NO/);
+  assert.match(audLines[1], /NAME="Дубляж",LANGUAGE="ru",DEFAULT=YES/);
   assert.match(
     rOk.text,
     new RegExp(`https://cdn\\.example\\.org/some/path/hls/${hls.signCdn(exp, hlsId)}/${exp}/${hlsId}/v1/1080p/index\\.m3u8`)
@@ -605,6 +606,9 @@ test("variant-url: по умолчанию «Смотреть» не стави�
 
 test("медиатека ?hls=1: только раздачи с видео на CDN и только эти видео", () => {
   const { onlyOnCdn } = require("../src/routes/library");
+  // список — постоянные записи (§21): готовое прежних тестов файла тоже было бы в нём
+  store._reset();
+  require("../src/services/cards")._reset();
   makeReady(700092, "Ready.mkv", 1000, "fp-lib-700092");
   const data = {
     ok: true,

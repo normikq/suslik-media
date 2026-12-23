@@ -233,14 +233,27 @@ function filesOf(id) {
 
 /** Подбор по файлам ассета (сеть: списки раздач и дорожки пользователей; сбой — у файла просто нет дорожек). */
 async function gather(id) {
-  const files = [];
-  for (const f of filesOf(id)) {
-    let list = null;
-    let custom = null;
-    try { list = await deps.fileList(f.ad_id); } catch {}
-    try { custom = await deps.customTracks(f.ad_id, f.path); } catch {}
-    files.push({ ...f, list: Array.isArray(list) ? list : [], custom: Array.isArray(custom) ? custom : [] });
-  }
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
+  const own = filesOf(id);
+  // у заменённой серии — и озвучки других раздач её места в записи каталога (§21)
+  const all = cards ? [...own, ...cards.slotSiblings(id, own)] : own;
+  if (!all.length) return [];
+  const fileLists = new Map();
+  const getList = adId => {
+    if (!fileLists.has(adId)) {
+      fileLists.set(adId, cards?.isPresent(adId) === false
+        ? Promise.resolve([])
+        : Promise.resolve().then(() => deps.fileList(adId)).then(r => (Array.isArray(r) ? r : []), () => []));
+    }
+    return fileLists.get(adId);
+  };
+  const files = await Promise.all(all.map(async f => {
+    const [list, custom] = await Promise.all([
+      getList(f.ad_id),
+      Promise.resolve().then(() => deps.customTracks(f.ad_id, f.path)).then(r => (Array.isArray(r) ? r : []), () => [])
+    ]);
+    return { ...f, list, custom };
+  }));
   return pickTracks(files);
 }
 
@@ -264,6 +277,8 @@ function freeDir(a) {
   return DIRS.find(d => !used.has(d)) || null;
 }
 
+const srcEqual = (a, b) => a === b || (!!a && !!b && a.ad_id === b.ad_id && a.path === b.path);
+
 /**
  * Записать подобранные дорожки в ext_audio ассета: новым — свободный xN (если дорожек меньше 8), у известных обновить
  * название, язык, сдвиг и источник. Дорожки, которых в подборе нет, не трогаются (снимаются только событием удаления).
@@ -284,11 +299,15 @@ function allocate(id, picks, now = Date.now()) {
       e = ext[p.key] = { dir, created_at: sec(now) };
       changed = true;
     }
-    for (const k of ["kind", "name", "language", "base_offset_ms", "shift_ms", "offset_ms", "src"]) {
-      if (JSON.stringify(e[k]) !== JSON.stringify(p[k])) {
+    for (const k of ["kind", "name", "language", "base_offset_ms", "shift_ms", "offset_ms"]) {
+      if (e[k] !== p[k]) {
         e[k] = p[k];
         changed = true;
       }
+    }
+    if (!srcEqual(e.src, p.src)) {
+      e.src = p.src;
+      changed = true;
     }
     keys.push(p.key);
   }
@@ -299,7 +318,7 @@ function allocate(id, picks, now = Date.now()) {
 // ---- Очередь ----
 
 const audioJobsOf = (id, profile) =>
-  [...store.allJobs().values()].filter(j => store.isAudioJob(j) && j.hls_id === id && (!profile || j.profile === profile));
+  store.jobsForHls(id).filter(j => store.isAudioJob(j) && (!profile || j.profile === profile));
 const isLive = (j, t) => j.state === "running" && (j.leased_until || 0) > t;
 
 /**
@@ -526,11 +545,13 @@ function onWatch(id, now = Date.now()) {
 
 /** Ассеты, у которых есть файл в одной из раздач adIds (источник с алиасом или алиас). */
 function assetsWithMagnets(adIds) {
-  const want = new Set([...adIds].map(String));
   const out = new Set();
-  for (const [key, al] of store.allAliases()) {
-    const adId = key.slice(0, key.indexOf("|"));
-    if (want.has(adId) && al && store.getAsset(al.hls_id)) out.add(al.hls_id);
+  const allAliases = store.allAliases();
+  for (const adId of adIds) {
+    for (const key of store.aliasesOfAdId(String(adId))) {
+      const al = allAliases.get(key);
+      if (al && store.getAsset(al.hls_id)) out.add(al.hls_id);
+    }
   }
   return [...out];
 }
@@ -575,13 +596,40 @@ function onOffset(track) {
 
 function onRemoved(tracks) {
   if (!config.HLS_ENABLED) return 0;
-  let n = 0;
+  const keys = new Set();
   for (const t of Array.isArray(tracks) ? tracks : []) {
-    if (!t || typeof t.id !== "string") continue;
-    const key = `custom:${t.id}`;
-    for (const id of assetsWithKey(key)) if (removeExternal(id, key)) n++;
+    if (t && typeof t.id === "string") keys.add(`custom:${t.id}`);
   }
+  if (!keys.size) return 0;
+  const hits = [];
+  for (const [id, a] of store.allAssets()) {
+    const ext = a?.ext_audio;
+    if (!ext) continue;
+    for (const key of keys) {
+      if (ext[key]) hits.push([id, key]);
+    }
+  }
+  let n = 0;
+  for (const [id, key] of hits) if (removeExternal(id, key)) n++;
   return n;
+}
+
+/** Файлы записи каталога связались с готовым (§21): у ассетов могли появиться озвучки. */
+function onLinked(ids) {
+  if (!config.HLS_ENABLED || !ids.length) return null;
+  return run(async () => {
+    for (const id of ids) await refresh(id, { priority: PRIORITY });
+  });
+}
+
+/** Раздача снова в облаке: доделать озвучки ассетов, которым она источник или файл. */
+function onSourceBack(adIds) {
+  const want = new Set([...adIds].map(String));
+  const ids = new Set(assetsWithMagnets(want));
+  for (const [id, a] of store.allAssets()) {
+    if (Object.values(a?.ext_audio || {}).some(e => e?.src && want.has(String(e.src.ad_id)))) ids.add(id);
+  }
+  return onLinked([...ids]);
 }
 
 /**
@@ -644,6 +692,8 @@ module.exports = {
   onOffset,
   onRemoved,
   onProfileReady,
+  onLinked,
+  onSourceBack,
   idle,
   _reset
 };

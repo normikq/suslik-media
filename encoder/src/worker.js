@@ -41,16 +41,18 @@ async function gpuScaleSelfTest(cfg) {
 
 /** Проверки при старте: ffmpeg ≥ 6.1, нужный кодировщик и фильтры есть. */
 async function checkTools(cfg, log) {
-  const ver = await run(cfg.ffmpeg, ['-hide_banner', '-version']).catch((e) => ({ code: -1, stdout: '', stderr: e.message }));
+  const [ver, enc, flt, pr] = await Promise.all([
+    run(cfg.ffmpeg, ['-hide_banner', '-version']).catch((e) => ({ code: -1, stdout: '', stderr: e.message })),
+    run(cfg.ffmpeg, ['-hide_banner', '-encoders']).catch((e) => ({ code: -1, stdout: '', stderr: e.message })),
+    run(cfg.ffmpeg, ['-hide_banner', '-filters']).catch((e) => ({ code: -1, stdout: '', stderr: e.message })),
+    run(cfg.ffprobe, ['-hide_banner', '-version']).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+  ]);
   if (ver.code !== 0) throw new Error(`ffmpeg не запускается (${cfg.ffmpeg}): ${ver.stderr}`);
   const v = parseFfmpegVersion(ver.stdout);
   if (!v) throw new Error('не удалось разобрать версию ffmpeg');
   if (!versionOk(v)) throw new Error(`нужен ffmpeg ≥ 6.1, найден ${v.full}`);
-  const enc = await run(cfg.ffmpeg, ['-hide_banner', '-encoders']);
   if (!enc.stdout.includes(ENCODER_NAME[cfg.encoder])) throw new Error(`в ffmpeg нет кодировщика ${ENCODER_NAME[cfg.encoder]}`);
-  const flt = await run(cfg.ffmpeg, ['-hide_banner', '-filters']);
   if (!/\bzscale\b/.test(flt.stdout) || !/\btonemap\b/.test(flt.stdout)) log.warn('[start] в ffmpeg нет zscale/tonemap — запасной тонмаппинг cpu не сработает');
-  const pr = await run(cfg.ffprobe, ['-hide_banner', '-version']).catch(() => ({ code: -1 }));
   if (pr.code !== 0) throw new Error(`ffprobe не запускается (${cfg.ffprobe})`);
   log.info(`[start] ffmpeg ${v.full}, кодировщик ${ENCODER_NAME[cfg.encoder]}`);
   if (cfg.gpuScale && (cfg.encoder !== 'nvenc' || !cfg.hwdec)) cfg.gpuScale = false;
@@ -95,9 +97,9 @@ function cleanWork(workDir) {
 
 /**
  * Главный цикл. Конвейер (cfg.pipeline, по умолчанию да): когда задание дошло до выгрузки на CDN (ctx.beforeUpload),
- * видеокарта свободна — берётся следующее задание и кодируется, пока предыдущее выгружается. Одновременно — не больше
- * одного кодирующегося и одного выгружающегося; выгрузки идут по очереди (закодированное ждёт, пока выгрузится предыдущее,
- * и тогда нового не берём — готовые файлы не копятся на диске). cfg.once — одно задание целиком, без конвейера.
+ * видеокарта свободна — берётся следующее задание и кодируется, пока предыдущие выгружаются. Кодируется одно, выгружается
+ * одно, остальные закодированные ждут своей очереди: их не больше cfg.uploadQueue (3), и новое не берётся, пока на диске
+ * меньше cfg.minFreeGb (30 ГБ) — готовые файлы не переполнят диск. cfg.once — одно задание целиком, без конвейера.
  * processFn — для тестов (по умолчанию processJob).
  */
 async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false, onResult, processFn = processJob }) {
@@ -109,24 +111,64 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
   let wake = null;
   const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
   const changed = () => new Promise((resolve) => {
-    wake = resolve;
-    signal?.addEventListener('abort', resolve, { once: true });
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      if (wake === done) wake = null;
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    wake = done;
+    signal?.addEventListener('abort', done, { once: true });
   });
+  const wait = (ms) => {
+    if (!active.size) return sleep(ms, signal);
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve();
+      const done = () => {
+        clearTimeout(t);
+        if (wake === done) wake = null;
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      const t = setTimeout(done, ms);
+      wake = done;
+      signal?.addEventListener('abort', done, { once: true });
+    });
+  };
   // Что можно взять сейчас. Фильм: никто не кодирует фильм и не больше одного фильма в работе (второй выгружается).
   // «Звук» (§18, только процессор): одно задание сразу, параллельно с фильмом — если сервер понимает /next?kinds=.
   // Выгрузки на CDN всё равно по одной (uploadTail). → 'any' | 'video' | 'audio' | null (ждать)
+  const queueMax = Math.max(1, Number.isFinite(cfg.uploadQueue) ? cfg.uploadQueue : 3);
+  const minFree = (Number.isFinite(cfg.minFreeGb) ? cfg.minFreeGb : 30) * 1024 ** 3;
+  const freeBytes = () => {
+    try {
+      if (cfg.freeBytes) return cfg.freeBytes(); // для тестов
+      const s = fs.statfsSync(cfg.workDir);
+      return s.bavail * s.bsize;
+    } catch { return Infinity; } // не узнать — не мешаем
+  };
+  // кодировать можно, если видеокарта свободна, а очередь выгрузки не полна; пока что-то выгружается — ещё и место на диске
+  let lowDiskLogged = false;
+  const gpuFree = (list) => {
+    if (list.some((x) => x.gpu)) return false;
+    if (list.length === 0) return true;
+    if (list.length > queueMax) return false;
+    const ok = freeBytes() >= minFree;
+    if (!ok && !lowDiskLogged) log.info(`[loop] на диске меньше ${Math.round(minFree / 1024 ** 3)} ГБ — жду выгрузки на CDN`);
+    lowDiskLogged = !ok;
+    return ok;
+  };
   const wants = () => {
     const list = [...active];
     const video = list.filter((x) => x.kind !== 'audio');
     const audio = list.filter((x) => x.kind === 'audio');
-    // старый сервер или SM_PARALLEL_AUDIO=0 — как раньше: одно кодирование и одна выгрузка, задания любые
-    if (!(cfg.parallelAudio !== false && api.kindsOk)) return active.size === 0 || (active.size === 1 && !list[0].gpu) ? 'any' : null;
-    const takeVideo = video.length === 0 || (video.length === 1 && !video[0].gpu);
+    // старый сервер или SM_PARALLEL_AUDIO=0 — задания любые, кодируется одно
+    if (!(cfg.parallelAudio !== false && api.kindsOk)) return gpuFree(list) ? 'any' : null;
+    const takeVideo = gpuFree(video);
     const takeAudio = audio.length === 0;
     if (takeVideo && takeAudio) return 'any';
     return takeVideo ? 'video' : takeAudio ? 'audio' : null;
   };
-  const canTake = () => wants() !== null;
   const drain = () => Promise.all([...active].map((x) => x.promise));
 
   for (;;) {
@@ -140,20 +182,20 @@ async function runLoop({ cfg, api, log, signal, ffmpegVersion, keepWork = false,
       log.info('[loop] метка .restart — выходим для перезапуска с новым кодом');
       return 'restart';
     }
-    if (!canTake()) { await changed(); continue; }
-    let job = null;
     const want = wants();
+    if (!want) { await changed(); continue; }
+    let job = null;
     try {
       job = await api.next(want === 'any' ? undefined : want);
     } catch (e) {
       log.warn(`[next] ${e.message}`);
-      await Promise.race([sleep(cfg.errorSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
+      await wait(cfg.errorSec * 1000);
       continue;
     }
     if (!job) {
       if (cfg.once) break;
       // занято другое задание — ждём его конца или паузу, что раньше (освободился слот — сразу спрашиваем снова)
-      await Promise.race([sleep(cfg.idleSec * 1000, signal), active.size ? changed() : new Promise(() => {})]);
+      await wait(cfg.idleSec * 1000);
       continue;
     }
     const kind = job.type === 'audio' ? 'audio' : 'video';

@@ -426,7 +426,7 @@ test("16. failed: повторная попытка и окончательна�
   assert.equal(re.job.priority, 0);
 });
 
-test("17. forget: удаление привязки раздачи сохраняет ассет для будущего alias", () => {
+test("17. forget: задания сняты, готовое остаётся привязанным (§21) и даёт alias новой раздаче", () => {
   const a = add("100", "M/M.mkv");
   take();
   encodeDone(a, probeBody(fp(1), 7200000));
@@ -434,7 +434,7 @@ test("17. forget: удаление привязки раздачи сохран�
 
   require("../src/services/cleanup").forget("100");
 
-  assert.equal(hls.statusFor("100", "M/M.mkv").status, "none");
+  assert.equal(hls.statusFor("100", "M/M.mkv").status, "ready");
   assert.notEqual(store.getAsset(a.hls_id), null);
   assert.equal(store.getJob(u.job_id), null);
 

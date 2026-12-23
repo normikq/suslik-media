@@ -633,7 +633,8 @@
       return;
     }
     look.startedAt = 0;
-    renderLookup(merged, st);
+    // нормализованный вид: у предложения и запасных — _idx (номер раздачи для submit); без него «Выбрать» заказывает главную
+    renderLookup(normalizeLookup(merged), st);
   }
 
   function renderThinking(data) {
@@ -1080,16 +1081,21 @@
     };
   }
 
+  // вернулись на вкладку — свежие заказы, но не чаще раза в 15 с (переключение туда-сюда не шлёт запросы)
+  let visibleAt = 0;
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refreshOrders();
+    if (document.hidden || Date.now() - visibleAt < 15000) return;
+    visibleAt = Date.now();
+    refreshOrders();
   });
-  // Первый опрос — когда страница поняла, что вход выполнен
-  let firstTries = 0;
-  (function first() {
-    if (authed()) {
-      refreshOrders();
-      startOrdersPoll();
-    } else if (++firstTries < 40) setTimeout(first, 500);
-    else startOrdersPoll();
-  })();
+  // Первый опрос — когда страница поняла, что вход выполнен (showApp шлёт «suslik-authed»), без опроса раз в 0,5 с
+  let started = false;
+  function first() {
+    if (started) return;
+    started = true;
+    refreshOrders();
+    startOrdersPoll();
+  }
+  if (authed()) first();
+  else document.addEventListener("suslik-authed", first, { once: true });
 })();

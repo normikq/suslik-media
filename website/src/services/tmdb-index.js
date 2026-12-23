@@ -21,7 +21,7 @@ const MISS_MS = 7 * DAY_MS;
 // раздачи, которые фоновый проход не сопоставил: неделю не пробуются, иначе каждый день занимают все места прохода
 const missed = new Map(); // adId → ms
 const index = new Map(); // "movie:45958" → Set<adId>
-const byAd = new Map(); // adId → Set<key>
+const byAd = new Map(); // adId → { type, id, key }
 
 function load() {
   try {
@@ -53,20 +53,19 @@ function put(type, tmdbId, adId, save = true) {
   const ad = String(adId ?? "");
   if (!key || !AD_ID.test(ad)) return false;
   const prev = byAd.get(ad);
-  if (prev && prev.size === 1 && prev.has(key)) return false;
+  if (prev && prev.key === key) return false;
   // одна раздача — один фильм: прежняя запись раздачи (ИИ поправил название) убирается
-  for (const old of prev || []) {
-    if (old === key) continue;
-    const set = index.get(old);
+  if (prev) {
+    const set = index.get(prev.key);
     if (set) {
       set.delete(ad);
-      if (!set.size) index.delete(old);
+      if (!set.size) index.delete(prev.key);
     }
   }
   let set = index.get(key);
   if (!set) index.set(key, (set = new Set()));
   set.add(ad);
-  byAd.set(ad, new Set([key]));
+  byAd.set(ad, { type, id: Number(tmdbId), key });
   if (save) persist();
   return true;
 }
@@ -79,13 +78,12 @@ function add(type, tmdbId, adId) {
 /** Раздача удалена из AllDebrid. */
 function remove(adId) {
   const ad = String(adId ?? "");
-  const keys = byAd.get(ad);
-  if (!keys) return false;
-  for (const key of keys) {
-    const set = index.get(key);
-    if (!set) continue;
+  const entry = byAd.get(ad);
+  if (!entry) return false;
+  const set = index.get(entry.key);
+  if (set) {
     set.delete(ad);
-    if (!set.size) index.delete(key);
+    if (!set.size) index.delete(entry.key);
   }
   byAd.delete(ad);
   persist();
@@ -100,19 +98,19 @@ function lookup(type, tmdbId) {
 
 /** Фильм раздачи: { type, id } или null. */
 function filmOf(adId) {
-  const keys = byAd.get(String(adId ?? ""));
-  const key = keys && keys.values().next().value;
-  return key ? parseKey(key) : null;
+  const entry = byAd.get(String(adId ?? ""));
+  return entry ? { type: entry.type, id: entry.id } : null;
 }
 
 const has = adId => byAd.has(String(adId ?? ""));
 
-/** Оставить только раздачи из списка медиатеки (остальные удалены из AllDebrid). → сколько убрано. */
+/** Оставить раздачи из списка медиатеки и те, что держит запись каталога (docs/HLS.md §21). → сколько убрано. */
 function prune(presentIds) {
   const present = new Set([...presentIds].map(String));
+  const cards = config.HLS_ENABLED ? require("./cards") : null;
   let n = 0;
   for (const ad of [...byAd.keys()]) {
-    if (!present.has(ad)) {
+    if (!present.has(ad) && !cards?.retains(ad)) {
       remove(ad);
       n++;
     }

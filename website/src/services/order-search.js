@@ -17,24 +17,29 @@ function settings() {
   return {
     providers: envList("ORDER_SEARCH_PROVIDERS", "rutracker,kinozal,rutor,nnmclub"),
     maxGb: envNum("ORDER_MAX_GB", 40),
+    // раздача из нескольких сезонов: ORDER_MAX_GB — на нужный сезон, а это — на всю (AllDebrid качает её целиком)
+    maxPackGb: envNum("ORDER_PACK_MAX_GB", 300),
     deadlineMs: envNum("ORDER_SEARCH_DEADLINE_MS", 8000)
   };
 }
 
 // ---- веса оценки (§2.5), переопределяются через weights ---------------------------------------
 const DEFAULT_WEIGHTS = Object.freeze({
-  in_library: 400,          // уже в библиотеке AllDebrid
+  in_library: 0,            // уже в библиотеке AllDebrid: не преимущество — решают качество и остальное
   cached: 300,              // в кэше AllDebrid (только если проверка кэша работает)
   audio_wanted: 500,        // нужная озвучка — важнее битрейта
   audio_ru: 500,            // любая русская, если пожеланий нет (важнее битрейта)
-  res_1080: 150, res_720: 40, res_2160: -50,
+  // Full HD важнее любого перевеса в сидах (seed_max), но не русской озвучки; SD — заметно хуже 720p
+  // разница соседних больше seed_max (и у 1080p ещё больше bitrate_low): сиды и низкий битрейт порядок не меняют
+  res_1080: 300, res_720: 100, res_2160: -50, res_sd: -150,
   hevc_light: 120,          // HEVC 8 бит SDR ≤ hevc_light_mbps
   hevc_light_mbps: 8,
   // Битрейт видео исходника 1080p относительно нашего потолка 1080p (encoder/src/plan.js, 7 Мбит/с): запас качества
   // для перекодирования. Окно ×from…×to — главный признак, выше окна — тоже хорошо, ниже потолка — «пережатый».
   bitrate_sweet: 400, bitrate_sweet_from: 2, bitrate_sweet_to: 3, top_1080_mbps: 7,
   bitrate_high: 200,        // ≥ ×to
-  bitrate_low: -150,        // < ×1 (меньше, чем получится у нас)
+  bitrate_low: -80,         // меньше bitrate_low_share нашего потолка: пережатый, но всё равно лучше 720p
+  bitrate_low_share: 0.75,  // обычный WEB-DL 1080p (6–7 Мбит/с) — не пережатый: иначе SD без штрафа его обходил
   audio_track_mbps: 0.5,    // оценка по размеру: вычесть столько на каждую озвучку из названия
   sdr: 60, hdr: -40, dv_no_hdr10: -150,
   webdl_bdrip: 60, remux: -120,
@@ -58,6 +63,7 @@ const STUDIOS = [
   ["Сыендук", /сыендук/i], ["AniLibria", /anilibria/i], ["AniDUB", /anidub/i], ["Netflix", /netflix/i]
 ];
 const AUTHORS = ["Гаврилов", "Володарский", "Михалёв", "Живов", "Сербин", "Горчаков", "Карцев", "Визгунов", "Дольский", "Яроцкий"];
+const AUTHORS_NORM = AUTHORS.map(a => [a, normTitle(a)]);
 const AUDIO_KINDS = [
   ["dub", /^(?:dub|d|дб|дубляж|дублированный|лицензия|полное\s+дублирование)$/i],
   ["mvo", /^(?:mvo|пм|p|многоголосый|профессиональный\s*\(?многоголосый\)?|закадровый\s+многоголосый)$/i],
@@ -74,7 +80,7 @@ const RU_KINDS = new Set(["dub", "mvo", "dvo", "avo", "studio"]);
 const KIND_LABEL = { dub: "дубляж", mvo: "многоголосый", dvo: "двухголосый", avo: "авторский", original: "оригинал", sub: "субтитры" };
 
 function studioOf(text) { const hit = STUDIOS.find(([, re]) => re.test(text)); return hit ? hit[0] : null; }
-function authorOf(text) { const t = normTitle(text); return AUTHORS.find(a => t.includes(normTitle(a))) || null; }
+function authorOf(text) { const t = normTitle(text); const hit = AUTHORS_NORM.find(([, na]) => t.includes(na)); return hit ? hit[0] : null; }
 
 /** Одна запись озвучки из куска «MVO (LostFilm)», «ДБ», «AVO Гаврилов», «HDRezka». */
 function audioToken(raw) {
@@ -138,6 +144,26 @@ const EDITIONS = [
   ["режиссёрская", /режисс[её]рск|director'?s\s*cut/i], ["расширенная", /расширенн|extended/i],
   ["театральная", /театральн|theatrical/i], ["unrated", /unrated|без\s+цензуры/i], ["imax", /\bimax\b/i]
 ];
+/**
+ * Версия раздачи подходит к запрошенной? Режиссёрская и расширенная — одна «длинная версия»: «Властелин колец»
+ * расширенной зовут режиссёрской, а на трекерах пишут Extended. Не просили — подходит любая.
+ */
+const ED_DIRECTOR = normTitle("режиссёрская").slice(0, 5);
+const ED_EXTENDED = normTitle("расширенная").slice(0, 5);
+function editionGroup(edition) {
+  const k = normTitle(edition || "").slice(0, 5);
+  return k === ED_DIRECTOR || k === ED_EXTENDED ? "длинная" : k;
+}
+function editionFits(wanted, found) {
+  if (!wanted) return true;
+  return !!found && editionGroup(found) === editionGroup(wanted);
+}
+/** Версия по названию раздачи или файла (как у раздач трекеров). */
+function editionOfName(name) {
+  const ed = EDITIONS.find(([, re]) => re.test(String(name || "")));
+  return ed ? ed[0] : null;
+}
+
 const SOURCE = { REMUX: "Remux", BDRIP: "BDRip", BLURAY: "Blu-ray", WEBDL: "WEB-DL", WEBRIP: "WEBRip", HDTV: "HDTV", DVDRIP: "DVDRip", CAM: "CAM" };
 const RES = { "4K": "2160p", "1080p": "1080p", "720p": "720p", SD: "SD" };
 
@@ -158,8 +184,23 @@ function seasonEpisodes(s) {
   return { season, season_to, episodes };
 }
 
+// техническая пометка, с которой в имени сцены кончается название: S01, S01E02, 1080p, WEB-DL, x264…
+const SCENE_TECH = /(?<![\p{L}\p{N}])(?:s\d{1,2}(?:e\d{1,3})?|\d{3,4}p|4k|uhd|web[ -]?dl|web[ -]?rip|blu[ -]?ray|bd[ -]?rip|br[ -]?rip|bd[ -]?remux|remux|hdtv|hd[ -]?rip|dvd[ -]?rip|[xh][ .]?26[45]|hevc|avc)(?![\p{L}\p{N}])/iu;
+
+/**
+ * «Mr.Robot.S01.1080p.WEB-DL», «Dune.2021.1080p.BluRay» → «Mr Robot», «Dune»: название — до первой технической пометки
+ * без года перед ней. Без пометок («Blade Runner 2049», русские названия) — как было.
+ */
+function sceneTitle(n) {
+  const spaced = String(n || "").replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  const m = SCENE_TECH.exec(spaced);
+  if (!m) return n;
+  const head = spaced.slice(0, m.index).replace(/[\s(\[-]*(?:19|20)\d{2}[\s)\]-]*$/u, "").trim();
+  return /\p{L}{2}/u.test(head) ? head : n;
+}
+
 function cleanName(n) {
-  return String(n || "").replace(SEASON_IN_NAME, " ").replace(/\([^)]*\)/g, " ").replace(/\[[^\]]*\]/g, " ")
+  return String(sceneTitle(n) || "").replace(SEASON_IN_NAME, " ").replace(/\([^)]*\)/g, " ").replace(/\[[^\]]*\]/g, " ")
     .replace(/\s+/g, " ").replace(/^[\s:,.\-–—|]+|[\s:,.\-–—|]+$/g, "").trim();
 }
 
@@ -235,12 +276,14 @@ function parseReleaseTitle(title, tracker) {
   const bit10 = /10[\s-]?bit|10бит|hi10p/i.test(s);
   const se = seasonEpisodes(s);
   const ed = EDITIONS.find(([, re]) => re.test(s));
-  return {
+  const out = {
     titles, director, year, year_to,
     source: SOURCE[p.ripType] || null, res: RES[p.resolution] || null, codec: p.codec || null,
     hdr, dv, bit10, audio, season: se.season, season_to: se.season_to, episodes: se.episodes,
     edition: ed ? ed[0] : null, tracker: tracker || null
   };
+  Object.defineProperty(out, "_sc", { value: p });
+  return out;
 }
 
 // ---- описание раздачи RuTracker (MediaInfo) -----------------------------------------------------
@@ -307,26 +350,55 @@ function levenshtein(a, b, max) {
   }
   return prev[b.length];
 }
-/** 1 — точно, 0.8 — с опечаткой (одна на 8 букв), 0.6 — по транслиту, 0 — нет. */
-function nameSimilarity(a, b) {
-  const x = normTitle(a), y = normTitle(b);
+function nameSimilarityNorm(x, lx, y, ly) {
   if (!x || !y) return 0;
   if (x === y) return 1;
   const allow = Math.floor(Math.max(x.length, y.length) / 8);
   if (allow > 0 && levenshtein(x, y, allow) <= allow) return 0.8;
-  const lx = latin(x), ly = latin(y);
-  if (lx === ly) return 0.7;
-  const la = Math.floor(Math.max(lx.length, ly.length) / 8);
-  if (la > 0 && levenshtein(lx, ly, la) <= la) return 0.6;
+  const a = lx ?? latin(x), b = ly ?? latin(y);
+  if (a === b) return 0.7;
+  const la = Math.floor(Math.max(a.length, b.length) / 8);
+  if (la > 0 && levenshtein(a, b, la) <= la) return 0.6;
   return 0;
+}
+/** 1 — точно, 0.8 — с опечаткой (одна на 8 букв), 0.6 — по транслиту, 0 — нет. */
+function nameSimilarity(a, b) {
+  return nameSimilarityNorm(normTitle(a), null, normTitle(b), null);
 }
 function surname(name) { const w = normTitle(String(name || "").normalize("NFD").replace(/\p{M}+/gu, "")).split(" "); return w[w.length - 1] || ""; }
 
+function prepareFilm(film) {
+  const rawNames = [film.title, film.original, ...(Array.isArray(film.titles) ? film.titles : [])].filter(Boolean);
+  const normNames = rawNames.map(normTitle).filter(Boolean);
+  const latinNames = normNames.map(latin);
+  const dirSurnames = (film.directors || []).filter(Boolean).map(surname).filter(Boolean);
+  const dirLatin = dirSurnames.map(latin);
+  const seqNames = [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean);
+  const relQueries = [film.title, film.original].filter(Boolean).map(name => (film.year ? `${name} ${film.year}` : name));
+  return { normNames, latinNames, dirSurnames, dirLatin, seqNames, relQueries };
+}
+
 /** Подходит ли разобранная раздача к фильму TMDB → { ok, confidence, why, director:"match"|"mismatch"|null }. */
-function matchFilm(parsed, film) {
-  const filmNames = [film.title, film.original, ...(Array.isArray(film.titles) ? film.titles : [])].filter(Boolean);
+function matchFilm(parsed, film, prep) {
+  const pf = prep || prepareFilm(film);
   let best = 0;
-  for (const t of parsed.titles || []) for (const f of filmNames) best = Math.max(best, nameSimilarity(t, f));
+  for (const t of parsed.titles || []) {
+    const nt = normTitle(t);
+    if (!nt) continue;
+    let lt = null;
+    for (let i = 0; i < pf.normNames.length; i++) {
+      const nf = pf.normNames[i];
+      if (nt === nf) { best = 1; break; }
+      const allow = Math.floor(Math.max(nt.length, nf.length) / 8);
+      if (allow > 0 && levenshtein(nt, nf, allow) <= allow) { if (0.8 > best) best = 0.8; continue; }
+      if (lt === null) lt = latin(nt);
+      const lf = pf.latinNames[i];
+      if (lt === lf) { if (0.7 > best) best = 0.7; continue; }
+      const la = Math.floor(Math.max(lt.length, lf.length) / 8);
+      if (la > 0 && levenshtein(lt, lf, la) <= la && 0.6 > best) best = 0.6;
+    }
+    if (best === 1) break;
+  }
   if (!best) return { ok: false, confidence: 0, why: "другое название", director: null };
   let confidence = best >= 1 ? 0.6 : best * 0.6;
   let why = best >= 1 ? "название совпало" : best >= 0.8 ? "название с опечаткой" : "название по транслиту";
@@ -341,10 +413,16 @@ function matchFilm(parsed, film) {
   }
 
   let director = null;
-  const dirs = (film.directors || []).filter(Boolean);
-  if (dirs.length && parsed.director) {
+  if (pf.dirSurnames.length && parsed.director) {
     const rel = normTitle(parsed.director).split(" ").filter(w => w.length >= 3);
-    const hit = dirs.some(d => { const sn = surname(d); return sn && rel.some(w => nameSimilarity(w, sn) > 0); });
+    const relLatin = rel.map(latin);
+    let hit = false;
+    for (let i = 0; i < pf.dirSurnames.length && !hit; i++) {
+      const sn = pf.dirSurnames[i], sl = pf.dirLatin[i];
+      for (let j = 0; j < rel.length; j++) {
+        if (nameSimilarityNorm(rel[j], relLatin[j], sn, sl) > 0) { hit = true; break; }
+      }
+    }
     director = hit ? "match" : "mismatch";
     if (hit) { confidence += 0.2; why += ", режиссёр совпал"; } else { confidence -= 0.3; why += ", другой режиссёр"; }
   }
@@ -356,11 +434,15 @@ function matchFilm(parsed, film) {
 function audioMatches(audio, wish) {
   const w = String(wish || "").trim();
   if (!w) return false;
-  const kind = Object.keys(KIND_WORDS).find(k => KIND_WORDS[k].test(w));
-  if (kind && !studioOf(w)) return audio.some(a => a.kind === kind);
   const studio = studioOf(w);
+  const kind = !studio && Object.keys(KIND_WORDS).find(k => KIND_WORDS[k].test(w));
+  if (kind) return audio.some(a => a.kind === kind);
   const nw = normTitle(studio || w);
-  return audio.some(a => a.name && (normTitle(a.name) === nw || normTitle(a.name).includes(nw) || nw.includes(normTitle(a.name))));
+  return audio.some(a => {
+    if (!a.name) return false;
+    const na = normTitle(a.name);
+    return na === nw || na.includes(nw) || nw.includes(na);
+  });
 }
 function audioLabel(a) { return a.name || KIND_LABEL[a.kind] || a.kind; }
 function bestRuAudio(audio) {
@@ -377,7 +459,24 @@ function seedsText(n) {
 }
 function episodesInRelease(parsed, film) {
   if (parsed.episodes) return parsed.episodes.to - parsed.episodes.from + 1;
-  return film.season_episodes || 10;
+  return (film.season_episodes || 10) * seasonsInRelease(parsed);
+}
+
+/** Сколько сезонов в раздаче («Сезоны: 1-4» → 4). */
+function seasonsInRelease(parsed) {
+  return parsed.season != null && parsed.season_to > parsed.season ? parsed.season_to - parsed.season + 1 : 1;
+}
+
+/**
+ * Доля нужного сезона в раздаче из нескольких сезонов (для ORDER_MAX_GB): по сериям, если известно их число всего,
+ * иначе поровну на сезон. Один сезон — 1.
+ */
+function seasonShare(parsed, film) {
+  const n = seasonsInRelease(parsed);
+  if (n <= 1) return 1;
+  const all = parsed.episodes ? parsed.episodes.to - parsed.episodes.from + 1 : 0;
+  const one = Number(film.season_episodes) || 0;
+  return all > 0 && one > 0 && one < all ? one / all : 1 / n;
 }
 function shortLabel(parsed) {
   const src = parsed.source === "Remux" ? "ремукс" : parsed.source === "CAM" ? "экранка" : parsed.source || "раздача";
@@ -399,8 +498,10 @@ function epsText(list) { return list.length > 1 && list[list.length - 1] - list[
 
 /** Жёсткие фильтры и баллы → { score, reasons, rejected, short, match }. cand: { title, size, seeders, parsed?, in_library, cached }. */
 function scoreCandidate(cand, film, want, weights, opts = {}) {
-  const W = { ...DEFAULT_WEIGHTS, ...(weights || {}) };
-  const maxGb = opts.maxGb || settings().maxGb;
+  const W = opts._W || { ...DEFAULT_WEIGHTS, ...(weights || {}) };
+  const cfg = (!opts.maxGb || !opts.maxPackGb) ? settings() : null;
+  const maxGb = opts.maxGb || cfg.maxGb;
+  const maxPackGb = opts.maxPackGb || cfg.maxPackGb;
   const parsed = cand.parsed || parseReleaseTitle(cand.title, cand.tracker);
   const title = String(cand.title || "");
   const size = Number(cand.size) || 0, seeders = Number(cand.seeders) || 0;
@@ -409,29 +510,34 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (sc.isTrailerOrTeaser(title)) return reject("трейлер");
   if (sc.isNonVideo(title, cand.category)) return reject("не видео");
   if (parsed.source === "CAM") return reject("экранка (CAM/TS)", "экранка");
-  const match = matchFilm(parsed, film);
+  // раздача медиатеки уже опознана (индекс TMDB): название не сверяем — «LOTR the Fellowship…» это тот же фильм
+  const match = opts.known ? { ok: true, confidence: 1, director: null } : matchFilm(parsed, film, opts._filmPrep);
   if (!match.ok) return reject(match.why);
   if (want && want.edition) {
-    const we = normTitle(want.edition).slice(0, 5);
-    if (!parsed.edition || normTitle(parsed.edition).slice(0, 5) !== we) return reject(`не та версия (нужна ${want.edition})`, "не та версия");
+    if (!editionFits(want.edition, parsed.edition)) return reject(`не та версия (нужна ${want.edition})`, "не та версия");
   }
   if (seeders <= 0 && !cand.in_library && !cand.cached) return reject("нет сидов");
   if (film.type === "tv") {
     const ws = want && want.season;
     if (ws) {
-      if (parsed.season == null) { if (ws !== 1 && !sequelSeason(title, film, ws)) return reject("сезон не указан"); }
+      if (parsed.season == null) { if (ws !== 1 && !sequelSeason(title, film, ws, opts._filmPrep)) return reject("сезон не указан"); }
       else if (ws < parsed.season || ws > (parsed.season_to || parsed.season)) return reject(`другой сезон (${parsed.season})`, "другой сезон");
     }
     const missing = episodesMissing(parsed, want && want.episodes);
     if (missing.length) return reject(`нет серий ${epsText(missing)}`);
   }
-  if (size > maxGb * GB) return reject(`больше ${maxGb} ГБ — ${gbText(size)}`, gbText(size));
+  // из раздачи нескольких сезонов кодируется только нужный: ORDER_MAX_GB — на его долю, вся раздача — до ORDER_PACK_MAX_GB
+  const share = film.type === "tv" && want && want.season ? seasonShare(parsed, film) : 1;
+  if (share < 1) {
+    if (size > maxPackGb * GB) return reject(`набор сезонов больше ${maxPackGb} ГБ — ${gbText(size)}`, gbText(size));
+    if (size * share > maxGb * GB) return reject(`сезон из набора больше ${maxGb} ГБ — ~${gbText(size * share)}`, gbText(size));
+  } else if (size > maxGb * GB) return reject(`больше ${maxGb} ГБ — ${gbText(size)}`, gbText(size));
 
   let score = 0;
   const reasons = [];
   if (film.type === "tv" && want && want.season && parsed.season_to && parsed.season_to > parsed.season) {
     score += W.season_pack;
-    reasons.push(`сезоны ${parsed.season}–${parsed.season_to} одной раздачей`);
+    reasons.push(`сезон ${want.season} из раздачи сезонов ${parsed.season}–${parsed.season_to} (~${gbText(size * share)} из ${gbText(size)})`);
   }
   if (cand.in_library) { score += W.in_library; reasons.push("уже в AllDebrid"); }
   if (cand.cached) { score += W.cached; reasons.push("в кэше AllDebrid"); }
@@ -449,6 +555,8 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (parsed.res === "1080p") score += W.res_1080;
   else if (parsed.res === "720p") score += W.res_720;
   else if (parsed.res === "2160p") score += W.res_2160;
+  // разрешение не указано — на трекерах так пишут только SD (сайт и подписывает такие «SD»)
+  else if (parsed.res === "SD" || !parsed.res) score += W.res_sd;
 
   const eps = film.type === "tv" ? episodesInRelease(parsed, film) : 1;
   const runtimeMin = Number(film.runtime_min) || (film.type === "tv" ? 45 : 110);
@@ -461,7 +569,7 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (parsed.res === "1080p" && videoMbps > 0) {
     if (videoMbps >= lo && videoMbps < hi) { score += W.bitrate_sweet; reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`); }
     else if (videoMbps >= hi) { score += W.bitrate_high; reasons.push(`битрейт ${Math.round(videoMbps)} Мбит/с`); }
-    else if (videoMbps < W.top_1080_mbps) score += W.bitrate_low;
+    else if (videoMbps < W.top_1080_mbps * W.bitrate_low_share) score += W.bitrate_low;
   }
   if (parsed.codec === "HEVC" && !parsed.bit10 && !parsed.hdr && !parsed.dv && mbps > 0 && mbps <= W.hevc_light_mbps) score += W.hevc_light;
 
@@ -483,9 +591,11 @@ function scoreCandidate(cand, film, want, weights, opts = {}) {
   if (seeders > 0) reasons.push(seedsText(seeders));
 
   const kind = film.type === "tv" ? "series" : "movie";
-  const hit = { title, seeders, release: sc.parse(title, size, kind) };
+  const hit = { title, seeders, release: parsed._sc || sc.parse(title, size, kind) };
+  const relQueries = (opts._filmPrep && opts._filmPrep.relQueries) ||
+    [film.title, film.original].filter(Boolean).map(name => (film.year ? `${name} ${film.year}` : name));
   let rel = 0;
-  for (const name of [film.title, film.original].filter(Boolean)) rel = Math.max(rel, sc.relevance(hit, film.year ? `${name} ${film.year}` : name));
+  for (const q of relQueries) rel = Math.max(rel, sc.relevance(hit, q));
   score += rel / W.relevance_div;
 
   if (match.director === "match") score += W.director;
@@ -515,10 +625,10 @@ function hashOf(r) {
 }
 
 /** «Бегущие по краю 2 / Edgerunners 2» — второй сезон без слова «сезон»: сразу после названия стоит номер ws. */
-function sequelSeason(title, film, ws) {
+function sequelSeason(title, film, ws, prep) {
   const t = ` ${normTitle(title)} `;
-  return [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean)
-    .some(n => t.includes(` ${n} ${ws} `));
+  const names = prep ? prep.seqNames : [film.title, film.original].filter(Boolean).map(normTitle).filter(Boolean);
+  return names.some(n => t.includes(` ${n} ${ws} `));
 }
 
 /** Фразы поиска: русское, оригинальное, оригинальное + год; для сериала — с «сезон N» / «S0N». Не больше 4, без повторов. */
@@ -593,6 +703,7 @@ async function find(film, want, opts = {}) {
 
     const provRows = new Map(); // trackerKey -> row
     const raw = new Map();
+    let rawGen = 0;
     const phrases = phrasesFor(film, want);
 
     const takeResponse = (resp) => {
@@ -618,35 +729,73 @@ async function find(film, want, opts = {}) {
         };
         const key = infoHash ? `h:${infoHash}` : lazy ? `l:${tracker}:${lazy.id}` : `t:${tracker}:${normTitle(r.title)}:${c.size}`;
         mergeInto(raw, key, c);
+        rawGen++;
       }
     };
 
+    let stageCut = false;
     const work = pool(phrases, 2, async (q) => {
+      // ответ каждого трекера — сразу: зависший (Rutor молчит 10 с) не отнимает ответы остальных
+      let streamed = false;
+      const onProvider = part => {
+        streamed = true;
+        if (!timedOut) takeResponse(part);
+      };
       try {
-        const resp = await search(q, { providers: providersList });
-        if (!timedOut) takeResponse(resp);
+        const resp = await search(q, { providers: providersList, onProvider });
+        if (!timedOut && !streamed) takeResponse(resp); // ответ из кэша поиска приходит целиком
       } catch (err) {
         if (!timedOut) takeResponse({ providers: providersList.map(name => ({ name, ok: false, count: 0, error: String(err && err.message || err).slice(0, 160) })) });
       }
-    }, () => timedOut);
-    await Promise.race([work, deadline]);
+    }, () => timedOut || stageCut);
+    // Ответы уже есть, а кто-то отстаёт: не ждать его до конца срока — время нужно на ссылки RuTracker и MediaInfo.
+    // Ответившие позже, до срока, всё равно войдут в итог
+    let stageTimer;
+    const stage = new Promise(res => { stageTimer = setTimeout(res, Math.max(deadlineMs * 0.6, deadlineMs - 3000)); });
+    await Promise.race([work, deadline, stage.then(() => {
+      if (!raw.size) return Promise.race([work, deadline]);
+      stageCut = true;
+      return null;
+    })]);
+    clearTimeout(stageTimer);
 
     // Оценка: сначала предварительная, по ней — разрешение magnet у 5 лучших «ленивых».
-    const evaluate = (map) => {
+    const W = { ...DEFAULT_WEIGHTS, ...(weights || {}) };
+    const filmPrep = prepareFilm(film);
+    const scoreOpts = { maxGb, maxPackGb: opts.maxPackGb || cfg.maxPackGb, _W: W, _filmPrep: filmPrep };
+    const evalCache = new Map(); // key → { c, accItem, rejItem }
+    const evaluate = (map, dirtyKeys = null) => {
       const acc = [], rej = [];
       for (const [key, c] of map) {
+        const cached = dirtyKeys && !dirtyKeys.has(key) ? evalCache.get(key) : null;
+        if (cached && cached.c === c) {
+          if (cached.rejItem) rej.push(cached.rejItem);
+          else acc.push(cached.accItem);
+          continue;
+        }
         c.key = key;
         c.in_library = !!(c.infoHash && library.has(c.infoHash));
         c.parsed = c.parsed || parseReleaseTitle(c.title, c.tracker);
-        const s = scoreCandidate(c, film, want, weights, { maxGb });
-        if (s.rejected) rej.push({ title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size });
-        else acc.push({ ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence });
+        const s = scoreCandidate(c, film, want, weights, scoreOpts);
+        if (s.rejected) {
+          const rejItem = { title: c.title, reason: s.rejected, short: s.short, label: shortLabel(c.parsed), tracker: c.tracker, size: c.size };
+          rej.push(rejItem);
+          evalCache.set(key, { c, accItem: null, rejItem });
+        } else {
+          const accItem = { ...c, score: s.score, reasons: s.reasons, confidence: s.match.confidence };
+          acc.push(accItem);
+          evalCache.set(key, { c, accItem, rejItem: null });
+        }
       }
       acc.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
       return { acc, rej };
     };
-    let { acc } = evaluate(raw);
+    const genBefore = rawGen;
+    const initial = evaluate(raw);
+    const { acc } = initial;
 
+    let resolvedCount = 0;
+    const dirtyKeys = new Set();
     const toResolve = acc.slice(0, 5).filter(c => !c.infoHash && c.lazy);
     if (toResolve.length && left() > 0) {
       const resolved = new Map();
@@ -660,6 +809,7 @@ async function find(film, want, opts = {}) {
         } catch {}
       }, () => timedOut);
       await Promise.race([resolving, deadline]);
+      resolvedCount = resolved.size;
       if (resolved.size) {
         const next = new Map();
         for (const [key, c] of raw) {
@@ -670,6 +820,7 @@ async function find(film, want, opts = {}) {
               const t = parseRutrackerTopic(r.html);
               if (t) {
                 const p = { ...c.parsed, audio: [...c.parsed.audio], mediainfo: true };
+                if (c.parsed._sc) Object.defineProperty(p, "_sc", { value: c.parsed._sc });
                 for (const a of t.audio) addAudio(p.audio, a);
                 const v = t.video;
                 if (v.codec) p.codec = v.codec;
@@ -681,7 +832,9 @@ async function find(film, want, opts = {}) {
               }
             }
           }
-          mergeInto(next, c.infoHash ? `h:${c.infoHash}` : key, c);
+          const targetKey = c.infoHash ? `h:${c.infoHash}` : key;
+          if (r || targetKey !== key || next.has(targetKey)) dirtyKeys.add(targetKey);
+          mergeInto(next, targetKey, c);
         }
         raw.clear();
         for (const [k, v] of next) raw.set(k, v);
@@ -689,11 +842,11 @@ async function find(film, want, opts = {}) {
     }
     clearTimeout(timer);
 
-    const final = evaluate(raw);
+    const final = resolvedCount === 0 && rawGen === genBefore ? initial : evaluate(raw, dirtyKeys);
     for (const name of providersList) {
       const key = trackerKey(name);
       if (!provRows.has(key)) {
-        const row = { name, ok: false, count: 0, error: timedOut ? "не успел ответить" : "нет ответа", ms: null };
+        const row = { name, ok: false, count: 0, error: timedOut || stageCut ? "не успел ответить" : "нет ответа", ms: null };
         provRows.set(key, row);
         if (opts.onProvider) try { opts.onProvider({ ...row }); } catch {}
       }
@@ -717,5 +870,5 @@ async function find(film, want, opts = {}) {
 
 module.exports = {
   parseReleaseTitle, parseRutrackerTopic, matchFilm, scoreCandidate, find, reasonText,
-  audioMatches, phrasesFor, nameSimilarity, settings, DEFAULT_WEIGHTS, STUDIOS, normTitle
+  audioMatches, phrasesFor, nameSimilarity, settings, DEFAULT_WEIGHTS, STUDIOS, normTitle, editionFits, editionOfName
 };

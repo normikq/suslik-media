@@ -149,6 +149,7 @@ test("qualityOptions, subtitleOptions, trackLabel: опции плеера", () 
   assert.equal(watch.trackLabel({ name: "", lang: "" }, 1), "Дорожка 2");
 });
 
+
 test("overlayFor и playerHref: оверлей и ссылки на внешние плееры", () => {
   assert.equal(watch.overlayFor({ kind: "hls" }), null);
 

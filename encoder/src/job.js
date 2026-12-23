@@ -6,13 +6,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { ffprobeJson, normalizeProbe, mainVideo, copyCandidate, keyframeIntervalMax, firstFrameColor } = require('./probe');
+const { ffprobeJson, normalizeProbe, mainVideo, copyCandidate, keyframeIntervalMax, firstFrameColor, COPY_MAX_KEYINT_S, badSourceUrl } = require('./probe');
 const { fingerprintUrl } = require('./fingerprint');
 const { buildPlan, buildFfmpegArgs, planDirs } = require('./plan');
 const { tonemapPathFor } = require('./tonemap');
 const { finalizeOutput } = require('./manifest');
 const { upload, tmpName } = require('./upload');
-const { readyKey, loadReady, saveReady, dropReady } = require('./ready');
+const { readyKey, loadReady, saveReady, dropReady, releaseReady } = require('./ready');
 const { run, lastLine } = require('./proc');
 const { processAudioJob } = require('./audiojob');
 const { createJobControl, cancelledResult, reportFailed } = require('./cancel');
@@ -23,8 +23,9 @@ class JobError extends Error {
 
 const sleep = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) return resolve();
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+  const onAbort = () => { clearTimeout(t); resolve(); };
+  const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  signal?.addEventListener('abort', onAbort, { once: true });
 });
 
 /**
@@ -65,6 +66,8 @@ async function processJob(job, ctx) {
     if (!job.job_id || !job.mirror_url || !Number.isSafeInteger(job.size)) {
       throw new JobError('probe', 'задание без job_id/mirror_url/size', false);
     }
+    const badSrc = badSourceUrl(job.mirror_url, cfg);
+    if (badSrc) throw new JobError('probe', badSrc, false);
     log.info(`[job] ${job.job_id} ${job.path} (${(job.size / 1024 ** 3).toFixed(2)} ГБ, приоритет ${job.priority})`);
     if (job.size > cfg.maxSourceBytes) {
       throw new JobError('probe', `исходник ${(job.size / 1024 ** 3).toFixed(1)} ГБ больше SM_MAX_SOURCE_GB=${cfg.maxSourceBytes / 1024 ** 3}`, false);
@@ -88,7 +91,7 @@ async function processJob(job, ctx) {
     }
     if (copyCandidate(probe)) {
       try {
-        v.keyframe_interval_max_s = await keyframeIntervalMax(cfg, job.mirror_url, v.index, cfg.keyframeProbeSec, { signal: jsig });
+        v.keyframe_interval_max_s = await keyframeIntervalMax(cfg, job.mirror_url, v.index, cfg.keyframeProbeSec, { signal: jsig, maxAllowedS: COPY_MAX_KEYINT_S });
       } catch (e) { log.warn(`[probe] ключевые кадры: ${e.message}`); }
     }
     ctl.check();
@@ -225,10 +228,11 @@ async function processJob(job, ctx) {
     }
 
     // 6. CDN. Видеокарта свободна — цикл берёт следующее задание (конвейер); выгрузки идут по очереди
-    state.stage = 'upload';
+    state.stage = 'upload_wait'; // ждёт своей очереди на выгрузку
     state.progress = 0;
     state.eta_s = null;
     if (ctx.beforeUpload) await ctx.beforeUpload();
+    state.stage = 'upload';
     ctl.check();
     const onUpload = (p) => { state.progress = Math.min(0.999, p.progress); state.eta_s = p.eta_s; };
     const upT0 = Date.now();
@@ -265,6 +269,7 @@ async function processJob(job, ctx) {
   } finally {
     if (timer) clearInterval(timer);
     ctl.dispose();
+    if (readyId) releaseReady(readyId); // упало — запись остаётся для повтора, но уже не «в работе»
     // после отмены папку чистим всегда (keepWork — для разбора ошибок, снятое задание разбирать нечего)
     if (!ctx.keepWork || ctl.cancelled) fs.rmSync(jobDir, { recursive: true, force: true });
   }

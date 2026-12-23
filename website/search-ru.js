@@ -13,6 +13,7 @@ const net = require("net");
 const path = require("path");
 const crypto = require("crypto");
 const { makeJsonWriter } = require("./src/utils/json-writer");
+const { isSafeRedirect } = require("./src/utils/net-guard");
 
 // Firefox по умолчанию: с ним прошёл тест 21.11. Cookie из браузера с его cf_clearance работают только с UA того же
 // браузера — тогда UA задаётся в .env (SEARCH_UA общий, RUTRACKER_UA / KINOZAL_UA / NNMCLUB_UA поверх него).
@@ -197,6 +198,8 @@ async function getFollow(url, opts = {}) {
     const r = await request(cur, opts);
     if (r.status >= 300 && r.status < 400 && r.headers.location) {
       const next = new URL(String(r.headers.location), cur).toString();
+      // зеркало трекера не уведёт сервер на его же службы (FlareSolverr, rclone RC) и во внутреннюю сеть (SSRF)
+      if (!isSafeRedirect(next)) throw new Error("перенаправление на внутренний адрес");
       if (siteOf(next) !== siteOf(cur)) opts = withoutCookie(opts);
       cur = next;
       continue;
@@ -534,8 +537,11 @@ function make(h) {
     const mg = /href="(magnet:\?xt=urn:btih:[^"]+)"/i.exec(html);
     return { magnet: mg ? decodeHtml(mg[1]) : "", infoHash: mg ? normHash((/btih:([0-9a-f]{40})/i.exec(mg[1]) || [])[1]) : "" };
   }
+  // Kinozal: хеш — в ответе get_srv_details.php?id=…&action=2 (первый <li> «Инфо хеш: …», нужен вход);
+  // на details.php его обычно нет. Запасной разбор — <li> с одним хешем (если кириллица пришла не в той кодировке)
   function kinozalHash(html) {
-    const hm = /Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b/i.exec(html);
+    const s = String(html || "");
+    const hm = /Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b/i.exec(s) || /<li\b[^>]*>[^<]{0,40}:\s*([0-9a-f]{40})\s*<\/li>/i.exec(s);
     return { magnet: "", infoHash: hm ? normHash(hm[1]) : "" };
   }
 
@@ -853,8 +859,18 @@ function make(h) {
       return cachedResolve(lazyKey("kinozal", r), async () => {
         if (viaTorapi(r)) return torapiResolve(r);
         const base = kzBase(), cookie = await kzCookie();
-        const page = await fetchPage(`${base}/details.php?id=${r.lazy.id}`, { headers: { Cookie: cookie }, charset: "windows-1251", tracker: "kinozal" });
-        return kinozalHash(page.text);
+        const id = encodeURIComponent(r.lazy.id);
+        const headers = { Cookie: cookie, Referer: `${base}/details.php?id=${id}`, "X-Requested-With": "XMLHttpRequest" };
+        const srv = await fetchPage(`${base}/get_srv_details.php?id=${id}&action=2`, { headers, charset: "windows-1251", tracker: "kinozal" });
+        let x = srv.status === 200 ? kinozalHash(srv.text) : { magnet: "", infoHash: "" };
+        if (!x.infoHash) {
+          const page = await fetchPage(`${base}/details.php?id=${id}`, { headers: { Cookie: cookie }, charset: "windows-1251", tracker: "kinozal" });
+          x = kinozalHash(page.text);
+          // страница входа вместо раздачи: сессия устарела — следующая попытка войдёт заново
+          if (!x.infoHash && /name=['"]password['"]/.test(page.text)) dropSession("kinozal");
+        }
+        if (!x.infoHash) console.warn(`[поиск:kinozal] нет инфо-хеша для раздачи ${r.lazy.id} (get_srv_details: HTTP ${srv.status})`);
+        return x;
       });
     },
     async download(r) {

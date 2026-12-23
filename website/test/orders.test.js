@@ -400,6 +400,55 @@ test("отмена в encoding снимает задания из очереди
   assert.deepEqual(ctx.removed, ["1000"]);
 });
 
+test("отмена в encoding останавливает и идущее кодирование", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+  ctx.jobs["1000|Biutiful.2010.mkv"] = { job_id: "j2", state: "running" };
+  await orders.cancel(r.order_id, user);
+  assert.deepEqual(ctx.cancelled, ["j2"]);
+  assert.equal(order(r.order_id).status, "cancelled");
+});
+
+test("снято в админке: заказ не ставит задание снова и завершается с понятной причиной", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  const id = r.order_id;
+  await orders.submit(id, {}, user);
+  await orders.approve(id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+  assert.equal(order(id).status, "encoding");
+  const before = ctx.enq.length;
+  // админка сняла задание: события нет у чужих раздач, своё помечает файл
+  orders._onJobRemoved({ ad_id: "999", path: "Biutiful.2010.mkv" });
+  assert.equal(order(id).status, "encoding");
+  orders._onJobRemoved({ ad_id: "1000", path: "Biutiful.2010.mkv" });
+  ctx.clock += 10 * 60 * 1000;
+  await orders.tick();
+  await orders.tick();
+  assert.equal(ctx.enq.length, before, "задание не поставлено снова");
+  assert.equal(order(id).status, "failed");
+  assert.equal(order(id).error.reason, "кодирование снято в админке");
+});
+
+test("потерянное задание (не снятое в админке) по-прежнему ставится снова", async () => {
+  const ctx = setup();
+  const r = await proposed(ctx, user);
+  await orders.submit(r.order_id, {}, user);
+  await orders.approve(r.order_id, owner);
+  ready(ctx, 1000, [{ path: "Biutiful.2010.mkv", size: 8e9 }]);
+  await orders.tick();
+  const before = ctx.enq.length;
+  ctx.clock += 10 * 60 * 1000;
+  await orders.tick();
+  assert.equal(ctx.enq.length, before + 1);
+  assert.equal(order(r.order_id).status, "encoding");
+});
+
 // (g4) отмена раздачи, уже бывшей в медиатеке
 test("отмена не удаляет раздачу, если она уже была в медиатеке (in_library)", async () => {
   const ctx = setup();
@@ -410,6 +459,142 @@ test("отмена не удаляет раздачу, если она уже б
 
   await orders.cancel(r.order_id, user);
   assert.deepEqual(ctx.removed, []);
+});
+
+// (g5) загрузка: живая раздача не снимается, мёртвая — снимается с настоящей причиной
+async function downloadingOrder({ single = false } = {}) {
+  const ctx = setup();
+  if (single) ctx.candidates.length = 1; // других версий нет
+  const r = await proposed(ctx, owner);
+  await orders.submit(r.order_id, {}, owner);
+  assert.equal(order(r.order_id).status, "downloading");
+  return { ctx, id: r.order_id };
+}
+const MIN_MS = 60 * 1000;
+
+test("загрузка: раздачи нет в списке сразу после добавления — заказ ждёт, а не отменяется", async () => {
+  const { ctx, id } = await downloadingOrder();
+  ctx.magnets = []; // список ещё старый
+  for (let i = 0; i < 4; i++) {
+    ctx.clock += MIN_MS;
+    await orders.tick();
+    assert.equal(order(id).status, "downloading", `опрос ${i + 1}`);
+  }
+  ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: 1e9, size: 8e9 }];
+  ctx.clock += MIN_MS;
+  await orders.tick();
+  assert.equal(order(id).status, "downloading");
+});
+
+test("загрузка: раздача правда пропала — отмена с причиной «пропала из облака»", async () => {
+  const { ctx, id } = await downloadingOrder({ single: true });
+  ctx.magnets = [];
+  for (let i = 0; i < 8; i++) {
+    ctx.clock += MIN_MS;
+    await orders.tick();
+  }
+  assert.equal(order(id).status, "failed");
+  assert.equal(order(id).error.reason, "Раздача пропала из облака");
+});
+
+test("загрузка: качается дольше 3 часов, но успевает — не отменяется; стоит 30 минут — отменяется", async () => {
+  const { ctx, id } = await downloadingOrder({ single: true });
+  const size = 300e9;
+  let got = 0;
+  for (let m = 0; m <= 4 * 60; m += 5) { // 4 часа по 18 МБ/с: 300 ГБ качаются ~4,6 ч
+    got = Math.min(size, got + 18e6 * 300);
+    ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: got, size }];
+    ctx.clock += 5 * MIN_MS;
+    await orders.tick();
+    assert.equal(order(id).status, "downloading", `минута ${m}`);
+  }
+  ctx.clock += 31 * MIN_MS;
+  await orders.tick();
+  assert.equal(order(id).status, "failed");
+  assert.match(order(id).error.reason, /не качается 3\d мин/);
+});
+
+test("загрузка: AllDebrid упаковывает (статус 2–3) час без роста байт — заказ ждёт", async () => {
+  const { ctx, id } = await downloadingOrder();
+  ctx.magnets = [{ id: 1000, statusCode: 1, downloaded: 8e9, size: 8e9 }];
+  await orders.tick();
+  ctx.magnets = [{ id: 1000, statusCode: 3, downloaded: 8e9, size: 8e9 }];
+  for (let i = 0; i < 12; i++) {
+    ctx.clock += 5 * MIN_MS;
+    await orders.tick();
+  }
+  assert.equal(order(id).status, "downloading");
+});
+
+test("загрузка: ошибка AllDebrid — причина его словами", async () => {
+  const { ctx, id } = await downloadingOrder({ single: true });
+  ctx.magnets = [{ id: 1000, statusCode: 7, status: "Upload fail", downloaded: 0, size: 8e9 }];
+  ctx.clock += MIN_MS;
+  await orders.tick();
+  assert.equal(order(id).status, "failed");
+  assert.equal(order(id).error.reason, "AllDebrid: Upload fail");
+});
+
+// (e1) версия фильма: медиатека, готовое и повторные заказы сверяют её, как трекеры
+test("версия: «режиссёрская» не берёт обычную из медиатеки, а Extended с трекера подходит", async () => {
+  const ctx = setup();
+  const { parseReleaseTitle, matchFilm, scoreCandidate, editionFits, editionOfName } = require("../src/services/order-search");
+  const film = { type: "movie", id: 120, title: "Властелин колец: Братство кольца", original: "The Lord of the Rings: The Fellowship of the Ring", year: 2001, runtime_min: 178, directors: [] };
+  const lotr = "The Lord of the Rings The Fellowship of the Ring (2001) BDRip 2160p-NVENC 10 bit [HDR].mkv";
+  ctx.magnets = [{ id: 900, statusCode: 4, name: lotr, hash: "9".repeat(40) }];
+  ctx.filesById[900] = [{ path: lotr, size: 3e10 }];
+  ctx.statuses["900|" + lotr] = { status: "ready", hls_id: "h900" };
+  ctx.index.set("movie:120", ["900"]);
+  const ext = { ...makeCandidate(5), title: "Властелин колец: Братство кольца / The Lord of the Rings (2001) BDRip 1080p Extended Edition | Дубляж", size: 2e10 };
+  ctx.findResult = { ...ctx.findResult, candidates: [ext] };
+  orders._setDeps({
+    orderSearch: { parseReleaseTitle, matchFilm, scoreCandidate, editionFits, editionOfName, find: async (f, w) => { ctx.findCalls.push({ film: f, want: w }); return ctx.findResult; }, reasonText: () => "" },
+    orderAi: { parseQuery: async () => ({ parsed: { kind: "movie", titles: ["властелин колец"], year: 2001, audio: [], edition: "режиссёрская", confidence: 1 }, via: "rules" }), nameFilm: async () => null },
+    tmdb: { resolveFilm: async () => ({ status: "one", film }), filmById: async () => film }
+  });
+  const r = await orders.lookup({ query: "властелин колец 2001 режиссерская версия" }, owner);
+  await orders._wait(r.order_id);
+  assert.notEqual(r.status, "ready", "обычная версия не считается готовой режиссёрской");
+  const o = orders._orders.get(r.order_id);
+  assert.ok(!o.candidates.some(c => c.in_library), "обычная из медиатеки не предлагается");
+  assert.equal(ctx.findCalls.length, 1, "ищется на трекерах");
+
+  // Extended с трекера проходит правило версии, «театральная» — нет
+  const want = { edition: "режиссёрская" };
+  const sc = t => scoreCandidate({ title: t, size: 2e10, seeders: 10 }, film, want, undefined, { maxGb: 40 });
+  assert.equal(sc(ext.title).rejected, null);
+  assert.match(sc("Властелин колец: Братство кольца / The Lord of the Rings (2001) BDRip 1080p Theatrical | Дубляж").rejected, /не та версия/);
+
+  // без версии в запросе обычная из медиатеки — готова, и заказ версии с ней не сливается
+  orders._setDeps({ orderAi: { parseQuery: async () => ({ parsed: { kind: "movie", titles: ["властелин колец"], year: 2001, audio: [], edition: null, confidence: 1 }, via: "rules" }), nameFilm: async () => null } });
+  assert.equal((await orders.lookup({ query: "властелин колец 2001" }, owner)).status, "ready");
+});
+
+// (e2) раздача медиатеки — не преимущество: тяжёлая 4K Dolby Vision из медиатеки не перебивает 1080p с трекера
+test("медиатека: 4K Dolby Vision из облака оценивается наравне с трекерами и уступает 1080p; чужое название не мешает", async () => {
+  const ctx = setup();
+  const S = require("../src/services/order-search");
+  const film = { type: "movie", id: 120, title: "Властелин колец: Братство кольца", original: "The Lord of the Rings: The Fellowship of the Ring", year: 2001, runtime_min: 178, directors: [] };
+  const dv = "LOTR the Fellowship of the Ring (2001) 2160p UHD BluRay DV HDR10 HEVC.mkv";
+  ctx.magnets = [{ id: 900, statusCode: 4, name: dv, hash: "9".repeat(40) }];
+  ctx.filesById[900] = [{ path: dv, size: 38e9 }];
+  ctx.index.set("movie:120", ["900"]);
+  const hd = { ...makeCandidate(5), title: "Властелин колец: Братство кольца / The Lord of the Rings (2001) BDRip 1080p | Дубляж", size: 16e9, score: 0 };
+  hd.score = S.scoreCandidate(hd, film, {}, undefined, { maxGb: 40 }).score;
+  ctx.findResult = { ...ctx.findResult, candidates: [hd] };
+  orders._setDeps({
+    orderSearch: { ...S, find: async (f, w) => { ctx.findCalls.push({ film: f, want: w }); return ctx.findResult; } },
+    orderAi: { parseQuery: async () => ({ parsed: { kind: "movie", titles: ["властелин колец"], year: 2001, audio: [], edition: null, confidence: 1 }, via: "rules" }), nameFilm: async () => null },
+    tmdb: { resolveFilm: async () => ({ status: "one", film }), filmById: async () => film }
+  });
+  const r = await orders.lookup({ query: "властелин колец 2001" }, owner);
+  await orders._wait(r.order_id);
+  const o = orders._orders.get(r.order_id);
+  assert.equal(ctx.findCalls.length, 1, "трекеры спрашиваются, даже если фильм есть в облаке");
+  assert.equal(o.candidates[0].title, hd.title, o.candidates.map(c => c.title + " " + c.score).join("; "));
+  const lib = o.candidates.find(c => c.tracker === "library");
+  assert.ok(lib, "раздача медиатеки с другим названием осталась вариантом");
+  assert.ok(lib.score < o.candidates[0].score);
 });
 
 // (h1) истечение срока обычного предложения

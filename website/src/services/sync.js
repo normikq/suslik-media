@@ -12,6 +12,8 @@ const { makeJsonWriter } = require("../utils/json-writer");
 // У каждой записи ещё c — когда сервер её изменил (по нему клиенты берут «что нового с прошлого раза») и u — когда ею
 // пользовались. Пользовались — записали её или смотрели этот фильм: прогресс фильма продлевает и его дорожки, и "*".
 // Запись, которой не пользовались SYNC_IDLE_DAYS дней (10), удаляется. Раздача удалена из AllDebrid — её записи тоже.
+// Исключение — записи каталога с готовым видео (services/cards.js, docs/HLS.md §21): ни срок, ни удаление из облака
+// их прогресс не стирают, а одно место у сайта (id записи) и приложений (id раздачи) пишется под обоими ключами.
 // Удаления клиентам не рассылаются: у них остаётся своё, сервер просто перестаёт это хранить.
 const OWNER_RE = /^u_\d{1,25}$/;
 const WATCH_KEY_RE = /^(\d{1,20})\|.{1,600}$/s;
@@ -22,6 +24,8 @@ const MAX_USERS = 2000;
 const MAX_BATCH = 500; // записей одного вида в одном запросе
 const SWEEP_EVERY_MS = 60 * 60 * 1000;
 
+// require внутри: cards сам зависит от этого модуля
+const catalogue = () => (config.HLS_ENABLED ? require("./cards") : null);
 const idleMs = () => config.SYNC_IDLE_DAYS * 24 * 3600 * 1000;
 
 const users = new Map(); // owner -> { w: Map(key -> entry), t: Map(key -> entry) }
@@ -117,6 +121,7 @@ function apply(owner, body, now = Date.now()) {
   const oldest = now - idleMs();
   let nw = 0;
   let nt = 0;
+  const cards = catalogue();
   for (const it of watch) {
     const key = typeof it?.key === "string" ? it.key : "";
     const m = WATCH_KEY_RE.exec(key);
@@ -130,6 +135,12 @@ function apply(owner, body, now = Date.now()) {
     if (old && old.a > at) continue;
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
     d.w.set(key, { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) });
+    if (cards) {
+      for (const other of cards.progressKeys(m[1], key.slice(m[1].length + 1))) {
+        const seen = d.w.get(other);
+        if (WATCH_KEY_RE.test(other) && !(seen && seen.a > at)) d.w.set(other, { ...d.w.get(key) });
+      }
+    }
     touch(d, "m" + m[1], now);
     touch(d, "*", now);
     nw++;
@@ -159,6 +170,12 @@ function apply(owner, body, now = Date.now()) {
       c: now,
       u: now
     });
+    if (cards && key !== "*") {
+      for (const other of cards.trackKeys(key.slice(1))) {
+        const seen = d.t.get(other);
+        if (!(seen && seen.a > at)) d.t.set(other, { ...d.t.get(key) });
+      }
+    }
     nt++;
   }
   trim(d.w, MAX_WATCH);
@@ -242,17 +259,75 @@ function lookup(owner, q = {}) {
 /** Удалить всё, чем не пользовались дольше срока. Возвращает, сколько записей удалено. */
 function sweep(now = Date.now()) {
   const oldest = now - idleMs();
+  const cards = catalogue();
+  const held = new Map(); // id → держит ли его запись каталога
+  const kept = k => {
+    if (!cards || k === "*") return false;
+    const id = k.startsWith("m") ? k.slice(1) : k.slice(0, k.indexOf("|"));
+    if (!held.has(id)) held.set(id, cards.retains(id));
+    return held.get(id);
+  };
   let n = 0;
   for (const [owner, d] of users) {
     for (const map of [d.w, d.t]) {
       for (const [k, e] of map) {
-        if (!(e.u >= oldest)) { map.delete(k); n++; d.ci = null; }
+        if (!(e.u >= oldest) && !kept(k)) { map.delete(k); n++; d.ci = null; }
       }
     }
     if (!d.w.size && !d.t.size) users.delete(owner);
   }
   if (n) persist();
   return n;
+}
+
+/**
+ * Одно место под несколькими ключами: самая поздняя запись из from — всем to. groups — просмотр, tracks — дорожки.
+ * Повтор ничего не меняет; клиенты получают изменённое как обычно (по c).
+ */
+function unify(groups, tracks = [], now = Date.now()) {
+  let any = false;
+  const same = (a, b) => JSON.stringify({ ...a, c: 0, u: 0 }) === JSON.stringify({ ...b, c: 0, u: 0 });
+  for (const d of users.values()) {
+    let touched = false;
+    for (const [map, list] of [[d.w, groups], [d.t, tracks]]) {
+      for (const { from, to } of list) {
+        let last = null;
+        for (const k of from) {
+          const e = map.get(k);
+          if (e && (!last || e.a > last.a)) last = e;
+        }
+        if (!last) continue;
+        for (const k of to) {
+          const old = map.get(k);
+          if (old && same(old, last)) continue;
+          map.set(k, { ...last, c: now });
+          touched = true;
+        }
+      }
+    }
+    if (touched) {
+      d.ci = null;
+      any = true;
+    }
+  }
+  if (any) persist();
+}
+
+/** Записи просмотра переезжают: [[откуда, куда]]. Все пары — от исходного состояния: один ключ может уйти в два места. */
+function move(pairs, now = Date.now()) {
+  let any = false;
+  for (const d of users.values()) {
+    const found = pairs.map(([from, to]) => ({ from, to, e: d.w.get(from) })).filter(x => x.e && x.from !== x.to);
+    if (!found.length) continue;
+    for (const x of found) d.w.delete(x.from);
+    for (const x of found) {
+      const old = d.w.get(x.to);
+      if (!(old && old.a > x.e.a)) d.w.set(x.to, { ...x.e, c: now });
+    }
+    d.ci = null;
+    any = true;
+  }
+  if (any) persist();
 }
 
 /** Раздачи больше нет: её прогресс и дорожки не нужны никому. */
@@ -275,7 +350,9 @@ function _reset() {
   users.clear();
 }
 
-sweep();
+// С каталогом первая чистка — после загрузки модулей: до неё не известно, что он держит
+if (config.HLS_ENABLED) setImmediate(() => sweep()).unref();
+else sweep();
 setInterval(() => sweep(), SWEEP_EVERY_MS).unref();
 
 module.exports = {
@@ -286,6 +363,8 @@ module.exports = {
   lookup,
   sweep,
   dropMagnet,
+  unify,
+  move,
   OWNER_RE,
   _reset
 };

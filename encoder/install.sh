@@ -161,6 +161,12 @@ if [ "$UPLOAD_MODE" = rsync ]; then
   if ! sudo -u "$USER_NAME" ssh-keygen -F "$lookup" -f "$KH" >/dev/null 2>&1; then
     scan=$(ssh-keyscan -p "$PORT" -t ed25519 "$CDN_HOST" 2>/dev/null) || true
     [ -n "$scan" ] || die "ssh-keyscan не получил ключ хоста $CDN_HOST:$PORT (DNS, порт, ufw на CDN?)"
+    # ключ из сети не доверяется вслепую, если отпечаток известен заранее: SM_CDN_HOSTKEY_FP=SHA256:… (на CDN:
+    # ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)
+    fp=$(ssh-keygen -lf - <<<"$scan" | awk '{print $2}' | head -1)
+    if [ -n "${SM_CDN_HOSTKEY_FP:-}" ] && [ "$fp" != "$SM_CDN_HOSTKEY_FP" ]; then
+      die "отпечаток ключа CDN $fp не совпадает с SM_CDN_HOSTKEY_FP=$SM_CDN_HOSTKEY_FP — ключ не записан"
+    fi
     sudo -u "$USER_NAME" sh -c "umask 077; cat >> '$KH'" <<<"$scan"
     sudo -u "$USER_NAME" ssh-keygen -H -f "$KH" >/dev/null 2>&1 && rm -f "$KH.old"
     echo "   добавлен ключ хоста CDN. Сверьте отпечаток с выводом на CDN: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
@@ -330,8 +336,10 @@ trackers_setup() {
     mv "$FW_UNIT.tmp" "$FW_UNIT"; chmod 644 "$FW_UNIT"; systemctl daemon-reload
   fi
   systemctl enable suslik-flaresolverr-fw >/dev/null 2>&1 || true
-  if systemctl start suslik-flaresolverr-fw && iptables -C DOCKER-USER -s "$subnet" -d 192.168.0.0/16 -m comment --comment suslik-flaresolverr -j DROP 2>/dev/null; then
-    ok "FlareSolverr ($subnet) не ходит в локальные сети (iptables DOCKER-USER)"
+  # restart, а не start: служба уже запущена — новый скрипт правил (например, запрет INPUT) встал бы только после перезагрузки
+  if systemctl restart suslik-flaresolverr-fw && iptables -C DOCKER-USER -s "$subnet" -d 192.168.0.0/16 -m comment --comment suslik-flaresolverr -j DROP 2>/dev/null \
+    && iptables -C INPUT -s "$subnet" -m conntrack ! --ctstate ESTABLISHED,RELATED -m comment --comment suslik-flaresolverr -j DROP 2>/dev/null; then
+    ok "FlareSolverr ($subnet) не ходит в локальные сети и к самому воркеру (iptables DOCKER-USER, INPUT)"
   else
     warn "правила iptables для FlareSolverr не встали: systemctl status suslik-flaresolverr-fw"
   fi
@@ -374,6 +382,12 @@ trackers_setup() {
   if ! sudo -u "$TUN_USER" ssh-keygen -F "$lookup" -f "$kh" >/dev/null 2>&1; then
     scan=$(ssh-keyscan -p "$tport" -t ed25519 "$host" 2>/dev/null) || true
     [ -n "$scan" ] || { warn "ssh-keyscan не получил ключ хоста $host:$tport (DNS, порт?)"; return 1; }
+    # известен отпечаток главного сервера (SM_TRACKER_HOSTKEY_FP=SHA256:…) — чужой ключ не записывается
+    local fp
+    fp=$(ssh-keygen -lf - <<<"$scan" | awk '{print $2}' | head -1)
+    if [ -n "${SM_TRACKER_HOSTKEY_FP:-}" ] && [ "$fp" != "$SM_TRACKER_HOSTKEY_FP" ]; then
+      warn "отпечаток ключа $host $fp не совпадает с SM_TRACKER_HOSTKEY_FP=$SM_TRACKER_HOSTKEY_FP — ключ не записан"; return 1
+    fi
     sudo -u "$TUN_USER" sh -c "umask 077; cat >> '$kh'" <<<"$scan"
     sudo -u "$TUN_USER" ssh-keygen -H -f "$kh" >/dev/null 2>&1 && rm -f "$kh.old"
     echo "   добавлен ключ хоста $host. Сверьте отпечаток на сервере: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
