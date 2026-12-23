@@ -106,3 +106,12 @@ test("Пустой HTML и скрытие parse в перечислимых кл
   assert.deepEqual(providers.kinozal.parse(""), []);
   assert.equal(Object.keys(providers.rutracker).includes("parse"), false);
 });
+
+test("Kinozal: инфо-хеш из get_srv_details.php (action=2)", () => {
+  const page = providers.kinozal.parsePage(readFixture("kinozal-srv-details.html"));
+  assert.equal(page.infoHash, "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c");
+  // подпись в другой кодировке: хеш берётся из первого <li>
+  const garbled = providers.kinozal.parsePage("<ul><li>Èíôî õåø: 0F1E2D3C4B5A69788796A5B4C3D2E1F00F1E2D3C</li></ul>");
+  assert.equal(garbled.infoHash, "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c");
+  assert.equal(providers.kinozal.parsePage("<ul><li>Файл.mkv</li></ul>").infoHash, "");
+});

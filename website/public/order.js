@@ -633,7 +633,8 @@
       return;
     }
     look.startedAt = 0;
-    renderLookup(merged, st);
+    // нормализованный вид: у предложения и запасных — _idx (номер раздачи для submit); без него «Выбрать» заказывает главную
+    renderLookup(normalizeLookup(merged), st);
   }
 
   function renderThinking(data) {
