@@ -3,376 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Критический минимум до загрузки redesign.css: экран сразу тёмный (без белой вспышки), страница скрыта, пока
+       не ответил /api/session. Остальное оформление — только в redesign.css и order.css -->
+  <style>html,body{background:#0A0A0B;color:#FAFAFA;color-scheme:dark}html.auth-pending .sm-root{opacity:0;pointer-events:none}</style>
   <title>Suslik Media — Личный кинотеатр</title>
   <link rel="icon" type="image/svg+xml" href="brand-mark.svg">
   <link rel="icon" href="favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="icon.png">
   <script src="i18n.js?v=1"></script>
-  <style>
-    :root{color-scheme:dark;--bg:#0b0c10;--panel:#141720;--line:#292d3a;--text:#f3f4f8;--muted:#9da4b5;--accent:#b7a0ff;--accent2:#8b70ed}
-    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#19152a 0,#0b0c10 55%);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
-    main{width:min(900px,calc(100% - 32px));margin:0 auto;padding:54px 0 80px}.brand{display:flex;align-items:center;gap:12px;margin-bottom:34px}.logo{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,var(--accent),#7357d8);display:grid;place-items:center;font-size:22px;color:#100d1b}.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.16em;text-transform:uppercase;font-weight:700}
-    h1{font-size:clamp(30px,5vw,46px);line-height:1.1;letter-spacing:-.04em;margin:0 0 12px}p{color:var(--muted)}.panel{background:rgba(20,23,32,.92);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 18px 60px #0003;margin:18px 0}.hidden{display:none!important}label{display:block;font-size:13px;color:#c7cada;margin:0 0 8px}input{width:100%;background:#0c0e14;border:1px solid #35394a;border-radius:11px;padding:13px 14px;color:var(--text);font:inherit;outline:none}input:focus{border-color:var(--accent)}button,.button{border:0;border-radius:11px;padding:12px 16px;background:var(--accent);color:#171222;font:600 14px system-ui;cursor:pointer;text-decoration:none;display:inline-flex;justify-content:center;align-items:center;gap:8px}button:hover,.button:hover{background:#c8b7ff}button.secondary,.button.secondary{background:#252938;color:var(--text);border:1px solid #373c4d}button:disabled{opacity:.55;cursor:wait}.split-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.split-button{display:inline-flex;border:1px solid #373c4d;border-radius:11px;overflow:hidden;background:#252938}.split-button button,.split-button a{border:0;border-radius:0;padding:10px 13px;background:#252938;color:var(--text);font:600 13px system-ui;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}.split-button button+button,.split-button a+a{border-left:1px solid #41475b}.split-button button:hover,.split-button a:hover{background:#343a4d}.row{display:flex;gap:10px}.row input{flex:1;min-width:0}.status{font-size:13px;min-height:22px;margin-top:12px;color:var(--muted)}.error{color:#ff9caa}.success{color:#9be6bd}.result-title{font-size:20px;font-weight:700;overflow-wrap:anywhere}.meta{font-size:13px;color:var(--muted);margin:6px 0 16px}.actions{display:flex;flex-wrap:wrap;gap:8px}.foot{font-size:12px;color:#777f92;margin-top:22px}.navrow{margin:14px 0}.magnet-card{background:rgba(20,23,32,.92);border:1px solid var(--line);border-radius:16px;padding:18px;margin:12px 0}.file-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid #292d3a}.file-path{overflow-wrap:anywhere;min-width:0}.file-meta{font-size:12px;color:var(--muted)}.topline{display:flex;justify-content:space-between;align-items:center;gap:10px}
-    .library-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px;margin:18px 0}
-    .library-tile{padding:0;overflow:hidden;text-align:left;display:block;background:#151722;color:var(--text);border:1px solid #303344;border-radius:16px;min-width:0;width:100%}
-    .tile-art{height:230px;display:flex;align-items:end;padding:15px;background:linear-gradient(155deg,#3b2c67 0%,#171a2a 52%,#090a0f 100%);position:relative;overflow:hidden}
-    .tile-art:before{content:"▶";position:absolute;right:-5px;top:-35px;font-size:130px;color:#ffffff0b;transform:rotate(-12deg)}
-    .tile-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.tile-progress-track{position:absolute;left:15px;right:15px;bottom:42px;height:5px;background:#ffffff50;border-radius:9px;overflow:hidden}.tile-progress-fill{height:100%;background:#c8b7ff;transition:width .45s ease}.tile-progress-label{position:relative;margin-top:auto;font-size:11px;font-weight:700;text-shadow:0 2px 8px #000;background:#0008;border-radius:6px;padding:3px 6px;align-self:flex-start}
-    .tile-title{position:relative;font-size:17px;font-weight:800;line-height:1.15;text-shadow:0 2px 8px #000;overflow-wrap:anywhere}
-    .tile-remove{margin-top:6px;padding:4px 10px;min-height:28px;border-radius:8px;border:1px solid #ff6b6b66;background:#ff6b6b1a;color:#ffb3b3;font:inherit;font-size:12px;line-height:1.2;cursor:pointer;width:auto}.tile-remove:disabled{opacity:.6;cursor:default}.tile-remove.cancel{border-color:#ffb86b66;background:#ffb86b1a;color:#ffd9a8}.tile-remove.armed{background:#ff4d4d;color:#fff;border-color:#ff4d4d}.tile-info{padding:12px}.tile-info strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tile-info .file-meta{margin-top:5px}.tile-media{color:#cfc6ff;font-weight:600}.tile-media.media-pending{opacity:.55}
-    .modal-backdrop{position:fixed;inset:0;background:#05060bd9;backdrop-filter:blur(8px);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px;animation:rise-in .2s ease}
-    .library-modal{width:min(850px,100%);max-height:min(85vh,900px);overflow:auto;background:#12151f;border:1px solid #383b4d;border-radius:20px;padding:22px;box-shadow:0 24px 90px #0009}
-    .modal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.modal-head h2{margin:0;overflow-wrap:anywhere}.modal-files{margin-top:16px}
-    @media(max-width:600px){.library-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tile-art{height:190px}.library-modal{padding:15px}.modal-backdrop{padding:10px}}
-    /* Subtle motion, with reduced-motion accessibility support. */
-    button,.button,.panel,.magnet-card,.file-row,details{transition:background-color .18s ease,border-color .18s ease,transform .18s ease,box-shadow .18s ease,opacity .18s ease}
-    button:hover,.button:hover{transform:translateY(-1px);box-shadow:0 5px 18px #0003}
-    .panel,.magnet-card{animation:rise-in .32s ease both}
-    .magnet-card:hover{border-color:#49415f}
-    .logo{animation:soft-glow 4s ease-in-out infinite}
-    .progress-track{height:10px;background:#252938;border-radius:999px;overflow:hidden;margin-top:10px;border:1px solid #373c4d}
-    .progress-fill{height:100%;width:0;background:linear-gradient(90deg,#8b70ed,#c8b7ff);border-radius:999px;transition:width .45s ease}
-    .history-item{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
-    .history-value{min-width:0;overflow-wrap:anywhere;font-size:13px;flex:1}.history-actions{display:flex;gap:6px;flex-shrink:0}.history-progress{display:inline-flex;align-items:center;gap:8px;margin-left:12px;min-width:120px;justify-content:flex-end}.history-progress-track{width:84px;height:7px;background:#252938;border:1px solid #373c4d;border-radius:999px;overflow:hidden}.history-progress-fill{height:100%;background:linear-gradient(90deg,#8b70ed,#c8b7ff);transition:width .45s ease}.history-title-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.history-percent{font-size:12px;color:var(--muted);white-space:nowrap}
-    @keyframes rise-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
-    @keyframes soft-glow{0%,100%{box-shadow:0 0 0 #8b70ed00}50%{box-shadow:0 0 20px #8b70ed35}}
-    @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
-    @media(max-width:600px){main{padding-top:30px}.panel{padding:18px}.row{flex-direction:column}.row button{width:100%}.history-item{align-items:flex-start;flex-direction:column}.history-actions{width:100%}}
-  
-.torrent-upload{margin-top:14px;padding-top:12px;border-top:1px solid var(--border,#292d3a)}
-.torrent-upload input[type="file"]{min-width:0;flex:1;padding:10px}
-
-    .input-modes{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0 22px}
-    .mode-card{display:flex;align-items:center;gap:12px;text-align:left;min-height:78px;background:#11141d;color:var(--text);border:1px solid #35394a;border-radius:14px;padding:14px;transition:border-color .18s,background .18s,transform .18s}
-    .mode-card:hover{background:#1a1d29;border-color:#68617f;transform:translateY(-1px)}
-    .mode-card.selected{background:linear-gradient(135deg,#25213a,#171a25);border-color:var(--accent);box-shadow:0 0 0 1px #a78bfa33 inset}
-    .mode-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:#29243d;color:#c8b7ff;font-size:23px;flex-shrink:0}
-    .mode-card strong,.mode-card small{display:block}.mode-card small{font-size:12px;color:var(--muted);font-weight:400;margin-top:4px}
-    .input-area{margin-top:6px}.torrent-dropzone{border:1.5px dashed #4a4e62;background:#10131b;border-radius:16px;min-height:155px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;cursor:pointer;transition:border-color .18s,background .18s}
-    .torrent-dropzone:hover,.torrent-dropzone.dragover{border-color:var(--accent);background:#191626}
-    .drop-icon{font-size:28px;color:#c8b7ff;margin-bottom:8px}.torrent-dropzone p{font-size:13px;margin:6px 0 14px}
-    .torrent-chosen{display:flex;align-items:center;gap:10px;margin-top:12px;padding:12px;background:#11141d;border:1px solid #373c4d;border-radius:12px}
-    .torrent-file-icon{font-size:10px;font-weight:800;letter-spacing:.05em;background:#29243d;color:#c8b7ff;padding:8px;border-radius:7px}
-    .torrent-chosen-name{min-width:0;overflow-wrap:anywhere;flex:1;font-size:13px}.detach-btn{padding:6px 11px!important;font-size:20px!important}
-    .submit-torrent{width:100%;margin-top:14px}.hidden{display:none!important}
-    @media(max-width:600px){.input-modes{gap:8px}.mode-card{padding:10px;gap:8px}.mode-icon{width:32px;height:32px}.mode-card small{font-size:11px}}
-
-.file-link-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.split-actions{display:inline-flex;align-items:stretch;gap:0}
-.split-actions .split-first{border-top-right-radius:0;border-bottom-right-radius:0;margin:0}
-.split-actions .split-last{border-top-left-radius:0;border-bottom-left-radius:0;margin:0;border-left:0}
-.file-link-actions button,.file-link-actions .button{min-height:42px}
-
-.file-link-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
-.split-actions{display:inline-flex;align-items:stretch;vertical-align:middle}
-.split-actions button,.split-actions a{display:inline-flex;align-items:center;justify-content:center;min-height:42px;box-sizing:border-box;white-space:nowrap}
-.split-actions .split-first{border-top-right-radius:0;border-bottom-right-radius:0;margin:0}
-.split-actions .split-last{border-top-left-radius:0;border-bottom-left-radius:0;margin:0;border-left:0}
-.file-link-actions>button{min-height:42px}
-.file-row .file-link-actions{width:100%}
-.file-row .split-actions{flex:0 0 auto}
-@media(max-width:620px){.file-link-actions{gap:7px}.split-actions button,.split-actions a{white-space:normal}}
-
-
-/* Smooth motion system */
-/* Stable mosaic reveal: cards stay still while images load, then fade from blur to sharp. */
-.library-tile.mosaic-pending{opacity:1;animation:none;transform:none;filter:none;pointer-events:none}
-.library-tile.tile-enter{opacity:1;animation:mosaic-clear .48s ease-out both;animation-delay:calc(min(var(--tile-index,0),18)*32ms)}
-.library-tile.mosaic-pending .tile-art{background:#191b28;animation:none}
-.library-tile .tile-art img{opacity:0;filter:blur(12px);transition:opacity .55s ease,filter .75s ease}
-.library-tile .tile-art img.poster-loaded{opacity:1;filter:blur(0)}
-@keyframes mosaic-clear{from{opacity:0;filter:blur(2px);transform:translateY(5px) scale(.997)}to{opacity:1;filter:blur(0);transform:translateY(0) scale(1)}}
-
-:root{scroll-behavior:smooth}
-button,.button,input,select,textarea,.panel,.library-tile,.file-row,.modal-backdrop,.library-modal{
-  transition:background-color .22s ease,border-color .22s ease,color .22s ease,box-shadow .24s ease,transform .24s cubic-bezier(.2,.75,.25,1),opacity .22s ease
-}
-button:not(:disabled):active,.button:active{transform:translateY(0) scale(.975)}
-input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px #b99cff25}
-.library-grid{perspective:1000px}
-.library-tile{
-  opacity:1;
-  transform-origin:50% 70%;
-}
-.library-tile:hover{transform:translateY(-5px) scale(1.012);border-color:#a995ef;box-shadow:0 14px 34px #0005}
-.library-tile:hover .tile-art img{transform:scale(1.045)}
-.tile-art img{transition:transform .55s cubic-bezier(.2,.75,.25,1),opacity .3s ease}
-.tile-art:after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,transparent 20%,#ffffff0a 45%,transparent 70%);transform:translateX(-120%);transition:transform .7s ease}
-.library-tile:hover .tile-art:after{transform:translateX(120%)}
-.tile-progress-fill,.history-progress-fill,.progress-fill{transition:width .7s cubic-bezier(.2,.75,.25,1)}
-.mosaic-item{opacity:0;animation:mosaic-in .38s ease forwards;animation-delay:calc(min(var(--tile-index,0), 18) * 24ms)}
-.modal-backdrop:not(.hidden){animation:fade-in .2s ease both}
-.modal-backdrop:not(.hidden) .library-modal{animation:modal-pop .28s cubic-bezier(.2,.75,.25,1) both}
-.status{transition:opacity .2s ease,color .2s ease}
-@keyframes mosaic-in{from{opacity:0;transform:translateY(16px) scale(.975);filter:blur(3px)}to{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}
-@keyframes fade-in{from{opacity:0}to{opacity:1}}
-@keyframes modal-pop{from{opacity:0;transform:translateY(12px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
-@media(prefers-reduced-motion:reduce){
-  :root{scroll-behavior:auto}
-  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important;filter:none!important}
-  .library-tile,.mosaic-item{opacity:1}
-}
-
-
-.folder-toggle{min-width:28px;padding:3px 7px;margin-right:6px;line-height:1;border-radius:7px}
-.file-row.folder-collapsed{display:none}
-.file-row[data-file-type="folder"] .file-path{display:flex;align-items:center;gap:5px}
-.file-row[data-file-type="folder"] .file-path>span:last-child{font-weight:700}
-.file-depth{display:inline-flex;align-items:center;justify-content:center;min-width:24px;padding:2px 5px;border:1px solid #3b4154;border-radius:6px;background:#202536;color:#aeb8d5;font-size:10px;font-weight:700;white-space:nowrap}
-.file-row[data-depth="0"] .file-depth{display:none}
-
-/* SUSLIK — smooth woodland redesign */
-:root {
-  --bg: #100d19; --panel: rgba(29,24,45,.84); --line: rgba(218,184,255,.16);
-  --text: #fff7ed; --muted: #c7bbd8; --orange: #ffb96b; --pink: #ff83a5;
-  --violet: #aa8cff; --mint: #7ce5c2;
-}
-html { scroll-behavior: smooth; }
-body {
-  color: var(--text);
-  background:
-    radial-gradient(ellipse at 12% 0%, rgba(119,63,139,.25), transparent 38%),
-    radial-gradient(ellipse at 92% 14%, rgba(255,131,165,.13), transparent 30%),
-    linear-gradient(150deg,#100d19 0%,#171226 55%,#21152a 100%);
-  background-attachment: fixed;
-}
-main { width: min(1020px, calc(100% - 32px)); padding-top: 32px; }
-.brand { animation: suslik-enter .8s cubic-bezier(.2,.8,.2,1) both; }
-.logo {
-  background: linear-gradient(135deg,#ffe2a0,#ffb96b 52%,#ff83a5);
-  color: #35182e; box-shadow: 0 8px 28px rgba(255,145,104,.18);
-  transform: rotate(-4deg); animation: suslik-logo 7s ease-in-out infinite;
-}
-.eyebrow { color: var(--mint); letter-spacing: .09em; }
-h1 {
-  background: linear-gradient(100deg,#fff5df 0%,#ffc77d 43%,#ff91b2 76%,#b7a0ff 100%);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
-.panel,.magnet-card {
-  background:linear-gradient(145deg,rgba(34,27,52,.94),rgba(23,20,38,.94));
-  border-color:var(--line); box-shadow:0 12px 34px rgba(4,2,12,.19);
-  transition:transform .38s cubic-bezier(.2,.8,.2,1),border-color .38s ease,box-shadow .38s ease,background .38s ease;
-}
-.panel:hover,.magnet-card:hover { border-color:rgba(255,185,107,.42); box-shadow:0 18px 42px rgba(4,2,12,.28); }
-input { background:rgba(13,10,22,.75); border-color:#4b3b5e; transition:border-color .25s ease,box-shadow .25s ease; }
-input:focus { border-color:var(--mint); box-shadow:0 0 0 4px rgba(124,229,194,.13); }
-button,.button {
-  color:#32152a; border:1px solid rgba(255,255,255,.13); border-radius:14px;
-  background:linear-gradient(115deg,#ffcf79,#ffab75 52%,#ff8ba9);
-  box-shadow:0 6px 18px rgba(255,145,104,.12);
-  transition:transform .28s cubic-bezier(.2,.8,.2,1),filter .28s ease,box-shadow .28s ease,background .28s ease;
-}
-button:hover,.button:hover { filter:brightness(1.06); transform:translateY(-2px); box-shadow:0 11px 24px rgba(255,145,104,.2); }
-button:active,.button:active { transform:translateY(0) scale(.985); }
-button.secondary,.button.secondary { background:rgba(48,38,70,.9); color:#f9efff; border-color:#55436b; box-shadow:none; }
-button.secondary:hover,.button.secondary:hover { background:rgba(67,51,91,.95); }
-.library-tile {
-  background:linear-gradient(145deg,rgba(39,29,59,.94),rgba(24,20,39,.96));
-  border-color:rgba(218,184,255,.16); border-radius:20px;
-  transition:transform .38s cubic-bezier(.2,.8,.2,1),border-color .38s ease,box-shadow .38s ease;
-}
-.library-tile:hover { transform:translateY(-4px); border-color:rgba(255,185,107,.5); box-shadow:0 15px 30px rgba(4,2,12,.28); }
-.tile-art { background:linear-gradient(155deg,#79518d,#39274f 54%,#171224); }
-.tile-progress-fill { background:linear-gradient(90deg,#7ce5c2,#ffcf79,#ff83a5); }
-.status.success { color:var(--mint); } .status.error { color:#ff91a9; }
-.modal-backdrop { background:rgba(12,8,20,.78); backdrop-filter:blur(10px); animation:suslik-fade .22s ease both; }
-.library-modal { background:#1d182d; border-color:#514063; box-shadow:0 30px 90px #05030db0; animation:suslik-modal .3s cubic-bezier(.2,.8,.2,1) both; }
-.file-row { border-color:rgba(218,184,255,.13); transition:background .25s ease; }
-.file-row:hover { background:rgba(255,255,255,.035); }
-@keyframes suslik-enter { from {opacity:0;transform:translateY(14px)} to {opacity:1;transform:translateY(0)} }
-@keyframes suslik-float { 0%,100% {transform:translateY(0) rotate(5deg)} 50% {transform:translateY(-8px) rotate(-2deg)} }
-@keyframes suslik-logo { 0%,90%,100% {transform:rotate(-4deg)} 94% {transform:rotate(3deg)} 97% {transform:rotate(-1deg)} }
-@keyframes suslik-glow { from {transform:translate3d(0,0,0) scale(.9);opacity:.65} to {transform:translate3d(-22px,20px,0) scale(1.15);opacity:1} }
-@keyframes suslik-fade { from {opacity:0} to {opacity:1} }
-@keyframes suslik-modal { from {opacity:0;transform:translateY(10px) scale(.985)} to {opacity:1;transform:translateY(0) scale(1)} }
-@media(max-width:620px) {
-  main { padding-top:22px; }
-}
-@media(prefers-reduced-motion:reduce) {
-  *,*::before,*::after { animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important; }
-}
-
-
-/* Mobile/tablet layout fixes */
-@media (max-width: 900px) {
-  main { width: min(100% - 24px, 760px); padding: 28px 0 100px; }
-  .panel { padding: 18px; }
-  .library-grid { grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 12px; }
-  .tile-art { height: clamp(155px, 28vw, 220px); }
-  .library-modal { max-height: calc(100dvh - 28px); }
-  .modal-backdrop { padding: 12px; }
-}
-@media (max-width: 620px) {
-  body { font-size: 15px; }
-  main { width: calc(100% - 20px); padding: 18px 0 110px; }
-  .brand { margin-bottom: 22px; }
-  .panel { padding: 14px; border-radius: 16px; margin: 12px 0; }
-  .topline { align-items: flex-start; }
-  .topline > div { min-width: 0; }
-  .topline h2 { margin-top: 0; }
-  .topline button { flex-shrink: 0; padding: 10px 12px; }
-  .row { flex-wrap: wrap; }
-  .row > input { flex: 1 1 100%; }
-  .split-actions, .actions { gap: 7px; }
-  .split-actions > *, .actions > * { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-  .magnet-card { padding: 12px; border-radius: 14px; }
-  .file-row { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; padding: 12px 0; }
-  .file-row > *, .file-path, .file-link-actions { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-  .file-link-actions { display: flex; flex-wrap: wrap; gap: 7px; }
-  .file-link-actions button, .file-link-actions a { flex: 1 1 auto; min-width: 120px; white-space: normal; overflow-wrap: anywhere; }
-  .library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-  .tile-art { height: clamp(145px, 48vw, 210px); padding: 10px; }
-  .tile-title { font-size: 15px; }
-  .tile-info { padding: 10px; }
-  .library-modal { width: 100%; max-height: calc(100dvh - 20px); border-radius: 16px; }
-  .modal-backdrop { padding: 10px; align-items: center; }
-  /* Telegram-style floating bottom tab switcher */
-  .navrow {
-    position: fixed; z-index: 45; left: 50%; transform: translateX(-50%);
-    bottom: max(10px, env(safe-area-inset-bottom)); width: min(440px, calc(100% - 24px));
-    display: flex; gap: 7px; margin: 0; padding: 7px;
-    border: 1px solid #414052; border-radius: 999px;
-    background: rgba(20, 21, 32, .92); backdrop-filter: blur(18px);
-    box-shadow: 0 10px 35px #0008;
-  }
-  .navrow button { flex: 1; min-height: 46px; border-radius: 999px; padding: 10px 12px; font-size: 13px; }
-  .navrow button.secondary { background: transparent; border-color: transparent; color: #c4c4d3; }
-  .navrow button:not(.secondary) { background: linear-gradient(135deg, var(--accent), #9278ef); color: #171222; }
-  .foot { line-height: 1.45; }
-}
-@media (max-width: 360px) {
-  .library-grid { grid-template-columns: minmax(0, 1fr); }
-  .tile-art { height: 210px; }
-  .topline { flex-wrap: wrap; }
-}
-
-
-/* Bottom navigation: single horizontal pill bar, Telegram-inspired */
-@media (max-width: 900px) {
-  .navrow {
-    position: fixed !important; z-index: 9999; left: 50% !important;
-    right: auto !important; bottom: max(12px, env(safe-area-inset-bottom)) !important;
-    transform: translateX(-50%) !important;
-    width: min(520px, calc(100% - 24px)) !important;
-    box-sizing: border-box; display: flex !important; flex-direction: row !important;
-    flex-wrap: nowrap !important; align-items: stretch; justify-content: stretch;
-    gap: 6px !important; margin: 0 !important; padding: 7px !important;
-    border: 1px solid rgba(150,170,200,.22); border-radius: 999px;
-    background: rgba(24, 35, 51, .94); backdrop-filter: blur(18px);
-    box-shadow: 0 8px 32px rgba(0,0,0,.4);
-  }
-  .navrow button {
-    display: flex !important; flex: 1 1 0 !important; width: 50% !important;
-    min-width: 0 !important; max-width: none !important; min-height: 48px;
-    margin: 0 !important; padding: 10px 8px !important;
-    align-items: center; justify-content: center; text-align: center;
-    border-radius: 999px !important; white-space: normal !important;
-    overflow-wrap: anywhere; line-height: 1.15; font-size: clamp(12px, 3.4vw, 15px);
-  }
-  .navrow button::before { display: inline-block; margin-right: 7px; font-size: 18px; line-height: 1; flex-shrink: 0; }
-  .navrow #showLibraryTab::before { content: "▤"; }
-}
-@media (max-width: 360px) {
-  .navrow { gap: 4px !important; padding: 5px !important; }
-  .navrow button { padding: 9px 5px !important; font-size: 12px; }
-  .navrow button::before { margin-right: 4px; font-size: 16px; }
-}
-
-
-/* Compact minimalist bottom navigation */
-@media (max-width: 620px) {
-  .navrow {
-    width: min(340px, calc(100% - 36px)) !important;
-    gap: 4px !important;
-    padding: 5px !important;
-    bottom: max(8px, env(safe-area-inset-bottom)) !important;
-    border-radius: 999px !important;
-    background: rgba(20, 21, 32, .94) !important;
-    border-color: rgba(255,255,255,.10) !important;
-    box-shadow: 0 5px 22px rgba(0,0,0,.28) !important;
-  }
-  .navrow button {
-    min-height: 38px !important;
-    padding: 8px 10px !important;
-    font-size: 12px !important;
-    font-weight: 500 !important;
-    border-radius: 999px !important;
-    box-shadow: none !important;
-  }
-}
-
-.media-technical{overflow-wrap:anywhere;line-height:1.4;font-size:12px;opacity:.9}
-</style>
-<style id="tile-play-styles">
-.library-tile{cursor:pointer;font:600 14px system-ui;color:var(--text)}
-.library-tile:focus-visible{outline:2px solid #b99cff;outline-offset:2px}
-.tile-media{color:#cfc6ff;font-weight:600}
-button.tile-play{position:absolute;z-index:3;left:calc(50% - 30px);top:calc(50% - 44px);width:60px;height:60px;padding:0 0 0 4px;border-radius:50%;font-size:24px;line-height:1;color:#fff;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.38);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:0 6px 20px rgba(0,0,0,.35)}
-button.tile-play:hover{background:rgba(255,255,255,.28)}
-button.tile-play:disabled{opacity:.6;cursor:default}
-.tile-controls{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-.tile-controls select{width:100%;min-width:0;min-height:42px;padding:8px 34px 8px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 12px center/12px 8px;color:var(--text);font:600 14px system-ui;-webkit-appearance:none;appearance:none;color-scheme:dark;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);cursor:pointer;text-overflow:ellipsis}
-.tile-controls select option{background:#1b1730;color:#fff}
-.tile-controls select:focus{outline:none;border-color:#b99cff}
-.play-sheet{position:fixed;inset:0;z-index:100000;display:none;align-items:flex-end;justify-content:center;background:rgba(6,4,14,.55);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
-.play-sheet.open{display:flex}
-.play-sheet-card{width:min(460px,100%);padding:18px 16px calc(18px + env(safe-area-inset-bottom));border-radius:22px 22px 0 0;background:rgba(30,23,50,.74);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.16);display:flex;flex-direction:column;gap:10px;max-height:90vh;overflow:auto}
-.play-sheet-title{font:800 17px/1.25 system-ui;color:#fff;overflow-wrap:anywhere}
-.play-sheet-sub{font:500 13px system-ui;color:rgba(255,255,255,.65);margin-top:-4px}
-a.sheet-btn,button.sheet-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:56px;padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.24);color:#fff;text-decoration:none;font:700 16px system-ui;text-align:center;width:100%;box-sizing:border-box}
-.sheet-btn small{font:500 12px system-ui;opacity:.72}
-.sheet-btn.disabled{opacity:.45;pointer-events:none}
-button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight:600}
-.play-toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:100001;max-width:min(92vw,420px);padding:12px 16px;border-radius:14px;background:rgba(30,23,50,.8);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.2);color:#fff;font:600 14px system-ui;text-align:center;pointer-events:none;opacity:0;transition:opacity .2s}
-.play-toast.show{opacity:1}
-.play-toast.error{border-color:rgba(255,120,120,.6)}
-@media(min-width:700px){.play-sheet{align-items:center}.play-sheet-card{border-radius:22px}}
-@media(max-width:600px){.tile-controls select{font-size:16px}button.tile-play{width:56px;height:56px;left:calc(50% - 28px);top:calc(50% - 40px)}.tile-info{padding:10px}}
-.season-playlist-btn{white-space:normal;max-width:100%;line-height:1.25}
-.season-playlist-note{flex-basis:100%;overflow-wrap:anywhere}
-@media(max-width:600px){.season-playlist-btn{width:100%;min-height:42px}.file-row{min-width:0}.file-path{min-width:0;overflow-wrap:anywhere}.season-playlist-note{font-size:.82rem}}
-</style>
-<style>
-.search-form{display:flex;gap:10px}.search-form input{flex:1;min-width:0}
-.search-providers{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 4px}
-.chip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid #373c4d;background:#1b1f2c;color:var(--muted)}
-.chip.ok{color:#9be6bd;border-color:#2f5b47}.chip.bad{color:#ff9caa;border-color:#6a3340}
-.search-tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
-.search-tools select{background:#0c0e14;border:1px solid #35394a;border-radius:11px;padding:9px 10px;color:var(--text);font:inherit}
-.search-tools label{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;white-space:nowrap}
-.search-tools input[type=checkbox]{width:auto}
-.search-tools input[type=search]{flex:1;min-width:140px;padding:9px 12px}
-.sr-row{padding:12px 0;border-top:1px solid #292d3a}
-.sr-title{font-weight:650;overflow-wrap:anywhere}
-.sr-meta{font-size:12px;color:var(--muted);margin:4px 0 8px;display:flex;flex-wrap:wrap;gap:4px 12px}
-.sr-meta .seed{color:#9be6bd}.sr-meta .seed.zero{color:#ff9caa}
-.sr-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.sr-actions button{padding:9px 13px;font-size:13px}
-.sr-note{font-size:12px;color:var(--muted)}.sr-note.error{color:#ff9caa}.sr-note.success{color:#9be6bd}
-@media(max-width:600px){.search-form{flex-direction:column}.sr-actions button{flex:1 1 auto}}
-</style>
-<style id="nav-final">
-.ru-badge{font-weight:700;font-size:10px;letter-spacing:.04em;padding:1px 6px;border-radius:6px;background:#2a3a5e;color:#bcd0ff}
-.nav-short{display:none}
-@media (max-width:900px){
-  /* Компактная нижняя панель: иконка над короткой подписью, три равные кнопки, без переносов. */
-  .navrow{width:min(330px,calc(100% - 32px))!important;padding:4px!important;gap:2px!important;
-    bottom:max(8px,env(safe-area-inset-bottom))!important;border-radius:18px!important;
-    background:rgba(20,21,32,.95)!important;border:1px solid rgba(255,255,255,.1)!important;box-shadow:0 4px 18px rgba(0,0,0,.35)!important}
-  .navrow button{flex:1 1 0!important;width:auto!important;min-width:0!important;min-height:44px!important;padding:5px 2px!important;
-    flex-direction:column!important;gap:1px!important;border-radius:14px!important;font-size:10.5px!important;line-height:1.1!important;
-    font-weight:600!important;letter-spacing:.01em;white-space:nowrap!important;overflow:hidden;box-shadow:none!important}
-  .navrow button::before{margin:0!important;font-size:17px!important;line-height:1!important}
-  .nav-long{display:none}.nav-short{display:inline;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-  /* Контент не должен прятаться под панелью. */
-  body{padding-bottom:calc(76px + env(safe-area-inset-bottom))}
-}
-@media (max-width:340px){.navrow button{font-size:10px!important}.navrow button::before{font-size:15px!important}}
-</style>
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=46">
+<link rel="stylesheet" href="redesign.css?v=48">
 <link rel="stylesheet" href="order.css?v=1">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
@@ -399,7 +41,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
 </style>
 </head>
 <body>
-<main>
+<div class="sm-root">
   <div class="brand">
     <div class="brand-mark-wrap">
       <img class="brand-logo" src="brand-mark.svg" alt="Suslik Media" width="32" height="32">
@@ -410,8 +52,8 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
     </div>
   </div>
 
-  <section id="loginPanel" class="panel">
-    <h2>Войти</h2><p>Войдите через Discord или по паролю доступа.</p>
+  <section id="loginPanel" class="panel" role="main">
+    <h1>Войти</h1><p>Войдите через Discord или по паролю доступа.</p>
     <div id="discordLoginArea" class="discord-login-box">
       <a href="../api/auth/discord/start" class="btn-discord" id="discordLoginBtn">
         <svg class="discord-icon" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
@@ -493,10 +135,10 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
     <div class="app-viewport sm-viewport">
       <header class="sm-topbar">
         <button type="button" id="mobileMenuBtn" class="sm-icon-btn sm-mobile-only" aria-label="Открыть меню"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="square" d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-        <button type="button" class="sm-brand sm-mobile-only sm-topbar-brand" data-go-home><img class="sm-brand-logo" src="brand-mark.svg" alt="" width="26" height="26"><span>Suslik Media</span></button>
+        <button type="button" class="sm-brand sm-mobile-only sm-topbar-brand" data-go-home aria-label="Suslik Media — на главную" title="На главную"><img class="sm-brand-logo" src="brand-mark.svg" alt="" width="26" height="26"><span>Suslik Media</span></button>
         <div class="sm-top-search library-search-bar">
           <svg class="sm-top-lens" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-          <input id="librarySearch" type="search" placeholder="Поиск по медиатеке, Enter — заказать…" autocomplete="off" aria-label="Поиск по медиатеке" enterkeyhint="search">
+          <input id="librarySearch" type="search" placeholder="Поиск по медиатеке" title="Поиск по медиатеке; Enter — заказать" autocomplete="off" aria-label="Поиск по медиатеке" enterkeyhint="search">
           <button id="clearLibrarySearch" type="button" class="clear-search-btn hidden" aria-label="Очистить поиск" title="Очистить">✕</button>
           <kbd class="sm-kbd" aria-hidden="true">/</kbd>
         </div>
@@ -509,7 +151,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
         <button id="mobileLogout" class="hidden" type="button">Выйти</button>
       </header>
 
-      <div class="sm-content">
+      <main class="sm-content" id="smContent">
       <section id="orderTab" class="sm-page hidden">
         <div class="sm-page-head">
           <h1 data-i18n="order.title">Заказать</h1>
@@ -542,7 +184,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
         <section class="sm-catalog" aria-label="Каталог медиатеки">
           <div class="sm-catalog-head library-controls">
             <div class="sm-catalog-title">
-              <h2 id="catalogHeading">Вся медиатека</h2>
+              <h1 id="catalogHeading">Вся медиатека</h1>
               <span id="catalogCountLabel" class="sm-catalog-count"></span>
             </div>
             <div class="sm-catalog-tools">
@@ -615,7 +257,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
               </div>
             </div>
             <div class="growth-plot">
-              <svg viewBox="0 0 400 200" aria-hidden="true">
+              <svg viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true">
                 <defs>
                   <linearGradient id="growthFill" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0" stop-color="#FAFAFA" stop-opacity=".10"/><stop offset="1" stop-color="#FAFAFA" stop-opacity="0"/>
@@ -649,7 +291,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
               <li>Встроенный плеер mpv с аппаратным ускорением — без ограничений браузера</li>
             </ul>
             <details class="app-notes hidden"><summary>Что нового</summary><div class="app-notes-text"></div></details>
-            <a class="app-download disabled" aria-disabled="true">Скачать .msi</a>
+            <a class="app-download disabled" aria-disabled="true">Проверяем…</a>
           </article>
           <article class="app-card sm-app-card" data-platform="android">
             <div class="app-card-head">
@@ -664,7 +306,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
               <li>При установке разрешите «установку из этого источника» в настройках телефона</li>
             </ul>
             <details class="app-notes hidden"><summary>Что нового</summary><div class="app-notes-text"></div></details>
-            <a class="app-download disabled" aria-disabled="true">Скачать .apk</a>
+            <a class="app-download disabled" aria-disabled="true">Проверяем…</a>
           </article>
         </div>
         <section class="sm-steps" aria-label="Как установить">
@@ -675,12 +317,12 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
       </section>
 
       <div class="foot sm-foot" data-i18n="footer.server_notice">Все запросы и медиафайлы безопасно обрабатываются нашим сервером.</div>
-      </div>
+      </main>
     </div>
 
   </section>
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
-</main>
+</div>
 <script>
 
 const $ = id => document.getElementById(id);
@@ -743,7 +385,8 @@ async function checkSession() {
 
       if (webLibraryNeeded()) {
         loadLibrary();
-        const savedTab = (function(){ try { return sessionStorage.getItem("suslik.activeTab"); } catch { return null; } })() || "library";
+        const savedTab = urlNav.tab || (urlNav.has ? "library" : (function(){ try { return sessionStorage.getItem("suslik.activeTab"); } catch { return null; } })()) || "library";
+        urlSyncOn = true;
         setTab(savedTab);
       }
     }
@@ -847,6 +490,7 @@ $("loginForm").addEventListener("submit", async e => {
     await api("/api/login",{method:"POST",body:JSON.stringify({password:$("password").value})});
     $("password").value="";
     showApp(true);
+    urlSyncOn = true;
     setTab("library");
     if(webLibraryNeeded()) loadLibrary();
     checkLinkIntent();
@@ -856,6 +500,51 @@ $("loginForm").addEventListener("submit", async e => {
 $("logout").addEventListener("click", async()=>{try{await api("/api/logout",{method:"POST"});}catch{} showApp(false);});
 async function wait(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
 const LIBRARY_SNAPSHOT_KEY = "moviePortal.librarySnapshot.v1";
+// ---- Адрес страницы: раздел, коллекция, вкладка статуса и страница каталога — в ?tab=&cat=&status=&page= ----------
+// Обновление страницы (F5), «Назад» и ссылка открывают то же место. Без этих параметров — как раньше, из sessionStorage.
+const URL_TABS = ["library", "order", "orders", "sessions", "apps"];
+const URL_CATS = ["all", "mine", "movie", "series", "anime", "cartoon", "other"];
+const URL_STATUSES = ["all", "watching", "unwatched", "favorites"];
+function urlNavState() {
+  const p = new URLSearchParams(location.search);
+  const page = Math.floor(Number(p.get("page")));
+  return {
+    tab: URL_TABS.includes(p.get("tab")) ? p.get("tab") : null,
+    cat: URL_CATS.includes(p.get("cat")) ? p.get("cat") : null,
+    status: URL_STATUSES.includes(p.get("status")) ? p.get("status") : null,
+    page: page >= 2 ? page - 1 : null,
+    has: ["tab", "cat", "status", "page"].some(k => p.has(k))
+  };
+}
+const urlNav = urlNavState();
+let currentTab = "library";
+let urlSyncOn = false; // после входа: форма входа адрес не меняет
+let libraryPageRestore = urlNav.page; // страница из адреса: ставится, когда медиатека загрузилась и такая страница есть
+let libraryServerLoaded = false;
+function syncUrl() {
+  if (!urlSyncOn || $("appPanel").classList.contains("hidden")) return;
+  const p = new URLSearchParams(location.search);
+  for (const k of ["tab", "cat", "status", "page"]) p.delete(k);
+  if (currentTab !== "library") p.set("tab", currentTab);
+  else {
+    if (libraryCategory !== "all") p.set("cat", libraryCategory);
+    if (libraryStatusFilter !== "all") p.set("status", libraryStatusFilter);
+    const page = libraryPageRestore != null ? libraryPageRestore : libraryPage;
+    if (page > 0) p.set("page", String(page + 1));
+  }
+  const q = p.toString(), url = location.pathname + (q ? "?" + q : "") + location.hash;
+  if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url);
+}
+window.addEventListener("popstate", () => {
+  if (!urlSyncOn || $("appPanel").classList.contains("hidden")) return;
+  const n = urlNavState();
+  libraryCategory = n.cat || "all";
+  try { sessionStorage.setItem("suslik.libraryCategory", libraryCategory); } catch {}
+  setLibraryStatus(n.status || "all");
+  libraryFilterSig = ""; libraryPageRestore = n.page; libraryPage = n.page || 0;
+  setTab(n.tab || "library");
+  renderLibrary(false);
+});
 const posterCache = new Map();
 let cachedLibrary = [];
 let libraryDirty = false;
@@ -874,10 +563,12 @@ function setTab(tab) {
   $("showLibraryTab").classList.toggle("secondary", !library);
   $("showAppsTab").classList.toggle("secondary", !apps);
   try { sessionStorage.setItem("suslik.activeTab", tab); } catch {}
+  currentTab = tab;
   if (apps) { loadAppVersions(); growth.show(); }
   if (sessions) loadSessions();
   if (library && (!cachedLibrary.length || libraryDirty)) { libraryDirty = false; loadLibrary(); }
   if (library && renderPending !== null) renderLibrary(renderPending);
+  syncUrl();
 }
 $("showLibraryTab").addEventListener("click", () => setTab("library"));
 $("showAppsTab").addEventListener("click", () => setTab("apps"));
@@ -1031,7 +722,7 @@ const growth = (() => {
   function draw() {
     hideTip();
     const s = SHAPES[platform], d = s.map((p, i) => (i ? "L" : "M") + p[0] + " " + p[1]).join(" ");
-    for (const el of [line, glow]) { el.classList.remove("drawn"); el.setAttribute("d", d); }
+    for (const el of [line, glow]) { el.classList.remove("drawn"); el.style.strokeDasharray = ""; el.setAttribute("d", d); }
     area.classList.remove("drawn"); area.setAttribute("d", `${d} L ${s[s.length - 1][0]} ${H} L 0 ${H} Z`);
     pts.textContent = "";
     box.classList.toggle("empty", !APP_HISTORY[platform].length);
@@ -1060,6 +751,9 @@ const growth = (() => {
     requestAnimationFrame(() => requestAnimationFrame(() => { line.classList.add("drawn"); glow.classList.add("drawn"); area.classList.add("drawn"); }));
     moveLens();
   }
+  // Прорисовка — штрихом длины pathLength; с vector-effect: non-scaling-stroke Chrome считает его в пикселях экрана,
+  // и на узком экране (график меньше 400 px) линия обрывалась перед последней точкой. После прорисовки штрих не нужен.
+  for (const el of [line, glow]) el.addEventListener("transitionend", e => { if (e.propertyName === "stroke-dashoffset" && el.classList.contains("drawn")) el.style.strokeDasharray = "none"; });
   for (const t of tabs) {
     const pick = () => { if (t.dataset.p === platform) return; platform = t.dataset.p; tabs.forEach(x => x.classList.toggle("on", x === t)); draw(); };
     t.addEventListener("click", pick);
@@ -1081,7 +775,16 @@ const growth = (() => {
 })();
 // ---- Оболочка: боковое меню (на телефоне — выезжает), верхняя панель, вкладки статуса ---------------
 { const side=$("smSidebar"), over=$("sidebarOverlay");
-  const setSide=on=>{ side.classList.toggle("open",on); over.hidden=!on; document.body.classList.toggle("sm-side-open",on); };
+  // Выезд анимируется только по кнопке: при смене ширины окна (ПК -> планшет) меню не проезжает поверх страницы.
+  // Закрытое выезжающее меню (до 1023 px) — inert: Tab и чтение с экрана его не находят.
+  const narrow=matchMedia("(max-width: 1023px)");
+  let animTimer=0;
+  const syncInert=()=>{ const off=narrow.matches&&!side.classList.contains("open"); side.inert=off; side.toggleAttribute("aria-hidden",off); };
+  const setSide=on=>{ if(on===side.classList.contains("open")) return syncInert();
+    side.classList.add("sm-anim"); clearTimeout(animTimer); animTimer=setTimeout(()=>side.classList.remove("sm-anim"),260);
+    side.classList.toggle("open",on); over.hidden=!on; document.body.classList.toggle("sm-side-open",on); syncInert(); };
+  narrow.addEventListener("change",()=>{ if(!narrow.matches&&side.classList.contains("open")){ side.classList.remove("open"); over.hidden=true; document.body.classList.remove("sm-side-open"); } syncInert(); });
+  syncInert();
   $("mobileMenuBtn").addEventListener("click",()=>setSide(true));
   $("closeSidebarBtn").addEventListener("click",()=>setSide(false));
   over.addEventListener("click",()=>setSide(false));
@@ -1099,6 +802,9 @@ const growth = (() => {
     $("libReadyBtn").classList.toggle("active",r.checked); $("libReadyBtn").setAttribute("aria-pressed",String(r.checked)); });
   // Поиск сверху: фильтрует медиатеку; Enter — тот же запрос в «Заказать»; «/» — фокус в поле
   const ls=$("librarySearch");
+  // На телефоне поле узкое: длинная подсказка обрезалась на полуслове («Поиск по медиате»)
+  const phoneSearch=matchMedia("(max-width: 480px)"), setPh=()=>{ ls.placeholder=phoneSearch.matches?"Поиск":"Поиск по медиатеке"; };
+  phoneSearch.addEventListener("change",setPh); setPh();
   ls.addEventListener("focus",()=>{ if($("libraryTab").classList.contains("hidden") && ls.value.trim()) setTab("library"); });
   ls.addEventListener("input",()=>{ if($("libraryTab").classList.contains("hidden")) setTab("library"); });
   ls.addEventListener("keydown",e=>{ if(e.key!=="Enter") return; const q=ls.value.trim(); if(q.length<2) return; e.preventDefault();
@@ -1186,6 +892,7 @@ async function loadLibraryOnce() {
   try {
     const data=await api("/api/library?hls=1"); // только то, что есть на CDN
     cachedLibrary=(data.magnets || []).filter(m=>!isVoiceOverOnly(m));
+    libraryServerLoaded=true;
     saveLibrarySnapshot();
     renderLibrary();
     // счётчики боковой панели (home.js): медиатека могла загрузиться на другой вкладке, где перерисовка отложена
@@ -1197,6 +904,8 @@ async function loadLibraryOnce() {
 }
 function escapeTitle(value) {
   let s = String(value || "Untitled").replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[._]+/g," ");
+  // Тег релиз-группы в начале: «[SubsPlease] Show», «Deadmau- RAWS Cyberpunk Edgerunners», «Erai-raws Show»
+  s = s.replace(/^\s*(?:\[[^\]]*\]\s*)+/, "").replace(/^\s*[\p{L}\p{N}]+\s*-\s*raws(?![\p{L}\p{N}])\s*/iu, "");
   // Strip common release tags/codecs so TMDB receives the actual title.
   s = s.replace(/\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$/i, "");
   s = s.replace(/\b(19|20)\d{2}\b.*$/," ").replace(/[\[\](){}]/g," ").replace(/\s+/g," ").trim();
@@ -1482,10 +1191,19 @@ function tileTitle(m){
   for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&h.r) return h.r; }
   return displayTitle(m);
 }
+// Год под плиткой: принятый от ИИ, из имени раздачи (не больше чем через два года: «Бегущий по лезвию 2049» — это
+// название, а не год), иначе год найденного на TMDB фильма — у сериалов года в имени раздачи обычно нет
+function tileYear(m){
+  const y=releaseYear(m); if(y) return y;
+  const db=posterDb();
+  for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&h.u&&h.y) return Number(h.y)||null; }
+  return null;
+}
+function tileSubText(m,specs){ return [tileYear(m)||"", specs.type].filter(Boolean).join(" · ")||"—"; }
 // Ответ о постере, сохранённый до русских названий (без r): спросить ещё раз
 function posterTitleUnknown(m){
   const q=getPosterQueries(m)[0], h=q&&posterDb()[q.toLowerCase()];
-  return !!(h&&h.u&&h.r===undefined);
+  return !!(h&&h.u&&(h.r===undefined||h.y===undefined));
 }
 function posterPathOf(m){
   const db=posterDb();
@@ -1720,13 +1438,16 @@ function setupTilePlayback(magnet,tile,art,info){
   playBtn.title="Смотреть";
   playBtn.addEventListener("click",e=>{e.stopPropagation();goWatch(magnet.id);});
   playBtn.addEventListener("keydown",e=>e.stopPropagation());
+  if(libraryViewMode==="list"){ playBtn.className="tile-act tile-act-play"; playBtn.textContent="▶ Смотреть"; return playBtn; }
   art.append(playBtn);
+  return null;
 }
 // Плитки переиспользуются, если раздача не изменилась: обновление списка (снимок -> сервер, поиск, избранное) не
 // пересоздаёт их и не перезапускает анимацию — ничего не моргает. Новые плитки плавно выезжают по очереди,
 // переставленные (избранное наверх) плавно переезжают на новое место.
 let libraryTiles=new Map();
 let libraryCategory = (function() {
+  if (urlNav.has) { const c = urlNav.cat || "all"; try { sessionStorage.setItem("suslik.libraryCategory", c); } catch {} return c; }
   try { return sessionStorage.getItem("suslik.libraryCategory") || "all"; } catch { return "all"; }
 })();
 if (catChipsWrap && libraryCategory !== "all") {
@@ -1734,6 +1455,7 @@ if (catChipsWrap && libraryCategory !== "all") {
 }
 // Вкладки над каталогом: все / начатые / не начатые / избранное. Прогресс — с аккаунта (/api/sync, его берёт home.js).
 let libraryStatusFilter = (function() {
+  if (urlNav.has) return urlNav.status || "all";
   try { const v = sessionStorage.getItem("suslik.libraryStatus"); return ["watching", "unwatched", "favorites"].includes(v) ? v : "all"; } catch { return "all"; }
 })();
 function setLibraryStatus(s) {
@@ -1743,7 +1465,17 @@ function setLibraryStatus(s) {
 }
 setLibraryStatus(libraryStatusFilter);
 // Доля просмотренного по раздаче (последний открытый файл), 0 — не начинали
-function magnetWatchFraction(id) { try { return (window.smWatchOf && window.smWatchOf(id)) || 0; } catch { return 0; } }
+// Прогресс просмотра (/api/sync, home.js). До его прихода — сохранённый в браузере: первая отрисовка сразу с полосками,
+// и плитки не пересоздаются, когда тот же прогресс приходит с сервера (иначе они мигают при обновлении страницы)
+const WATCH_FRAC_KEY = "suslik.watchFrac.v1";
+let savedWatchFrac = null;
+function magnetWatchFraction(id) {
+  try {
+    if (window.smWatchOf) return window.smWatchOf(id) || 0;
+    if (!savedWatchFrac) savedWatchFrac = JSON.parse(localStorage.getItem(WATCH_FRAC_KEY) || "{}") || {};
+    return Number(savedWatchFrac[String(id)]) || 0;
+  } catch { return 0; }
+}
 const CATEGORY_TITLES = { all: "Вся медиатека", mine: "Моя медиатека", movie: "Фильмы", series: "Сериалы", anime: "Аниме", cartoon: "Мультфильмы", other: "Другое" };
 function titlesWord(n) { const t = n % 100, u = n % 10; return n + " " + (t >= 11 && t <= 14 ? "названий" : u === 1 ? "название" : u >= 2 && u <= 4 ? "названия" : "названий"); }
 let libraryPage = 0, libraryFilterSig = "";
@@ -1775,27 +1507,40 @@ function libraryPageSize() {
     t = setTimeout(() => { const tab = $("libraryTab"); if (tab && !tab.classList.contains("hidden") && libraryPageSize() !== libraryLastPageSize) renderLibrary(false); }, 250);
   });
 })();
+// Номера страниц (с нуля) и null на месте «…»: первая, последняя и по две рядом с текущей. «…» заменяет только две
+// и больше страниц — одну пропущенную показываем номером (было «1 [2] 3 4 … 6» вместо «1 2 3 4 5 6»)
+function pagerPages(count, page) {
+  const near = n => n === 0 || n === count - 1 || Math.abs(n - page) <= 2;
+  const out = [];
+  for (let n = 0; n < count; n++) {
+    if (near(n)) { out.push(n); continue; }
+    let end = n; while (end + 1 < count && !near(end + 1)) end++;
+    if (end === n) out.push(n); else out.push(null);
+    n = end;
+  }
+  return out;
+}
 function renderLibraryPager(count) {
   const box = $("libraryPager");
   if (!box) return;
+  if (box.tagName !== "NAV") box.setAttribute("role", "navigation");
   box.replaceChildren();
   if (count <= 1) return;
   const mk = (label, page, opts = {}) => {
     const b = document.createElement("button");
     b.type = "button"; b.textContent = label; b.className = "pager-btn" + (opts.active ? " active" : "");
     b.disabled = Boolean(opts.disabled) || Boolean(opts.active);
-    b.addEventListener("click", () => { libraryPage = page; renderLibrary(false); $("libraryResults").scrollIntoView({ block: "start", behavior: "smooth" }); });
+    if (opts.label) b.setAttribute("aria-label", opts.label);
+    if (opts.active) b.setAttribute("aria-current", "page");
+    b.addEventListener("click", () => { libraryPage = page; renderLibrary(false); const head = document.querySelector(".sm-catalog"); if (head) head.scrollIntoView({ block: "start", behavior: "smooth" }); });
     return b;
   };
-  const near = n => n === 0 || n === count - 1 || Math.abs(n - libraryPage) <= 2;
-  box.append(mk("‹", libraryPage - 1, { disabled: libraryPage === 0 }));
-  let gap = false;
-  for (let n = 0; n < count; n++) {
-    if (!near(n)) { if (!gap) { const d = document.createElement("span"); d.className = "pager-gap"; d.textContent = "…"; box.append(d); gap = true; } continue; }
-    gap = false;
-    box.append(mk(String(n + 1), n, { active: n === libraryPage }));
+  box.append(mk("‹", libraryPage - 1, { disabled: libraryPage === 0, label: "Предыдущая страница" }));
+  for (const n of pagerPages(count, libraryPage)) {
+    if (n === null) { const d = document.createElement("span"); d.className = "pager-gap"; d.textContent = "…"; d.setAttribute("aria-hidden", "true"); box.append(d); continue; }
+    box.append(mk(String(n + 1), n, { active: n === libraryPage, label: "Страница " + (n + 1) }));
   }
-  box.append(mk("›", libraryPage + 1, { disabled: libraryPage === count - 1 }));
+  box.append(mk("›", libraryPage + 1, { disabled: libraryPage === count - 1, label: "Следующая страница" }));
 }
 let librarySortMode = "newest";
 let libraryOnlyReadyMode = false;
@@ -1836,9 +1581,17 @@ function getPosterQueries(m) {
   posterQueriesCache.set(m, { ai: m.aiTitle, q });
   return q;
 }
+function posterYearOf(m) {
+  if (m && m.aiTitle && m.aiTitle.status === "accepted") return null; // у принятого ответа ИИ свой запрос с годом
+  const years = [...String((m && m.name) || "").matchAll(/(?<!\d)(19\d{2}|20\d{2})(?!\d)/g)].map(x => Number(x[1])).filter(v => v <= new Date().getFullYear() + 2);
+  return years.length ? years[years.length - 1] : null;
+}
 function computePosterQueries(m) {
   const base = displayTitle(m);
-  const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
+  // Название с годом выпуска из имени раздачи — первым: сервер берёт результат того же года (±1), и у «Zavod.2018»
+  // не будет постера другого фильма с похожим названием. Год — последний в имени: «1917.2019» — 2019
+  const y = posterYearOf(m);
+  const queries = [...new Set([aiPosterQuery(m), y && base ? base + " (" + y + ")" : null, base].filter(Boolean))];
   const main = pickMainVideo(m);
   if (main) {
     const mainName = String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop();
@@ -1859,9 +1612,16 @@ function isAnimationKnown(m) {
   }
   return false;
 }
+// Аниме — и по ответу TMDB: мультипликация с японским языком оригинала (у раздач «… RAWS Cyberpunk Edgerunners»
+// в имени нет слова «аниме», и они попадали в «Мультфильмы»)
+function animeByTmdb(m) {
+  const db = posterDb();
+  for (const q of getPosterQueries(m)) { const h = db[q.toLowerCase()]; if (h && h.u) return h.a === true && h.l === "ja"; }
+  return false;
+}
 function isAnime(m) {
   const text = ((m.name || "") + " " + escapeTitle(m.name || "")).toLowerCase();
-  return text.includes("anime") || text.includes("аниме") ||
+  return animeByTmdb(m) || /(?<![a-z])raws(?![a-z])/.test(text) || text.includes("anime") || text.includes("аниме") ||
     text.includes("[horriblesubs]") || text.includes("[erai-raws]") ||
     text.includes("[subsplease]") || text.includes("[judas]") ||
     text.includes("[anilibria]") || text.includes("anilibria");
@@ -2056,13 +1816,18 @@ function renderLibraryNow(animate=true) {
   const pageSize = libraryPageSize();
   libraryLastPageSize = pageSize;
   const filterSig = [query, activeCategory, sort, onlyReady, libraryStatusFilter].join("|");
-  if (filterSig !== libraryFilterSig) { libraryFilterSig = filterSig; libraryPage = 0; }
+  if (filterSig !== libraryFilterSig) { if (libraryFilterSig) libraryPageRestore = null; libraryFilterSig = filterSig; libraryPage = 0; }
   const grouped = groupLibraryVersions(allMagnets);
   const versionsOf = grouped.versions;
   const pageCount = Math.max(1, Math.ceil(grouped.shown.length / pageSize));
+  if (libraryPageRestore != null && cachedLibrary.length) {
+    if (libraryPageRestore < pageCount) { libraryPage = libraryPageRestore; libraryPageRestore = null; }
+    else if (libraryServerLoaded) libraryPageRestore = null;
+  }
   libraryPage = Math.min(Math.max(0, libraryPage), pageCount - 1);
   const magnets = grouped.shown.slice(libraryPage * pageSize, (libraryPage + 1) * pageSize);
   renderLibraryPager(pageCount);
+  syncUrl();
   if ($("catalogHeading")) {
     $("catalogHeading").textContent = libraryStatusFilter === "favorites" && activeCategory === "all" ? "Избранное" : (CATEGORY_TITLES[activeCategory] || CATEGORY_TITLES.all);
     const plain = activeCategory === "all" && libraryStatusFilter === "all" && !query && !onlyReady;
@@ -2076,6 +1841,7 @@ function renderLibraryNow(animate=true) {
     const empty=document.createElement("div"); empty.className="panel"; empty.textContent=cachedLibrary.length ? (activeCategory==="mine" && !query ? tr("library.empty_mine", null, "В «Моей медиатеке» пока пусто. Нажмите закладку на карточке фильма, чтобы добавить его сюда.") : tr("library.no_matches", null, "Совпадений не найдено.")) : tr("library.empty", null, "Медиатека пока пуста. Нажмите «Обновить», чтобы загрузить список фильмов."); target.append(empty); return;
   }
   let fresh=0;
+  const carryAnim=[]; // [новая плитка, время анимации старой]
   for (const magnet of magnets) {
     const versions=versionsOf.get(magnet.id)||null;
     const sig=tileSig(magnet)+(versions?"|v"+versions.map(v=>v.id).join(","):""), old=prevTiles.get(magnet.id);
@@ -2089,12 +1855,19 @@ function renderLibraryNow(animate=true) {
       libraryTiles.set(magnet.id,old);
       continue;
     }
-    const tile=document.createElement("div"); tile.setAttribute("role","button"); tile.tabIndex=0;
+    const tile=document.createElement("div");
     // Анимация только у действительно новых плиток; при первом показе — каскадом, потом — сразу.
-    const shouldAnimate=Boolean(animate&&!before.size);
+    // Плитка ещё проявляется (снимок из браузера), а свежие данные её изменили (прогресс, серии): новая продолжает
+    // проявление с того же места — иначе она сразу чёткая среди проявляющихся и мигает.
+    const oldEnter=old && old.tile.isConnected && old.tile.classList.contains("tile-enter") ? old.tile : null;
+    const shouldAnimate=Boolean(animate&&!before.size) || Boolean(oldEnter);
     tile.className="library-tile"+(shouldAnimate?" tile-enter":"");
     if(shouldAnimate){
-      tile.style.setProperty("--tile-index", String(fresh++));
+      if(oldEnter){
+        tile.style.setProperty("--tile-index", oldEnter.style.getPropertyValue("--tile-index")||"0");
+        const a=oldEnter.getAnimations ? oldEnter.getAnimations().find(x=>/^(tileFade|mosaic-clear)$/.test(x.animationName)) : null;
+        if(a && a.currentTime!=null) carryAnim.push([tile,a.currentTime]);
+      } else tile.style.setProperty("--tile-index", String(fresh++));
       tile.addEventListener("animationend",e=>{ if(e.target===tile) tile.classList.remove("tile-enter"); });
     }
     const art=document.createElement("div"); art.className="tile-art";
@@ -2105,8 +1878,7 @@ function renderLibraryNow(animate=true) {
     if (specs.type) { const tp = document.createElement("span"); tp.className = "tile-badge badge-type"; tp.textContent = specs.type; badges.append(tp); }
     if (versions) { const vb = document.createElement("span"); vb.className = "tile-badge badge-type badge-ver"; vb.textContent = versionsWord(versions.length); badges.append(vb); }
     art.append(badges);
-    const videoFile = (magnet.files || []).find(f => /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i.test(f.path || ""));
-    const posterQueries = [...new Set([aiPosterQuery(magnet), displayTitle(magnet), videoFile ? escapeTitle(videoFile.name || videoFile.path.split("/").pop()) : ""].filter(Boolean))];
+    const posterQueries = getPosterQueries(magnet);
 
     if(old && old.tile){
       const prevImg=old.tile.querySelector(".tile-art img");
@@ -2114,20 +1886,26 @@ function renderLibraryNow(animate=true) {
     }
     const cachedPoster=posterPathOf(magnet);
     if(cachedPoster && !art.querySelector("img")){
-      const img=document.createElement("img"); img.alt="Постер: "+(posterQueries[0]||magnet.name); img.decoding="async";
-      img.className="poster-loaded";
+      const img=document.createElement("img"); img.alt=""; img.decoding="async"; img.classList.add("poster-fast");
       const pm=/\/api\/poster\/img\/w500\/([A-Za-z0-9_-]+\.(?:jpg|png|webp))$/.exec(cachedPoster);
       if(pm){ img.srcset=`${apiUrl("/api/poster/img/w342/"+pm[1])} 342w, ${apiUrl(cachedPoster)} 500w`; img.sizes="(max-width:600px) 48vw, 260px"; }
       img.src=apiUrl(cachedPoster);
       img.onerror=()=>{ img.remove(); art.classList.add("poster-missing"); };
+      // уже в памяти браузера — сразу; иначе проявляется целиком после декодирования, а не прорисовывается кусками
+      if(img.complete && img.naturalWidth) img.classList.add("poster-loaded");
+      else {
+        const show=()=>requestAnimationFrame(()=>img.classList.add("poster-loaded"));
+        img.addEventListener("load",()=>{ (img.decode ? img.decode() : Promise.resolve()).then(show,show); },{once:true});
+      }
       art.prepend(img);
     }
     whenVisible(tile, ()=>(async()=>{
       let url=null;
       for (const q of posterQueries) { url=await getPoster(q); if(url) break; }
-      const shown=tileTitle(magnet); title.textContent=shown; if(name) name.textContent=shown; // русское название TMDB пришло с постером
+      const shown=tileTitle(magnet); title.textContent=shown; if(name) name.textContent=shown; if(opener) opener.setAttribute("aria-label",openLabel()); // русское название TMDB пришло с постером
+      if(subL) subL.textContent=tileSubText(magnet,specs);
       if(url && art.isConnected && !art.querySelector("img")){
-        const img=document.createElement("img"); img.alt="Постер: "+(posterQueries[0]||magnet.name); img.decoding="async";
+        const img=document.createElement("img"); img.alt=""; img.decoding="async";
         img.onerror=()=>{ img.remove(); art.classList.add("poster-missing"); };
         // Плитка ~170–260 px: на телефоне хватает w342 (меньше трафика и декодирования), на ПК/retina — w500.
         const pm=/\/api\/poster\/img\/w500\/([A-Za-z0-9_-]+\.(?:jpg|png|webp))$/.exec(url);
@@ -2141,6 +1919,7 @@ function renderLibraryNow(animate=true) {
       if (tile.isConnected) tile.classList.remove("mosaic-pending");
     }));
     // Как на ПК и в Android: закладка («Мои») слева, сердце («Избранное») справа; пока не отмечены — видны при наведении.
+    let removeBtn=null;
     const corner=(kind,icon,onTitle,offTitle)=>{
       const on=Boolean(magnet[kind]);
       const b=document.createElement("button"); b.type="button"; b.className="tile-fav tile-"+(kind==="mine"?"mine":"heart")+(on?" on":"");
@@ -2159,25 +1938,26 @@ function renderLibraryNow(animate=true) {
       b.addEventListener("keydown",e=>e.stopPropagation());
       return b;
     };
-    art.append(corner("mine",PS_ICON_MINE,"Убрать из моих фильмов","В мои фильмы"),corner("favorite",PS_ICON_FAV,"Убрать из избранного","В избранное"));
+    const corners=[corner("mine",PS_ICON_MINE,"Убрать из моих фильмов","В мои фильмы"),corner("favorite",PS_ICON_FAV,"Убрать из избранного","В избранное")];
+    const listMode=libraryViewMode==="list";
+    if(!listMode) art.append(...corners);
     const total=Number(magnet.size)||0, done=Number(magnet.downloaded)||0;
     if(Number(magnet.statusCode)===4){ const ready=document.createElement("div"); ready.className="tile-progress-label"; ready.textContent="Готово"; art.append(ready); }
     else if(total>0 && Number(magnet.statusCode)<4){ const pct=Math.max(0,Math.min(100,done/total*100)); const track=document.createElement("div"); track.className="tile-progress-track"; const fill=document.createElement("div"); fill.className="tile-progress-fill"; fill.style.width=pct+"%"; track.append(fill); const label=document.createElement("div"); label.className="tile-progress-label"; label.textContent=Math.floor(pct)+"% · "+(magnet.status||"Обработка"); art.append(track,label); }
     const info=document.createElement("div"); info.className="tile-info";
     // Как на ПК и в Android: название без тегов раздачи (принятое от ИИ, если есть); полное имя — во всплывающей подсказке
     const name=document.createElement("strong"); name.textContent=tileTitle(magnet); name.title=magnet.name||"";
-    // «год • тип» под плиткой (без веса и качества)
-    const yearM=/(?:^|[^\d])((?:19|20)\d{2})(?!\d)/.exec(magnet.name||"");
+    // «год • тип» под плиткой; в списке — и размер
     const sub=document.createElement("div"); sub.className="file-meta tile-sub";
-    const subL=document.createElement("span"); subL.className="tile-sub-main"; subL.textContent=[yearM?yearM[1]:"", specs.type].filter(Boolean).join(" · ")||"—";
-    const subR=document.createElement("span"); subR.className="tile-sub-size"; subR.textContent="";
+    const subL=document.createElement("span"); subL.className="tile-sub-main"; subL.textContent=tileSubText(magnet,specs);
+    const subR=document.createElement("span"); subR.className="tile-sub-size"; subR.textContent=listMode?formatBytes(Number(magnet.size)||0):"";
     sub.append(subL,subR);
     const wf=magnetWatchFraction(magnet.id);
-    if(wf>0 && Number(magnet.statusCode)===4){ const wt=document.createElement("div"); wt.className="tile-watch"; const wi=document.createElement("i"); wi.style.width=Math.round(Math.min(1,wf)*100)+"%"; wt.append(wi); art.append(wt); }
+    if(wf>0 && Number(magnet.statusCode)===4){ const wt=document.createElement("div"); wt.className="tile-watch"; wt.setAttribute("role","progressbar"); wt.setAttribute("aria-label","Просмотрено"); wt.setAttribute("aria-valuenow",String(Math.round(Math.min(1,wf)*100))); wt.setAttribute("aria-valuemin","0"); wt.setAttribute("aria-valuemax","100"); const wi=document.createElement("i"); wi.style.width=Math.round(Math.min(1,wf)*100)+"%"; wt.append(wi); (listMode?info:art).append(wt); }
     const more=document.createElement("div"); more.className="tile-more"+(Number(magnet.statusCode)<4?" open":"");
     const statusText=Number(magnet.statusCode)===4?"Готово":(total>0&&Number(magnet.statusCode)<4?Math.floor(Math.max(0,Math.min(100,done/total*100)))+"% · ":"")+(magnet.status||"Обработка");
     const st=document.createElement("span"); st.className="tile-status"+(Number(magnet.statusCode)===4?" ready":""); st.textContent=statusText;
-    info.append(name,more); more.append(sub,st);
+    info.prepend(name); info.append(more); more.append(sub,st);
     if(magnet.canRemove!==false){
       const downloading=Number(magnet.statusCode)<4;
       const allSeasons=!downloading&&Number(magnet.seasons)>1;
@@ -2198,16 +1978,35 @@ function renderLibraryNow(animate=true) {
         }catch(err){ rm.disabled=false; rm.classList.remove("armed"); rm.textContent="Ошибка: "+(err.message||"не удалось").slice(0,60); setTimeout(()=>{rm.textContent=label;},4000); }
       });
       rm.addEventListener("keydown",e=>e.stopPropagation());
-      more.append(rm);
+      removeBtn=rm;
+      if(!listMode) more.append(rm);
     }
     tile.append(art,info);
-    if(Number(magnet.statusCode)===4 && !versions) setupTilePlayback(magnet,tile,art,info);
+    const rowPlay=Number(magnet.statusCode)===4 && !versions ? setupTilePlayback(magnet,tile,art,info) : null;
+    if(listMode){
+      // Список: те же действия, что у постера, — в ряд справа
+      const acts=document.createElement("div"); acts.className="tile-actions";
+      if(rowPlay) acts.append(rowPlay);
+      acts.append(...corners);
+      if(removeBtn) acts.append(removeBtn);
+      tile.append(acts);
+    }
     const openTile=()=>{ if(versions) openVersionPicker(versions); else goWatch(magnet.id); };
-    tile.addEventListener("click",openTile);
-    tile.addEventListener("keydown",e=>{if(e.target===tile&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openTile();}});
+    // Ссылка (или кнопка выбора версии) на всю картинку — то, что фокусируется с клавиатуры и читается экранным диктором;
+    // щелчок по остальной плитке делает то же
+    function openLabel(){ const t=tileTitle(magnet), y=tileYear(magnet); return (versions?"Выбрать версию: ":"")+t+(y?", "+y:""); }
+    const opener=document.createElement(versions?"button":"a"); opener.className="tile-open";
+    if(versions){ opener.type="button"; opener.addEventListener("click",e=>{ e.stopPropagation(); openTile(); }); }
+    else { opener.href="watch/"+encodeURIComponent(magnet.id); opener.addEventListener("click",e=>e.stopPropagation()); }
+    opener.setAttribute("aria-label",openLabel());
+    art.prepend(opener);
+    tile.addEventListener("click",e=>{ if(e.target.closest("a,button")) return; openTile(); });
     nodes.push(tile); libraryTiles.set(magnet.id,{tile,sig});
   }
   target.replaceChildren(...nodes);
+  for(const [tile,t] of carryAnim){
+    try { const a=tile.getAnimations().find(x=>/^(tileFade|mosaic-clear)$/.test(x.animationName)); if(a) a.currentTime=t; } catch {}
+  }
   // Скрытые поиском плитки тоже держим: при стирании запроса они вернутся без перестройки.
   if(prevTiles.size){
     const byId=new Map(cachedLibrary.map(m=>[m.id,m]));
@@ -2258,12 +2057,13 @@ function savePosterDb(){
 async function getPoster(title) {
   const key=title.toLowerCase(); if(posterCache.has(key)) return posterCache.get(key);
   const hit=posterDb()[key];
-  if (hit && (hit.r!==undefined || !hit.u) && Date.now()-hit.t < (hit.u ? 30 : 3)*864e5) { const p=Promise.resolve(hit.u||null); posterCache.set(key,p); return p; }
+  if (hit && ((hit.r!==undefined && hit.y!==undefined) || !hit.u) && Date.now()-hit.t < (hit.u ? 30 : 3)*864e5) { const p=Promise.resolve(hit.u||null); posterCache.set(key,p); return p; }
   // no-cache: ответ без title_ru мог остаться в кэше браузера (неделя)
   const task=api("/api/poster?q="+encodeURIComponent(title),{cache:"no-cache"}).then(data=>{
     const u=typeof data.poster==="string" && data.poster.startsWith("/api/poster/img/") ? data.poster : (data.poster||null);
-    posterDb()[key]={u,t:Date.now(),r:typeof data.title_ru==="string"?data.title_ru.trim():"",...(typeof data.animation==="boolean"?{a:data.animation}:{})}; savePosterDb();
+    posterDb()[key]={u,t:Date.now(),r:typeof data.title_ru==="string"?data.title_ru.trim():"",y:/^\d{4}$/.test(String(data.year||""))?String(data.year):"",...(typeof data.lang==="string"&&data.lang?{l:data.lang}:{}),...(typeof data.animation==="boolean"?{a:data.animation}:{})}; savePosterDb();
     if (data && typeof data.animation === "boolean") recordAnimation(title, data.animation);
+    if (data && data.animation === true && data.lang === "ja") animVersion++; // категория «Аниме» пересчитается
     return u;
   }).catch(()=>null);
   posterCache.set(key,task); return task;
@@ -2282,7 +2082,7 @@ checkSession();
 })();
 </script>
 
-<script src="home.js?v=12" defer></script>
-<script src="order.js?v=2" defer></script>
+<script src="home.js?v=13" defer></script>
+<script src="order.js?v=3" defer></script>
 </body>
 </html>

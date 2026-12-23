@@ -33,6 +33,8 @@ function formatBytes(value) {
 }
 function escapeTitle(value) {
   let s = String(value || "Untitled").replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[._]+/g," ");
+  // Тег релиз-группы в начале: «[SubsPlease] Show», «Deadmau- RAWS Cyberpunk Edgerunners», «Erai-raws Show»
+  s = s.replace(/^\s*(?:\[[^\]]*\]\s*)+/, "").replace(/^\s*[\p{L}\p{N}]+\s*-\s*raws(?![\p{L}\p{N}])\s*/iu, "");
   // Strip common release tags/codecs so TMDB receives the actual title.
   s = s.replace(/\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$/i, "");
   s = s.replace(/\b(19|20)\d{2}\b.*$/," ").replace(/[\[\](){}]/g," ").replace(/\s+/g," ").trim();
@@ -349,9 +351,17 @@ function getPosterQueries(m) {
   posterQueriesCache.set(m, { ai: m.aiTitle, q });
   return q;
 }
+function posterYearOf(m) {
+  if (m && m.aiTitle && m.aiTitle.status === "accepted") return null; // у принятого ответа ИИ свой запрос с годом
+  const years = [...String((m && m.name) || "").matchAll(/(?<!\d)(19\d{2}|20\d{2})(?!\d)/g)].map(x => Number(x[1])).filter(v => v <= new Date().getFullYear() + 2);
+  return years.length ? years[years.length - 1] : null;
+}
 function computePosterQueries(m) {
   const base = displayTitle(m);
-  const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
+  // Название с годом выпуска из имени раздачи — первым: сервер берёт результат того же года (±1), и у «Zavod.2018»
+  // не будет постера другого фильма с похожим названием. Год — последний в имени: «1917.2019» — 2019
+  const y = posterYearOf(m);
+  const queries = [...new Set([aiPosterQuery(m), y && base ? base + " (" + y + ")" : null, base].filter(Boolean))];
   const main = pickMainVideo(m);
   if (main) {
     const mainName = String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop();

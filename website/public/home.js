@@ -36,6 +36,8 @@
   }
 
   function setCategory(cat, switchTab) {
+    // Раздел из бокового меню — весь раздел: «Избранное» (своя кнопка меню) не остаётся включённым и не даёт «Показано: 0»
+    if (switchTab !== false && typeof setLibraryStatus === "function" && libraryStatusFilter === "favorites") setLibraryStatus("all");
     libraryCategory = cat;
     try { sessionStorage.setItem("suslik.libraryCategory", cat); } catch (e) {}
     var wrap = $("libraryCategoryChips");
@@ -94,8 +96,19 @@
     });
     var sig = [...frac].map(function (x) { return x[0] + ":" + Math.round(x[1] * 100); }).join(",");
     hero.frac = frac;
-    if (sig !== hero.fracSig) { hero.fracSig = sig; if (libraryVisible()) renderLibrary(false); }
+    if (sig !== hero.fracSig) {
+      hero.fracSig = sig;
+      try { localStorage.setItem(WATCH_FRAC_KEY, JSON.stringify(Object.fromEntries(frac))); } catch (e) {}
+      if (libraryVisible()) renderLibrary(false);
+    }
   }
+  // до первого ответа /api/sync — сохранённый прогресс (тот же, что у первой отрисовки медиатеки в index.html)
+  var WATCH_FRAC_KEY = "suslik.watchFrac.v1";
+  try {
+    var savedFrac = JSON.parse(localStorage.getItem(WATCH_FRAC_KEY) || "{}") || {};
+    hero.frac = new Map(Object.keys(savedFrac).map(function (k) { return [k, Number(savedFrac[k]) || 0]; }));
+    hero.fracSig = [...hero.frac].map(function (x) { return x[0] + ":" + Math.round(x[1] * 100); }).join(",");
+  } catch (e) {}
   window.smWatchOf = function (id) { return (hero.frac && hero.frac.get(String(id))) || 0; };
 
   // Сборник фильмов — общие правила страницы (isCollection, collectionTypeLabel, COLLECTION_WORDS в index.html), не своя копия
@@ -292,7 +305,7 @@
     var bg = el("div", "hb-bg"), shade = el("div", "hb-shade");
     var head = el("div", "hb-head");
     head.append(el("span", "hb-eyebrow", tr("hero.eyebrow", null, "Продолжить просмотр")), el("span", "hb-left", timeLeft(e)));
-    var title = el("h1", "hb-title", displayTitleText);
+    var title = el("h2", "hb-title", displayTitleText);
     var meta = el("div", "hb-meta");
     var specs = getItemSpecs(e.magnet);
     var yearSpan = el("span", "hidden"), ratingSpan = el("span", "hb-rating hidden");
@@ -341,15 +354,18 @@
         var thumbTitle = x.isCollection ? (x.filmTitle || x.baseTitle) : x.baseTitle;
         var b = el("button", "hb-thumb" + (x === e ? " on" : "")); b.type = "button"; b.title = thumbTitle;
         var art = el("span", "hb-thumb-art");
+        // картинка попадает в разметку, только когда есть адрес (без пустых <img src="">)
         var img = el("img"); img.alt = ""; img.decoding = "async";
+        var p = el("span", "hb-thumb-bar"), pf = el("i"); pf.style.width = pct(x) + "%"; p.append(pf);
+        var fallback = el("span", "hb-thumb-fallback", thumbTitle); fallback.setAttribute("aria-hidden", "true");
+        art.append(fallback, p);
         (async function () {
           for (var q of x.queries) {
             var u = await getPoster(q);
-            if (u) { img.src = apiUrl(u); img.onload = function () { img.classList.add("loaded"); }; break; }
+            if (u) { img.onload = function () { img.classList.add("loaded"); }; img.src = apiUrl(u); art.insertBefore(img, p); break; }
           }
         })();
-        var p = el("span", "hb-thumb-bar"), pf = el("i"); pf.style.width = pct(x) + "%"; p.append(pf);
-        art.append(el("span", "hb-thumb-fallback", thumbTitle), img, p);
+        b.setAttribute("aria-label", thumbTitle + ", просмотрено " + pct(x) + "%");
         b.append(art, el("span", "hb-thumb-title", thumbTitle), el("span", "hb-thumb-pct", pct(x) + "%"));
         b.addEventListener("click", function () { hero.idx = i; renderHero(); armTimer(); });
         thumbs.append(b);
@@ -405,7 +421,7 @@
     if (!box) return;
     var query = $("librarySearch") ? $("librarySearch").value.trim() : "";
     // баннер виден только на «Всех» без поиска: иначе не собираем его вовсе
-    var can = libraryVisible() && libraryCategory === "all" && !query;
+    var can = libraryVisible() && libraryCategory === "all" && !query && (typeof libraryStatusFilter === "undefined" || libraryStatusFilter === "all");
     var entries = can && hero.raw ? buildEntries() : [];
     var show = can && entries.length > 0;
     box.classList.toggle("hidden", !show);

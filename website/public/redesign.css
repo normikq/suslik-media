@@ -116,6 +116,123 @@ body::after {
   color: var(--canvas);
 }
 
+/* Базовые стили элементов (раньше — во встроенных <style> index.html со старой фиолетовой темой, убраны 27.11) */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+label {
+  display: block;
+}
+input {
+  width: 100%;
+  padding: 13px 14px;
+  font: inherit;
+  line-height: 1.5;
+  outline: none;
+}
+button, .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 0;
+  cursor: pointer;
+  text-decoration: none;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.row {
+  display: flex;
+  gap: 10px;
+}
+.row input {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 600px) {
+  .row {
+    flex-direction: column;
+  }
+  .row button {
+    width: 100%;
+  }
+}
+.error {
+  color: var(--danger);
+}
+.success {
+  color: var(--ok-soft);
+}
+.tile-info .file-meta {
+  margin-top: 5px;
+}
+.tile-progress-label {
+  position: relative;
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: 11px;
+  font-weight: 600;
+}
+.tile-art .tile-title {
+  overflow-wrap: anywhere;
+}
+/* Постер: подпись «Готово» / «45% · …» прижата к низу (остальное на постере — position: absolute) */
+.tile-art {
+  display: flex;
+  align-items: flex-end;
+  padding: 15px;
+}
+@media (max-width: 600px) {
+  .tile-art {
+    padding: 10px;
+  }
+}
+button.tile-play {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+/* Постер проявляется, когда загружен (класс poster-loaded ставит скрипт); из кеша — коротко (poster-fast) */
+.library-tile .tile-art img {
+  opacity: 0;
+}
+.library-tile .tile-art img.poster-loaded {
+  opacity: 1;
+}
+.library-tile .tile-art img.poster-fast {
+  transition: opacity 0.25s ease !important;
+}
+/* Всплывающее уведомление: внизу по центру */
+.play-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 100001;
+  max-width: min(92vw, 420px);
+  padding: 12px 16px;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.play-toast.show {
+  opacity: 1;
+}
+html {
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
 /* Скроллбары */
 ::-webkit-scrollbar {
   width: 6px;
@@ -179,7 +296,7 @@ p, .file-meta {
   display: none !important;
 }
 
-main {
+.sm-root {
   position: relative;
   z-index: 1;
   width: min(1400px, calc(100% - 32px));
@@ -187,7 +304,7 @@ main {
   padding: 24px 0 80px;
   transition: opacity 0.2s ease;
 }
-html.auth-pending main {
+html.auth-pending .sm-root {
   opacity: 0;
   pointer-events: none;
 }
@@ -360,8 +477,8 @@ button.secondary:hover:not(:disabled), a.button.secondary:hover {
   max-width: 46ch;
 }
 
-body:not(.authenticated) main,
-body:has(#appPanel.hidden) main {
+body:not(.authenticated) .sm-root,
+body:has(#appPanel.hidden) .sm-root {
   width: min(440px, calc(100% - 32px)) !important;
   min-height: 100vh;
   margin: 0 auto !important;
@@ -377,7 +494,9 @@ body:has(#appPanel.hidden) main {
   padding: 24px !important;
   margin: 0 !important;
 }
+#loginPanel h1,
 #loginPanel h2 {
+  line-height: 1.1;
   font-size: 18px;
   margin: 0 0 4px;
 }
@@ -447,15 +566,15 @@ body:has(#appPanel.hidden) main {
   padding: 0 10px;
 }
 
-body:not(.authenticated) main > .foot,
-body:has(#appPanel.hidden) main > .foot {
+body:not(.authenticated) .sm-root > .foot,
+body:has(#appPanel.hidden) .sm-root > .foot {
   text-align: center;
 }
 
-body.authenticated > main > .brand,
-body.authenticated > main > .hero,
-body:has(#appPanel:not(.hidden)) > main > .brand,
-body:has(#appPanel:not(.hidden)) > main > .hero {
+body.authenticated > .sm-root > .brand,
+body.authenticated > .sm-root > .hero,
+body:has(#appPanel:not(.hidden)) > .sm-root > .brand,
+body:has(#appPanel:not(.hidden)) > .sm-root > .hero {
   display: none !important;
 }
 
@@ -505,14 +624,14 @@ dialog.device-modal p {
 /* ========================================================================================= */
 /* ОБОЛОЧКА: ЛЕВАЯ ПАНЕЛЬ 240px + ВЕРХНЯЯ ПАНЕЛЬ ПОИСКА (как в макете suslik_media.html)        */
 /* ========================================================================================= */
-body.authenticated main,
-body:has(#appPanel:not(.hidden)) main {
+body.authenticated .sm-root,
+body:has(#appPanel:not(.hidden)) .sm-root {
   width: 100% !important;
   max-width: none !important;
   padding: 0 !important;
   margin: 0 !important;
 }
-body.authenticated > main > .foot {
+body.authenticated > .sm-root > .foot {
   display: none;
 }
 #appPanel:not(.hidden) {
@@ -653,6 +772,11 @@ body.authenticated > main > .foot {
   letter-spacing: -0.02em;
   cursor: pointer;
   min-height: 0 !important;
+}
+/* Логотип в шапке — только когда боковое меню спрятано (до 1023 px): правило .sm-brand выше перебивало .sm-mobile-only,
+   и на ПК логотип стоял дважды */
+#appPanel .sm-brand.sm-mobile-only {
+  display: none !important;
 }
 #appPanel .sm-brand:hover .sm-brand-logo {
   transform: translateX(2px);
@@ -1496,7 +1620,7 @@ body.authenticated > main > .foot {
   flex-wrap: wrap;
   gap: 12px;
 }
-#appPanel .sm-catalog-title h2 {
+#appPanel .sm-catalog-title h1 {
   margin: 0;
   font: 600 16px/1.3 var(--ui);
   letter-spacing: -0.01em;
@@ -2985,10 +3109,22 @@ button.tile-play:hover {
     inset: 0 auto 0 0;
     height: 100%;
     transform: translateX(-100%);
-    transition: transform 0.2s ease-out;
+    visibility: hidden;
+  }
+  /* Выезд анимируется только по кнопке меню (класс ставит скрипт): при смене ширины окна меню не проезжает
+     поверх шапки и каталога, а закрытое — совсем скрыто (visibility), без «торчащего» края */
+  .sm-sidebar.sm-anim {
+    transition: transform 0.2s ease-out, visibility 0s linear 0.2s;
   }
   .sm-sidebar.open {
     transform: none;
+    visibility: visible;
+  }
+  .sm-sidebar.open.sm-anim {
+    transition: transform 0.2s ease-out, visibility 0s;
+  }
+  #appPanel .sm-brand.sm-mobile-only {
+    display: inline-flex !important;
   }
   body.sm-side-open {
     overflow: hidden;
@@ -3692,4 +3828,150 @@ button.sess-btn.hidden,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+
+/* ========================================================================================= */
+/* ПРАВКИ ПО АУДИТУ САЙТА (27.11)                                                             */
+/* ========================================================================================= */
+/* Ссылка плитки на весь постер: её находит Tab и экранный диктор (плитка больше не role=button с кнопками внутри) */
+.tile-art .tile-open {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  margin: 0;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  cursor: pointer;
+  min-height: 0 !important;
+  width: 100%;
+}
+.tile-art .tile-open:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.library-tile:focus-within button.tile-play,
+.library-tile:focus-within .tile-fav {
+  opacity: 1;
+}
+/* Постер не выходит за свою плитку, как бы ни вела себя картинка */
+.library-grid > .library-tile {
+  min-width: 0;
+}
+.library-grid .tile-art {
+  contain: paint;
+}
+.library-grid .tile-art img {
+  max-width: 100%;
+  max-height: 100%;
+}
+/* Липкая шапка (56 px) не закрывает заголовок каталога при переходе по страницам */
+#appPanel .sm-catalog {
+  scroll-margin-top: 72px;
+}
+
+/* Список: размер, полоса просмотра и действия в ряд справа */
+.library-list .tile-art .tile-open {
+  display: none;
+}
+#appPanel .library-list .tile-sub-size:empty {
+  display: none;
+}
+#appPanel .library-list .tile-info .tile-watch {
+  display: block;
+  position: static;
+  height: 2px;
+  margin-top: 6px;
+  max-width: 240px;
+  background: var(--elevated);
+}
+.library-list .tile-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+#appPanel .library-list .tile-actions .tile-fav {
+  position: static !important;
+  display: inline-grid !important;
+  place-items: center;
+  width: 30px !important;
+  height: 30px !important;
+  opacity: 1 !important;
+  padding: 0 !important;
+  box-sizing: border-box;
+  color: var(--secondary) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 4px !important;
+  background: var(--surface) !important;
+}
+#appPanel .library-list .tile-actions .tile-fav:hover {
+  color: var(--primary) !important;
+  background: var(--hover) !important;
+}
+#appPanel .library-list .tile-actions .tile-fav.on {
+  color: var(--primary) !important;
+  border-color: var(--border-strong) !important;
+}
+#appPanel .library-list .tile-actions .tile-remove {
+  margin: 0;
+  opacity: 1;
+  align-self: center;
+  min-height: 30px;
+}
+#appPanel .library-list .tile-actions .tile-act-play {
+  height: 30px;
+  min-height: 0;
+  padding: 0 12px !important;
+  border-radius: 4px !important;
+  border: 1px solid var(--primary) !important;
+  background: var(--primary) !important;
+  color: var(--canvas) !important;
+  font: 500 12px/1 var(--ui) !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .library-list .library-tile {
+    flex-wrap: wrap !important;
+  }
+  .library-list .tile-actions {
+    width: 100%;
+    padding-left: 50px;
+  }
+}
+
+/* Телефон: вкладки статуса помещаются целиком (последняя, «Избранное», обрезалась краем) */
+@media (max-width: 767px) {
+  .sm-catalog-tools #libStatusSeg {
+    overflow: visible;
+  }
+  #appPanel .sm-catalog-tools #libStatusSeg > button {
+    flex: 1 1 auto;
+    padding: 0 6px !important;
+    min-width: 0;
+  }
+}
+/* «Как росли приложения»: подписи вкладок не сжимаются под рамку выбранной */
+.growth-switch {
+  flex-shrink: 0;
+}
+.growth-switch span {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+/* Текст только для чтения с экрана */
+.sr-only {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
