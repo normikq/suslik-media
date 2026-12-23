@@ -812,6 +812,14 @@ std::optional<Library::Hero> Library::cachedHero(const QStringList &queries, int
     return std::nullopt;
 }
 
+QString Library::backdropFor(qint64 magnetId) {
+    const auto *entry = item(magnetId);
+    if (!entry) return {};
+    const auto hero = cachedHero(entry->posterQueries, 0);
+    if (!hero) requestHero(entry->posterQueries, 0);
+    return hero ? hero->backdrop : QString();
+}
+
 void Library::requestHero(const QStringList &queries, int season) {
     if (queries.isEmpty() || cachedHero(queries, season)) return;
     const QString first = heroKey(queries.first(), season);

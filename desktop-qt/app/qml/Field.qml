@@ -12,8 +12,8 @@ Rectangle {
     implicitHeight: 44
     implicitWidth: 280
     radius: 12
-    color: "#12151D"
-    border.color: input.activeFocus ? "#3E475C" : "#222735"
+    color: Theme.film
+    border.color: input.activeFocus ? Theme.accent : Theme.line
     Behavior on border.color { ColorAnimation { duration: 150 } }
 
     Icon { id: ic; visible: f.icon !== ""; name: f.icon; size: 16; color: Theme.muted; x: 14; anchors.verticalCenter: parent.verticalCenter }

@@ -11,8 +11,8 @@ Btn {
     Rectangle {
         anchors.fill: parent
         radius: 12
-        color: b.hovered ? "#1C202B" : "#141720"
-        border.color: b.hovered ? "#3E475C" : "#242A38"
+        color: b.hovered ? Theme.glassFillHover : Theme.glassFill
+        border.color: b.hovered ? Theme.glassEdgeHover : Theme.line
         Behavior on color { ColorAnimation { duration: 200 } }
         Behavior on border.color { ColorAnimation { duration: 200 } }
     }

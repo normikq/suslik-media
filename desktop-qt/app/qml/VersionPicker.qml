@@ -7,7 +7,7 @@ Sheet {
     property string title
     property var ids: []
     readonly property var sections: open && page ? (lib.version, page.versionRows(ids)) : []
-    maxWidth: 560
+    maxWidth: 612
     onDismissed: open = false
 
     Text { text: Ui.tx("library.vyberite_versiyu"); color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20 }
@@ -46,19 +46,19 @@ Sheet {
                             id: row
                             required property var modelData
                             width: list.width
-                            height: rc.implicitHeight + 22
+                            height: rc.implicitHeight + 30
                             hoverUp: 1
                             onClicked: { const id = modelData.id, p = vp.page; vp.open = false; p.chooseVersion(id) }
                             Rectangle {
                                 anchors.fill: parent
                                 radius: 14
-                                color: row.modelData.isLastPlayed ? (row.hovered ? "#332563EB" : "#202563EB") : (Theme.simple ? (row.hovered ? "#1B2640" : "#141B2C") : (row.hovered ? Theme.glassFillHover : Theme.glassFill))
-                                border.color: row.modelData.isLastPlayed ? (row.hovered ? "#9960A5FA" : Theme.accentEdge) : (row.hovered ? Theme.glassEdgeHover : Theme.glassEdge)
+                                color: row.modelData.isLastPlayed ? (row.hovered ? Theme.accentEdge : Theme.accentSoft) : (row.hovered ? Theme.glassFillHover : Theme.glassFill)
+                                border.color: row.modelData.isLastPlayed ? (row.hovered ? Theme.accent : Theme.accentEdge) : (row.hovered ? Theme.glassEdgeHover : Theme.glassEdge)
                                 border.width: row.modelData.isLastPlayed ? 1.5 : 1
                             }
                             Column {
                                 id: rc
-                                x: 14; y: 11; width: parent.width - 28
+                                x: 18; y: 15; width: parent.width - 36
                                 Item {
                                     width: parent.width; height: Math.max(hd.implicitHeight, rightBox.implicitHeight)
                                     Text {
@@ -84,7 +84,7 @@ Sheet {
                                             anchors.verticalCenter: parent.verticalCenter
                                             height: 20
                                             radius: 10
-                                            color: "#332563EB"
+                                            color: Theme.accentSoft
                                             border.color: Theme.accentEdge
                                             width: lastPlayedRow.width + 14
                                             Row {
@@ -99,7 +99,7 @@ Sheet {
                                                     text: Ui.tx("library.poslednyaya_versiya")
                                                     color: Theme.accent
                                                     font.family: Theme.onest
-                                                    font.weight: Font.SemiBold
+                                                    font.weight: Font.DemiBold
                                                     font.pixelSize: 11
                                                     anchors.verticalCenter: parent.verticalCenter
                                                 }

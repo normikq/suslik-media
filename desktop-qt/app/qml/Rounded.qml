@@ -9,7 +9,7 @@ Item {
     Item {
         id: holder
         anchors.fill: parent
-        layer.enabled: r.width > 0 && r.height > 0
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software && r.width > 0 && r.height > 0
         layer.smooth: true
         layer.effect: ShaderEffect {
             property real radius: r.radius

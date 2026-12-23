@@ -12,7 +12,7 @@ Btn {
         anchors.fill: parent
         radius: 12
         color: b.hovered && b.enabled_ ? Theme.accentHover : Theme.accent
-        border.color: b.hovered && b.enabled_ ? "#8DB6FF" : Theme.accentEdge
+        border.color: b.hovered && b.enabled_ ? Theme.accentHover : Theme.accentEdge
         Behavior on color { ColorAnimation { duration: 200 } }
         Behavior on border.color { ColorAnimation { duration: 240 } }
     }
@@ -20,7 +20,7 @@ Btn {
         id: label
         anchors.centerIn: parent
         text: b.text
-        color: "white"
-        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14
+        color: Theme.accentInk
+        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
     }
 }

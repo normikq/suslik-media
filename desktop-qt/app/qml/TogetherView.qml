@@ -143,6 +143,25 @@ Item {
                         id: filmPanel
                         width: (parent.width - 14) * 2 / 3
                         height: Math.max(implicitHeight, membersPanel.implicitHeight)
+                        property string artwork: ""
+                        function updateArtwork() {
+                            artwork = visible && magnetId ? lib.backdropFor(magnetId) : ""
+                        }
+                        onMagnetIdChanged: updateArtwork()
+                        onVisibleChanged: updateArtwork()
+                        Connections {
+                            target: lib
+                            function onHeroReady() { filmPanel.updateArtwork() }
+                            function onVersionChanged() { filmPanel.updateArtwork() }
+                        }
+                        RoundedImage {
+                            visible: !!filmPanel.artwork
+                            width: parent.width
+                            height: Math.min(290, width * 0.53)
+                            radius: 14
+                            source: filmPanel.artwork ? "image://suslik" + filmPanel.artwork : ""
+                            sourceSize.width: 1024
+                        }
                         readonly property string key: party.fileKey
                         readonly property var magnetId: key === "" ? 0 : Number(key.split("|")[0])
                         readonly property string path: key === "" ? "" : key.substring(key.indexOf("|") + 1)

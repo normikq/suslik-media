@@ -76,7 +76,6 @@ Window {
                 id: sidebar
                 height: parent.height
                 tab: win.tab
-                category: win.tab === 1 ? minePage.category : libraryPage.category
                 onSelect: (t) => win.select(t)
                 onChooseCategory: (c) => { if (win.tab === 1) minePage.category = c; else libraryPage.category = c }
                 onSettings: settingsSheet.open = true
@@ -88,8 +87,8 @@ Window {
                 // сверху — место под свой заголовок окна (TitleBar): кнопки окна не заходят на шапку страницы
                 anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: 22; bottom: parent.bottom }
                 clip: true
-                Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
-                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
+                Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
+                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
                 Page { index: 2; SearchView { id: searchPage; anchors.fill: parent; active: win.tab === 2; onPlayRequested: (id, p) => dialogs.play_(id, p) } }
                 Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => dialogs.play_(id, path) } }
                 Page { index: 3; AddView { id: addPage; anchors.fill: parent; active: win.tab === 3; onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) } } }
@@ -170,7 +169,7 @@ Window {
     }
     Dialogs { id: dialogs; anchors.fill: parent; defaultPage: win.tab === 1 ? minePage.model : libraryPage.model }
     SettingsSheet { id: settingsSheet; anchors.fill: parent }
-    WhatsNew { anchors.fill: parent }
+    WhatsNew { id: releases; anchors.fill: parent }
     // Экран плеера: вылет из постера и отлёт обратно (Main.kt + ExitFlight.kt). playerPresence: 0 — медиатека, 1 — плеер.
     property real playerPresence: 0
     property bool playerLeaving: false
@@ -377,6 +376,11 @@ Window {
         }
     }
 
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: win.signedIn && win.tab <= 1 && !player.open && !party.guest && !dialogs.modalOpen && !settingsSheet.open && !releases.open
+        onActivated: (win.tab === 1 ? minePage : libraryPage).focusSearch()
+    }
     Shortcut {
         sequence: "F11"
         enabled: !player.open

@@ -134,6 +134,7 @@ public:
         double rating = 0;
     };
     std::optional<Hero> cachedHero(const QStringList &queries, int season) const;
+    Q_INVOKABLE QString backdropFor(qint64 magnetId);
     void requestHero(const QStringList &queries, int season);
 
     // ---- строка о видео («1920×1080 · 12 Мбит/с») ----

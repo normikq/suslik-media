@@ -9,11 +9,11 @@ Btn {
     hoverUp: 1.02
     implicitWidth: row.implicitWidth + 28
     implicitHeight: 36
-    readonly property color fg: active || hovered ? "white" : "#D6DBE4"
+    readonly property color fg: active ? Theme.accentHover : hovered ? "white" : "#D6DBE4"
     Rectangle {
         anchors.fill: parent
         radius: 18
-        color: b.active ? "#282E3C" : b.hovered ? "#1C202B" : "#141720"
+        color: b.active ? Theme.accentSoft : b.hovered ? Theme.glassFillHover : Theme.film
         border.color: b.active || b.hovered ? "#3E475C" : "#242A38"
         Behavior on color { ColorAnimation { duration: 200 } }
         Behavior on border.color { ColorAnimation { duration: 200 } }
@@ -22,7 +22,7 @@ Btn {
         id: row
         anchors.centerIn: parent
         spacing: 6
-        Icon { visible: b.icon !== ""; name: b.icon; size: 14; color: b.active ? "white" : Theme.muted; anchors.verticalCenter: parent.verticalCenter }
+        Icon { visible: b.icon !== ""; name: b.icon; size: 14; color: b.active ? Theme.accentHover : Theme.muted; anchors.verticalCenter: parent.verticalCenter }
         Text {
             text: b.text
             color: b.fg

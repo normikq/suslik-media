@@ -15,21 +15,21 @@ Btn {
     Behavior on glow { NumberAnimation { duration: 260 } }
     hoverUp: 1
     scale: 1 + 0.05 * glow
-    implicitHeight: 42
-    readonly property color fg: !enabled_ ? Theme.dim : (active || (hovered && enabled_)) ? "white" : "#CBD2E0"
+    implicitHeight: 48
+    readonly property color fg: !enabled_ ? Theme.dim : active ? Theme.accentHover : hovered ? "white" : "#CBD2E0"
 
     Rectangle {
         anchors.fill: parent
         radius: 12
-        color: n.active ? Qt.rgba(0x25 / 255, 0x63 / 255, 0xEB / 255, 0.78) : (n.hovered && n.enabled_) ? "#0FFFFFFF" : "transparent"
-        border.color: n.active ? Theme.accentEdge : "transparent"
+        color: n.active ? Theme.accentSoft : (n.hovered && n.enabled_) ? "#0FFFFFFF" : "transparent"
+        border.color: n.active ? Theme.glassEdge : "transparent"
         Behavior on color { ColorAnimation { duration: 200 } }
         Rectangle { anchors.fill: parent; radius: 12; color: Theme.accent; opacity: 0.55 * n.glow }
     }
     Icon {
         id: ic
         x: 15 + 1; anchors.verticalCenter: parent.verticalCenter
-        name: n.icon; filled: n.iconFilled; size: 16; color: n.fg
+        name: n.icon; filled: n.iconFilled; size: 19; color: n.fg
     }
     Column {
         x: 15 + 18 + 12

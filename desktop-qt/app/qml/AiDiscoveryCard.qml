@@ -150,11 +150,11 @@ Item {
             Row {
                 anchors.centerIn: parent
                 spacing: 7
-                Icon { anchors.verticalCenter: parent.verticalCenter; name: card.inLib ? "play" : "lightning"; size: 12; color: "white" }
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: card.inLib ? "play" : "lightning"; size: 12; color: card.inLib ? Theme.accentInk : Theme.text }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: card.inLib ? Ui.tx("discover.watch") : Ui.tx("discover.find")
-                    color: "white"
+                    color: card.inLib ? Theme.accentInk : Theme.text
                     font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13
                 }
             }

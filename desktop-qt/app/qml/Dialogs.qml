@@ -5,6 +5,7 @@ Item {
     id: d
     property var page   // страница, с которой открыли (выбор версии ведёт обратно в неё)
     property var defaultPage
+    readonly property bool modalOpen: versionPicker.open || playDialog.open || aiDialog.open
     signal play(var request)
 
     function versions(p, title, ids) { const targetPage = p || d.page || d.defaultPage; d.page = targetPage; versionPicker.page = targetPage; versionPicker.title = title; versionPicker.ids = ids; versionPicker.open = true }
