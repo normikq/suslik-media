@@ -3,6 +3,7 @@
 // Парсеры написаны по текущей вёрстке сайтов; если вёрстка изменится, включите SEARCH_DEBUG=1 — в лог попадёт
 // фрагмент ответа, по нему парсер легко поправить. Самый устойчивый вариант — подключить эти же трекеры через Prowlarr.
 const axios = require("axios");
+const { isSafeRedirect } = require("./src/utils/net-guard");
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const TIMEOUT = Number(process.env.SEARCH_TIMEOUT_MS || 10000);
@@ -62,6 +63,7 @@ async function getFollow(url, opts = {}) {
     if (r.status >= 300 && r.status < 400 && r.headers.location) {
       const next = new URL(String(r.headers.location), cur).toString();
       // Адрес трекера задан в .env, а редирект — нет: во внутреннюю сеть сервера (SSRF) и не на http(s) не идём
+      if (!isSafeRedirect(next)) throw new Error("перенаправление на внутренний адрес");
       await assertPublicHttp(next);
       if (siteOf(next) !== siteOf(cur)) opts = withoutCookie(opts);
       cur = next;
@@ -401,6 +403,12 @@ function make(h) {
       return cookie;
     });
   }
+  function kinozalHash(html) {
+    const s = String(html || "");
+    const hm = /Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b/i.exec(s) || /<li\b[^>]*>[^<]{0,40}:\s*([0-9a-f]{40})\s*<\/li>/i.exec(s);
+    return { magnet: "", infoHash: hm ? normHash(hm[1]) : "" };
+  }
+
   function parseKinozal(html) {
     const out = [];
     for (const m of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
@@ -445,13 +453,21 @@ function make(h) {
       }
       throw new Error("не удалось войти");
     },
-    async resolve(r) { // инфо-хеш со страницы раздачи -> magnet
+    async resolve(r) {
       if (viaTorapi(r)) return torapiResolve(r);
       const base = kzBase(), cookie = await kzCookie();
-      const page = await fetchPage(`${base}/details.php?id=${encodeURIComponent(r.lazy.id)}`, { headers: { Cookie: cookie }, charset: "windows-1251" });
-      const hm = /Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b/i.exec(page.text);
-      const hash = hm ? normHash(hm[1]) : "";
-      return { magnet: "", infoHash: hash };
+      const id = encodeURIComponent(r.lazy.id);
+      const headers = { Cookie: cookie, Referer: `${base}/details.php?id=${id}`, "X-Requested-With": "XMLHttpRequest" };
+      // Новая разметка отдаёт хеш отдельным запросом. Старые зеркала оставляют его на странице.
+      const srv = await fetchPage(`${base}/get_srv_details.php?id=${id}&action=2`, { headers, charset: "windows-1251" }).catch(() => null);
+      if (srv && srv.status === 200) {
+        const result = kinozalHash(srv.text);
+        if (result.infoHash) return result;
+      }
+      const page = await fetchPage(headers.Referer, { headers: { Cookie: cookie }, charset: "windows-1251" });
+      const result = kinozalHash(page.text);
+      if (!result.infoHash && /name=['"]password['"]/.test(page.text)) sessions.delete("kinozal");
+      return result;
     },
     async download(r) {
       if (viaTorapi(r) && !kzAccount()) throw new Error("Файл .torrent Kinozal отдаёт только с аккаунтом — используется magnet");
@@ -584,6 +600,24 @@ function make(h) {
     }
   };
 
+  // Только успешные ответы, без записи сессий или содержимого страниц на диск.
+  const resolved = new Map();
+  for (const [name, provider] of Object.entries({ rutracker, kinozal, nnmclub })) {
+    const resolve = provider.resolve;
+    provider.resolve = async r => {
+      const id = r.lazy.topic || r.lazy.id;
+      if (!id) return resolve(r);
+      const key = JSON.stringify([name, viaTorapi(r), id]);
+      const hit = resolved.get(key);
+      if (hit && hit.until > Date.now()) return { ...hit.value };
+      const value = await resolve(r);
+      if (value && (value.infoHash || value.magnet)) {
+        resolved.set(key, { value: { ...value }, until: Date.now() + 7 * 86400000 });
+        if (resolved.size > 3000) resolved.delete(resolved.keys().next().value);
+      }
+      return value;
+    };
+  }
   return { rutor, rutracker, kinozal, nnmclub };
 }
 

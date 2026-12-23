@@ -356,6 +356,16 @@ test("сервер: страница Activity встраивается толь�
     const pw = rooms.getRoom(room.id).watchers.get(bob.id);
     clearTimeout(pw.expire);
     rooms.getRoom(room.id).watchers.delete(bob.id);
+    // не у пульта — действия комнаты запрещены даже ведущему (аудит 23.11: код комнаты — не пропуск)
+    for (const p of ["roulette/cancel", "poll/finish", "suggest", "vote", "rutracker/search", "rutracker/add"]) {
+      const r = await fetch(`${base}/api/activity/rooms/${room.id}/${p}`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune", pc: "x", topic_id: "1" }) });
+      assert.equal(r.status, 403, p);
+    }
+    // с сайта (не из Activity) — тоже нет
+    const siteSide = await fetch(`${base}/api/activity/rooms/${room.id}/suggest`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(siteSide.status, 401);
+    const back = await fetch(`${base}/api/activity/rooms/${room.id}`, { headers: auth }); // снова у пульта (опрос)
+    assert.equal(back.status, 200);
     const cancelSpin = await fetch(`${base}/api/activity/rooms/${room.id}/roulette/cancel`, { method: "POST", headers: auth, body: "{}" });
     assert.equal(cancelSpin.status, 200);
     const fin = await fetch(`${base}/api/activity/rooms/${room.id}/poll/finish`, { method: "POST", headers: auth, body: "{}" });

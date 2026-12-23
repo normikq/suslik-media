@@ -37,6 +37,7 @@ async function buildLibrary(gen = libraryGen) {
     throw err;
   }
   const rawMagnets = statusResponse.data?.data?.magnets;
+  const listKnown = !!rawMagnets && typeof rawMagnets === "object"; // поля нет — это не «облако пусто»
   const magnets = Array.isArray(rawMagnets) ? rawMagnets : (rawMagnets && typeof rawMagnets === "object" ? [rawMagnets] : []);
   const normalized = magnets
     .filter(m => m && Number.isSafeInteger(Number(m.id)))
@@ -71,7 +72,7 @@ async function buildLibrary(gen = libraryGen) {
   // Forget trees of magnets that were deleted from the account.
   const present = new Set(normalized.map(m => m.id));
   for (const id of [...treeCache.keys()]) {
-    if (!present.has(id)) {
+    if (listKnown && !present.has(id)) {
       treeCache.delete(id);
       cacheChanged = true;
     }
@@ -82,7 +83,7 @@ async function buildLibrary(gen = libraryGen) {
   // stopped asking for their status long ago: closed, or the PC gives up after ~30 minutes).
   // Not from an answer asked for before a change: a torrent added meanwhile is missing from it.
   const states = new Map(normalized.map(m => [String(m.id), m.statusCode]));
-  if (gen === libraryGen) {
+  if (listKnown && gen === libraryGen) {
     cleanupFinishedDownloads(states);
     // Автоочистка (не чаще раза в час) — в фоне: ответ библиотеки её не ждёт, следующий уже без удалённых
     require("./cleanup").maybeSweep(normalized, libraryChanged).catch(err => console.warn("[cleanup]", err.message));
