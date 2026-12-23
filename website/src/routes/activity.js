@@ -171,18 +171,42 @@ router.post("/api/auth/discord/activity/logout", (req, res) => {
   res.json({ ok: true });
 });
 
+// Человек сейчас в этом голосовом канале? Спрашиваем бота (ответ помним VOICE_CHECK_MS). channel_id присылает
+// клиент: без проверки любой вошедший мог бы заранее создать комнату чужого канала и стать в ней ведущим или войти
+// в чужую комнату по коду. Бот не настроен или Discord не ответил — пропускаем (null): Activity и так открыта
+// внутри Discord, а сломать вход из-за сбоя Discord хуже.
+async function voiceCheck(user, channelId) {
+  if (!config.DISCORD_BOT_TOKEN || !config.DISCORD_GUILD_ID || !user || !user.discord_id) return null;
+  const known = knownVoiceChannel(String(user.discord_id));
+  if (known) return known.channel === channelId;
+  try {
+    const channel = await userVoiceChannel(user.discord_id);
+    voiceChecks.set(String(user.discord_id), { channel, at: Date.now() });
+    return channel === channelId;
+  } catch {
+    return null;
+  }
+}
+
 // 2. Комната голосового канала: первый, кто открыл Activity, — ведущий
-router.post("/api/activity/room", requireLogin, roomLimiter, (req, res) => {
+router.post("/api/activity/room", requireLogin, roomLimiter, async (req, res) => {
   if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
-  const room = rooms.getOrCreateChannelRoom(req.body?.channel_id, req.user);
+  const channelId = String(req.body?.channel_id || "");
+  if (channelId && (await voiceCheck(req.user, channelId)) === false) {
+    return res.status(403).json({ error: "Откройте Activity в голосовом канале, где вы сейчас." });
+  }
+  const room = rooms.getOrCreateChannelRoom(channelId, req.user);
   if (!room) return res.status(400).json({ error: "Activity открыта не в голосовом канале." });
   res.json({ ok: true, room: rooms.getRoomPublicData(room), me: { id: req.user.id, name: req.user.name, avatar: req.user.avatar } });
 });
 
 // 3. Поток событий пульта: без входа в плеер комнаты (иначе ПК того же человека не смог бы войти)
-router.get("/api/activity/rooms/:id/events", requireLogin, (req, res) => {
+router.get("/api/activity/rooms/:id/events", requireLogin, async (req, res) => {
+  if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
   const room = rooms.getRoom(req.params.id);
   if (!room || !room.channel_id) return res.status(404).json({ error: "Комната не найдена." });
+  // «у пульта» становится только тот, кто в голосовом канале комнаты: код комнаты — не пропуск
+  if ((await voiceCheck(req.user, room.channel_id)) === false) return res.status(403).json({ error: "Вы не в голосовом канале этой комнаты." });
 
   // TCP keepalive на соединении с reverse proxy (реальный обрыв внешнего клиента ловит nginx при отправке пинга)
   if (req.socket && typeof req.socket.setKeepAlive === "function") {
@@ -214,11 +238,13 @@ router.get("/api/activity/rooms/:id/events", requireLogin, (req, res) => {
 });
 
 // Тот же поток событий, но опросом: если прокси Discord держит поток пачкой (тогда страница переходит на опрос)
-router.get("/api/activity/rooms/:id", requireLogin, (req, res) => {
+router.get("/api/activity/rooms/:id", requireLogin, async (req, res) => {
+  if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
   const room = rooms.getRoom(req.params.id);
   if (!room || !room.channel_id) return res.status(404).json({ error: "Комната не найдена." });
+  if ((await voiceCheck(req.user, room.channel_id)) === false) return res.status(403).json({ error: "Вы не в голосовом канале этой комнаты." });
   // Опрос из Activity держит человека «у пульта», как открытый поток (rooms.touchWatcher)
-  if (req.activity) rooms.touchWatcher(room, req.user);
+  rooms.touchWatcher(room, req.user);
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true, room: rooms.getRoomPublicData(room), server_time: Date.now() });
 });
@@ -281,28 +307,39 @@ function reply(res, result) {
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ ok: true });
 }
-router.post("/api/activity/rooms/:id/suggest", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.suggestFile(req.params.id, req.user, req.body?.file)));
-router.post("/api/activity/rooms/:id/unsuggest", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.unsuggestFile(req.params.id, req.user, String(req.body?.key || ""))));
-router.post("/api/activity/rooms/:id/poll", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.startPoll(req.params.id, req.user)));
-router.post("/api/activity/rooms/:id/poll/cancel", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.cancelPoll(req.params.id, req.user)));
-router.post("/api/activity/rooms/:id/vote", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.vote(req.params.id, req.user, String(req.body?.key || ""))));
+// Действия пульта — только из Activity и только тот, кто сейчас у пульта этой комнаты (поток событий или опрос).
+// Иначе любой вошедший на сайт, зная код, предлагал бы фильмы, голосовал и через «Добавить с RuTracker» заставлял
+// чужой ПК комнаты скачивать раздачи с его аккаунта.
+function atConsole(req, res) {
+  if (!req.activity) { res.status(403).json({ error: "Только из Discord Activity." }); return null; }
+  const room = rooms.getRoom(req.params.id);
+  if (!room || !room.channel_id) { res.status(404).json({ error: "Комната не найдена." }); return null; }
+  if (!room.watchers.has(req.user.id)) { res.status(403).json({ error: "Вы не в этой комнате." }); return null; }
+  return room;
+}
+const consoleAction = act => (req, res) => { if (atConsole(req, res)) reply(res, act(req)); };
+router.post("/api/activity/rooms/:id/suggest", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.suggestFile(req.params.id, req.user, req.body?.file)));
+router.post("/api/activity/rooms/:id/unsuggest", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.unsuggestFile(req.params.id, req.user, String(req.body?.key || ""))));
+router.post("/api/activity/rooms/:id/poll", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.startPoll(req.params.id, req.user)));
+router.post("/api/activity/rooms/:id/poll/cancel", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.cancelPoll(req.params.id, req.user)));
+router.post("/api/activity/rooms/:id/vote", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.vote(req.params.id, req.user, String(req.body?.key || ""))));
 // «Итог сейчас» и «Рулетка» — только ведущий
-router.post("/api/activity/rooms/:id/poll/finish", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.finishPollNow(req.params.id, req.user)));
-router.post("/api/activity/rooms/:id/roulette", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.spinRoulette(req.params.id, req.user, rooms.spinMs(req.body?.seconds))));
-router.post("/api/activity/rooms/:id/roulette/cancel", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.cancelSpin(req.params.id, req.user)));
+router.post("/api/activity/rooms/:id/poll/finish", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.finishPollNow(req.params.id, req.user)));
+router.post("/api/activity/rooms/:id/roulette", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.spinRoulette(req.params.id, req.user, rooms.spinMs(req.body?.seconds))));
+router.post("/api/activity/rooms/:id/roulette/cancel", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.cancelSpin(req.params.id, req.user)));
 // Ведущий: передать комнату тому, кто в ней сейчас; закрыть комнату (код перестаёт работать)
-router.post("/api/activity/rooms/:id/host", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.transferHost(req.params.id, req.user, String(req.body?.user_id ?? ""))));
-router.post("/api/activity/rooms/:id/close", requireLogin, roomLimiter, (req, res) =>
-  reply(res, rooms.closeRoom(req.params.id, req.user)));
+router.post("/api/activity/rooms/:id/host", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.transferHost(req.params.id, req.user, String(req.body?.user_id ?? ""))));
+router.post("/api/activity/rooms/:id/close", requireLogin, roomLimiter, consoleAction(req =>
+  rooms.closeRoom(req.params.id, req.user)));
 
 // «Позвать в чат»: бот пишет в текстовый чат голосового канала код комнаты и ссылку /join/<код>.
 // Бот не настроен или не может писать в канал — { fallback: true, link }: страница копирует ссылку сама.
@@ -349,18 +386,13 @@ const PC_REASONS = {
   timeout: "ПК в комнате не ответил.",
   failed: "ПК не смог выполнить запрос."
 };
-function channelRoom(req, res) {
-  const room = rooms.getRoom(req.params.id);
-  if (!room || !room.channel_id) { res.status(404).json({ error: "Комната не найдена." }); return null; }
-  return room;
-}
 function pcAnswer(res, r) {
   res.setHeader("Cache-Control", "no-store");
   if (r.ok) return res.json(r);
   res.json({ ok: false, reason: r.reason, error: r.error || PC_REASONS[r.reason] || PC_REASONS.failed });
 }
 router.post("/api/activity/rooms/:id/rutracker/search", requireLogin, searchLimiter, async (req, res) => {
-  const room = channelRoom(req, res);
+  const room = atConsole(req, res);
   if (!room) return;
   const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
   if (query.length < 2) return res.status(400).json({ error: "Введите хотя бы два символа." });
@@ -368,7 +400,7 @@ router.post("/api/activity/rooms/:id/rutracker/search", requireLogin, searchLimi
 });
 // Раздача RuTracker без magnet: .torrent есть только у того ПК, что её нашёл, — он её и добавляет
 router.post("/api/activity/rooms/:id/rutracker/add", requireLogin, apiLimiter, async (req, res) => {
-  const room = channelRoom(req, res);
+  const room = atConsole(req, res);
   if (!room) return;
   const target = typeof req.body?.pc === "string" ? req.body.pc.slice(0, 64) : "";
   const topicId = /^\d{1,12}$/.test(String(req.body?.topic_id ?? "")) ? String(req.body.topic_id) : "";

@@ -171,11 +171,33 @@ test("library-model: функции совпадают с index.html слово 
   for (const name of ["escapeTitle", "pickMainVideo", "nameSeason", "parseEpisode", "filmsByYear", "namedCollection", "isCollection",
     "collectionTypeLabel", "buildPlaylist", "applyAiTitle", "buildPlaylistByFiles", "numberedEpisodesOf", "displayTitle",
     "aiPosterQuery", "titleKey", "playableKind", "groupLibraryVersions", "tileTitle", "posterPathOf", "extractYear",
-    "releaseYear", "getPosterQueries", "collapseTags", "getItemTags"]) {
+    "releaseYear", "getPosterQueries", "computePosterQueries", "collapseTags", "getItemTags"]) {
     assert.equal(body(mod, name), body(page, name), name);
   }
   for (const re of ["NAME_SEASON_RANGE", "NAME_SEASON", "COLLECTION_STRONG", "COLLECTION_WEAK", "SERIES_HINT", "NUM_NOISE", "SEASON_NOISE", "VIDEO_EXT"]) {
     const line = src => (src.match(new RegExp("\nconst " + re + "=.*")) || [""])[0];
     assert.equal(line(mod), line(page), re);
   }
+});
+
+test("library-model: категория — мультфильм по названию, регулярка та же, что на главной", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const re = file => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "public", file), "utf8");
+    const m = src.match(/const CARTOON_REGEX ?= ?(\/.*\/i);/);
+    assert.ok(m, file);
+    assert.ok(!/[\x00-\x08]/.test(m[1]), "в регулярке нет управляющих символов");
+    return m[1];
+  };
+  assert.equal(re("library-model.js"), re("index.html"));
+  const L = require("../public/library-model.js");
+  const m = n => ({ id: 1, name: n, files: [{ path: n + ".mkv", size: 1e9, type: "file" }] });
+  for (const n of ["Disney.Frozen.2013.1080p", "[Pixar] Soul (2020)", "Toy Story (Disney)", "Мультфильм Ну погоди"]) {
+    assert.equal(L.getItemCategory(m(n)), "cartoon", n);
+  }
+  assert.equal(L.getItemCategory(m("The Matrix (1999)")), "movie");
+  assert.equal(L.getItemCategory(m("Disneyland Memories (2010)")), "movie");
+  // ответ сервера о постере: мультфильм, хотя по названию не видно
+  assert.equal(L.getItemCategory(m("Soul (2020)"), { "soul": { a: true, t: Date.now() } }), "cartoon");
 });

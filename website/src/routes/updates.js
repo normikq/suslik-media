@@ -6,7 +6,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const config = require("../config");
 const { apiLimiter, reportLimiter, anonReportLimiter, serviceLimiter } = require("../middleware/rate-limit");
-const { requireLogin, isTester, updateTokenOk, secretEquals } = require("../middleware/auth");
+const { requireLogin, isTester, updateTokenOk, secretEquals, resolveAuth } = require("../middleware/auth");
 const { readCookie } = require("../utils/helpers");
 const {
   UPDATE_KINDS,
@@ -220,12 +220,13 @@ router.post(
   "/api/app/report",
   reportLimiter,
   anonReportLimiter,
-  express.text({ type: () => true, limit: "1mb" }),
+  // без входа тело не больше 64 КБ ещё до разбора (раньше читался 1 МБ и только потом обрезался)
+  (req, res, next) => express.text({ type: () => true, limit: resolveAuth(req) ? "1mb" : "64kb" })(req, res, next),
   (req, res) => {
     const platform = String(req.get("X-Platform") || "").replace(/[^a-z]/gi, "").slice(0, 12) || "unknown";
     const version = String(req.get("X-App-Version") || "").replace(/[^\w.-]/g, "").slice(0, 20) || "0";
     const kind = String(req.get("X-Report-Kind") || "report").replace(/[^\w-]/g, "").slice(0, 30) || "report";
-    const known = !!(req.session && req.session.authenticated);
+    const known = !!resolveAuth(req); // и приложение с X-Device-Token без cookie — не аноним
     let text = typeof req.body === "string" ? req.body : "";
     if (!text.trim()) return res.status(400).json({ error: "Пустой отчёт." });
     if (!known && text.length > 64 * 1024) text = "…" + text.slice(-64 * 1024);

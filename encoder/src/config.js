@@ -53,6 +53,12 @@ function loadConfig(env = process.env) {
     errorSec: num(env.SM_ERROR_S, 60),         // пауза после сбоя связи с сервером
     // конвейер: пока задание выгружается на CDN, следующее уже кодируется (worker.runLoop)
     pipeline: bool(env.SM_PIPELINE, true),
+    // сколько закодированных заданий может ждать выгрузки (видеокарта не простаивает, пока CDN медленный)
+    uploadQueue: num(env.SM_UPLOAD_QUEUE, 3),
+    // новое задание не берётся, пока закодированное ждёт выгрузки и на диске меньше этого (ГБ)
+    minFreeGb: num(env.SM_MIN_FREE_GB, 30),
+    parallelAudio: bool(env.SM_PARALLEL_AUDIO, true), // «звук» (процессор) параллельно с кодированием фильма (видеокарта)
+    audioTracksParallel: num(env.SM_AUDIO_TRACKS_PARALLEL, 3), // дорожек одного задания «звук» одновременно
     progressSec: num(env.SM_PROGRESS_S, 2),    // progress продлевает аренду и двигает полосу в админке и окне фильма
     keyframeProbeSec: num(env.SM_KEYFRAME_PROBE_S, 600), // окно замера keyframe_interval_max_s
     reconnectDelayMax: num(env.SM_RECONNECT_DELAY_MAX, 30),
@@ -71,6 +77,7 @@ function loadConfig(env = process.env) {
       ssh: env.SM_CDN_SSH || '',                 // hls-upload@cdn.example.org
       sshKey: env.SM_CDN_SSH_KEY || '',          // путь к закрытому ключу; пусто — ssh сам ищет
       sshPort: env.SM_CDN_SSH_PORT || '',
+      ioTimeoutS: num(env.SM_UPLOAD_IO_TIMEOUT_S, 120), // rsync --timeout: без данных дольше — обе стороны выходят
       retries: num(env.SM_UPLOAD_RETRIES, 3),   // повторы rsync после сетевого сбоя (докачка в ту же папку)
       retryDelayS: num(env.SM_UPLOAD_RETRY_S, 15), // пауза перед повтором: 15, 30, 45 с
       sshBin: env.SM_SSH || 'ssh',
@@ -93,6 +100,7 @@ function checkConfig(cfg) {
   if (!cfg.siteUrl) errs.push('SM_SITE_URL не задан');
   if (!cfg.token) errs.push('HLS_WORKER_TOKEN не задан');
   if (cfg.upload.mode === 'rsync' && !cfg.upload.ssh) errs.push('SM_CDN_SSH не задан (или SM_UPLOAD_MODE=local)');
+  if (cfg.upload.ssh && cfg.upload.ssh.startsWith('-')) errs.push('SM_CDN_SSH не может начинаться с «-»');
   if (cfg.upload.mode === 'local' && !cfg.upload.localDir) errs.push('SM_UPLOAD_LOCAL_DIR не задан');
   if (!['rsync', 'local'].includes(cfg.upload.mode)) errs.push(`SM_UPLOAD_MODE: rsync|local, получено «${cfg.upload.mode}»`);
   return errs;

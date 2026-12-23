@@ -1,0 +1,3362 @@
+[
+ {
+  "query": "Начало",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Начало",
+    "Inception"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "начало 2010",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Начало",
+    "Inception"
+   ],
+   "year": 2010,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Интерстеллар 2014 года",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Интерстеллар",
+    "Interstellar"
+   ],
+   "year": 2014,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Матрица (1999)",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Матрица",
+    "The Matrix"
+   ],
+   "year": 1999,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Бойцовский клуб 1999г",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Бойцовский клуб",
+    "Fight Club"
+   ],
+   "year": 1999,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Побег из Шоушенка, 1994",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Побег из Шоушенка",
+    "The Shawshank Redemption"
+   ],
+   "year": 1994,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "2019 Паразиты",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Паразиты",
+    "Parasite",
+    "Gisaengchung"
+   ],
+   "year": 2019,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "1994 Криминальное чтиво",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Криминальное чтиво",
+    "Pulp Fiction"
+   ],
+   "year": 1994,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "1917",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "1917"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "1917 2019",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "1917"
+   ],
+   "year": 2019,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Бегущий по лезвию 2049",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Бегущий по лезвию 2049",
+    "Blade Runner 2049"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мстители: Финал",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Мстители: Финал",
+    "Avengers: Endgame"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "мстители 4",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Мстители: Финал",
+    "Avengers: Endgame",
+    "Мстители 4"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Дюна: Часть вторая",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Дюна: Часть вторая",
+    "Dune: Part Two"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "дюна 2",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Дюна: Часть вторая",
+    "Dune: Part Two",
+    "Дюна 2"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Холоп 2",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Холоп 2"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Матрица: Воскрешение",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Матрица: Воскрешение",
+    "The Matrix Resurrections"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Зелёная миля с дубляжом",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Зелёная миля",
+    "The Green Mile"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Форрест Гамп в дубляже",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Форрест Гамп",
+    "Forrest Gump"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Джокер 2019 в оригинале",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Джокер",
+    "Joker"
+   ],
+   "year": 2019,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "оригинал"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Олдбой с субтитрами",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Олдбой",
+    "Oldboy",
+    "Oldeuboi"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "субтитры"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Джентльмены с озвучкой Кубик в Кубе",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Джентльмены",
+    "The Gentlemen"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "Кубик в Кубе"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Дэдпул и Росомаха с озвучкой Red Head Sound",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Дэдпул и Росомаха",
+    "Deadpool & Wolverine"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "Red Head Sound"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Оппенгеймер 4K",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Оппенгеймер",
+    "Oppenheimer"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Барби 1080p",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Барби",
+    "Barbie"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Аватар 2160p HDR",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Аватар",
+    "Avatar"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Гладиатор BDRip",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Гладиатор",
+    "Gladiator"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Топ Ган: Мэверик WEB-DL",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Топ Ган: Мэверик",
+    "Top Gun: Maverick"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Властелин колец: Возвращение короля Remux",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Властелин колец: Возвращение короля",
+    "The Lord of the Rings: The Return of the King"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Титаник в хорошем качестве",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Титаник",
+    "Titanic"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Леон в 720",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Леон",
+    "Léon: The Professional"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Тёмный рыцарь rus",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Тёмный рыцарь",
+    "The Dark Knight"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Престиж на русском",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Престиж",
+    "The Prestige"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Отступники eng",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Отступники",
+    "The Departed"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "хочу посмотреть Достать ножи",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Достать ножи",
+    "Knives Out"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "найди фильм Волк с Уолл-стрит",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Волк с Уолл-стрит",
+    "The Wolf of Wall Street"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "закажи пожалуйста мультик Тайна Коко",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Тайна Коко",
+    "Coco"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "аниме Унесённые призраками",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Унесённые призраками",
+    "Spirited Away",
+    "Sen to Chihiro no Kamikakushi"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "ОСТРОВ ПРОКЛЯТЫХ",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Остров проклятых",
+    "Shutter Island"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "большой куш",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Большой куш",
+    "Snatch"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "«Поймай меня, если сможешь»!!!",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Поймай меня, если сможешь",
+    "Catch Me If You Can"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Терминатор 2: Судный день?",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Терминатор 2: Судный день",
+    "Terminator 2: Judgment Day"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Лига справедливости Зака Снайдера режиссёрская версия",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Лига справедливости Зака Снайдера",
+    "Zack Snyder's Justice League"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "режиссёрская"
+  }
+ },
+ {
+  "query": "Царство небесное режиссёрская версия 2005",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Царство небесное",
+    "Kingdom of Heaven"
+   ],
+   "year": 2005,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "режиссёрская"
+  }
+ },
+ {
+  "query": "Аватар расширенная версия 4к",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Аватар",
+    "Avatar"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "расширенная"
+  }
+ },
+ {
+  "query": "Властелин колец: Две крепости расширенная версия",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Властелин колец: Две крепости",
+    "The Lord of the Rings: The Two Towers"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "расширенная"
+  }
+ },
+ {
+  "query": "Брат 1997",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Брат"
+   ],
+   "year": 1997,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Брат 2",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Брат 2"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Москва слезам не верит 1979",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Москва слезам не верит"
+   ],
+   "year": 1979,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Бриллиантовая рука",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Бриллиантовая рука"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Кавказская пленница",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Кавказская пленница, или Новые приключения Шурика",
+    "Кавказская пленница"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Джентльмены удачи 1971",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Джентльмены удачи"
+   ],
+   "year": 1971,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Операция «Ы» и другие приключения Шурика",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Операция «Ы» и другие приключения Шурика"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Левиафан 2014",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Левиафан"
+   ],
+   "year": 2014,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Дурак 2014 года",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Дурак"
+   ],
+   "year": 2014,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Майор Гром: Чумной Доктор",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Майор Гром: Чумной Доктор"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Чебурашка 2023",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Чебурашка"
+   ],
+   "year": 2023,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Твоё имя с субтитрами",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Твоё имя",
+    "Your Name",
+    "Kimi no Na wa."
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "субтитры"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ходячий замок 2004",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Ходячий замок",
+    "Howl's Moving Castle",
+    "Hauru no Ugoku Shiro"
+   ],
+   "year": 2004,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Принцесса Мононоке в дубляже",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Принцесса Мононоке",
+    "Princess Mononoke",
+    "Mononoke-hime"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мальчик и птица 2023 1080p",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Мальчик и птица",
+    "The Boy and the Heron",
+    "Kimitachi wa Dō Ikiru ka"
+   ],
+   "year": 2023,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Поезд в Пусан",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Поезд в Пусан",
+    "Train to Busan",
+    "Busanhaeng"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Воспоминания об убийстве 2003",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Воспоминания об убийстве",
+    "Memories of Murder",
+    "Salinui chueok"
+   ],
+   "year": 2003,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Служанка 2016 в оригинале с субтитрами",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Служанка",
+    "The Handmaiden",
+    "Ah-ga-ssi"
+   ],
+   "year": 2016,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "оригинал",
+    "субтитры"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "1+1 2011 с дубляжом",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "1+1",
+    "Intouchables",
+    "Неприкасаемые"
+   ],
+   "year": 2011,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Достучаться до небес",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Достучаться до небес",
+    "Knockin' on Heaven's Door"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Вечное сияние чистого разума",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Вечное сияние чистого разума",
+    "Eternal Sunshine of the Spotless Mind"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Шоу Трумана 1998",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Шоу Трумана",
+    "The Truman Show"
+   ],
+   "year": 1998,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Малышка на миллион",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Малышка на миллион",
+    "Million Dollar Baby"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Старикам тут не место 2007",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Старикам тут не место",
+    "No Country for Old Men"
+   ],
+   "year": 2007,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Нефть 2007",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Нефть",
+    "There Will Be Blood"
+   ],
+   "year": 2007,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Одержимость 2014",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Одержимость",
+    "Whiplash"
+   ],
+   "year": 2014,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ла-Ла Ленд",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Ла-Ла Ленд",
+    "La La Land"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Безумный Макс: Дорога ярости 4к",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Безумный Макс: Дорога ярости",
+    "Mad Max: Fury Road"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Джон Уик",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Джон Уик",
+    "John Wick"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Джон Уик 4 2023",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Джон Уик 4",
+    "John Wick: Chapter 4"
+   ],
+   "year": 2023,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Матрица 1999 4K Remux",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Матрица",
+    "The Matrix"
+   ],
+   "year": 1999,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Чужой 1979 режиссёрская версия",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Чужой",
+    "Alien"
+   ],
+   "year": 1979,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "режиссёрская"
+  }
+ },
+ {
+  "query": "Чужие 1986 расширенная версия",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Чужие",
+    "Aliens"
+   ],
+   "year": 1986,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "расширенная"
+  }
+ },
+ {
+  "query": "Апокалипсис сегодня режиссёрская версия",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Апокалипсис сегодня",
+    "Apocalypse Now"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": "режиссёрская"
+  }
+ },
+ {
+  "query": "Гарри Поттер и философский камень",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Гарри Поттер и философский камень",
+    "Harry Potter and the Philosopher's Stone"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Гарри Поттер и узник Азкабана 2004",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Гарри Поттер и узник Азкабана",
+    "Harry Potter and the Prisoner of Azkaban"
+   ],
+   "year": 2004,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Пираты Карибского моря: Проклятие Чёрной жемчужины",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Пираты Карибского моря: Проклятие Чёрной жемчужины",
+    "Pirates of the Caribbean: The Curse of the Black Pearl"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Звёздные войны: Империя наносит ответный удар",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Звёздные войны: Эпизод 5 — Империя наносит ответный удар",
+    "Star Wars: Episode V - The Empire Strikes Back"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Назад в будущее 1985",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Назад в будущее",
+    "Back to the Future"
+   ],
+   "year": 1985,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Парк Юрского периода",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Парк Юрского периода",
+    "Jurassic Park"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Список Шиндлера 1993",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Список Шиндлера",
+    "Schindler's List"
+   ],
+   "year": 1993,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Славные парни 1990",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Славные парни",
+    "Goodfellas"
+   ],
+   "year": 1990,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Крёстный отец 1972",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Крёстный отец",
+    "The Godfather"
+   ],
+   "year": 1972,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Семь 1995",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Семь",
+    "Se7en"
+   ],
+   "year": 1995,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Молчание ягнят",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Молчание ягнят",
+    "The Silence of the Lambs"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Сияние 1980",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Сияние",
+    "The Shining"
+   ],
+   "year": 1980,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Заводной апельсин",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Заводной апельсин",
+    "A Clockwork Orange"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Таксист 1976",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Таксист",
+    "Taxi Driver"
+   ],
+   "year": 1976,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Амели 2001",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Амели",
+    "Amélie",
+    "Le Fabuleux Destin d'Amélie Poulain"
+   ],
+   "year": 2001,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Гранд Будапешт",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Отель «Гранд Будапешт»",
+    "The Grand Budapest Hotel"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Три билборда на границе Эббинга, Миссури",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Три билборда на границе Эббинга, Миссури",
+    "Three Billboards Outside Ebbing, Missouri"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Залечь на дно в Брюгге многоголоска",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Залечь на дно в Брюгге",
+    "In Bruges"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "многоголосый"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Король Лев 1994",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Король Лев",
+    "The Lion King"
+   ],
+   "year": 1994,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "ВАЛЛ-И",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "ВАЛЛ-И",
+    "WALL·E"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Головоломка 2",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Головоломка 2",
+    "Inside Out 2"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Шрек 2",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Шрек 2",
+    "Shrek 2"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Человек-паук: Через вселенные",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Человек-паук: Через вселенные",
+    "Spider-Man: Into the Spider-Verse"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Человек-паук: Паутина вселенных 4к",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Человек-паук: Паутина вселенных",
+    "Spider-Man: Across the Spider-Verse"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Социальная сеть 2010",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Социальная сеть",
+    "The Social Network"
+   ],
+   "year": 2010,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Исчезнувшая 2014",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Исчезнувшая",
+    "Gone Girl"
+   ],
+   "year": 2014,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Прибытие 2016",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Прибытие",
+    "Arrival"
+   ],
+   "year": 2016,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Марсианин 2015",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Марсианин",
+    "The Martian"
+   ],
+   "year": 2015,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Гравитация 2013",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Гравитация",
+    "Gravity"
+   ],
+   "year": 2013,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Довод 2020 4K",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Довод",
+    "Tenet"
+   ],
+   "year": 2020,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Дюнкерк 2017",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Дюнкерк",
+    "Dunkirk"
+   ],
+   "year": 2017,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Помни 2000",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Помни",
+    "Memento"
+   ],
+   "year": 2000,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Всё везде и сразу",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Всё везде и сразу",
+    "Everything Everywhere All at Once"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Зелёная книга 2018",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Зелёная книга",
+    "Green Book"
+   ],
+   "year": 2018,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Тринадцать друзей Оушена",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Тринадцать друзей Оушена",
+    "Ocean's Thirteen"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Иллюзия обмана",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Иллюзия обмана",
+    "Now You See Me"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "В джазе только девушки",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "В джазе только девушки",
+    "Some Like It Hot"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Римские каникулы",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Римские каникулы",
+    "Roman Holiday"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Семь самураев",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Семь самураев",
+    "Seven Samurai",
+    "Shichinin no Samurai"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Во все тяжкие",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Во все тяжкие",
+    "Breaking Bad"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Во все тяжкие 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Во все тяжкие",
+    "Breaking Bad"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Игра престолов сезон 4",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Игра престолов",
+    "Game of Thrones"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Клан Сопрано s03",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Клан Сопрано",
+    "The Sopranos"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Прослушка второй сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Прослушка",
+    "The Wire"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Очень странные дела 4-й сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Очень странные дела",
+    "Stranger Things"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Лучше звоните Солу season 6",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Лучше звоните Солу",
+    "Better Call Saul"
+   ],
+   "year": null,
+   "season": 6,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Чернобыль серии 1-5",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Чернобыль",
+    "Chernobyl"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Настоящий детектив 1 сезон с 3 по 7 серию",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Настоящий детектив",
+    "True Detective"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": [
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Офис s02e05",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Офис",
+    "The Office"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": [
+    5
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Друзья 5 сезон 14 серия",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Друзья",
+    "Friends"
+   ],
+   "year": null,
+   "season": 5,
+   "episodes": [
+    14
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Шерлок 1, 2 и 3 серии",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Шерлок",
+    "Sherlock"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": [
+    1,
+    2,
+    3
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Пацаны 3 сезон с озвучкой Кубик в Кубе",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Пацаны",
+    "The Boys"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [
+    "Кубик в Кубе"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мандалорец 2 сезон озвучка LostFilm",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Мандалорец",
+    "The Mandalorian"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [
+    "LostFilm"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Дом Дракона 1 сезон HDRezka",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Дом Дракона",
+    "House of the Dragon"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [
+    "HDRezka"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Одни из нас с дубляжом",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Одни из нас",
+    "The Last of Us"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Наследники 4 сезон в оригинале с субтитрами",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Наследники",
+    "Succession"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [
+    "оригинал",
+    "субтитры"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Тьма 2 сезон в дубляже",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Тьма",
+    "Dark"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Чёрное зеркало 6 сезон 1080p",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Чёрное зеркало",
+    "Black Mirror"
+   ],
+   "year": null,
+   "season": 6,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Фарго 1 сезон 2014",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Фарго",
+    "Fargo"
+   ],
+   "year": 2014,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Острые козырьки 6 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Острые козырьки",
+    "Peaky Blinders"
+   ],
+   "year": null,
+   "season": 6,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Карточный домик 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Карточный домик",
+    "House of Cards"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Силиконовая долина в озвучке Кубик в Кубе",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Силиконовая долина",
+    "Silicon Valley"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "Кубик в Кубе"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Тед Лассо 3 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Тед Лассо",
+    "Ted Lasso"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Разделение 1 сезон 4к",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Разделение",
+    "Severance"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Медведь 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Медведь",
+    "The Bear"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Сёгун 2024 4K",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Сёгун",
+    "Shōgun"
+   ],
+   "year": 2024,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Фоллаут 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Фоллаут",
+    "Fallout"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Аркейн 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Аркейн",
+    "Arcane"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Киберпанк: Бегущие по краю",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Киберпанк: Бегущие по краю",
+    "Cyberpunk: Edgerunners"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Атака титанов 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Атака титанов",
+    "Attack on Titan",
+    "Shingeki no Kyojin"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Тетрадь смерти с дубляжом",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Тетрадь смерти",
+    "Death Note"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Стальной алхимик: Братство",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Стальной алхимик: Братство",
+    "Fullmetal Alchemist: Brotherhood"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Магическая битва 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Магическая битва",
+    "Jujutsu Kaisen"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Человек-бензопила с субтитрами",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Человек-бензопила",
+    "Chainsaw Man"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "субтитры"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Клинок, рассекающий демонов 3 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Клинок, рассекающий демонов",
+    "Demon Slayer: Kimetsu no Yaiba"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ван-Пис серии 1-10",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Ван-Пис",
+    "One Piece"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Наруто 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Наруто",
+    "Naruto"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ковбой Бибоп",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Ковбой Бибоп",
+    "Cowboy Bebop"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Евангелион",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Евангелион",
+    "Neon Genesis Evangelion"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Игра в кальмара 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Игра в кальмара",
+    "Squid Game",
+    "Ojingeo Geim"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мы все мертвы 1 сезон с дубляжом",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Мы все мертвы",
+    "All of Us Are Dead",
+    "Jigeum Uri Hakgyoneun"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Слава 2022 корейский сериал",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Слава",
+    "The Glory",
+    "Deo Geullori"
+   ],
+   "year": 2022,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Слово пацана. Кровь на асфальте",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Слово пацана. Кровь на асфальте",
+    "Слово пацана"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Бригада 2002",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Бригада"
+   ],
+   "year": 2002,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мастер и Маргарита 2005",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Мастер и Маргарита"
+   ],
+   "year": 2005,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ликвидация 2007",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Ликвидация"
+   ],
+   "year": 2007,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Кухня 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Кухня"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Метод 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Метод"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мажор 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Мажор"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Триггер 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Триггер"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Вампиры средней полосы 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Вампиры средней полосы"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Топи 2021",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Топи"
+   ],
+   "year": 2021,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Эпидемия 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Эпидемия"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Хрустальный",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Хрустальный"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Нулевой пациент",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Нулевой пациент"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Фишер 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Фишер"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Сверхъестественное 15 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Сверхъестественное",
+    "Supernatural"
+   ],
+   "year": null,
+   "season": 15,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Доктор Хаус 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Доктор Хаус",
+    "House, M.D."
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Теория большого взрыва 1 сезон озвучка Кураж-Бамбей",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Теория Большого взрыва",
+    "The Big Bang Theory"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [
+    "Кураж-Бамбей"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "Как я встретил вашу маму 3 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Как я встретил вашу маму",
+    "How I Met Your Mother"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Клиника 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Клиника",
+    "Scrubs"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Декстер 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Декстер",
+    "Dexter"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Остаться в живых 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Остаться в живых",
+    "Lost"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Твин Пикс 1990",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Твин Пикс",
+    "Twin Peaks"
+   ],
+   "year": 1990,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Секретные материалы 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Секретные материалы",
+    "The X-Files"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Рик и Морти 7 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Рик и Морти",
+    "Rick and Morty"
+   ],
+   "year": null,
+   "season": 7,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Гравити Фолз 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Гравити Фолз",
+    "Gravity Falls"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Аватар: Легенда об Аанге 3 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Аватар: Легенда об Аанге",
+    "Avatar: The Last Airbender"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Конь БоДжек 6 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Конь БоДжек",
+    "BoJack Horseman"
+   ],
+   "year": null,
+   "season": 6,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Южный Парк 26 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Южный Парк",
+    "South Park"
+   ],
+   "year": null,
+   "season": 26,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Симпсоны 10 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Симпсоны",
+    "The Simpsons"
+   ],
+   "year": null,
+   "season": 10,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Футурама 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Футурама",
+    "Futurama"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Время приключений 5 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Время приключений",
+    "Adventure Time"
+   ],
+   "year": null,
+   "season": 5,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ведьмак 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Ведьмак",
+    "The Witcher"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Викинги 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Викинги",
+    "Vikings"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ходячие мертвецы 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Ходячие мертвецы",
+    "The Walking Dead"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мир Дикого Запада 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Мир Дикого Запада",
+    "Westworld"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Бумажный дом 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Бумажный дом",
+    "Money Heist",
+    "La Casa de Papel"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Элита 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Элита",
+    "Élite"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Половое воспитание 3 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Половое воспитание",
+    "Sex Education"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Корона 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Корона",
+    "The Crown"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Уэнздей 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Уэнздей",
+    "Wednesday"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Большая маленькая ложь 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Большая маленькая ложь",
+    "Big Little Lies"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Эйфория 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Эйфория",
+    "Euphoria"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Белый лотос 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Белый лотос",
+    "The White Lotus"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Озарк 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Озарк",
+    "Ozark"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Нарко 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Нарко",
+    "Narcos"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Охотник за разумом 2 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Охотник за разумом",
+    "Mindhunter"
+   ],
+   "year": null,
+   "season": 2,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Ганнибал 3 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Ганнибал",
+    "Hannibal"
+   ],
+   "year": null,
+   "season": 3,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Мистер Робот 4 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Мистер Робот",
+    "Mr. Robot"
+   ],
+   "year": null,
+   "season": 4,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Кремниевая долина 5 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Силиконовая долина",
+    "Silicon Valley"
+   ],
+   "year": null,
+   "season": 5,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Бесстыжие 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Бесстыжие",
+    "Shameless"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Побег 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Побег",
+    "Prison Break"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Банши 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Банши",
+    "Banshee"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Спартак: Кровь и песок",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Спартак: Кровь и песок",
+    "Spartacus: Blood and Sand"
+   ],
+   "year": null,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "Рим 1 сезон",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Рим",
+    "Rome"
+   ],
+   "year": null,
+   "season": 1,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "хочу посмотреть Интерстеллар 2014 4K с дубляжом",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Интерстеллар",
+    "Interstellar"
+   ],
+   "year": 2014,
+   "season": null,
+   "episodes": null,
+   "audio": [
+    "дубляж"
+   ],
+   "edition": null
+  }
+ },
+ {
+  "query": "найди сериал Во все тяжкие 5 сезон 16 серия",
+  "expect": {
+   "kind": "series",
+   "titles": [
+    "Во все тяжкие",
+    "Breaking Bad"
+   ],
+   "year": null,
+   "season": 5,
+   "episodes": [
+    16
+   ],
+   "audio": [],
+   "edition": null
+  }
+ },
+ {
+  "query": "закажи пожалуйста фильм Дюна 2021 в 4к",
+  "expect": {
+   "kind": "movie",
+   "titles": [
+    "Дюна",
+    "Dune"
+   ],
+   "year": 2021,
+   "season": null,
+   "episodes": null,
+   "audio": [],
+   "edition": null
+  }
+ }
+]

@@ -1,0 +1,15 @@
+# Шаблон: install.sh (SM_TRACKERS=1) подставляет @SUBNET@ и кладёт в /etc/systemd/system/suslik-flaresolverr-fw.service.
+# Правила iptables «FlareSolverr не ходит в локальные сети» — после каждого запуска Docker (и после перезагрузки).
+[Unit]
+Description=Suslik: FlareSolverr без доступа к локальной сети
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/suslik-flaresolverr-fw start @SUBNET@
+ExecStop=/usr/local/sbin/suslik-flaresolverr-fw stop @SUBNET@
+
+[Install]
+WantedBy=docker.service

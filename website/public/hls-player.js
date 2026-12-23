@@ -83,7 +83,7 @@
    * Что показать по ответу variant-url и возможностям браузера.
    * caps: {hevcMse, hevc10Mse, avcMse, nativeHls, nativeHevc, nativeHevc10, nativeAvc, safari, canPlay(mime) → bool}.
    * kind: legacy (блока hls нет — как раньше, внешние плееры) | hls | direct | wait | soon | unsupported.
-   * wait — encoding или restoring (у restoring — restoring: true); при direct_ok оба дают direct с upgrade.
+   * wait — encoding или restoring (у restoring — restoring: true). direct — только запасной путь готового HLS.
    * hls из архива (docs/HLS.md §20, hls.from_archive) — fromArchive: true, источник выбирается как обычно.
    */
   function pickSource(resp, caps) {
@@ -102,7 +102,7 @@
       }
       return direct || { kind: "unsupported" };
     }
-    if (direct) return Object.assign(direct, { upgrade: true }); // HLS может стать готов во время просмотра
+    // сайт — только готовое на CDN: пока HLS не готов, файл раздачи напрямую не играем (docs/AI-ORDER.md, этап 8)
     if (hls.status === "encoding") {
       const p = Number(hls.progress);
       return { kind: "wait", etaMin: etaMinutes(hls.eta), progress: Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : null };
@@ -121,7 +121,7 @@
       case "wait":
         if (src.restoring) return src.etaMin ? "Достаём из архива, примерно " + src.etaMin + " мин" : "Достаём из архива";
         return src.etaMin ? "Готовим для браузера, примерно " + src.etaMin + " мин" : "Готовим для браузера";
-      case "soon": return "Скоро будет готово для браузера";
+      case "soon": return "Этого пока нет на сайте — закажите во вкладке «Заказать»";
       case "unsupported": return "Этот браузер не показывает такое видео";
       default: return "";
     }
@@ -454,7 +454,7 @@
   }
 
   function requestVariant(api, adId, path) {
-    return api("/api/file/variant-url", { method: "POST", body: JSON.stringify({ ad_id: String(adId), path }) });
+    return api("/api/file/variant-url", { method: "POST", body: JSON.stringify({ ad_id: String(adId), path, card: true }) });
   }
 
   /** Запрос к API по умолчанию (как api() в index.html): адрес от места hls-player.js — сервер может быть не в корне. */

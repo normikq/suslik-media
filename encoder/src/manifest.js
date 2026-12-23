@@ -13,10 +13,18 @@ const AAC_LC = 'mp4a.40.2';
 function readPlaylist(outDir, dir, file) {
   const plPath = path.join(outDir, dir, 'index.m3u8');
   const mediaPath = path.join(outDir, dir, file);
-  if (!fs.existsSync(plPath)) throw new Error(`${dir}: нет index.m3u8`);
-  if (!fs.existsSync(mediaPath)) throw new Error(`${dir}: нет ${file}`);
-  const pl = parseMediaPlaylist(fs.readFileSync(plPath, 'utf8'));
-  const errs = validateByteRangePlaylist(pl, { fileSize: fs.statSync(mediaPath).size, file });
+  let plText;
+  try { plText = fs.readFileSync(plPath, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') throw new Error(`${dir}: нет index.m3u8`);
+    throw e;
+  }
+  let st;
+  try { st = fs.statSync(mediaPath); } catch (e) {
+    if (e.code === 'ENOENT') throw new Error(`${dir}: нет ${file}`);
+    throw e;
+  }
+  const pl = parseMediaPlaylist(plText);
+  const errs = validateByteRangePlaylist(pl, { fileSize: st.size, file });
   if (errs.length) throw new Error(`${dir}/index.m3u8: ${errs.join('; ')}`);
   return { pl, mediaPath };
 }

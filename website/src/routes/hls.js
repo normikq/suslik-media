@@ -6,7 +6,7 @@ const config = require("../config");
 const { hlsLimiter, hlsInternalLimiter } = require("../middleware/rate-limit");
 const { requireLogin } = require("../middleware/auth");
 const { safeHttpsUrl, cleanFileName, publicBase } = require("../utils/helpers");
-const { getMagnetFileList } = require("../services/alldebrid");
+const { getMagnetFileList, fetchMagnetTrees, treeCache } = require("../services/alldebrid");
 const { makeMirrorToken, isAllDebridFileLink } = require("../services/mirror");
 const { isLibraryAdmin } = require("../services/downloads");
 const { findFile } = require("../services/sidecars");
@@ -22,14 +22,21 @@ const hlsAudio = require("../services/hls-audio");
 const internal = express.Router();
 const router = express.Router();
 
+const sha256 = s => crypto.createHash("sha256").update(String(s)).digest();
+
 /** Bearer-токен из .env: не задан → 503, нет или чужой → 401. Сравнение по sha256 через timingSafeEqual. */
 function bearer(name) {
+  let cachedRaw = null;
+  let cachedHash = null;
   return (req, res, next) => {
     const want = config[name];
     if (!want) return res.status(503).json({ error: "HLS не настроен.", code: "not_configured" });
+    if (want !== cachedRaw) {
+      cachedRaw = want;
+      cachedHash = sha256(want);
+    }
     const m = /^Bearer\s+(\S{1,512})$/.exec(String(req.get("Authorization") || ""));
-    const digest = s => crypto.createHash("sha256").update(String(s)).digest();
-    if (!m || !crypto.timingSafeEqual(digest(m[1]), digest(want))) {
+    if (!m || !crypto.timingSafeEqual(sha256(m[1]), cachedHash)) {
       return res.status(401).json({ error: "Нет доступа.", code: "unauthorized" });
     }
     next();
@@ -53,9 +60,14 @@ const wrap = fn => async (req, res) => {
 
 const body = req => (req.body && typeof req.body === "object" ? req.body : {});
 
-/** Подписанная ссылка зеркала на файл раздачи (как variant-url: дерево AllDebrid → sourceLink → /api/file/proxy). */
-async function mirrorUrlFor(adId, filePath, base) {
-  const list = await getMagnetFileList(Number(adId));
+let _cards;
+const getCards = () => {
+  if (!config.HLS_ENABLED) return null;
+  if (_cards === undefined) _cards = require("../services/cards");
+  return _cards;
+};
+
+function mirrorUrlFromList(list, filePath, base) {
   const f = list && list.length ? findFile(list, filePath) : null;
   if (!f || !f.sourceLink) return { gone: true };
   const parsed = safeHttpsUrl(f.sourceLink);
@@ -67,6 +79,15 @@ async function mirrorUrlFor(adId, filePath, base) {
     url: `${base}/api/file/proxy${name ? "/" + encodeURIComponent(name) : ""}?link=${encodeURIComponent(link)}&exp=${expires}&sig=${makeMirrorToken(link, expires)}`,
     size: Number(f.size) || 0
   };
+}
+
+/** Подписанная ссылка зеркала на файл раздачи (как variant-url: дерево AllDebrid → sourceLink → /api/file/proxy). */
+async function mirrorUrlFor(adId, filePath, base) {
+  // раздачу удалили — тот же файл есть у той же записи под другим id (docs/HLS.md §21)
+  const cards = getCards();
+  const src = (cards && cards.liveSource(adId, filePath)) || { ad_id: adId, path: filePath };
+  const list = await getMagnetFileList(Number(src.ad_id));
+  return mirrorUrlFromList(list, src.path, base);
 }
 
 internal.use("/internal/hls", hlsInternalLimiter);
@@ -89,10 +110,27 @@ const cdn = [bearer("HLS_CDN_TOKEN"), json256];
  * не осталось ни одной → { gone }. AllDebrid не ответил — исключение (failed с повтором).
  */
 async function audioJobBody(job, base) {
-  const tracks = [];
+  const cards = getCards();
+  const resolved = [];
+  const lists = new Map();
+  const missing = [];
+  const seenMissing = new Set();
   for (const t of job.tracks || []) {
     if (!t.src || t.src.ad_id == null || !t.src.path) continue;
-    const r = await mirrorUrlFor(t.src.ad_id, t.src.path, base);
+    const src = (cards && cards.liveSource(t.src.ad_id, t.src.path)) || { ad_id: t.src.ad_id, path: t.src.path };
+    const numId = Number(src.ad_id);
+    if (!lists.has(numId)) {
+      if (treeCache.has(numId)) lists.set(numId, treeCache.get(numId));
+      else if (!seenMissing.has(numId)) { seenMissing.add(numId); missing.push(numId); }
+    }
+    resolved.push({ t, numId, path: src.path });
+  }
+  if (missing.length) {
+    for (const [id, list] of await fetchMagnetTrees(missing)) lists.set(id, list);
+  }
+  const tracks = [];
+  for (const { t, numId, path } of resolved) {
+    const r = mirrorUrlFromList(lists.get(numId) || null, path, base);
     if (r.gone) continue;
     tracks.push({ key: t.key, dir: t.dir, mirror_url: r.url, offset_ms: t.offset_ms, name: t.name, language: t.language });
   }
@@ -100,12 +138,20 @@ async function audioJobBody(job, base) {
   return { body: { job_id: job.job_id, type: "audio", hls_id: job.hls_id, profile: job.profile, duration_ms: job.duration_ms, tracks } };
 }
 
+function parseKinds(v) {
+  const list = String(v || "").split(",").map(x => x.trim()).filter(x => x === "video" || x === "audio");
+  return list.length ? new Set(list) : null;
+}
+
 // Задание в аренду + mirror_url. Файла больше нет в раздаче → задание failed (без повтора), AllDebrid не ответил →
 // failed с повтором; берётся следующее (не больше 3 за запрос). Пусто → 204. Задание «звук» (§18) — свой формат.
 internal.get("/internal/hls/next", ...worker, wrap(async (req, res) => {
   const base = publicBase(req);
+  // ?kinds=audio — воркер сейчас кодирует фильм и может взять только «звук» (процессор); без параметра — любое задание
+  const kinds = parseKinds(req.query.kinds);
+  res.setHeader("X-Hls-Kinds", "video,audio"); // сервер понимает kinds — воркер включает параллельный «звук»
   for (let i = 0; i < 3; i++) {
-    const job = hls.next();
+    const job = hls.next(Date.now(), { kinds });
     if (!job) break;
     if (job.type === "audio") {
       let r;
@@ -240,13 +286,14 @@ router.get("/api/hls/:id/master.m3u8", hlsLimiter, (req, res) => {
 // ---- variant-url: блок hls (вызывается из routes/mirror.js при выдаче, мимо 15-минутного кэша) ----
 
 /**
- * Блок hls для ответа variant-url или null (HLS выключен, пользователь не в бете). «Смотреть» при status none ставит
- * файл в очередь с приоритетом 0, а следующие две серии сезона — с приоритетом 1.
+ * Блок hls для ответа variant-url или null (HLS выключен, пользователь не в бете). При HLS_ENCODE_ON_WATCH «Смотреть»
+ * при status none ставит файл в очередь с приоритетом 0, а следующие две серии сезона — с приоритетом 1; по умолчанию
+ * выключено — на CDN только заказанное. Возврат из архива при «Смотреть» остаётся (это не новое кодирование).
  */
-async function variantHls(req, { adId, path, size }) {
+async function variantHls(req, { adId, path, size, live = true }) {
   if (!hls.enabledFor(req.user && req.user.id)) return null;
   let st = hls.statusFor(adId, path);
-  if (st.status === "none" && hls.videoFiles([{ path }]).length) {
+  if (live && config.HLS_ENCODE_ON_WATCH && st.status === "none" && hls.isVideoPath(path)) {
     try {
       hls.enqueue({ ad_id: String(adId), path, size: Number(size) || 0, hash: cachedMagnetHash(adId), priority: 0 });
       const list = await getMagnetFileList(Number(adId)).catch(() => null);
@@ -329,7 +376,7 @@ router.post("/api/hls/admin/reencode", ...admin, wrap(async (req, res) => {
   const list = await getMagnetFileList(adId);
   const f = list && list.length ? findFile(list, filePath) : null;
   if (!f) return res.status(404).json({ error: "Файл не найден в раздаче.", code: "unknown_file" });
-  if (!hls.videoFiles([{ path: f.path }]).length) return res.status(400).json({ error: "Это не видеофайл.", code: "bad_request" });
+  if (!hls.isVideoPath(f.path)) return res.status(400).json({ error: "Это не видеофайл.", code: "bad_request" });
   const r = hls.reencode({ ad_id: String(adId), path: f.path, size: Number(f.size) || 0, hash: cachedMagnetHash(adId), replaces: b.hls_id });
   res.json({ ok: true, ...r });
 }));

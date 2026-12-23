@@ -11,6 +11,7 @@ const { libraryChanged } = require("./services/library");
 // Routers
 const authRoutes = require("./routes/auth");
 const libraryRoutes = require("./routes/library");
+const cardsRoutes = require("./routes/cards");
 const favoritesRoutes = require("./routes/favorites");
 const magnetsRoutes = require("./routes/magnets");
 const searchRoutes = require("./routes/search");
@@ -27,9 +28,14 @@ const markersRoutes = require("./routes/markers");
 const activity = require("./routes/activity");
 const hlsRoutes = require("./routes/hls");
 const titleRoutes = require("./routes/title");
+const ordersRoutes = require("./routes/orders");
+const aiRoutes = require("./routes/ai");
+const orders = require("./services/orders");
 
 function createApp() {
   const app = express();
+  // Постоянные записи каталога (docs/HLS.md §21): до первых событий HLS и первой чистки данных
+  if (config.HLS_ENABLED) require("./services/cards").init();
 
   app.disable("x-powered-by");
 
@@ -78,7 +84,7 @@ function createApp() {
   }
 
   // Something changed through the site/apps: the short library cache is dropped
-  const LIBRARY_CHANGES = /^\/api\/(?:magnets|torrents|search\/add)(?:\/|$)/;
+  const LIBRARY_CHANGES = /^\/api\/(?:magnets|torrents|search\/add|cards)(?:\/|$)/;
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD" && LIBRARY_CHANGES.test(req.path)) {
       res.on("finish", () => {
@@ -108,6 +114,7 @@ function createApp() {
   // Mount API routes
   app.use(authRoutes);
   app.use(libraryRoutes);
+  app.use(cardsRoutes);
   app.use(favoritesRoutes);
   app.use(magnetsRoutes);
   app.use(searchRoutes);
@@ -123,6 +130,10 @@ function createApp() {
   app.use(markersRoutes);
   app.use(hlsRoutes.router);
   app.use(titleRoutes);
+  // Заказ фильмов (docs/AI-ORDER.md §4) и счётчики ИИ; фон заказов (опрос AllDebrid, сроки, индекс TMDB) — ORDER_TICKER
+  app.use(ordersRoutes);
+  app.use(aiRoutes);
+  orders.start();
   app.use(activity.router);
 
   // Static files
@@ -137,7 +148,7 @@ function createApp() {
           if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);
         } else if (
           /\.woff2$/i.test(filePath) ||
-          (/\.(?:css|js)$/i.test(filePath) && res.req && res.req.query && res.req.query.v)
+          (/\.(?:css|js|json)$/i.test(filePath) && res.req && res.req.query && res.req.query.v)
         ) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         }
@@ -145,9 +156,15 @@ function createApp() {
     })
   );
 
-  // SPA fallback
+  // Страница привязки устройства /link — та же главная. Остальные неизвестные адреса — на главную: по чужому пути
+  // («/ api/…» с пробелом) её скрипты и запросы «api/…» уходили не туда, и оставалась пустая заставка.
+  // Относительный адрес: сайт может стоять под путём (/media/, docs/MIGRATION.md)
   app.get("*path", (req, res, next) => {
     if (req.path.startsWith("/api/")) return res.status(404).json({ error: "Не найдено." });
+    if (!/^\/link\/?$/.test(req.path)) {
+      const depth = (req.path.match(/\//g) || []).length - 1;
+      return res.redirect(302, "../".repeat(depth) || "./");
+    }
     if (sendPrecompressed(req, res, "index.html")) return;
     const page = precompressed("index.html");
     if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);

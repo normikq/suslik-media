@@ -59,14 +59,21 @@ function setOnShelf(owner, id, on) {
   if (!OWNER_RE.test(String(owner || ""))) return false;
   const key = String(id);
   const set = ensure(owner);
+  let changed = false;
   if (on) {
-    set.add(key);
-    if (set.size > MAX_ITEMS) set.delete(set.values().next().value);
+    if (!set.has(key)) {
+      set.add(key);
+      changed = true;
+      if (set.size > MAX_ITEMS) set.delete(set.values().next().value);
+    }
   } else {
-    set.delete(key);
+    changed = set.delete(key);
   }
-  if (shelves.size > 5000) shelves.delete(shelves.keys().next().value);
-  persist();
+  if (shelves.size > 5000) {
+    shelves.delete(shelves.keys().next().value);
+    changed = true;
+  }
+  if (changed) persist();
   return on;
 }
 

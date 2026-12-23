@@ -7,7 +7,7 @@ const axios = require("axios");
 const config = require("../config");
 const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin } = require("../middleware/auth");
-const { adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
+const { adUploadMagnet, adUploadTorrent, flattenMagnetFiles, treeCache } = require("../services/alldebrid");
 const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin } = require("../services/downloads");
 const { deleteMagnet } = require("../services/cleanup");
 const { getLibrary, libraryChanged } = require("../services/library");
@@ -174,6 +174,12 @@ router.get("/api/magnets/:id/files", requireLogin, apiLimiter, async (req, res) 
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) {
     return res.status(400).json({ error: "Некорректный идентификатор magnet-ссылки." });
+  }
+  if (treeCache.has(id)) {
+    const resolvedFiles = treeCache.get(id)
+      .filter(f => f.type === "file" && f.sourceLink)
+      .map(f => ({ name: f.path, url: null, sourceUrl: f.sourceLink, size: f.size }));
+    return res.json({ id, filename: "Файлы раздачи", status: "Ready", files: resolvedFiles });
   }
   try {
     const response = await axios.post(

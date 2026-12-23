@@ -53,7 +53,7 @@ test('конвейер: B кодируется, пока A выгружаетс�
     assert.equal(await loop, 'restart');
     assert.ok(events.indexOf('B:encode') < events.indexOf('A:done'), `B кодируется во время выгрузки A: ${events}`);
     assert.ok(events.indexOf('B:upload') > events.indexOf('A:done'), `выгрузки по очереди: ${events}`);
-    assert.deepEqual(stats(), { maxEnc: 1, maxUp: 1, maxActive: 2 });
+    assert.deepEqual(stats(), { maxEnc: 1, maxUp: 1, maxActive: 3 });
     // последовательно было бы 3 × (30 + 60) = 270 мс; с конвейером — около 30 + 3 × 60
     assert.ok(ms < 260, `время ${ms} мс`);
   } finally {
@@ -61,20 +61,49 @@ test('конвейер: B кодируется, пока A выгружаетс�
   }
 });
 
-test('конвейер: выгрузка медленнее кодирования — закодированное ждёт, третье не берётся раньше времени', async () => {
-  const { tmp, api, processFn, events, stats } = setup([{ job_id: 'A' }, { job_id: 'B' }, { job_id: 'C' }], { encodeMs: 10, uploadMs: 80 });
+async function runAll(jobs, cfg, timing) {
+  const s = setup(jobs, timing);
   try {
     const results = [];
-    const loop = runLoop({ cfg: { workDir: tmp, idleSec: 0.02, errorSec: 0.01 }, api, log, processFn, onResult: (r, j) => results.push(j.job_id) });
-    while (results.length < 3) await wait(5);
-    fs.writeFileSync(path.join(tmp, RESTART_MARK), '');
+    const loop = runLoop({ cfg: { workDir: s.tmp, idleSec: 0.02, errorSec: 0.01, ...cfg }, api: s.api, log, processFn: s.processFn, onResult: (r, j) => results.push(j.job_id) });
+    while (results.length < jobs.length) await wait(5);
+    fs.writeFileSync(path.join(s.tmp, RESTART_MARK), '');
     await loop;
-    // C берётся только когда A выгружен (B к этому времени ждал очереди)
-    assert.ok(events.indexOf('C:encode') > events.indexOf('A:done'), `${events}`);
-    assert.equal(stats().maxActive, 2);
+    return { events: s.events, stats: s.stats() };
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(s.tmp, { recursive: true, force: true });
   }
+}
+const five = () => ['A', 'B', 'C', 'D', 'E'].map((job_id) => ({ job_id }));
+
+test('конвейер: выгрузка медленнее кодирования — кодирование не стоит, закодированные ждут в очереди выгрузки', async () => {
+  const { events, stats } = await runAll(five(), {}, { encodeMs: 10, uploadMs: 80 });
+  // пока A выгружается, закодированы B, C и D (очередь выгрузки — 3), E — когда A выгружен
+  for (const j of ['B', 'C', 'D']) assert.ok(events.indexOf(`${j}:encode`) < events.indexOf('A:done'), `${j}: ${events}`);
+  assert.ok(events.indexOf('E:encode') > events.indexOf('A:done'), `${events}`);
+  assert.equal(stats.maxEnc, 1);
+  assert.equal(stats.maxUp, 1);
+  assert.equal(stats.maxActive, 4); // одно выгружается и три ждут
+  // выгрузки по порядку
+  const ups = events.filter((e) => e.endsWith(':upload')).map((e) => e[0]).join('');
+  assert.equal(ups, 'ABCDE');
+});
+
+test('конвейер: SM_UPLOAD_QUEUE=1 — как прежде, ждёт выгрузки не больше одного', async () => {
+  const { events, stats } = await runAll(five().slice(0, 3), { uploadQueue: 1 }, { encodeMs: 10, uploadMs: 80 });
+  assert.ok(events.indexOf('C:encode') > events.indexOf('A:done'), `${events}`);
+  assert.equal(stats.maxActive, 2);
+});
+
+test('конвейер: мало места на диске — новое не берётся, пока выгрузка не освободит место', async () => {
+  let free = 10 * 1024 ** 3; // 10 ГБ < 30
+  const { events, stats } = await runAll(five().slice(0, 3), { freeBytes: () => free }, { encodeMs: 10, uploadMs: 60 });
+  assert.ok(events.indexOf('B:encode') > events.indexOf('A:done'), `${events}`);
+  assert.equal(stats.maxActive, 1);
+  // место есть — берётся сразу
+  free = 100 * 1024 ** 3;
+  const ok = await runAll(five().slice(0, 3), { freeBytes: () => free }, { encodeMs: 10, uploadMs: 60 });
+  assert.ok(ok.events.indexOf('C:encode') < ok.events.indexOf('A:done'), `${ok.events}`);
 });
 
 test('конвейер: ошибка до выгрузки освобождает очередь; SM_PIPELINE=0 и once — по одному', async () => {

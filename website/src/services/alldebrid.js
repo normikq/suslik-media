@@ -169,34 +169,53 @@ function flattenMagnetFiles(root) {
   return out;
 }
 
+const TREE_BATCH_SIZE = 25;
+const TREE_BATCH_CONCURRENCY = 3;
+const magnetFilesInflight = new Map();
+
 async function fetchMagnetTrees(ids) {
   const result = new Map();
-  for (let offset = 0; offset < ids.length; offset += 25) {
-    const form = new URLSearchParams();
-    for (const id of ids.slice(offset, offset + 25)) form.append("id[]", String(id));
-    const response = await axios.post(
-      `${config.ALLDEBRID_API_BASE}/v4/magnet/files`,
-      form,
-      {
-        headers: { ...adAuth(), "Content-Type": "application/x-www-form-urlencoded" },
-        timeout: 25000,
-        validateStatus: () => true
-      }
-    );
-    // Keep the library usable even if the file details of one batch are unavailable.
-    if (response.status < 200 || response.status >= 300 || response.data?.status === "error") continue;
-    const raw = response.data?.data?.magnets;
-    for (const root of Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? [raw] : [])) {
-      result.set(Number(root.id), flattenMagnetFiles(root));
-    }
+  if (!ids.length) return result;
+  const batches = [];
+  for (let offset = 0; offset < ids.length; offset += TREE_BATCH_SIZE) {
+    batches.push(ids.slice(offset, offset + TREE_BATCH_SIZE));
   }
+  let next = 0;
+  const worker = async () => {
+    while (next < batches.length) {
+      const batch = batches[next++];
+      const form = new URLSearchParams();
+      for (const id of batch) form.append("id[]", String(id));
+      const response = await axios.post(
+        `${config.ALLDEBRID_API_BASE}/v4/magnet/files`,
+        form,
+        {
+          headers: { ...adAuth(), "Content-Type": "application/x-www-form-urlencoded" },
+          timeout: 25000,
+          validateStatus: () => true
+        }
+      );
+      // Keep the library usable even if the file details of one batch are unavailable.
+      if (response.status < 200 || response.status >= 300 || response.data?.status === "error") continue;
+      const raw = response.data?.data?.magnets;
+      for (const root of Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? [raw] : [])) {
+        result.set(Number(root.id), flattenMagnetFiles(root));
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(TREE_BATCH_CONCURRENCY, batches.length) }, worker));
   return result;
 }
 
 // File list of one magnet for playlists: cached tree when known, otherwise a single API call.
 async function getMagnetFileList(id) {
   if (treeCache.has(id)) return treeCache.get(id);
-  return (await fetchMagnetTrees([id])).get(id) || null;
+  if (magnetFilesInflight.has(id)) return magnetFilesInflight.get(id);
+  const job = fetchMagnetTrees([id])
+    .then(map => map.get(id) || null)
+    .finally(() => magnetFilesInflight.delete(id));
+  magnetFilesInflight.set(id, job);
+  return job;
 }
 
 module.exports = {

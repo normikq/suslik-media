@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Suslik Media — заказы</title>
+  <link rel="icon" type="image/svg+xml" href="brand-mark.svg">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <script src="i18n.js?v=1"></script>
+  <style>
+    :root{color-scheme:dark;--bg:#0A0A0B;--panel:#111113;--elevated:#16161A;--hover:#18181C;--line:#222226;--line2:#2E2E35;--text:#FAFAFA;--secondary:#A1A1AA;--muted:#8E8E93;--bad:#f87171;--good:#34d399;--warn:#fbbf24;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;min-height:100vh}
+    main{width:min(1040px,calc(100% - 32px));margin:0 auto;padding:32px 0 80px}
+    a{color:var(--text)}
+    .brand{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:24px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+    .brand h1{font-size:clamp(22px,3.2vw,28px);font-weight:600;line-height:1.2;letter-spacing:-.025em;margin:0}
+    .eyebrow{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:500;margin-bottom:4px}
+    .panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px 20px;margin:14px 0}
+    .panel h2{font-size:15px;font-weight:600;margin:0 0 12px}
+    .hidden{display:none!important}
+    .muted{color:var(--muted)}.small{font-size:12px}
+    .error{color:var(--bad)}.ok{color:var(--good)}.warn{color:var(--warn)}
+    button{border:1px solid var(--line);border-radius:4px;padding:7px 12px;background:var(--bg);color:var(--text);font:500 12px inherit;cursor:pointer}
+    button:hover{background:var(--hover);border-color:var(--line2)}
+    button:disabled{opacity:.45;cursor:wait}
+    button.primary{background:var(--text);color:var(--bg);border-color:var(--text)}
+    button.primary:hover{background:#e4e4e7}
+    button.danger{border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.08);color:var(--bad)}
+    .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+    .tabs button[aria-pressed="true"]{background:var(--elevated);border-color:var(--text)}
+    .totals{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+    .stat{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+    .stat b{display:block;font-size:20px;font-family:var(--mono);font-variant-numeric:tabular-nums;line-height:1.2}
+    .stat span{font-size:12px;color:var(--muted)}
+    .item{border-top:1px solid var(--line);padding:14px 0}
+    .item:first-child{border-top:0}
+    .item-title{font-weight:600;overflow-wrap:anywhere}
+    .item-meta{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+    .item-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+    .tag{display:inline-block;font:500 11px var(--mono);border-radius:4px;padding:2px 7px;background:var(--elevated);border:1px solid var(--line2);margin:4px 4px 0 0;white-space:nowrap}
+    .tag.ok{border-color:rgba(52,211,153,.4);color:var(--good)}
+    .reason{font-size:12.5px;color:var(--secondary);border-left:2px solid var(--line2);padding-left:8px;margin-top:6px}
+    .alts{margin:8px 0 0;padding:0;list-style:none;border:1px solid var(--line);border-radius:4px}
+    .alts li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border-top:1px solid var(--line);font-size:12.5px;flex-wrap:wrap}
+    .alts li:first-child{border-top:0}
+    .alts li span{overflow-wrap:anywhere;min-width:0;flex:1 1 220px}
+    .notice{border-radius:6px;padding:10px 14px;margin:10px 0;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.35);font-size:13px}
+    #toast{position:fixed;right:20px;bottom:20px;max-width:calc(100% - 40px);background:var(--elevated);border:1px solid var(--line2);border-radius:4px;padding:8px 14px;font-size:12px;z-index:10}
+    @media(max-width:600px){main{padding-top:20px}.panel{padding:14px}}
+  </style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <div>
+      <div class="eyebrow">Suslik Media</div>
+      <h1 data-i18n="order_admin.title">Заказы</h1>
+    </div>
+    <div class="toolbar">
+      <span id="updated" class="muted small" role="status"></span>
+      <button id="refresh" type="button" data-i18n="order_admin.refresh">Обновить</button>
+      <a href="hls-admin.html" class="small">HLS</a>
+      <a href="./" class="small" data-i18n="order_admin.to_site">На сайт</a>
+    </div>
+  </div>
+
+  <section id="authPanel" class="panel hidden">
+    <p id="authText"></p>
+    <p id="authLink" class="hidden"><a id="loginLink" href="api/auth/discord/start">Войти через Discord</a></p>
+  </section>
+
+  <div id="loadError" class="notice hidden" role="alert"></div>
+
+  <div id="app" class="hidden">
+    <section class="panel">
+      <h2 data-i18n="order_admin.ai_limits">ИИ и лимиты</h2>
+      <div id="aiStats" class="totals"></div>
+      <p id="aiProviders" class="muted small"></p>
+      <p id="limitsText" class="muted small"></p>
+    </section>
+
+    <section class="panel">
+      <div id="tabs" class="tabs" role="group" aria-label="Фильтр заказов">
+        <button type="button" data-status="awaiting" aria-pressed="true">Ждут одобрения</button>
+        <button type="button" data-status="active" aria-pressed="false">В работе</button>
+        <button type="button" data-status="failed" aria-pressed="false">Ошибки</button>
+      </div>
+      <div id="orders"></div>
+    </section>
+  </div>
+
+  <div id="loading" class="muted">Загрузка…</div>
+</main>
+<div id="toast" class="hidden" role="status"></div>
+<script src="order.js" defer></script>
+<script src="orders-admin.js" defer></script>
+</body>
+</html>

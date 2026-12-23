@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const config = require("../config");
 const { mediaInfoLimiter, posterLimiter } = require("../middleware/rate-limit");
 const { requireLogin } = require("../middleware/auth");
 const { getMediaMetadata } = require("../services/metadata");
@@ -13,6 +14,11 @@ router.post("/api/media-metadata", requireLogin, mediaInfoLimiter, async (req, r
   const magnetId = Number(req.body?.magnetId);
   const wantedPath = typeof req.body?.path === "string" ? req.body.path : "";
   try {
+    if (config.HLS_ENABLED && !raw && magnetId > 0 && wantedPath) {
+      // у записи без раздачи ссылки нет: размер и битрейт — из manifest готовой версии
+      const known = require("../services/card-view").metadata(magnetId, wantedPath);
+      if (known) return res.json({ ok: true, metadata: known, cached: true });
+    }
     const { metadata, cached } = await getMediaMetadata(raw, magnetId, wantedPath);
     res.json({ ok: true, metadata, cached });
   } catch (err) {

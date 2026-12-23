@@ -280,8 +280,9 @@ test("GET /api/hls/:id/master.m3u8: подпись, срок, 404 и содер�
     assert.match(line, /VIDEO-RANGE=SDR/);
     assert.match(line, /AUDIO="aud",SUBTITLES="sub"/);
   }
-  assert.match(audLines[0], /NAME="Русский \(Дубляж\)",LANGUAGE="ru",DEFAULT=YES/);
-  assert.match(audLines[1], /NAME="English",LANGUAGE="en",DEFAULT=NO/);
+  // оригинал первым, дубляж — по умолчанию; в манифесте «Русский (Дубляж)», плееру — коротко (services/track-name.js)
+  assert.match(audLines[0], /NAME="English",LANGUAGE="en",DEFAULT=NO/);
+  assert.match(audLines[1], /NAME="Дубляж",LANGUAGE="ru",DEFAULT=YES/);
   assert.match(
     rOk.text,
     new RegExp(`https://cdn\\.example\\.org/some/path/hls/${hls.signCdn(exp, hlsId)}/${exp}/${hlsId}/v1/1080p/index\\.m3u8`)
@@ -289,7 +290,10 @@ test("GET /api/hls/:id/master.m3u8: подпись, срок, 404 и содер�
   assert.equal(store.getAsset(hlsId).last_access >= now - 5, true);
 });
 
-test("POST /api/file/variant-url: постановка в очередь, серии, прогресс, ready, кэш и бета-доступ", async () => {
+test("POST /api/file/variant-url: постановка в очередь, серии, прогресс, ready, кэш и бета-доступ", async (t) => {
+  // постановка при «Смотреть» — только с HLS_ENCODE_ON_WATCH (по умолчанию выключена: на CDN только заказанное)
+  config.HLS_ENCODE_ON_WATCH = true;
+  t.after(() => { config.HLS_ENCODE_ON_WATCH = false; });
   const tok = deviceToken("hls_var_u1", "allow");
   const auth = { "X-Device-Token": tok };
 
@@ -581,4 +585,50 @@ test("HLS_SIGN_SECRET: допустимые символы для nginx", () => 
   assert.equal(config.HLS_SECRET_RE.test("Abc-123._~+/="), true);
   assert.equal(config.HLS_SECRET_RE.test("bad secret"), false);
   assert.equal(config.HLS_SECRET_RE.test('bad"q'), false);
+});
+
+test("variant-url: по умолчанию «Смотреть» не ставит файл в очередь кодирования", async () => {
+  assert.equal(config.HLS_ENCODE_ON_WATCH, false);
+  const auth = { "X-Device-Token": deviceToken("hls_var_off", "allow") };
+  treeCache.set(700091, [
+    { name: "Off.mkv", path: "Off.mkv", type: "file", size: 3000000000, sourceLink: "https://alldebrid.com/f/off1" },
+    { name: "Off.S01E02.mkv", path: "Off.S01E02.mkv", type: "file", size: 3000000000, sourceLink: "https://alldebrid.com/f/off2" }
+  ]);
+  const r = await call("POST", "/api/file/variant-url", {
+    headers: auth,
+    json: { ad_id: 700091, path: "Off.mkv" }
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.hls.status, "none");
+  assert.equal(hls.statusFor("700091", "Off.mkv").status, "none");
+  assert.equal(hls.statusFor("700091", "Off.S01E02.mkv").status, "none");
+});
+
+test("медиатека ?hls=1: только раздачи с видео на CDN и только эти видео", () => {
+  const { onlyOnCdn } = require("../src/routes/library");
+  // список — постоянные записи (§21): готовое прежних тестов файла тоже было бы в нём
+  store._reset();
+  require("../src/services/cards")._reset();
+  makeReady(700092, "Ready.mkv", 1000, "fp-lib-700092");
+  const data = {
+    ok: true,
+    total: 3,
+    magnets: [
+      {
+        id: 700092,
+        statusCode: 4,
+        files: [
+          { type: "file", path: "Ready.mkv", size: 1000 },
+          { type: "file", path: "Other.mkv", size: 1000 },
+          { type: "file", path: "Ready.srt", size: 10 }
+        ]
+      },
+      { id: 700093, statusCode: 4, files: [{ type: "file", path: "Raw.mkv", size: 1000 }] },
+      { id: 700094, statusCode: 1, files: [] }
+    ]
+  };
+  const out = onlyOnCdn(data);
+  assert.deepEqual(out.magnets.map(m => m.id), [700092]);
+  assert.deepEqual(out.magnets[0].files.map(f => f.path), ["Ready.mkv", "Ready.srt"]);
+  assert.equal(out.total, 1);
 });

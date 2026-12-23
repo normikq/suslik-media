@@ -170,14 +170,18 @@ function saveChangelog(platform, list) {
 
 // ---- Reports -----------------------------------------------------------------------------------
 function saveCrashReport({ platform, version, kind, known, device, ua }, text) {
-  const name = `${Date.now()}-${platform}-${version}-${kind}-${crypto.randomBytes(3).toString("hex")}.txt`;
+  // анонимные — с пометкой в имени и своим пределом: их поток не вытесняет отчёты вошедших
+  const name = `${Date.now()}-${platform}-${version}-${kind}-${crypto.randomBytes(3).toString("hex")}${known ? "" : "-anon"}.txt`;
   fs.writeFileSync(
     path.join(config.REPORTS_DIR, name),
     `platform=${platform} version=${version} kind=${kind} device=${String(device).slice(0, 8)}${known ? "" : " anon"} ` +
-      `ua="${String(ua || "").slice(0, 120)}"\n\n${text}`
+      `ua="${String(ua || "").slice(0, 120)}"\n\n${text}`,
+    { mode: 0o600 } // в журналах бывают пути и адреса — только владельцу процесса
   );
   const all = fs.readdirSync(config.REPORTS_DIR).filter(n => n.endsWith(".txt")).sort();
-  for (const old of all.slice(0, Math.max(0, all.length - 300))) {
+  const anon = all.filter(n => n.endsWith("-anon.txt"));
+  const own = all.filter(n => !n.endsWith("-anon.txt"));
+  for (const old of [...anon.slice(0, Math.max(0, anon.length - 100)), ...own.slice(0, Math.max(0, own.length - 300))]) {
     fs.rm(path.join(config.REPORTS_DIR, old), { force: true }, () => {});
   }
 }

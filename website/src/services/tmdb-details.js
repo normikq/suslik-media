@@ -46,8 +46,9 @@ let httpGet = async (url, params) => {
   return r.data;
 };
 
-/** Что искать для раздачи: { query, year, kind: "movie"|"tv"|null }. Как aiPosterQuery / displayTitle на сайте. */
-function lookupOf(m) {
+const lookupMemo = new WeakMap();
+
+function computeLookupOf(m) {
   const ai = m && m.aiTitle;
   const accepted = ai && ai.status === "accepted";
   let kind = null;
@@ -67,25 +68,39 @@ function lookupOf(m) {
   return { query: base.trim(), year: year || null, kind };
 }
 
-const yearOf = item => Number(String(item.release_date || item.first_air_date || "").slice(0, 4)) || 0;
+/** Что искать для раздачи: { query, year, kind: "movie"|"tv"|null }. Как aiPosterQuery / displayTitle на сайте. */
+function lookupOf(m) {
+  if (!m || typeof m !== "object") return computeLookupOf(m);
+  const ai = m.aiTitle;
+  const aiKey = ai && ai.status === "accepted"
+    ? `1|${ai.kind || ""}|${ai.original || ""}|${ai.base || ""}|${ai.year || ""}`
+    : "0";
+  const hit = lookupMemo.get(m);
+  if (hit && hit.aiKey === aiKey && hit.name === m.name && hit.files === m.files) return hit.value;
+  const value = computeLookupOf(m);
+  lookupMemo.set(m, { aiKey, name: m.name, files: m.files, value });
+  return value;
+}
 
+// Свой поиск (постер не нашёлся): тот же выбор, что у постера (posters.pickTmdb) — год известен, другой год не берём;
+// без совпадения в search/multi — search/movie|tv с годом.
 async function findMatch({ query, year, kind }) {
-  let fallback = null;
-  for (const q of posterQueryVariants(query)) {
+  const { pickTmdb } = require("./posters");
+  const variants = posterQueryVariants(query);
+  for (const q of variants) {
     const data = await httpGet(`${TMDB}/search/multi`, { query: q, include_adult: false, language: "ru-RU" });
-    const results = Array.isArray(data && data.results) ? data.results : [];
-    let found = results.filter(x => x && x.id && (x.media_type === "movie" || x.media_type === "tv"));
-    if (kind) {
-      const same = found.filter(x => x.media_type === kind);
-      if (same.length) found = same;
-    }
-    const match = year
-      ? found.find(x => yearOf(x) === year) || found.find(x => Math.abs(yearOf(x) - year) <= 1) || null
-      : found[0] || null;
+    const match = pickTmdb(data && data.results, { year, kind });
     if (match) return match;
-    if (!fallback) fallback = found[0] || null;
   }
-  return fallback;
+  if (!year || !variants.length) return null;
+  const types = kind === "tv" ? [["tv", "first_air_date_year"]] : kind === "movie" ? [["movie", "primary_release_year"]]
+    : [["movie", "primary_release_year"], ["tv", "first_air_date_year"]];
+  for (const [type, yearParam] of types) {
+    const data = await httpGet(`${TMDB}/search/${type}`, { query: variants[0], include_adult: false, language: "ru-RU", [yearParam]: year });
+    const match = pickTmdb(data && data.results, { year, kind, defaultType: type });
+    if (match) return match;
+  }
+  return null;
 }
 
 let regionNames = null;
@@ -168,7 +183,10 @@ function parseDetails(d, type) {
 
 function keyOf(l) {
   // p2: с 21.11 фильм берётся тот же, что у постера; прежние записи (свой поиск, «Opera Ayda» вместо «Айда!») не читаются
-  return `p2|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
+  // p3: с 22.11 год известен — фильм другого года не берётся (posters.pickTmdb); записи p2 с чужим годом не читаются
+  // p4: с 23.11 при принятом ответе ИИ запросы по названию раздачи не используются: под тем же ключом лежал чужой
+  // фильм («Охота» 2012 → сериал 2014)
+  return `p4|${l.kind || "any"}|${l.year || ""}|${l.query.toLowerCase()}`;
 }
 
 // Фильм TMDB постера: те же запросы, что у сайта (library-model getPosterQueries), и тот же поиск и кэш (posters.tmdbRef).
@@ -179,6 +197,10 @@ let posterRef = (q) => require("./posters").tmdbRef(q);
 async function posterMatch(m) {
   let queries = [];
   try { queries = model.getPosterQueries(m) || []; } catch { /* без файлов */ }
+  // Принятый ответ ИИ называет фильм, год и тип: остальные запросы (название раздачи без года) нашли бы чужое —
+  // «Охота» (фильм 2012) становилась сериалом 2014. Не нашлось по ответу ИИ — свой поиск с годом и типом (findMatch)
+  const ai = model.aiPosterQuery(m);
+  if (ai) queries = [ai];
   for (const q of queries) {
     try {
       const ref = await posterRef(q);
@@ -195,6 +217,18 @@ function remember(key, body) {
   persist();
 }
 
+// Заказ фильмов (docs/AI-ORDER.md §2.4): найденный фильм раздачи — в индекс tmdb-index (уже готовое по фильму TMDB)
+function indexed(m, body) {
+  if (body && body.found && body.tmdb_id && m && m.id !== undefined) {
+    try {
+      require("./tmdb-index").add(body.type, body.tmdb_id, m.id);
+    } catch (err) {
+      console.warn("[tmdb-index]", err.message);
+    }
+  }
+  return body;
+}
+
 /**
  * Сведения о раздаче m (объект медиатеки: name, files, aiTitle). Без ключа TMDB или не нашлось — { found: false }.
  * Сбой сети не запоминается (бросает ошибку со status 502).
@@ -205,8 +239,8 @@ async function detailsFor(m) {
   if (!l.query) return { found: false };
   const key = keyOf(l);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < (hit.body.found ? HIT_MS : MISS_MS)) return hit.body;
-  if (inflight.has(key)) return inflight.get(key);
+  if (hit && Date.now() - hit.at < (hit.body.found ? HIT_MS : MISS_MS)) return indexed(m, hit.body);
+  if (inflight.has(key)) return inflight.get(key).then(body => indexed(m, body));
   const job = (async () => {
     try {
       // сначала — тот же фильм, что у постера; свой поиск — только если постер не нашёлся
@@ -221,7 +255,7 @@ async function detailsFor(m) {
       const d = await httpGet(`${TMDB}/${type}/${match.id}`, { language: "ru-RU", append_to_response: extra });
       const body = parseDetails(d || {}, type);
       remember(key, body);
-      return body;
+      return indexed(m, body);
     } catch (err) {
       const e = new Error("Не удалось получить сведения о фильме.");
       e.status = 502;

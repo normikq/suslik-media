@@ -13,7 +13,7 @@ const { spawnSync } = require('node:child_process');
 const { loadConfig } = require('../src/config');
 const { createApi } = require('../src/api');
 const { runLoop } = require('../src/worker');
-const { readyKey, loadReady, saveReady, pruneReady, READY_DIR } = require('../src/ready');
+const { readyKey, loadReady, saveReady, pruneReady, releaseReady, READY_DIR } = require('../src/ready');
 const { createStub } = require('../stub/server');
 
 const FFMPEG = process.env.SM_FFMPEG || 'ffmpeg';
@@ -40,11 +40,20 @@ test('ready: запись сохраняется, читается и подре
     assert.equal(loadReady(cfg, a.key).tmpName, 'x.a');
     // другие аргументы ffmpeg — другой ключ
     assert.notEqual(a.key, readyKey('a'.repeat(16), 'v1', 'f'.repeat(64), ['-i', 'SRC', '-cq', '23']));
+    // очередь выгрузки: a грузится, b, c, d закодированы и ждут — ни одна папка не удаляется
     const b = mk('b');
     const c = mk('c');
-    assert.equal(loadReady(cfg, a.key), null, 'третья запись вытеснила самую старую');
-    assert.ok(loadReady(cfg, b.key) && loadReady(cfg, c.key));
-    assert.equal(pruneReady(cfg, { now: Date.now() + 49 * 3600 * 1000 }), 2);
+    const d = mk('d');
+    for (const x of [a, b, c, d]) assert.ok(loadReady(cfg, x.key), `${x.key} в работе — на месте`);
+    // a и b выгружены с ошибкой (остаются для повтора), c и d тоже закончили: лимит KEEP снова действует
+    for (const x of [a, b, c, d]) releaseReady(x.key);
+    const e = mk('e');
+    releaseReady(e.key);
+    // e ещё в работе и в лимит не входит; из свободных a–d остаются две
+    assert.equal(fs.readdirSync(path.join(tmp, READY_DIR)).length, 3, 'e и две свободные');
+    assert.ok(fs.existsSync(path.join(tmp, READY_DIR, e.key)));
+    releaseReady(e.key);
+    assert.equal(pruneReady(cfg, { now: Date.now() + 49 * 3600 * 1000 }), 3);
     assert.deepEqual(fs.readdirSync(path.join(tmp, READY_DIR)), []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -85,6 +94,7 @@ test('выгрузка упала — повтор задания без код�
       assert.ok(lines.some((l) => l.startsWith('[resume]')), 'в журнале — [resume]');
       assert.ok(fs.existsSync(path.join(cdn, stub.hlsId, 'v1', 'manifest.json')), 'выгружено');
       assert.equal(stub.state.done.length, 1);
+      assert.equal(stub.state.done[0].encode_speed, undefined, 'без кодирования — без encode_speed');
       assert.deepEqual(fs.readdirSync(path.join(tmp, 'work', READY_DIR)), [], 'после done запись удалена');
     } finally {
       await stub.close();
