@@ -61,6 +61,25 @@ AiTitle ai(const QString &base, std::optional<int> season, const QString &kind) 
 class SeriesGroupingTest : public QObject {
     Q_OBJECT
 private slots:
+    void sharedSeasonsKeepTheirOwnVersions() {
+        auto pack = single(10, S("Show 1080p"), 20000, seasonFiles(1, 1000) + seasonFiles(2, 1000));
+        auto hd = single(20, S("Show 720p"), 5000, seasonFiles(2, 500));
+        auto third = single(30, S("Show 720p"), 5000, seasonFiles(3, 500));
+        auto special = third.playable.seasons.first();
+        special.season = 0;
+        third.playable.seasons.prepend(special);
+        hd.playable.seasons.first().items.removeFirst();
+        const auto all = seriesSeasons({third, hd, pack});
+        QCOMPARE(all.size(), 4);
+        QCOMPARE(all[0].ids, QList<qint64>{10});
+        QCOMPARE(all[1].ids, (QList<qint64>{20, 10}));
+        QCOMPARE(all[2].ids, QList<qint64>{30});
+        QCOMPARE(all.last().number, 0);
+        QVERIFY(!all[1].episodeFor(30, 3));
+        QCOMPARE(all[1].episodeFor(20, 3)->episode, 3);
+        QCOMPARE(all[1].episodeFor(20, 1)->episode, 2);
+    }
+
     void seasonMarksDoNotSplitTheTitle() {
         const QString a = titleKey(cleanTitle(S("Breaking.Bad.S01.1080p.BluRay")));
         QCOMPARE(a, S("breaking bad"));

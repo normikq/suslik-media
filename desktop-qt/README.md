@@ -14,7 +14,9 @@
 
 ## Локальная сборка Suslik Debug Qt для Windows
 
-В корне репозитория запустите `install-desktop-debug.bat`. Нужны Visual Studio Build Tools с компонентами C++ x64 и Windows SDK, CMake 3.21+, Ninja, Qt 6.5+ MSVC x64 и адрес сервера в `SITE_URL`. Для Qt вне `C:\Qt` укажите `QTDIR` или передайте `-QtDir`.
+В корне репозитория запустите `install-desktop-debug.bat`. Нужны Visual Studio Build Tools с компонентами C++ x64 и Windows SDK, CMake 3.21+, Ninja и Qt 6.5+ MSVC x64. Для Qt вне `C:\Qt` укажите `QTDIR` или передайте `-QtDir`.
+
+Скрипт берёт адрес сервера из переменной среды `site_url` (в Windows регистр не важен). Если в текущем процессе переменной нет, скрипт проверяет переменные пользователя, затем системные переменные Windows. Ключ `-SiteUrl` имеет приоритет.
 
 ```powershell
 .\install-desktop-debug.bat -Run

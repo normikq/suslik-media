@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$QtDir = $env:QTDIR,
-    [string]$SiteUrl = $env:SITE_URL,
+    [string]$SiteUrl = $env:site_url,
     [ValidateRange(1,128)][int]$Jobs = [Math]::Min(8,[Environment]::ProcessorCount),
     [switch]$NativeDebug,
     [switch]$BuildOnly,
@@ -36,9 +36,12 @@ function Import-MsvcEnvironment {
 }
 
 if ($BuildOnly -and $Run) { throw 'Use -Run without -BuildOnly.' }
+# A terminal opened before site_url was set may not have inherited it yet.
+if (!$SiteUrl) { $SiteUrl = [Environment]::GetEnvironmentVariable('site_url', 'User') }
+if (!$SiteUrl) { $SiteUrl = [Environment]::GetEnvironmentVariable('site_url', 'Machine') }
 if (!$SiteUrl) { $SiteUrl = $env:SUSLIK_SITE }
 if (!$SiteUrl -or $SiteUrl -match '[\s";]' -or ![Uri]::IsWellFormedUriString($SiteUrl,'Absolute') -or $SiteUrl -notmatch '^https?://') {
-    throw 'Set SITE_URL or pass -SiteUrl https://your-server'
+    throw 'Set site_url or pass -SiteUrl https://your-server'
 }
 if (!$QtDir) {
     $QtDir = Get-ChildItem 'C:\Qt\*\msvc*_64' -Directory -ErrorAction SilentlyContinue |

@@ -1,5 +1,6 @@
 // Перенос android/core/src/test/.../ModelTest.kt.
 #include "TestUtil.h"
+#include "suslik/core/PosterGenre.h"
 
 using namespace suslik::core;
 using namespace testutil;
@@ -36,6 +37,29 @@ class ModelTest : public QObject {
     static std::optional<QString> firstTitle(const Playable &p) { return p.seasons.value(0).items.value(0).title; }
 
 private slots:
+    void posterGenreRequiresAnimationAndOriginalLanguage() {
+        const auto classify = [](bool animated, const QString &lang) {
+            return posterGenre(posterGenreCode({{S("animation"), animated}, {S("lang"), lang}}));
+        };
+        QCOMPARE(classify(true, S("ja")), PosterGenre::Anime);
+        QCOMPARE(classify(true, S("en")), PosterGenre::Cartoon);
+        QCOMPARE(classify(false, S("ja")), PosterGenre::Other);
+        QCOMPARE(classify(true, {}), PosterGenre::Animation);
+        QCOMPARE(posterGenre(S("1")), PosterGenre::Animation);
+        QCOMPARE(posterGenre(S("0")), PosterGenre::Other);
+    }
+
+    void posterGenrePrefersSpecificQueryWithLanguage() {
+        LibraryItem item;
+        item.posterQueries = {S("Title (2024)"), S("Title")};
+        QHash<QString, PosterGenre> genres{{S("title"), PosterGenre::Anime}};
+        QCOMPARE(itemGenre(item, genres), PosterGenre::Anime);
+        genres.insert(S("title (2024)"), PosterGenre::Animation);
+        QCOMPARE(itemGenre(item, genres), PosterGenre::Anime);
+        genres.insert(S("title (2024)"), PosterGenre::Cartoon);
+        QCOMPARE(itemGenre(item, genres), PosterGenre::Cartoon);
+    }
+
     // 1. parseLibrary и Magnet
     void parseLibraryEmptyOrInvalidJson() {
         QVERIFY(parseLibrary(QJsonObject()).isEmpty());
