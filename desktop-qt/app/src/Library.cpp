@@ -184,6 +184,7 @@ void Library::restoreSnapshot() {
     const auto doc = QJsonDocument::fromJson(f.readAll());
     if (!doc.isObject()) return;
     publish(parseLibrary(doc.object()));
+    classifyAnimation(true);
     setStatus(tx(S("library.pokazana_sohranennaya_kopiya_o")), 0);
 }
 
@@ -591,7 +592,10 @@ void Library::saveAiDecisions(const QVariantMap &decisions) {
 }
 
 // ---- категории и подписи ----
-bool Library::isAnime(const LibraryItem &item) {
+bool Library::isAnime(const LibraryItem &item) const {
+    const auto genre = itemGenre(item, m_genres);
+    if (genre == PosterGenre::Anime) return true;
+    if (genre == PosterGenre::Cartoon) return false;
     const QString text = (item.m.name + QLatin1Char(' ') + item.baseTitle).toLower();
     for (const char *k : {"anime", "аниме", "[horriblesubs]", "[erai-raws]", "[subsplease]", "[judas]", "[anilibria]", "anilibria"})
         if (text.contains(S(k))) return true;
@@ -600,9 +604,7 @@ bool Library::isAnime(const LibraryItem &item) {
 
 bool Library::isCartoon(const LibraryItem &item) const {
     if (cartoonRe().match(item.m.name).hasMatch() || cartoonRe().match(item.baseTitle).hasMatch()) return true;
-    for (const QString &q : item.posterQueries)
-        if (m_animation.value(q.toLower(), false)) return true;
-    return false;
+    return itemGenre(item, m_genres) != PosterGenre::Other;
 }
 
 Category Library::category(const LibraryItem &item) const {
@@ -678,10 +680,11 @@ bool Library::titleKnown(const QString &key) {
 }
 
 void Library::recordAnimation(const QString &key, const QJsonObject &j) {
-    if (!j.contains(S("animation"))) return;
-    const bool a = j.value(S("animation")).toBool();
-    m_animIndex.put(key, QString::number(now()) + (a ? S("|1") : S("|0")));
-    if (m_animation.value(key, !a) != a) { m_animation.insert(key, a); bump(); }
+    if (!j.value(S("animation")).isBool()) return;
+    const auto code = posterGenreCode(j);
+    const auto genre = posterGenre(code);
+    m_animIndex.put(key, QString::number(now()) + QLatin1Char('|') + code);
+    if (m_genres.value(key) != genre) { m_genres.insert(key, genre); bump(); }
 }
 
 void Library::notePoster(const QString &key, const QString &path) {
@@ -760,8 +763,8 @@ void Library::image(const QString &path, std::function<void(const QByteArray &)>
     });
 }
 
-void Library::classifyAnimation() {
-    QStringList todo;
+void Library::classifyAnimation(bool cacheOnly) {
+    QStringList todo, legacy;
     for (const auto &item : m_items) {
         bool genreKnown = isCartoon(item) || isAnime(item);
         bool posterKnown = false, titleFresh = false;
@@ -769,10 +772,13 @@ void Library::classifyAnimation() {
             const QString key = q.toLower();
             if (titleKnown(key)) titleFresh = true;
             if (const auto v = m_animIndex.get(key)) {
-                if (now() - before(*v, QLatin1Char('|')).toLongLong() < 60 * DAY) {
-                    m_animation.insert(key, after(*v, QLatin1Char('|')) == QLatin1String("1"));
-                    genreKnown = true;
-                }
+                const auto code = after(*v, QLatin1Char('|'));
+                const auto age = now() - before(*v, QLatin1Char('|')).toLongLong();
+                m_genres.insert(key, posterGenre(code));
+                // Старый кеш не знает язык. Обновляем именно тот запрос, где нашли анимацию.
+                if (code == QLatin1String("1") || age >= (code == QLatin1String("1|") ? 3 : 60) * DAY)
+                    legacy << q;
+                genreKnown = true;
             }
             if (const auto p = m_posterIndex.get(key)) {
                 const QString path = after(*p, QLatin1Char('|'));
@@ -782,6 +788,8 @@ void Library::classifyAnimation() {
         if ((!genreKnown || !posterKnown || !titleFresh) && !item.posterQueries.isEmpty()) todo << item.posterQueries.first();
     }
     bump();
+    if (cacheOnly) return;
+    todo = legacy + todo;
     todo.removeDuplicates();
     m_classifyTodo = todo.mid(0, 80);
     if (m_classifyRunning) return; // идущая цепочка возьмёт новый список
@@ -867,6 +875,7 @@ void Library::requestHero(const QStringList &queries, int season) {
         m_api.get(S("/api/poster?hero=1&q=") + formEncode(q) + (season > 0 ? S("&season=%1").arg(season) : QString()),
                   [this, q, season, i, next](const ApiResult &r) {
                       if (!r.ok()) { (*next)(i + 1); return; }
+                      recordAnimation(q.toLower(), r.json);
                       Hero h;
                       auto img = [&](const char *k) {
                           const QString v = r.json.value(S(k)).toString();
