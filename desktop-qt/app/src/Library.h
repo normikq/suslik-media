@@ -193,7 +193,8 @@ private:
     void cleanUp();
     void classifyAnimation();
     void refreshTags(int round);
-    void afterSignIn();
+    void loadLibrary();
+    void notifyRefreshWaiters();
     void setAi(const QHash<qint64, std::optional<AiTitle>> &answers);
     void noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);

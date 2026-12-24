@@ -531,6 +531,8 @@
   "playertrack.subtitry": "Субтитры",
   "playertrack.vyklyuchit_subtitry": "Выключить субтитры",
   "profile.admin": "Администратор",
+  "profile.checking": "Проверяем профиль…",
+  "profile.unavailable": "Профиль недоступен",
   "profile.member": "Участник",
   "profile.user": "Пользователь",
   "search.biblioteka": "Библиотека",

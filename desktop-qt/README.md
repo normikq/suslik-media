@@ -12,6 +12,22 @@
 | `tests/` | Тесты ядра (Qt Test) — те же случаи, что в `android/core/src/test` |
 | `third_party/mpv/` | Заголовки libmpv |
 
+## Локальная сборка Suslik Debug Qt для Windows
+
+В корне репозитория запустите `install-desktop-debug.bat`. Нужны Visual Studio Build Tools с компонентами C++ x64 и Windows SDK, CMake 3.21+, Ninja и Qt 6.5+ MSVC x64. Для Qt вне `C:\Qt` укажите `QTDIR` или передайте `-QtDir`.
+
+Скрипт берёт адрес сервера из переменной среды `site_url` (в Windows регистр не важен). Если в текущем процессе переменной нет, скрипт проверяет переменные пользователя, затем системные переменные Windows. Ключ `-SiteUrl` имеет приоритет.
+
+```powershell
+.\install-desktop-debug.bat -Run
+.\install-desktop-debug.bat -NativeDebug -Jobs 4
+.\install-desktop-debug.bat -BuildOnly -QtDir C:\Qt\6.5.3\msvc2019_64
+```
+
+По умолчанию используется конфигурация проекта для диагностики (`Release` с `SM_DIAG=ON`, подробный журнал mpv, F8 для метки). Ключ `-NativeDebug` включает также CMake Debug и копирует PDB. Для него нужны отладочные DLL Qt. Ключ `-BuildOnly` пропускает установку, `-Run` запускает приложение после установки, `-NoShortcut` пропускает создание ярлыка в меню «Пуск». Адрес сервера можно задать ключом `-SiteUrl`.
+
+Скрипт собирает проект в `%LOCALAPPDATA%\SuslikBuild` и устанавливает файлы в `%LOCALAPPDATA%\Programs\Suslik Debug Qt Local` без MSI. При повторном запуске заменяет содержимое этой папки. Перед обновлением закройте локальную сборку. Локальная версия и установленная через MSI Suslik Debug Qt используют один профиль `%APPDATA%\SuslikMediaQtDebug`, поэтому перед запуском закройте и другую Debug-версию. Основная Suslik Media использует собственный профиль.
+
 ## Сборка
 
 Нужны CMake 3.21+, Qt 6.5+ (на Linux для тестов хватает 6.4 из apt), Ninja.
