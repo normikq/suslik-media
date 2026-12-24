@@ -134,6 +134,37 @@ const LibraryItem *Library::item(qint64 id) const {
     return nullptr;
 }
 
+static QString seasonKey(qint64 id, int number) {
+    return S("vmagnet:m%1:s%2").arg(id).arg(number);
+}
+
+qint64 Library::seasonVersion(const SeasonOptions &season, qint64 fallback) const {
+    auto &ui = core::Store::of(S("player_ui"));
+    for (const auto id : season.ids) {
+        const auto saved = ui.get(seasonKey(id, season.number));
+        if (saved && season.sources.contains(saved->toLongLong())) return saved->toLongLong();
+    }
+    return season.sources.contains(fallback) ? fallback : season.ids.value(0);
+}
+
+void Library::saveSeasonVersion(qint64 id, int number) {
+    const auto seasons = seriesSeasons(versionsOf(id));
+    for (const auto &s : seasons) {
+        if (s.number != number || !s.sources.contains(id)) continue;
+        auto &ui = core::Store::of(S("player_ui"));
+        const auto value = QString::number(id);
+        bool changed = false;
+        for (const auto source : s.ids) {
+            const auto key = seasonKey(source, number);
+            if (ui.get(key) == value) continue;
+            ui.put(key, value);
+            changed = true;
+        }
+        if (changed) bump();
+        break;
+    }
+}
+
 QList<LibraryItem> Library::versionsOf(qint64 magnetId) const {
     if (magnetId <= 0 || m_items.isEmpty()) return {};
     if (!m_versionsBuilt) {

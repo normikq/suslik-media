@@ -66,7 +66,10 @@ public:
     int filmIndex() const { return m_film; }
     void setFilmIndex(int i);
     QStringList seasons() const;
-    int seasonIndex() const { return m_season; }
+    int seasonIndex() const;
+    Q_INVOKABLE void chooseQuality(qint64 id);
+    Q_INVOKABLE int seasonNumber() const;
+    Q_INVOKABLE int episodeNumber() const;
     void setSeasonIndex(int i);
     QString seasonValue() const;
     QStringList episodes() const;

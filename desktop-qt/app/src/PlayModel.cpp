@@ -96,11 +96,47 @@ void PlayModel::setFilmIndex(int i) {
     fetch();
 }
 
+int PlayModel::seasonNumber() const {
+    const auto *v = item();
+    if (kind() != 1 || !v || m_season < 0 || m_season >= v->playable.seasons.size()) return -1;
+    return v->playable.seasons[m_season].season;
+}
+
+int PlayModel::episodeNumber() const {
+    if (seasonNumber() < 0) return -1;
+    return item()->playable.seasons[m_season].items.value(m_episode).episode;
+}
+
+// Индекс в карточке общий, m_season — индекс внутри текущей раздачи.
+int PlayModel::seasonIndex() const {
+    const int number = seasonNumber();
+    if (number < 0) return m_season;
+    const auto options = seriesSeasons(m_lib->versionsOf(m_id));
+    for (int i = 0; i < options.size(); ++i)
+        if (options[i].number == number) return i;
+    return -1;
+}
+
 void PlayModel::setSeasonIndex(int i) {
-    if (i == m_season) return;
-    m_season = i; m_episode = 0; m_fromStart = false;
-    emit changed();
-    fetch();
+    if (kind() != 1 || !m_lib) return;
+    const auto options = seriesSeasons(m_lib->versionsOf(m_id));
+    if (i < 0 || i >= options.size() || options[i].number == seasonNumber()) return;
+    const auto &s = options[i];
+    const auto id = m_lib->seasonVersion(s);
+    load(id, s.sources.value(id).items.first().file.path);
+}
+
+void PlayModel::chooseQuality(qint64 id) {
+    if (kind() != 1 || !m_lib) return;
+    const auto options = seriesSeasons(m_lib->versionsOf(m_id));
+    for (const auto &s : options) {
+        if (s.number != seasonNumber()) continue;
+        if (const auto *e = s.episodeFor(id, episodeNumber())) {
+            m_lib->saveSeasonVersion(id, s.number);
+            if (id != m_id) load(id, e->file.path);
+        }
+        return;
+    }
 }
 
 void PlayModel::setEpisodeIndex(int i) {
@@ -238,9 +274,9 @@ QVariantList PlayModel::films() const {
 
 QStringList PlayModel::seasons() const {
     QStringList out;
-    if (const LibraryItem *it = item(); it && m_series)
-        for (const Season &s : it->playable.seasons)
-            out << (s.season == 0 ? tx(S("library.spec_materialy")) : tx(S("library.season_sezon"), {{"season", num(s.season)}}));
+    if (m_lib && kind() == 1)
+        for (const auto &s : seriesSeasons(m_lib->versionsOf(m_id)))
+            out << (s.number == 0 ? tx(S("library.spec_materialy")) : tx(S("library.season_sezon"), {{"season", num(s.number)}}));
     return out;
 }
 
@@ -293,11 +329,11 @@ void PlayModel::toggleMine() { if (const LibraryItem *it = item()) m_lib->setMin
 void PlayModel::toggleFavorite() { if (const LibraryItem *it = item()) m_lib->setFavorite(m_id, !it->m.favorite); }
 
 bool PlayModel::hasMultipleVersions() const {
-    return m_lib && m_id > 0 && m_lib->versionsOf(m_id).size() > 1;
+    return versionIds().size() > 1;
 }
 
 QString PlayModel::versionLabel() const {
-    if (!m_lib || m_id <= 0 || !hasMultipleVersions()) return {};
+    if (!m_lib || m_id <= 0) return {};
     const LibraryItem *it = item();
     if (!it) return {};
     const MFile cur = currentFile();
@@ -315,7 +351,14 @@ QString PlayModel::versionTitle() const {
 QVariantList PlayModel::versionIds() const {
     QVariantList out;
     if (!m_lib) return out;
-    for (const auto &v : m_lib->versionsOf(m_id)) out << v.m.id;
+    const auto versions = m_lib->versionsOf(m_id);
+    if (kind() == 1) {
+        for (const auto &s : seriesSeasons(versions))
+            if (s.number == seasonNumber())
+                for (auto id : s.ids) out << id;
+    } else {
+        for (const auto &v : versions) out << v.m.id;
+    }
     return out;
 }
 

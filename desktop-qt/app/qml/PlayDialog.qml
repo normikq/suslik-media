@@ -225,17 +225,18 @@ Sheet {
                 Selector { width: (parent.width - 12) / 2; label: Ui.tx("library.seriya"); value: m.episodeValue; items: m.episodes; onPicked: (i) => m.episodeIndex = i }
             }
             Item {
-                visible: m.hasMultipleVersions
+                visible: m.hasMultipleVersions || m.kind === 1
                 width: parent.width
                 height: 52
                 Btn {
                     id: verBtn
+                    enabled: m.hasMultipleVersions
                     anchors.bottom: parent.bottom
                     width: parent.width; height: 42
                     hoverUp: 1
                     onClicked: {
                         const t = m.versionTitle, ids = m.versionIds
-                        d.open = false
+                        if (m.kind !== 1) d.open = false
                         d.changeVersion(t, ids)
                     }
                     Rectangle {
@@ -256,8 +257,8 @@ Sheet {
                         Text {
                             id: changeLbl
                             anchors.verticalCenter: parent.verticalCenter
-                            text: Ui.tx("library.vyberite_versiyu")
-                            color: Theme.accent; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13
+                            text: m.kind === 1 ? Ui.tx("player.kachestvo") : Ui.tx("library.vyberite_versiyu")
+                            color: verBtn.enabled ? Theme.accent : Theme.muted; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13
                         }
                     }
                 }

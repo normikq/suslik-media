@@ -71,6 +71,8 @@ public:
     const LibraryItem *item(qint64 id) const;
     /// Все версии одного фильма / сериала, сгруппированные groupVersions.
     QList<core::LibraryItem> versionsOf(qint64 magnetId) const;
+    qint64 seasonVersion(const core::SeasonOptions &season, qint64 fallback = 0) const;
+    void saveSeasonVersion(qint64 id, int number);
     /// Профиль медиафайла от сервера (/api/tags profiles).
     std::optional<core::PartyVariant> serverProfile(qint64 magnetId) const;
     /// Раздачи только с озвучкой: в медиатеке их нет, предпросмотру «Озвучки» нужны их файлы.

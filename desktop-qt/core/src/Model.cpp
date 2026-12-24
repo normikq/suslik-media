@@ -1055,6 +1055,35 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(c
     return {shown, versions};
 }
 
+const Episode *SeasonOptions::episodeFor(qint64 id, int episode) const {
+    const auto source = sources.constFind(id);
+    if (source == sources.cend() || source->items.isEmpty()) return nullptr;
+    for (const auto &e : source->items)
+        if (e.episode == episode) return &e;
+    return &source->items.first();
+}
+
+QList<SeasonOptions> seriesSeasons(const QList<LibraryItem> &versions) {
+    QList<SeasonOptions> out;
+    for (const auto &v : versions) {
+        if (!v.playable.isSeries() || isCollection(v.playable, &v.m)) continue;
+        for (const auto &s : v.playable.seasons) {
+            if (s.items.isEmpty()) continue;
+            auto it = std::find_if(out.begin(), out.end(), [&](const auto &o) { return o.number == s.season; });
+            if (it == out.end()) {
+                out.append(SeasonOptions{s.season, {}, {}});
+                it = out.end() - 1;
+            }
+            if (!it->sources.contains(v.m.id)) it->ids << v.m.id;
+            it->sources.insert(v.m.id, s);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) {
+        return (a.number == 0 ? INT_MAX : a.number) < (b.number == 0 ? INT_MAX : b.number);
+    });
+    return out;
+}
+
 QList<MFile> subtitlesFor(const Magnet &m, const MFile &video) {
     QList<MFile> subs;
     for (const MFile &f : m.files)

@@ -17,6 +17,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -352,7 +353,10 @@ void PlayerModel::begin() {
         else m_activeVariantKey = watchKey(m_index);
     }
     const QString mag = m_activeVariantKey.section(QLatin1Char('|'), 0, 0);
-    if (!mag.isEmpty()) {
+    const auto season = m_req.markerQueries.value(m_index).season;
+    if (season && m_lib && !mag.isEmpty()) {
+        m_lib->saveSeasonVersion(mag.toLongLong(), *season);
+    } else if (!mag.isEmpty()) {
         putUi(S("vmagnet:") + seriesKey(), mag);
         for (const auto &v : m_req.variants) {
             const QString vMag = v.key.section(QLatin1Char('|'), 0, 0);
@@ -728,8 +732,15 @@ void PlayerModel::playEntry(int i) {
     m_variantCustom.clear();
     rebuildVariantsForEntry(i);
 
-    const QString prefMag = pref(S("vmagnet")).value_or(QString());
-    const QString prefQ = pref(S("vquality")).value_or(QString());
+    const auto season = m_req.markerQueries.value(i).season;
+    QString prefMag, prefQ;
+    if (season && m_lib) {
+        for (const auto &s : seriesSeasons(m_lib->versionsOf(m_req.magnetId)))
+            if (s.number == *season) prefMag = num(m_lib->seasonVersion(s, m_req.magnetId));
+    } else {
+        prefMag = pref(S("vmagnet")).value_or(QString());
+        prefQ = pref(S("vquality")).value_or(QString());
+    }
     core::PartyVariant targetVar;
     bool foundTarget = false;
     if (!prefMag.isEmpty()) {
@@ -794,6 +805,7 @@ void PlayerModel::playEntry(int i) {
             const QString newUrl = r.json.value(S("url")).toString();
             self->m_currentUrl = newUrl;
             self->m_supervisor.setBitrateMbps(targetVar.bitrate);
+            self->updateVariantTitle();
 
             QList<core::CustomTrack> customTracks;
             QStringList sidecarAudio, newSubs;
@@ -1774,6 +1786,15 @@ QString PlayerModel::hostVariantKey() const {
     return p->fileKey();
 }
 
+void PlayerModel::updateVariantTitle() {
+    // M3U хранит имя исходной раздачи даже после смены потока.
+    if (!m_req.markerQueries.value(m_index).season) return;
+    const auto path = m_activeVariantKey.section(QLatin1Char('|'), 1);
+    if (path.isEmpty()) return;
+    m_title = QFileInfo(QDir::fromNativeSeparators(path)).completeBaseName();
+    emit entryChanged();
+}
+
 void PlayerModel::switchVariant(const QString &variantKey) {
     if (variantKey.isEmpty() || variantKey == m_activeVariantKey || m_switchingVariant) return;
     if (!m_open || m_closing || !m_lib) return;
@@ -1805,6 +1826,7 @@ void PlayerModel::switchVariant(const QString &variantKey) {
         const QString prevVariantKey = self->m_activeVariantKey;
         self->m_activeVariantKey = variantKey;
         self->m_currentUrl = newUrl;
+        self->updateVariantTitle();
         QString qv;
         for (const auto &v : self->m_req.variants) {
             if (v.key == variantKey) {
@@ -1820,7 +1842,10 @@ void PlayerModel::switchVariant(const QString &variantKey) {
             if (!self->m_canonicalId.isEmpty()) self->putUi(S("vquality:c") + self->m_canonicalId, qv);
         }
         const QString mag = variantKey.section(QLatin1Char('|'), 0, 0);
-        if (!mag.isEmpty()) {
+        const auto season = self->m_req.markerQueries.value(self->m_index).season;
+        if (season && self->m_lib && !mag.isEmpty()) {
+            self->m_lib->saveSeasonVersion(mag.toLongLong(), *season);
+        } else if (!mag.isEmpty()) {
             self->putUi(S("vmagnet:") + self->seriesKey(), mag);
             for (const auto &v : self->m_req.variants) {
                 const QString vMag = v.key.section(QLatin1Char('|'), 0, 0);

@@ -332,6 +332,7 @@ private:
     QHash<QString, QString> m_sidePaths;
     QHash<QString, std::pair<QString, QString>> m_sideTitles;
     int m_index = 0;
+    void updateVariantTitle();
     QString m_title, m_currentUrl;
     QString m_seriesTitle;
     quint64 m_gen = 0;
