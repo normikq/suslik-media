@@ -3,18 +3,19 @@ import QtQuick
 // «Какую версию включить?» (VersionPicker.kt): строка на раздачу — качество, размер, сколько посмотрено.
 Sheet {
     id: vp
+    property var seriesModel
     property var page
     property string title
     property var ids: []
-    readonly property var sections: open && page ? (lib.version, page.versionRows(ids)) : []
-    maxWidth: 560
+    readonly property var sections: open && page ? (lib.version, page.versionRows(ids, seriesModel ? seriesModel.seasonNumber() : -1, seriesModel ? seriesModel.episodeNumber() : -1)) : []
+    maxWidth: 612
     onDismissed: open = false
 
-    Text { text: Ui.tx("library.vyberite_versiyu"); color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20 }
+    Text { text: vp.seriesModel ? Ui.tx("player.kachestvo") : Ui.tx("library.vyberite_versiyu"); color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20 }
     Text {
         width: parent.width
         topPadding: 4; bottomPadding: 14
-        text: vp.title + " · " + (vp.page ? vp.page.versionsLabel(vp.ids.length) : "")
+        text: vp.title + (vp.seriesModel ? " · " + vp.seriesModel.seasonValue : "") + " · " + (vp.page ? vp.page.versionsLabel(vp.ids.length) : "")
         color: Theme.muted; font.family: Theme.onest; font.pixelSize: 14
         elide: Text.ElideRight
     }
@@ -45,20 +46,29 @@ Sheet {
                         Btn {
                             id: row
                             required property var modelData
+                            readonly property bool highlighted: vp.seriesModel
+                                ? modelData.id === vp.seriesModel.magnetId : !!modelData.isLastPlayed
                             width: list.width
-                            height: rc.implicitHeight + 22
+                            height: rc.implicitHeight + 30
                             hoverUp: 1
-                            onClicked: { const id = modelData.id, p = vp.page; vp.open = false; p.chooseVersion(id) }
+                            onClicked: {
+                                const id = modelData.id
+                                const target = vp.seriesModel || vp.page
+                                const isSeason = !!vp.seriesModel
+                                vp.open = false
+                                if (isSeason) target.chooseQuality(id)
+                                else target.chooseVersion(id)
+                            }
                             Rectangle {
                                 anchors.fill: parent
                                 radius: 14
-                                color: row.modelData.isLastPlayed ? (row.hovered ? "#332563EB" : "#202563EB") : (Theme.simple ? (row.hovered ? "#1B2640" : "#141B2C") : (row.hovered ? Theme.glassFillHover : Theme.glassFill))
-                                border.color: row.modelData.isLastPlayed ? (row.hovered ? "#9960A5FA" : Theme.accentEdge) : (row.hovered ? Theme.glassEdgeHover : Theme.glassEdge)
-                                border.width: row.modelData.isLastPlayed ? 1.5 : 1
+                                color: row.highlighted ? (row.hovered ? Theme.accentEdge : Theme.accentSoft) : (row.hovered ? Theme.glassFillHover : Theme.glassFill)
+                                border.color: row.highlighted ? (row.hovered ? Theme.accent : Theme.accentEdge) : (row.hovered ? Theme.glassEdgeHover : Theme.glassEdge)
+                                border.width: row.highlighted ? 1.5 : 1
                             }
                             Column {
                                 id: rc
-                                x: 14; y: 11; width: parent.width - 28
+                                x: 18; y: 15; width: parent.width - 36
                                 Item {
                                     width: parent.width; height: Math.max(hd.implicitHeight, rightBox.implicitHeight)
                                     Text {
@@ -80,11 +90,11 @@ Sheet {
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 8
                                         Rectangle {
-                                            visible: !!row.modelData.isLastPlayed
+                                            visible: !!row.highlighted
                                             anchors.verticalCenter: parent.verticalCenter
                                             height: 20
                                             radius: 10
-                                            color: "#332563EB"
+                                            color: Theme.accentSoft
                                             border.color: Theme.accentEdge
                                             width: lastPlayedRow.width + 14
                                             Row {
@@ -96,10 +106,10 @@ Sheet {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                 }
                                                 Text {
-                                                    text: Ui.tx("library.poslednyaya_versiya")
+                                                    text: Ui.tx(vp.seriesModel ? "library.selected_version" : "library.poslednyaya_versiya")
                                                     color: Theme.accent
                                                     font.family: Theme.onest
-                                                    font.weight: Font.SemiBold
+                                                    font.weight: Font.DemiBold
                                                     font.pixelSize: 11
                                                     anchors.verticalCenter: parent.verticalCenter
                                                 }

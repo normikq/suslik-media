@@ -21,11 +21,14 @@ Item {
 
     function say(text) { toast.show(text) }
 
-    VersionPicker { id: versionPicker }
     PlayDialog {
         id: playDialog
         onPlay: player.start(playDialog.model)
         onChangeVersion: (title, ids) => d.versions(d.page || d.defaultPage, title, ids)
+    }
+    VersionPicker {
+        id: versionPicker
+        seriesModel: playDialog.open && playDialog.model.kind === 1 ? playDialog.model : null
     }
     AiDialog { id: aiDialog }
 

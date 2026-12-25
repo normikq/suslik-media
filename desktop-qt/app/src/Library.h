@@ -2,6 +2,7 @@
 #include "suslik/core/Auth.h"
 #include "suslik/core/Model.h"
 #include "suslik/core/Party.h"
+#include "suslik/core/PosterGenre.h"
 
 #include <QHash>
 #include <QJsonObject>
@@ -70,6 +71,8 @@ public:
     const LibraryItem *item(qint64 id) const;
     /// Все версии одного фильма / сериала, сгруппированные groupVersions.
     QList<core::LibraryItem> versionsOf(qint64 magnetId) const;
+    qint64 seasonVersion(const core::SeasonOptions &season, qint64 fallback = 0) const;
+    void saveSeasonVersion(qint64 id, int number);
     /// Профиль медиафайла от сервера (/api/tags profiles).
     std::optional<core::PartyVariant> serverProfile(qint64 magnetId) const;
     /// Раздачи только с озвучкой: в медиатеке их нет, предпросмотру «Озвучки» нужны их файлы.
@@ -106,7 +109,7 @@ public:
     QString typeLabel(const LibraryItem &item) const;
     QString titleOf(const LibraryItem &item) const;
     bool isCartoon(const LibraryItem &item) const;
-    static bool isAnime(const LibraryItem &item);
+    bool isAnime(const LibraryItem &item) const;
     /// Отметки для постера: от сервера (ffprobe), а пока он не ответил — по именам.
     QStringList tagsOf(const LibraryItem &item) const;
     /// Сколько фильмов в каждой категории (на странице «Моя медиатека» — среди своих).
@@ -191,9 +194,10 @@ private:
     void applyProfile(const std::optional<UserProfile> &u);
     void pollDeviceAuth();
     void cleanUp();
-    void classifyAnimation();
+    void classifyAnimation(bool cacheOnly = false);
     void refreshTags(int round);
-    void afterSignIn();
+    void loadLibrary();
+    void notifyRefreshWaiters();
     void setAi(const QHash<qint64, std::optional<AiTitle>> &answers);
     void noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);
@@ -223,7 +227,7 @@ private:
     bool m_bumpQueued = false;
     qint64 m_bumpAt = 0; // когда страницы пересчитывались в последний раз
 
-    QHash<QString, bool> m_animation;           // запрос постера (нижний регистр) → TMDB: Animation
+    QHash<QString, PosterGenre> m_genres;
     QHash<QString, QString> m_posterPaths;      // запрос → путь картинки
     QHash<QString, QString> m_ruTitles;         // запрос → русское название TMDB
     QHash<qint64, QStringList> m_serverTags;    // id → отметки сервера

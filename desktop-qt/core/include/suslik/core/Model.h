@@ -206,6 +206,14 @@ QList<VersionSection> versionSections(const QList<LibraryItem> &versions);
 QString versionLine(const LibraryItem &v, bool inSection = false);
 
 using PosterOf = std::function<std::optional<QString>(const LibraryItem &)>;
+struct SeasonOptions {
+    int number;
+    QList<qint64> ids;
+    QHash<qint64, Season> sources;
+    const Episode *episodeFor(qint64 id, int episode) const;
+};
+QList<SeasonOptions> seriesSeasons(const QList<LibraryItem> &versions);
+
 /// Один фильм или сериал, добавленный несколько раз: одна плитка. second — id показанного → все версии по порядку.
 std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(const QList<LibraryItem> &list, const PosterOf &posterOf = {});
 

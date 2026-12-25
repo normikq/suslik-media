@@ -70,7 +70,7 @@ public:
     Q_INVOKABLE void setFavoriteGroup(qint64 id, bool on);
     Q_INVOKABLE void askAi(qint64 id);
     /// «Какую версию включить?»: разделы [{title, rows: [{id, heading, size, name, fraction}]}].
-    Q_INVOKABLE QVariantList versionRows(const QVariantList &ids) const;
+    Q_INVOKABLE QVariantList versionRows(const QVariantList &ids, int season, int episode) const;
     /// Выбрали версию: фильм играет, сериал — с места, где остановились (или с первой серии).
     Q_INVOKABLE void chooseVersion(qint64 id);
     /// «3 версии».
@@ -90,6 +90,8 @@ private:
     void changed();
     void rebuild();
     QVariantMap tileOf(const LibraryItem &item, const QList<LibraryItem> &versions) const;
+    std::pair<qint64, MFile> seriesTarget(qint64 id, const QList<SeasonOptions> &options) const;
+    QHash<qint64, int> m_selectedSeason;
     std::optional<MFile> currentFile(const LibraryItem &item) const;
     QList<LibraryItem> group(qint64 id) const;
 

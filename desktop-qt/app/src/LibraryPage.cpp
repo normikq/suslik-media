@@ -240,28 +240,39 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     t[S("ownMine")] = m.mine;
     t[S("ownFavorite")] = m.favorite;
     t[S("versions")] = versions.size() > 1 ? versionsWord(int(versions.size())) : QString();
-    t[S("tags")] = collapseTags(tags);
-    const auto cur = currentFile(item);
+    const auto options = item.playable.isSeries() && !isCollection(item.playable, &m)
+        ? seriesSeasons(m_lib->versionsOf(m.id)) : QList<SeasonOptions>{};
+    const auto target = seriesTarget(m.id, options);
+    const auto *selected = target.first ? m_lib->item(target.first) : nullptr;
+    const auto &source = selected ? *selected : item;
+    t[S("tags")] = collapseTags(selected ? m_lib->tagsOf(source) : tags);
+    const auto cur = selected ? std::optional<MFile>(target.second) : currentFile(item);
     std::optional<QString> media;
     if (cur) {
-        media = m_lib->cachedMediaLine(m.id, *cur);
-        if (!media && m.ready()) const_cast<Library *>(m_lib)->requestMediaLine(m.id, *cur);
+        media = m_lib->cachedMediaLine(source.m.id, *cur);
+        if (!media && m.ready()) const_cast<Library *>(m_lib)->requestMediaLine(source.m.id, *cur);
     }
-    const auto serverProf = m_lib->serverProfile(m.id);
-    auto dims = cur ? m_lib->cachedMediaDimensions(m.id, cur->path) : std::pair{0, 0};
-    if (dims.first <= 0 && dims.second <= 0 && cur) dims = guessDims(item.m.name, cur->name, serverProf);
-    const auto specs = itemSpecs(item, media, serverProf, dims);
+    const auto serverProf = m_lib->serverProfile(source.m.id);
+    auto dims = cur ? m_lib->cachedMediaDimensions(source.m.id, cur->path) : std::pair{0, 0};
+    if (dims.first <= 0 && dims.second <= 0 && cur) dims = guessDims(source.m.name, cur->name, serverProf);
+    const auto specs = itemSpecs(source, media, serverProf, dims);
     t[S("specs1")] = specs.first;
     t[S("specs2")] = specs.second;
     // полоска внизу: прогресс просмотра или загрузки
     double bar = 0;
     if (cur && m.ready()) {
-        if (const auto w = m_lib->watchInfo(watchKey(m.id, *cur)); w && w->fraction() > 0.01f) bar = w->watched() ? 1.0 : w->fraction();
+        if (const auto w = m_lib->watchInfo(watchKey(source.m.id, *cur)); w && w->fraction() > 0.01f) bar = w->watched() ? 1.0 : w->fraction();
     } else if (m.downloading() && m.size > 0) bar = m.progress();
     t[S("bar")] = bar;
     // меню правой кнопки
     QVariantList seasons;
-    if (item.playable.isSeries())
+    if (!options.isEmpty()) {
+        for (const auto &s : options) {
+            const auto count = s.sources.value(m_lib->seasonVersion(s)).items.size();
+            seasons << (s.number == 0 ? tx(S("library.spec_materialy"))
+                : tx(S("library.sezon_season_size_ser"), {{"season", QString::number(s.number)}, {"size", QString::number(count)}}));
+        }
+    } else if (item.playable.isSeries())
         for (const Season &s : item.playable.seasons)
             seasons << tx(S("library.sezon_season_size_ser"), {{"season", QString::number(s.season)}, {"size", QString::number(s.items.size())}});
     t[S("seasons")] = seasons;
@@ -448,11 +459,50 @@ void LibraryPage::rebuild() {
 }
 
 void LibraryPage::chooseSeason(qint64 id, int seasonIndex) {
-    m_season.insert(id, {seasonIndex, 0});
+    const auto options = seriesSeasons(m_lib->versionsOf(id));
+    if (seasonIndex >= 0 && seasonIndex < options.size()) m_selectedSeason[id] = options[seasonIndex].number;
+    else m_season.insert(id, {seasonIndex, 0});
     rebuild();
 }
 
+std::pair<qint64, MFile> LibraryPage::seriesTarget(qint64 id, const QList<SeasonOptions> &options) const {
+    if (options.isEmpty()) return {};
+    const auto *selected = &options.first();
+    qint64 latest = 0, fallback = 0;
+    int episode = -1;
+    const int requested = m_selectedSeason.value(id, -1);
+    for (const auto &s : options) {
+        if (requested >= 0) {
+            if (s.number == requested) selected = &s;
+            continue;
+        }
+        for (const auto source : s.ids) {
+            const auto saved = m_lib->lastEpisode(source);
+            for (const auto &e : s.sources.constFind(source)->items) {
+                const auto w = m_lib->watchInfo(watchKey(source, e.file));
+                if ((w && w->at > latest) || (!fallback && saved == e.file.path)) {
+                    selected = &s;
+                    fallback = source;
+                    latest = w ? w->at : 0;
+                    episode = e.episode;
+                }
+            }
+        }
+    }
+    const auto source = m_lib->seasonVersion(*selected, fallback);
+    return {source, selected->episodeFor(source, episode)->file};
+}
+
 void LibraryPage::open(qint64 id) {
+    const auto *root = m_lib->item(id);
+    if (root && root->playable.isSeries() && !isCollection(root->playable, &root->m)) {
+        const auto [source, file] = seriesTarget(id, seriesSeasons(m_lib->versionsOf(id)));
+        if (source) {
+            m_lib->saveEpisode(source, file.path);
+            emit playRequested(source, file.path);
+            return;
+        }
+    }
     const auto vs = m_versionsOf.value(id);
     if (vs.size() > 1) {
         auto &ui = core::Store::of(S("player_ui"));
@@ -507,6 +557,21 @@ void LibraryPage::open(qint64 id) {
 }
 
 void LibraryPage::openContinue(qint64 id, const QString &path) {
+    const auto options = seriesSeasons(m_lib->versionsOf(id));
+    for (const auto &s : options) {
+        const auto source = s.sources.constFind(id);
+        if (source == s.sources.cend()) continue;
+        for (const auto &e : source->items) {
+            if (e.file.path != path) continue;
+            const auto preferred = m_lib->seasonVersion(s, id);
+            const auto *target = s.episodeFor(preferred, e.episode);
+            if (target && target->episode == e.episode) {
+                m_lib->saveEpisode(preferred, target->file.path);
+                emit playRequested(preferred, target->file.path);
+                return;
+            }
+        }
+    }
     m_lib->saveEpisode(id, path);
     emit playRequested(id, path);
 }
@@ -533,14 +598,34 @@ void LibraryPage::showAi(qint64 id) {
     emit m_lib->aiPanelRequested(known, QString());
 }
 
-QVariantList LibraryPage::versionRows(const QVariantList &ids) const {
+QVariantList LibraryPage::versionRows(const QVariantList &ids, int season, int episode) const {
+    QList<LibraryItem> vs;
+    for (const auto &v : ids)
+        if (const LibraryItem *it = m_lib->item(v.toLongLong())) vs << *it;
+    const auto options = seriesSeasons(vs);
+    // В списке качества показываем количество серий и размер только выбранного сезона.
+    if (season >= 0) {
+        for (auto &v : vs) {
+            v.playable.seasons.removeIf([season](const Season &s) { return s.season != season; });
+            v.m.size = 0;
+            for (const auto &s : std::as_const(v.playable.seasons))
+                for (const auto &e : s.items) v.m.size += e.file.size;
+        }
+    }
+    auto fileFor = [&](const LibraryItem &v) -> std::optional<MFile> {
+        for (const auto &s : options)
+            if (s.number == season)
+                if (const auto *e = s.episodeFor(v.m.id, episode)) return e->file;
+        return currentFile(v);
+    };
     qint64 lastPlayedId = -1;
     qint64 latestAt = 0;
     for (const auto &vVal : ids) {
         const qint64 vid = vVal.toLongLong();
         if (const LibraryItem *it = m_lib->item(vid)) {
             std::optional<WatchInfo> w;
-            if (it->playable.isSeries()) { if (auto lw = m_lib->lastWatched(it->m)) w = lw->second; }
+            if (season >= 0) { if (auto f = fileFor(*it)) w = m_lib->watchInfo(watchKey(vid, *f)); }
+            else if (it->playable.isSeries()) { if (auto lw = m_lib->lastWatched(it->m)) w = lw->second; }
             else if (it->playable.isMovie()) w = m_lib->watchInfo(watchKey(it->m.id, it->playable.file));
             if (w && w->at > latestAt) {
                 latestAt = w->at;
@@ -548,17 +633,16 @@ QVariantList LibraryPage::versionRows(const QVariantList &ids) const {
             }
         }
     }
-    QList<LibraryItem> vs;
-    for (const auto &v : ids)
-        if (const LibraryItem *it = m_lib->item(v.toLongLong())) vs << *it;
     QVariantList out;
-    for (const VersionSection &sec : versionSections(vs)) {
+    const auto sections = season >= 0 ? QList<VersionSection>{{std::nullopt, sortVersions(vs)}} : versionSections(vs);
+    for (const VersionSection &sec : sections) {
         QVariantList rows;
         for (const LibraryItem &v : sec.items) {
             std::optional<WatchInfo> w;
-            if (v.playable.isSeries()) { if (auto lw = m_lib->lastWatched(v.m)) w = lw->second; }
+            const auto cur = fileFor(v);
+            if (season >= 0 && cur) w = m_lib->watchInfo(watchKey(v.m.id, *cur));
+            else if (v.playable.isSeries()) { if (auto lw = m_lib->lastWatched(v.m)) w = lw->second; }
             else if (v.playable.isMovie()) w = m_lib->watchInfo(watchKey(v.m.id, v.playable.file));
-            const auto cur = currentFile(v);
             std::optional<QString> media;
             if (cur) {
                 media = m_lib->cachedMediaLine(v.m.id, *cur);
@@ -578,7 +662,7 @@ QVariantList LibraryPage::versionRows(const QVariantList &ids) const {
             }
 
             QStringList heading;
-            for (const QString &h : {versionLine(v, sec.title.has_value()), base.join(S(" • "))})
+            for (const QString &h : {versionLine(v, season >= 0 || sec.title.has_value()), base.join(S(" • "))})
                 if (!h.trimmed().isEmpty()) heading << h;
             QVariantMap r;
             r[S("id")] = v.m.id;
