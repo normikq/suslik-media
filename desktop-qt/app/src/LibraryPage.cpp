@@ -403,8 +403,7 @@ void LibraryPage::rebuild() {
             e[S("poster")] = m_lib->posterPath(queries);
             const auto season = watchedSeason(item, target.path);
             const int heroSeason = season ? season->season : 0;
-            const auto hero = m_lib->cachedHero(queries, heroSeason);
-            if (!hero) m_lib->requestHero(queries, heroSeason);
+            const auto hero = m_lib->heroFor(item, heroSeason, coll ? &target : nullptr);
             e[S("backdrop")] = hero ? hero->backdrop : QString();
             e[S("logo")] = hero ? hero->logo : QString();
             e[S("overview")] = hero ? hero->overview : QString();
@@ -412,6 +411,9 @@ void LibraryPage::rebuild() {
             e[S("title")] = coll ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, target)) : m_lib->titleOf(item);
             QStringList chips;
             if (hero && !hero->year.isEmpty()) chips << hero->year;
+            else if (!coll) {
+                if (const auto year = releaseYear(item)) chips << QString::number(*year);
+            }
             chips << m_lib->typeLabel(item);
             const auto films = collectionFilms(item);
             if (!films.isEmpty()) chips << filmCountRu(int(films.size()));

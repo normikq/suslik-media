@@ -883,12 +883,19 @@ void Library::refreshTags(int round) {
 }
 
 // ---- «Продолжить просмотр»: баннер ----
-static QString heroKey(const QString &q, int season) { return season > 0 ? q.toLower() + S("|s") + QString::number(season) : q.toLower(); }
-
-std::optional<Library::Hero> Library::cachedHero(const QStringList &queries, int season) const {
-    for (const QString &q : queries) {
-        const auto it = m_heroes.constFind(heroKey(q, season));
-        if (it != m_heroes.cend()) return *it;
+std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int season, const MFile *collectionFile) {
+    const bool series = item.playable.isSeries() && !isCollection(item.playable, &item.m);
+    const QStringList queries = series ? seriesHeroQueries(item)
+        : collectionFile ? continueItemPosterQueries(item, *collectionFile) : item.posterQueries;
+    if (queries.isEmpty()) return std::nullopt;
+    // Запасной запрос может совпасть у разных экранизаций.
+    const QString key = QString::number(series) + S("|") + QString::number(season) + S("|")
+        + queries.join(QChar(0x1f)).toLower();
+    const auto hit = m_heroes.constFind(key);
+    if (hit != m_heroes.cend()) return *hit;
+    if (!m_heroAsked.contains(key)) {
+        m_heroAsked.insert(key);
+        requestHero(queries, season, series, key, 0);
     }
     return std::nullopt;
 }
@@ -896,42 +903,38 @@ std::optional<Library::Hero> Library::cachedHero(const QStringList &queries, int
 QString Library::backdropFor(qint64 magnetId) {
     const auto *entry = item(magnetId);
     if (!entry) return {};
-    const auto hero = cachedHero(entry->posterQueries, 0);
-    if (!hero) requestHero(entry->posterQueries, 0);
+    const auto hero = heroFor(*entry);
     return hero ? hero->backdrop : QString();
 }
 
-void Library::requestHero(const QStringList &queries, int season) {
-    if (queries.isEmpty() || cachedHero(queries, season)) return;
-    const QString first = heroKey(queries.first(), season);
-    if (m_heroAsked.contains(first)) return;
-    m_heroAsked.insert(first);
-    // по запросам по очереди: первый, у которого сервер что-то знает
-    auto next = std::make_shared<std::function<void(int)>>();
-    *next = [this, queries, season, next](int i) {
-        if (i >= queries.size()) return;
-        const QString q = queries[i];
-        m_api.get(S("/api/poster?hero=1&q=") + formEncode(q) + (season > 0 ? S("&season=%1").arg(season) : QString()),
-                  [this, q, season, i, next](const ApiResult &r) {
-                      if (!r.ok()) { (*next)(i + 1); return; }
-                      recordAnimation(q.toLower(), r.json);
-                      Hero h;
-                      auto img = [&](const char *k) {
-                          const QString v = r.json.value(S(k)).toString();
-                          return v.startsWith(QLatin1String("/api/poster/img/")) ? v : QString();
-                      };
-                      h.backdrop = img("backdrop"); // только широкий кадр: растянутый постер выглядит сломанным
-                      h.logo = img("logo");
-                      h.overview = r.json.value(S("overview")).toString();
-                      h.year = r.json.value(S("year")).toVariant().toString();
-                      h.rating = r.json.value(S("rating")).toDouble();
-                      h.title = r.json.value(S("title")).toString();
-                      if (h.backdrop.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.rating <= 0) { (*next)(i + 1); return; }
-                      m_heroes.insert(heroKey(q, season), h);
-                      emit heroReady();
-                  });
-    };
-    (*next)(0);
+void Library::requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index) {
+    if (index >= queries.size()) return;
+    const QString q = queries[index];
+    m_api.get(S("/api/poster?hero=1&q=") + formEncode(q) + (season > 0 ? S("&season=%1").arg(season) : QString()),
+              [this, queries, q, season, series, key, index](const ApiResult &r) {
+                  if (!r.ok() || (series && r.json.value(S("type")).toString() != S("tv"))) {
+                      requestHero(queries, season, series, key, index + 1);
+                      return;
+                  }
+                  recordAnimation(q.toLower(), r.json);
+                  auto img = [&](const char *k) {
+                      const QString v = r.json.value(S(k)).toString();
+                      return v.startsWith(QLatin1String("/api/poster/img/")) ? v : QString();
+                  };
+                  Hero h;
+                  h.backdrop = img("backdrop");
+                  h.logo = img("logo");
+                  h.overview = r.json.value(S("overview")).toString();
+                  h.year = r.json.value(S("year")).toVariant().toString();
+                  h.rating = r.json.value(S("rating")).toDouble();
+                  h.title = r.json.value(S("title")).toString();
+                  if (h.backdrop.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.rating <= 0) {
+                      requestHero(queries, season, series, key, index + 1);
+                      return;
+                  }
+                  m_heroes.insert(key, h);
+                  emit heroReady();
+              });
 }
 
 // ---- строка о видео ----

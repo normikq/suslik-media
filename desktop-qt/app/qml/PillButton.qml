@@ -5,6 +5,7 @@ Btn {
     id: b
     property string text
     property string icon
+    property real iconRotation: 0
     property bool active: false
     hoverUp: 1.02
     implicitWidth: row.implicitWidth + 28
@@ -22,8 +23,14 @@ Btn {
         id: row
         anchors.centerIn: parent
         spacing: 6
-        Icon { visible: b.icon !== ""; name: b.icon; size: 14; color: b.active ? Theme.accentHover : Theme.muted; anchors.verticalCenter: parent.verticalCenter }
+        Icon {
+            visible: b.icon !== ""
+            name: b.icon; size: 14; rotation: b.iconRotation
+            color: b.active ? Theme.accentHover : Theme.muted
+            anchors.verticalCenter: parent.verticalCenter
+        }
         Text {
+            visible: b.text !== ""
             text: b.text
             color: b.fg
             font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13

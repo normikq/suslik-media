@@ -67,7 +67,6 @@ Rectangle {
                 id: nav
                 width: parent.width
                 spacing: 4
-                SectionTitle { text: Ui.tx("sidebar.kollektsiya") }
                 NavItem {
                     id: homeItem
                     width: parent.width; expanded: side.expanded; icon: "home"
@@ -121,25 +120,6 @@ Rectangle {
                 Rectangle { anchors.fill: parent; radius: 12; color: fold.hovered ? "#0FFFFFFF" : "transparent" }
                 Icon { anchors.centerIn: parent; size: 14; name: side.collapsed ? "chevronRight" : "chevronLeft"; color: fold.hovered ? "white" : Theme.muted }
                 onClicked: { side.collapsed = !side.collapsed; Ui.setSetting("sidebar_collapsed", side.collapsed ? "1" : "") }
-            }
-        }
-    }
-
-    // У свёрнутой панели остаётся только линия.
-    component SectionTitle: Column {
-        property string text
-        width: nav.width
-        topPadding: 6
-        Rectangle { width: parent.width; height: 1; color: "#1AFFFFFF" }
-        Item {
-            width: parent.width; height: side.expanded ? 30 : 8
-            Behavior on height { NumberAnimation { duration: 220 } }
-            Text {
-                visible: side.expanded
-                x: 15; y: 8
-                text: parent.parent.text.toUpperCase()
-                color: Theme.muted
-                font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 11; font.letterSpacing: 1.4
             }
         }
     }

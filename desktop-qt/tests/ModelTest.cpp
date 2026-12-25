@@ -446,6 +446,19 @@ private slots:
         QVERIFY(!none->posterQuery());
     }
 
+    void seriesHeroQueriesKeepReleaseYear() {
+        const MFile e1 = aiFile(1, S("Harry.Potter.2026.S01E01.mkv"), 500);
+        const MFile e2 = aiFile(2, S("Harry.Potter.2026.S01E02.mkv"), 500);
+        const auto item = prepareItems({magnet(1, S("Harry Potter (2026)"), S("Ready"), 4, 0, 0, {e1, e2})}).first();
+        QVERIFY(item.playable.isSeries());
+        QCOMPARE(seriesHeroQueries(item).first(), S("Harry Potter (2026)"));
+        QVERIFY(seriesHeroQueries(item).contains(S("Harry Potter")));
+
+        const QJsonObject data = json("{\"base\":\"Гарри Поттер\",\"original\":\"Harry Potter\",\"year\":2026,\"kind\":\"series\",\"status\":\"accepted\"}");
+        const auto accepted = item.withAiTitle(parseAiTitle(&data));
+        QCOMPARE(seriesHeroQueries(accepted).mid(0, 2), (QStringList{S("Harry Potter (2026)"), S("Гарри Поттер (2026)")}));
+    }
+
     void collectionDetectionAndPosterQueries() {
         auto mf = [](int i, const QString &name, std::optional<QString> link) { return MFile{i, name, name, false, 2000000000LL, link}; };
         const MFile f1 = mf(1, S("Harry Potter and the Sorcerers Stone (2001).mkv"), S("http://link1"));

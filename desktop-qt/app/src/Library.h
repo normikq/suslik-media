@@ -136,9 +136,8 @@ public:
         QString backdrop, overview, year, logo, title;
         double rating = 0;
     };
-    std::optional<Hero> cachedHero(const QStringList &queries, int season) const;
+    std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
     Q_INVOKABLE QString backdropFor(qint64 magnetId);
-    void requestHero(const QStringList &queries, int season);
 
     // ---- строка о видео («1920×1080 · 12 Мбит/с») ----
     std::optional<QString> cachedMediaLine(qint64 id, const MFile &f) const;
@@ -204,6 +203,7 @@ private:
     bool titleKnown(const QString &key);
     void recordTitle(const QString &key, const QJsonObject &j);
     void recordAnimation(const QString &key, const QJsonObject &j);
+    void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index);
     void notePoster(const QString &key, const QString &path);
     void lookupPoster(const QString &query);
     void runMediaQueue();

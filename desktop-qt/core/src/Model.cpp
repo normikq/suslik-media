@@ -691,6 +691,22 @@ QStringList continueItemPosterQueries(const LibraryItem &item, const MFile &file
     return item.posterQueries;
 }
 
+QStringList seriesHeroQueries(const LibraryItem &item) {
+    const auto year = releaseYear(item);
+    if (!year) return item.posterQueries;
+
+    const auto *ai = item.m.acceptedAi();
+    const auto aiQuery = ai && ai->year ? ai->posterQuery() : std::nullopt;
+    QStringList queries;
+    for (const QString &q : item.posterQueries) {
+        if (q.trimmed().isEmpty()) continue;
+        queries << (aiQuery == q ? q : QStringLiteral("%1 (%2)").arg(q).arg(*year));
+    }
+    queries << item.posterQueries;
+    queries.removeDuplicates();
+    return queries;
+}
+
 QString continueItemTitle(const LibraryItem &item, const MFile &file) {
     if (isCollection(item.playable, &item.m)) return collectionFileTitle(item.m, file, item.baseTitle);
     return item.baseTitle;
