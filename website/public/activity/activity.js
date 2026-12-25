@@ -737,7 +737,7 @@
         break;
       case 'activity_changed': {
         var d = msg.data || {}, wasPoll = !!(S.room && S.room.poll), wasSpin = !!(S.room && S.room.spin);
-        ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
+        ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name', 'host_duration_ms'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
         // голосование или рулетка началась — карточка выбора у всех
         if ((!wasPoll && S.room.poll) || (!wasSpin && S.room.spin)) { S.tab = 'poll'; S.sheet = null; }
         render();
@@ -872,7 +872,7 @@
     syncReel();
     if (!S.room) { if (S.closed) renderClosed(); return; }
     var top = h('div', { class: 'top' }, [
-      h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Вместе' })]),
+      h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Suslik Media' })]),
       h('div', { class: 'grow' }),
       tabs(),
       h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
@@ -899,7 +899,7 @@
   function tabs() {
     var n = S.room.candidates ? S.room.candidates.length : 0;
     function tab(id, ico, text, badge, shortText) {
-      return h('button', { class: 'tab' + (S.tab === id ? ' on' : ''), type: 'button', on: { click: function () { S.tab = id; render(); } } },
+      return h('button', { class: 'tab' + (S.tab === id ? ' on' : ''), type: 'button', 'aria-pressed': String(S.tab === id), on: { click: function () { S.tab = id; render(); } } },
         [
           icon(ico),
           shortText ? h('span', { class: 'tab-long', text: text }) : text,
@@ -909,10 +909,36 @@
     }
     return h('div', { class: 'tabs' }, [
       tab('now', 'film', 'Сейчас'),
-      tab('library', 'grid', 'Библиотека'),
+      tab('library', 'search', 'Поиск'),
       tab('mine', 'bookmark', 'Моя медиатека', null, 'Мои'),
       tab('poll', S.room.spin || reel ? 'dice' : 'vote', S.room.spin || reel ? 'Рулетка' : S.room.poll ? 'Голосуем' : 'Голосование', S.room.poll || S.room.spin || reel ? '!' : n)
     ]);
+  }
+
+  function timeline(r, host) {
+    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos()) });
+    var duration = Math.floor(r.host_duration_ms / 1000);
+    function seek(pos) { action({ type: 'seek', pos: Math.max(0, pos) }); }
+    if (!(duration > 0)) {
+      return h('div', { class: 'timeline' }, [
+        clock,
+        host ? btn('small', null, '−10 с', function () { seek(roomPos() - 10); }) : null,
+        host ? btn('small', null, '+10 с', function () { seek(roomPos() + 10); }) : null
+      ]);
+    }
+    var slider = h('input', { id: 'seek', type: 'range', min: 0, max: duration, value: Math.floor(roomPos()),
+      disabled: !host, 'aria-label': 'Позиция просмотра в комнате', on: {
+        input: function () { clock.textContent = clockText(Number(slider.value)); },
+        change: function () { if (host) seek(Number(slider.value)); }
+      } });
+    return h('div', { class: 'timeline' }, [clock, slider, h('span', { text: clockText(duration) })]);
+  }
+
+  function goSearch(mode) {
+    S.tab = 'library';
+    S.find.mode = mode;
+    if (mode === 'trackers' && !S.find.q) S.find.q = S.query;
+    render();
   }
 
   function viewNow() {
@@ -920,35 +946,34 @@
     var card = h('div', { class: 'panel' });
     if (f) {
       var bg = h('div', { class: 'now-bg' });
-      var poster = h('div', { class: 'now-poster' });
-      if (info) { posterInto(poster, info.it); posterInto(bg, info.it, true); }
+      if (info) posterInto(bg, info.it, true);
       var st = r.state || {};
       var waiting = st.waiting, playing = st.playing && !waiting;
       var loaders = (r.members || []).filter(function (m) { return m.buffering; }).map(function (m) { return m.name; });
       var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'Пауза';
-      var body = h('div', { class: 'now-body' }, [
-        h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
+      card.classList.add('showing');
+      var scene = h('div', { class: 'scene' }, [
+        bg,
+        h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
         h('h1', { class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
         info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
-        !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null,
-        h('div', { class: 'row' }, [
-          h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
-          h('span', { class: 'clock', id: 'clock', text: clockText(roomPos()) })
-        ]),
-        h('div', { class: 'spacer' }),
-        h('div', { class: 'row' }, [
-          btn('lamp', 'devices', 'Открыть на ПК или телефоне', openInApp),
-          host ? btn('', playing || waiting ? 'pause' : 'play', playing || waiting ? 'Пауза у всех' : 'Продолжить у всех', function () {
+        !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
+      ]);
+      var body = h('div', { class: 'controls' }, [
+        timeline(r, host),
+        h('div', { class: 'row actions' }, [
+          host ? btn('lamp', playing || waiting ? 'pause' : 'play', playing || waiting ? 'Пауза у всех' : 'Продолжить у всех', function () {
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
           }) : null,
-          host && info && info.next ? btn('blue', 'next', 'Следующая: ' + info.next.short, function () { putEntry(info.it, info.next); }) : null
+          host && info && info.next ? btn('', 'next', 'Далее · ' + info.next.short, function () { putEntry(info.it, info.next); }, { title: 'Следующая серия' }) : null,
+          btn(host ? '' : 'lamp', 'devices', 'Открыть в приложении', openInApp)
         ]),
         h('div', { class: 'small muted', text: host
           ? 'Вы ведущий: фильм, пауза и перемотка — у вас. Видео идёт в приложении Suslik Media.'
           : 'Фильм выбирает ведущий — ' + (r.host_name || 'ведущий') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
       ]);
-      card.appendChild(bg);
-      card.appendChild(h('div', { class: 'now' }, [poster, body]));
+      card.appendChild(scene);
+      card.appendChild(body);
     } else {
       card.appendChild(h('div', { class: 'now' }, [h('div', { class: 'now-body' }, [
         h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
@@ -958,13 +983,20 @@
           : 'Ведущий — ' + (r.host_name || 'ведущий') + '. Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
         h('div', { class: 'spacer' }),
         h('div', { class: 'row' }, [
-          btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { S.tab = 'library'; S.find.mode = 'library'; render(); }),
+          btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { goSearch('library'); }),
           btn('', 'dice', 'Случайный фильм', function () { rollRandom(); }),
-          btn('', 'sparkles', 'Посоветовать фильм', function () { S.tab = 'library'; S.find.mode = 'ai'; render(); })
+          btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); })
         ])
       ])]));
     }
-    var main = [card];
+    var sound = viewDuck();
+    var main = [card, h('div', { class: 'row shortcuts' }, [
+      f ? btn('small', 'search', 'Поиск', function () { goSearch('library'); }) : null,
+      btn('small', 'globe', 'Найти раздачу', function () { goSearch('trackers'); }),
+      f ? btn('small', 'sparkles', 'Советы ИИ', function () { goSearch('ai'); }) : null,
+      sound ? btn('small', 'sound', 'Звук', function () { S.soundOpen = !S.soundOpen; render(); }, { 'aria-expanded': String(!!S.soundOpen) }) : null
+    ])];
+    if (S.soundOpen) main.push(sound);
     if (r.poll || r.spin) {
       main.push(h('div', { class: 'panel' }, [h('div', { class: 'row' }, [
         icon(r.spin ? 'dice' : 'vote'), h('b', { text: r.spin ? 'Крутится рулетка' : 'Идёт голосование' }),
@@ -977,18 +1009,30 @@
     if (!f) main.push(viewFresh());
     card = h('div', {}, main);
 
-    var side = h('div', {}, [
-      h('div', { class: 'panel' }, [
-        h('div', { class: 'h', text: 'Код для ТВ и приложений' }),
-        h('div', { class: 'tv-code', text: prettyCode(r.id) }),
-        h('div', { class: 'small muted', text: 'На телевизоре: «Вместе» → «Войти по коду». В приложении на ПК или телефоне — так же, или кнопкой «Открыть».' }),
-        h('div', { class: 'row', style: 'margin-top:12px' }, [btn('small', 'copy', 'Скопировать', copyCode),
-          btn('small', 'chat', 'Позвать в чат', invite, { title: 'Отправить в чат голосового канала код и ссылку на комнату' })])
-      ]),
-      viewPeople(),
-      viewDuck()
+    var side = h('div', { class: 'panel room-side' }, [
+      h('div', { class: 'now-label', text: 'Код комнаты' }),
+      h('div', { class: 'row' }, [h('div', { class: 'tv-code', text: prettyCode(r.id) }),
+        btn('small', 'copy', null, copyCode, { title: 'Скопировать код', 'aria-label': 'Скопировать код' })]),
+      h('div', { class: 'small muted', text: 'Для входа с ТВ, ПК или телефона' }),
+      h('div', { class: 'row', style: 'margin-top:12px' }, [
+        btn('small', 'chat', 'Позвать в чат', invite, { title: 'Отправить в чат голосового канала код и ссылку на комнату' })]),
+      viewPeople()
     ]);
-    return h('div', { class: 'grid2' }, [card, side]);
+    var choices = (r.candidates || []).map(function (candidate) {
+      var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
+      if (entry) posterInto(mini, entry.it, true);
+      return h('button', { class: 'cand', type: 'button', on: { click: showPoll } }, [
+        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entry.entry.label : candidate.name }),
+          h('span', { class: 'small muted', text: candidate.by_name })])
+      ]);
+    });
+    function showPoll() { S.tab = 'poll'; render(); }
+    return h('div', {}, [
+      h('div', { class: 'grid2' }, [card, side]),
+      h('div', { class: 'row next-up' }, [h('div', { class: 'h', text: 'Что смотрим дальше?' }),
+        btn('small', 'vote', 'Голосование', showPoll)]),
+      choices.length ? h('div', { class: 'choices' }, choices) : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); })
+    ]);
   }
 
   function viewPeople() {
@@ -1031,8 +1075,8 @@
             setTimeout(function () { if (S.closeAsk) { S.closeAsk = false; render(); } }, 4000);
           }, { title: 'Код перестанет работать, у всех участников комната закроется' });
     }
-    return h('div', { class: 'panel' }, [
-      h('div', { class: 'h' }, ['В комнате · ' + list.length]),
+    return h('div', { class: 'participants' }, [
+      h('div', { class: 'h' }, ['Участники · ' + list.length]),
       rows.length ? h('div', { class: 'people' }, rows) : h('div', { class: 'muted', text: 'Пока никого.' }),
       h('div', { class: 'small muted', style: 'margin-top:10px', text: '«Смотрит» — открыл фильм в приложении.' + (host ? ' Корона у участника — передать ему комнату.' : '') }),
       closeBtn ? h('div', { class: 'row', style: 'margin-top:12px' }, [closeBtn]) : null
@@ -1330,17 +1374,14 @@
 
   function viewLibrary() {
     var F = S.find;
-    function mode(id, ico, text, onPick) {
-      return h('button', { class: 'chip' + (F.mode === id ? ' on' : ''), type: 'button', on: { click: function () {
-        F.mode = id;
-        if (onPick) onPick();
-        render();
-      } } }, [icon(ico), text]);
+    function mode(id, ico, text) {
+      return h('button', { class: 'chip' + (F.mode === id ? ' on' : ''), type: 'button',
+        'aria-pressed': String(F.mode === id), on: { click: function () { goSearch(id); } } }, [icon(ico), text]);
     }
     var modes = h('div', { class: 'chips' }, [
       mode('library', 'grid', 'В библиотеке'),
-      mode('trackers', 'globe', 'На трекерах', function () { if (!F.q && S.query) F.q = S.query; }),
-      mode('ai', 'sparkles', 'Посоветовать')
+      mode('trackers', 'globe', 'На трекерах'),
+      mode('ai', 'sparkles', 'Советы ИИ')
     ]);
     if (F.mode === 'trackers') return h('div', {}, [modes, viewTrackers()]);
     if (F.mode === 'ai') return h('div', {}, [modes, viewAi()]);
@@ -1348,24 +1389,25 @@
   }
 
   /** Плитка фильма: постер, название, год или сезоны; ведущему у фильма — «Включить» в один клик. */
-  function tileOf(it, quick) {
+  function tileOf(it) {
     var name = titleOf(it), poster = h('div', { class: 'poster' }, [h('span', { class: 'poster-title', text: name })]);
     var cand = isMovie(it) ? inCandidates(it, '') : (S.room.candidates || []).some(function (c) { return Number(c.key.split('|')[0]) === it.m.id; });
     if (cand) poster.appendChild(h('span', { class: 'mark tag lamp' }, [icon('vote'), 'В списке']));
-    if (it.m.mine) poster.appendChild(h('span', { class: 'mark-mine' + (cand ? ' shifted' : ''), title: 'В моей медиатеке' }, [icon('bookmark')]));
     var rating = ratingOf(it);
     if (rating) poster.appendChild(h('span', { class: 'rating' }, [icon('star'), rating.toFixed(1)]));
     posterInto(poster, it);
-    var p = it.playable, entries = quick ? entriesOf(it) : [];
-    if (quick && isHost() && entries.length === 1) {
-      poster.appendChild(h('span', { class: 'quick', title: 'Включить в комнате', role: 'button', on: { click: function (ev) {
-        ev.stopPropagation();
-        putEntry(it, entries[0]);
-      } } }, [icon('play')]));
-    }
+    var p = it.playable, entries = isHost() && isMovie(it) ? entriesOf(it) : [];
     var sub = p.kind === 'series' ? model.seriesLine(p) : (yearOf(it) || '');
-    return h('button', { class: 'tile', type: 'button', on: { click: function () { openSheet(it); } } }, [
-      poster, h('div', { class: 'tname', text: name }), sub ? h('div', { class: 'tsub', text: String(sub) }) : null
+    return h('div', { class: 'tile' }, [
+      h('button', { class: 'tile-open', type: 'button', on: { click: function () { openSheet(it); } } }, [
+        poster, h('div', { class: 'tname', text: name }), sub ? h('div', { class: 'tsub', text: String(sub) }) : null
+      ]),
+      btn('mark-mine', 'bookmark', null, function () { toggleMine(it); }, {
+        title: it.m.mine ? 'Из моей медиатеки' : 'В мою медиатеку',
+        'aria-label': 'Закладка · ' + name, 'aria-pressed': String(!!it.m.mine)
+      }),
+      entries.length === 1 ? btn('quick', 'play', null, function () { putEntry(it, entries[0]); },
+        { title: 'Включить в комнате', 'aria-label': 'Включить в комнате · ' + name }) : null
     ]);
   }
 
@@ -1378,7 +1420,7 @@
         h('div', { class: 'h', style: 'margin:0', text: 'Новое в библиотеке' }), h('div', { class: 'spacer' }),
         btn('small', 'grid', 'Вся библиотека', function () { S.tab = 'library'; S.find.mode = 'library'; render(); })
       ]),
-      h('div', { class: 'rail' }, list.map(function (it) { return tileOf(it, true); }))
+      h('div', { class: 'rail' }, list.map(tileOf))
     ]);
   }
 
@@ -1395,10 +1437,11 @@
   }
   function libResults() {
     var list = libraryList(false), cat = S.lib.cat;
-    var tiles = list.slice(0, 240).map(function (it) { return tileOf(it, false); });
+    var tiles = list.slice(0, 240).map(tileOf);
     // Мультфильмы, аниме и рейтинг знает TMDB: пока сведения не пришли, список неполный — говорим об этом
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.lib.sort === 'rating';
     return h('div', { id: 'lib-results' }, [
+      h('div', { class: 'h', text: (S.query.trim() ? 'Результаты' : 'Библиотека') + ' · ' + list.length }),
       needMeta && pending ? h('div', { class: 'small muted find-status', text: 'Уточняем жанры и рейтинг по TMDB: осталось ' + pending + '…' }) : null,
       tiles.length ? h('div', { class: 'tiles' }, tiles) : h('div', { class: 'empty', text: S.query.trim() || cat !== 'all' ? 'Ничего не нашлось.' : 'Библиотека пуста.' })
     ]);
@@ -1432,7 +1475,7 @@
   function mineResults() {
     var list = libraryList(true), cat = S.mineLib.cat;
     var totalMine = S.shown.filter(function (it) { return it.m.mine; }).length;
-    var tiles = list.slice(0, 240).map(function (it) { return tileOf(it, false); });
+    var tiles = list.slice(0, 240).map(tileOf);
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.mineLib.sort === 'rating';
     var emptyEl;
     if (!totalMine) {
@@ -1446,6 +1489,7 @@
       emptyEl = h('div', { class: 'empty', text: 'Ничего не нашлось.' });
     }
     return h('div', { id: 'mine-results' }, [
+      h('div', { class: 'h', text: 'Моя медиатека · ' + list.length }),
       needMeta && pending ? h('div', { class: 'small muted find-status', text: 'Уточняем жанры и рейтинг по TMDB: осталось ' + pending + '…' }) : null,
       tiles.length ? h('div', { class: 'tiles' }, tiles) : emptyEl
     ]);
@@ -1997,8 +2041,11 @@
 
   // Раз в секунду — только часы и таймер, без перерисовки страницы
   function tick() {
-    var c = document.getElementById('clock');
-    if (c) c.textContent = clockText(roomPos());
+    var c = document.getElementById('clock'), slider = document.getElementById('seek');
+    if (c && !(slider && slider.matches(':active'))) {
+      c.textContent = clockText(roomPos());
+      if (slider) slider.value = Math.floor(roomPos());
+    }
     var t = document.getElementById('timer');
     if (t) t.textContent = pollLeft();
   }
