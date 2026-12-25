@@ -207,8 +207,18 @@
       var list = model.parseLibrary(j).filter(function (m) { return m.ready && !model.isVoiceOverOnly(m); });
       S.items = model.prepareItems(list).filter(function (it) { return it.playable.kind !== 'none'; });
       S.byId = {};
-      S.items.forEach(function (it) { S.byId[it.m.id] = it; });
-      var g = model.groupVersions(S.items, function (it) { return posters.pathOf(it.posterQueries); });
+      S.items.forEach(function (it) {
+        S.byId[it.m.id] = it;
+        if (it.playable.kind !== 'series' || model.isCollection(it.playable, it.m)) return;
+        it.posterType = 'tv';
+        var year = model.itemYear(it);
+        if (!year) return;
+        var qualified = it.posterQueries.map(function (q) {
+          return /\(\d{4}\)$/.test(q) ? q : q + ' (' + year + ')';
+        });
+        it.posterQueries = Array.from(new Set(qualified.concat(it.posterQueries)));
+      });
+      var g = model.groupVersions(S.items, posters.pathOf);
       S.shown = g.shown;
       S.versions = g.versions;
       // любая раздача фильма -> первая в группе (её плитка на экране): список предложений считает фильмы, а не раздачи
@@ -217,7 +227,7 @@
       classifyLibrary();
     });
   }
-  function titleOf(it) { return model.tileTitle(it, function (q) { return posters.titles[q]; }); }
+  function titleOf(it) { return model.tileTitle(it, function (q) { return posters.title(it, q); }); }
 
   /** Серии и фильмы раздачи по порядку: { file, label (полное), short (S01E05 или название) }. */
   function entriesOf(it) {
@@ -274,43 +284,52 @@
         try { localStorage.setItem('sm.act.posters', JSON.stringify(known)); localStorage.setItem('sm.act.titles', JSON.stringify(titles)); } catch (e) { /* без хранилища */ }
       }, 500);
     }
-    function pathOf(qs) {
-      for (var i = 0; i < qs.length; i++) { var k = fresh(qs[i]); if (k && k.p) return k.p; }
+    function queryKey(it, q) { return it.posterType ? it.posterType + '\0' + q : q; }
+    function itemKey(it) { return queryKey(it, it.posterQueries.join('\n')); }
+    function posterUrl(it, q) {
+      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '');
+    }
+    function pathOf(it) {
+      var qs = it.posterQueries;
+      for (var i = 0; i < qs.length; i++) { var k = fresh(queryKey(it, qs[i])); if (k && k.p) return k.p; }
       return null;
     }
+    function title(it, q) { return titles[queryKey(it, q)]; }
     /** Сведения TMDB плитки: {} — постера нет ни по одному запросу, null — ещё не спрашивали. */
     function meta(it) {
       var qs = it.posterQueries || [];
       for (var i = 0; i < qs.length; i++) {
-        var k = fresh(qs[i]);
+        var k = fresh(queryKey(it, qs[i]));
         if (!k) return null;
         if (k.p) return k.m;
       }
       return {};
     }
-    function ask(q) {
-      var k = fresh(q);
+    function ask(it, q) {
+      var key = queryKey(it, q), k = fresh(key);
       if (k) return Promise.resolve(k.p);
-      if (asking[q]) return asking[q];
-      asking[q] = api('api/poster?q=' + encodeURIComponent(q)).then(function (r) {
-        delete asking[q];
+      if (asking[key]) return asking[key];
+      asking[key] = api(posterUrl(it, q)).then(function (r) {
+        delete asking[key];
+        if (it.posterType && r.type && r.type !== it.posterType) return null;
         var p = typeof r.poster === 'string' && r.poster.indexOf('/api/poster/img/') === 0 ? r.poster : null;
-        known[q] = { p: p, at: Date.now(), m: p ? {
+        known[key] = { p: p, at: Date.now(), m: p ? {
           r: Number(r.rating) > 0 ? Number(r.rating) : 0, a: r.animation ? 1 : 0, l: typeof r.lang === 'string' ? r.lang : '',
           y: Number(r.year) || 0, o: typeof r.original === 'string' ? r.original : '', t: r.type === 'tv' ? 'tv' : 'movie',
           u: typeof r.poster_url === 'string' && r.poster_url.indexOf('https://') === 0 ? r.poster_url : '',
           g: Array.isArray(r.genres) ? r.genres.filter(function (x) { return typeof x === 'string'; }).slice(0, 4) : []
         } : {} };
-        titles[q] = typeof r.title_ru === 'string' ? r.title_ru.trim() : '';
+        titles[key] = p && typeof r.title_ru === 'string' ? r.title_ru.trim() : '';
         save();
         return p;
-      }, function (e) { delete asking[q]; throw e; });
-      return asking[q];
+      }, function (e) { delete asking[key]; throw e; });
+      return asking[key];
     }
     // Первый запрос, у которого есть постер; сбой сети — не «постера нет»: в следующий раз спросим снова
-    function hitFor(qs, i) {
+    function hitFor(it, i) {
+      var qs = it.posterQueries;
       if (i >= qs.length) return Promise.resolve(null);
-      return ask(qs[i]).then(function (p) { return p ? qs[i] : hitFor(qs, i + 1); });
+      return ask(it, qs[i]).then(function (p) { return p ? qs[i] : hitFor(it, i + 1); });
     }
     function blobOf(p) {
       return fetch(p.replace(/^\//, ''), { headers: { Authorization: 'Bearer ' + S.token } }).then(function (res) {
@@ -320,7 +339,7 @@
     }
     function load(job) {
       if (job.path) return blobOf(job.path);
-      return hitFor(job.qs, 0).then(function (q) { return q ? blobOf(known[q].p) : null; });
+      return hitFor(job.it, 0).then(function (q) { return q ? blobOf(known[queryKey(job.it, q)].p) : null; });
     }
     // Не больше 200 картинок в памяти: дольше всех не нужные освобождаются (как у ТВ)
     var order = [], LIMIT = 200;
@@ -360,8 +379,7 @@
     }
     /** Картинка постера для [it] в [cb] (сразу, если уже есть). */
     function want(it, cb, el) {
-      var qs = it.posterQueries || [];
-      if (qs.length) enqueue({ key: qs.join('\n'), qs: qs }, cb, el);
+      if (it.posterQueries.length) enqueue({ key: itemKey(it), it: it }, cb, el);
     }
     /** Картинка по пути зеркала /api/poster/img/… (постеры подборки ИИ). */
     function img(path, cb, el) {
@@ -374,8 +392,8 @@
     function classify(list, onChange) {
       cChange = onChange;
       list.forEach(function (it) {
-        var key = (it.posterQueries || []).join('\n');
-        if (!key || cSeen[key] || meta(it) !== null) return;
+        var key = itemKey(it);
+        if (!it.posterQueries.length || cSeen[key] || meta(it) !== null) return;
         cSeen[key] = 1;
         cq.push(it);
       });
@@ -390,24 +408,27 @@
       while (cActive < 2 && cq.length) {
         var it = cq.shift();
         cActive++;
-        hitFor(it.posterQueries, 0).then(cDone, cDone);
+        hitFor(it, 0).then(cDone, cDone);
       }
     }
     function pendingMeta() { return cq.length + cActive; }
 
     // Карточка фильма: описание по-русски, жанры и длительность (?hero=1 — ещё два запроса к TMDB, поэтому только по открытию)
-    var det = {};
+    var det = dict();
     function details(it) {
-      var key = (it.posterQueries || []).join('\n');
-      if (!key) return Promise.resolve(null);
+      var key = itemKey(it);
+      if (!it.posterQueries.length) return Promise.resolve(null);
       if (!det[key]) {
-        det[key] = hitFor(it.posterQueries, 0).then(function (q) {
-          return q ? api('api/poster?hero=1&q=' + encodeURIComponent(q)) : null;
+        det[key] = hitFor(it, 0).then(function (q) {
+          if (!q) return null;
+          return api(posterUrl(it, q) + '&hero=1').then(function (r) {
+            return !it.posterType || r.type === it.posterType ? r : null;
+          });
         }).catch(function () { delete det[key]; return null; });
       }
       return det[key];
     }
-    return { pathOf: pathOf, want: want, img: img, titles: titles, meta: meta, classify: classify, pendingMeta: pendingMeta, details: details };
+    return { pathOf: pathOf, want: want, img: img, title: title, meta: meta, classify: classify, pendingMeta: pendingMeta, details: details };
   })();
 
   function posterInto(el, it, asBg) {
@@ -1482,7 +1503,7 @@
     return S.shown.map(function (it) {
       var ai = it.m.aiTitle, names = {};
       [it.baseTitle, titleOf(it), ai && ai.status === 'accepted' ? ai.original : ''].forEach(function (n) { var k = normTitle(n); if (k) names[k] = 1; });
-      return { it: it, poster: fileName(posters.pathOf(it.posterQueries || [])), names: names, year: model.itemYear(it), text: ' ' + normTitle(it.m.name) + ' ' };
+      return { it: it, poster: fileName(posters.pathOf(it)), names: names, year: model.itemYear(it), text: ' ' + normTitle(it.m.name) + ' ' };
     });
   }
   function matchLibrary(keys, film) {
@@ -1576,8 +1597,15 @@
   function openSheet(it, opts) {
     var versions = S.versions[it.m.id] || [it];
     S.sheet = { versions: versions, v: 0, season: null, det: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine), roll: Date.now() };
-    var sh = S.sheet;
-    posters.details(versions[0]).then(function (d) { if (S.sheet === sh) { sh.det = d; render(); } });
+    loadSheetDetails(S.sheet);
+  }
+
+  function loadSheetDetails(sh) {
+    var version = sh.v;
+    sh.det = null;
+    posters.details(sh.versions[version]).then(function (d) {
+      if (S.sheet === sh && sh.v === version) { sh.det = d || {}; render(); }
+    });
     render();
   }
 
@@ -1652,7 +1680,7 @@
       kids.push(h('div', { class: 'chips' }, sh.versions.map(function (v, i) {
         var line = model.versionLine(v) || model.formatBytes(v.m.size);
         return h('button', { class: 'chip' + (i === sh.v ? ' on' : ''), type: 'button', title: v.m.name,
-          on: { click: function () { sh.v = i; sh.season = null; render(); } } }, [line + ' · ' + model.formatBytes(v.m.size)]);
+          on: { click: function () { if (sh.v !== i) { sh.v = i; sh.season = null; loadSheetDetails(sh); } } } }, [line + ' · ' + model.formatBytes(v.m.size)]);
       })));
     }
     kids.push(h('div', { class: 'h', style: 'margin-top:6px', text: series ? 'Серии' : 'Файл' }));

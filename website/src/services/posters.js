@@ -120,7 +120,8 @@ function applySeason(body, data, season) {
 const heroCache = new Map(); // query|season -> { at, body }
 
 async function searchPoster(rawQuery, opts = {}) {
-  const base = await searchBase(rawQuery);
+  const type = opts.type === "tv" ? "tv" : null;
+  const base = await searchBase(rawQuery, type);
   if (!opts.hero || !base.ref) return base.body;
   const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
   const key = season ? `${base.ck}|s${season}` : base.ck;
@@ -144,7 +145,7 @@ async function searchPoster(rawQuery, opts = {}) {
   return job;
 }
 
-async function searchBase(rawQuery) {
+async function searchBase(rawQuery, type) {
   const query = typeof rawQuery === "string" ? rawQuery.trim().slice(0, 160) : "";
   if (!query) {
     const err = new Error("Не указано название.");
@@ -157,7 +158,7 @@ async function searchBase(rawQuery) {
     throw err;
   }
 
-  const ck = query.toLowerCase();
+  const ck = type ? `tv\0${query.toLowerCase()}` : query.toLowerCase();
   const hit = posterLookupCache.get(ck);
   if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
     posterLookupCache.delete(ck);
@@ -185,20 +186,23 @@ async function searchBase(rawQuery) {
           params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
           timeout: 5000
         });
-        match = pickTmdb(response.data?.results, { year, needPoster: true });
+        const results = response.data?.results;
+        const eligible = type && Array.isArray(results) ? results.filter(item => item?.media_type === type) : results;
+        match = pickTmdb(eligible, { year, needPoster: true });
       } catch {
         failed++;
       }
       if (match) break;
     }
-    if (!match && year && variants.length) {
-      for (const [type, yearParam] of [["movie", "primary_release_year"], ["tv", "first_air_date_year"]]) {
+    if (!match && (year || type) && variants.length) {
+      const endpoints = type ? [["tv", "first_air_date_year"]] : [["movie", "primary_release_year"], ["tv", "first_air_date_year"]];
+      for (const [endpoint, yearParam] of endpoints) {
         try {
-          const response = await axios.get(`https://api.themoviedb.org/3/search/${type}`, {
-            params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, [yearParam]: year },
+          const response = await axios.get(`https://api.themoviedb.org/3/search/${endpoint}`, {
+            params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, ...(year ? { [yearParam]: year } : {}) },
             timeout: 5000
           });
-          match = pickTmdb(response.data?.results, { year, defaultType: type, needPoster: true });
+          match = pickTmdb(response.data?.results, { year, defaultType: endpoint, needPoster: true });
         } catch {
           failed++;
         }
