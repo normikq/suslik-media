@@ -1,11 +1,9 @@
 #include "TitleBar.h"
 
-#include <QMargins>
 #include <QPointF>
 #include <QWindow>
 
 #ifdef Q_OS_WIN
-#include <QtGui/qpa/qplatformwindow_p.h>
 #include <windows.h>
 #include <dwmapi.h>
 #endif
@@ -31,32 +29,8 @@ UINT dpiOf(HWND hwnd) {
     const UINT d = GetDpiForWindow(hwnd);
     return d ? d : 96;
 }
-/// Рамка окна такого стиля при этом DPI (как её считает Qt — QWindowsGeometryHint::frame).
-RECT frameOf(HWND hwnd) {
-    RECT r{0, 0, 0, 0};
-    const DWORD style = DWORD(GetWindowLongPtrW(hwnd, GWL_STYLE));
-    const DWORD ex = DWORD(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-    AdjustWindowRectExForDpi(&r, style, FALSE, ex, dpiOf(hwnd));
-    return r;
-}
 } // namespace
 #endif
-
-void hideCaption(QWindow *w, bool on) {
-    if (!w) return;
-#ifdef Q_OS_WIN
-    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
-    auto *ni = w->nativeInterface<QNativeInterface::Private::QWindowsWindow>();
-    if (!ni) return;
-    if (!on) { ni->setCustomMargins(QMargins()); return; }
-    if (w->flags() & Qt::FramelessWindowHint) return;
-    // верх рамки (полоса изменения размера + заголовок) — внутрь окна; бока и низ остаются системными
-    const RECT f = frameOf(hwnd);
-    ni->setCustomMargins(QMargins(0, int(f.top), 0, 0)); // f.top < 0
-#else
-    w->setFlag(Qt::FramelessWindowHint, on);
-#endif
-}
 
 int resizeBorder(QWindow *w) {
 #ifdef Q_OS_WIN

@@ -74,7 +74,7 @@ Item {
                         text: s.aiMode ? Ui.tx("discover.title") : Ui.tx("search.poisk_razdach")
                         color: Theme.text
                         elide: Text.ElideRight
-                        font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 22
+                        font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 25
                     }
                     ModeSwitch { id: modeSwitch; anchors { right: parent.right; verticalCenter: parent.verticalCenter } }
                 }
@@ -188,7 +188,7 @@ Item {
                             anchors.fill: parent
                             radius: 12
                             color: trackersBtn.hovered ? "#282E3C" : "#1B1F2A"
-                            border.color: s.localActive ? Qt.rgba(37 / 255, 99 / 255, 235 / 255, 0.7) : trackersBtn.hovered ? Theme.line2 : Theme.line
+                            border.color: s.localActive ? Theme.accentEdge : trackersBtn.hovered ? Theme.line2 : Theme.line
                             Behavior on color { ColorAnimation { duration: 200 } }
                         }
                         Row {
@@ -387,7 +387,7 @@ Item {
         id: ms
         width: msRow.width + 8; height: 40
         radius: 13
-        color: "#12151D"
+        color: Theme.film
         border.color: Theme.line
         Rectangle {
             id: knob
@@ -546,17 +546,17 @@ Item {
             id: box
             y: 2
             width: parent.width
-            height: Math.max(col.implicitHeight, addBtn.height) + 28
+            height: Math.max(col.implicitHeight, addBtn.height) + 36
             radius: 12
-            color: hov.hovered ? "#171B25" : Theme.booth
-            border.color: hov.hovered ? "#3E475C" : "transparent"
+            color: hov.hovered ? Theme.film : Theme.night
+            border.color: hov.hovered ? Theme.accentEdge : Theme.line
             Behavior on color { ColorAnimation { duration: 200 } }
             Behavior on border.color { ColorAnimation { duration: 200 } }
             Rectangle {
                 visible: hr.hit.ru
                 x: 14; anchors.verticalCenter: parent.verticalCenter
                 width: 3; height: 50; radius: 3
-                color: "#3E475C"
+                color: Theme.accent
             }
             Column {
                 id: col
@@ -700,8 +700,8 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: 8
-            color: pbtn.selected ? "#282E3C" : !pbtn.enabled_ ? "transparent" : pbtn.hovered ? "#1F2432" : "#161A24"
-            border.color: pbtn.selected ? Qt.rgba(37 / 255, 99 / 255, 235 / 255, 0.85) : !pbtn.enabled_ ? "transparent" : pbtn.hovered ? Theme.line2 : Theme.line
+            color: pbtn.selected ? Theme.accentSoft : !pbtn.enabled_ ? "transparent" : pbtn.hovered ? "#1F2432" : "#161A24"
+            border.color: pbtn.selected ? Theme.accentEdge : !pbtn.enabled_ ? "transparent" : pbtn.hovered ? Theme.line2 : Theme.line
             Behavior on color { ColorAnimation { duration: 180 } }
             Behavior on border.color { ColorAnimation { duration: 180 } }
         }

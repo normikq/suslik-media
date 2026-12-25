@@ -36,7 +36,7 @@ Item {
             color: c.active ? Theme.accent : ma.containsMouse && c.enabled_ ? "#26FFFFFF" : "#12FFFFFF"
             border.color: c.active ? Theme.accentEdge : Theme.glassEdge
             Behavior on color { ColorAnimation { duration: 160 } }
-            Text { id: t; anchors.centerIn: parent; text: c.label; color: c.enabled_ ? "white" : Theme.dim; font.family: Theme.onest; font.weight: c.active ? Font.Bold : Font.Medium; font.pixelSize: 14 }
+            Text { id: t; anchors.centerIn: parent; text: c.label; color: c.active ? Theme.accentInk : c.enabled_ ? "white" : Theme.dim; font.family: Theme.onest; font.weight: c.active ? Font.Bold : Font.Medium; font.pixelSize: 14 }
         }
         MouseArea {
             id: ma

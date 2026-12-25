@@ -62,7 +62,7 @@ Item {
                 Text {
                     text: Ui.tx("add.dobavit_razdachu")
                     color: Theme.text
-                    font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 22
+                    font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 25
                 }
                 Text {
                     width: parent.width
@@ -143,8 +143,8 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: 14
-            color: mc.selected ? "#1C202B" : mc.hovered ? "#181B24" : "#141720"
-            border.color: mc.selected ? "#3E475C" : mc.hovered ? "#2C3344" : "#222735"
+            color: mc.selected ? Theme.accentSoft : mc.hovered ? Theme.glassFillHover : Theme.film
+            border.color: mc.selected ? Theme.accentEdge : mc.hovered ? Theme.glassEdgeHover : Theme.line
             Behavior on color { ColorAnimation { duration: 240 } }
             Behavior on border.color { ColorAnimation { duration: 240 } }
         }
@@ -152,12 +152,12 @@ Item {
             id: disc
             x: 14; anchors.verticalCenter: parent.verticalCenter
             width: 40; height: 40; radius: 12
-            color: mc.selected ? "#282E3C" : "#1E222D"
+            color: mc.selected ? Theme.accentSoft : Theme.glassFill
             Behavior on color { ColorAnimation { duration: 240 } }
             Text {
                 anchors.centerIn: parent
                 text: mc.glyph
-                color: mc.selected ? "white" : "#8E96A8"
+                color: mc.selected ? Theme.accentHover : Theme.muted
                 font.pixelSize: 18; font.bold: true
                 Behavior on color { ColorAnimation { duration: 240 } }
             }
@@ -231,11 +231,36 @@ Item {
     }
 
     component FilmPane: Slide {
-        height: filmCol.height
+        height: filmCol.height + dropZone.height + 16
         DropArea {
+            id: fileDrop
             anchors.fill: parent
             keys: ["text/uri-list"]
             onDropped: (d) => { if (d.hasUrls) addModel.addTorrents(d.urls) }
+        }
+        Btn {
+            id: dropZone
+            anchors.top: filmCol.bottom; anchors.topMargin: 16
+            width: parent.width; height: 142; hoverUp: 1
+            onClicked: v.pick(0)
+            Rectangle {
+                anchors.fill: parent; radius: 16
+                color: fileDrop.containsDrag || dropZone.hovered ? Theme.accentSoft : Theme.night
+                border.color: fileDrop.containsDrag ? Theme.accent : Theme.accentEdge
+            }
+            Column {
+                anchors.centerIn: parent; spacing: 9
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: Ui.tx("add.drop_torrents")
+                    color: Theme.text; font.family: Theme.unbounded; font.pixelSize: 16
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: Ui.tx("add.vyberite_torrent")
+                    color: Theme.accent; font.family: Theme.onest; font.pixelSize: 15
+                }
+            }
         }
         InputBlock {
             id: filmCol

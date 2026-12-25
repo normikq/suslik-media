@@ -66,7 +66,7 @@ void PlayModel::load(qint64 magnetId, const QString &path) {
             for (int e = 0; e < seasons[s].items.size(); ++e)
                 if (seasons[s].items[e].file.path == path) { m_season = s; m_episode = e; }
     }
-    if (it && !m_lib->cachedHero(it->posterQueries, 0)) m_lib->requestHero(it->posterQueries, 0);
+    if (it) m_lib->heroFor(*it);
     emit changed();
     fetch();
 }
@@ -208,7 +208,7 @@ std::optional<WatchInfo> PlayModel::watch() const {
 QStringList PlayModel::chips() const {
     const LibraryItem *it = item();
     QStringList out;
-    const auto hero = it ? m_lib->cachedHero(it->posterQueries, 0) : std::nullopt;
+    const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     if (hero && !hero->year.isEmpty()) out << hero->year;
     else if (it) out << itemYear(*it);
     if (it) out << m_lib->typeLabel(*it);
@@ -218,13 +218,13 @@ QStringList PlayModel::chips() const {
 
 QString PlayModel::rating() const {
     const LibraryItem *it = item();
-    const auto hero = it ? m_lib->cachedHero(it->posterQueries, 0) : std::nullopt;
+    const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     return hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
 }
 
 QString PlayModel::overview() const {
     const LibraryItem *it = item();
-    const auto hero = it ? m_lib->cachedHero(it->posterQueries, 0) : std::nullopt;
+    const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     return hero ? hero->overview : QString();
 }
 

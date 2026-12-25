@@ -13,11 +13,18 @@ Item {
     property bool fadeIn: true     // появляется плавно, когда раскодирована
 
     // cache: true — повторно использовать текстуру постера без перечитывания с диска; mipmap: false — не дублировать текстуры (+33 % памяти)
-    Image { id: img; visible: false; asynchronous: true; smooth: true; mipmap: false; cache: true }
+    Image {
+        id: img
+        visible: ri.GraphicsInfo.api === GraphicsInfo.Software
+        anchors.fill: parent
+        fillMode: Image.PreserveAspectCrop
+        clip: true
+        asynchronous: true; smooth: true; mipmap: false; cache: true
+    }
 
     ShaderEffect {
         anchors.fill: parent
-        visible: img.status === Image.Ready
+        visible: !img.visible && img.status === Image.Ready
         opacity: !ri.fadeIn || img.status === Image.Ready ? 1 : 0
         Behavior on opacity { enabled: ri.fadeIn; NumberAnimation { duration: 200 } }
         property variant source: img

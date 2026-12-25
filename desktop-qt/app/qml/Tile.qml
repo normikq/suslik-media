@@ -23,13 +23,28 @@ Item {
     onTChanged: retrack()
 
     readonly property bool hovered: hover.hovered
-    height: Math.round(width * 1.5)
+    height: Math.round(width * 1.32) + 48
 
     HoverHandler { id: hover }
+    Column {
+        anchors.bottom: parent.bottom
+        width: parent.width; height: 41; spacing: 2
+        Text {
+            width: parent.width; text: tile.t.title || ""
+            color: Theme.text; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
+            elide: Text.ElideRight
+        }
+        Text {
+            width: parent.width; text: tile.t.subtitle || tile.t.specs1 || ""
+            color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13
+            elide: Text.ElideRight
+        }
+    }
 
     Item {
         id: card
         anchors.fill: parent
+        anchors.bottomMargin: 48
         transform: Translate { y: tile.hovered ? -6 : 0; Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } } }
 
         // Без слоя: фон и затемнения — Rectangle со скруглением, постер — RoundedImage (шейдер по текстуре)
@@ -46,7 +61,7 @@ Item {
             radius: 14
             source: tile.t.poster ? "image://suslik" + tile.t.poster : ""
             sourceSize: Qt.size(240, 360)
-            zoom: tile.hovered ? 1.06 : 1
+            zoom: tile.hovered && !Theme.simple ? 1.06 : 1
             Behavior on zoom { NumberAnimation { duration: 360; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
         }
         // тень сверху под кнопками в углу
@@ -61,6 +76,7 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width
             height: info.height + 22
+            visible: details.shown
             radius: 14
             gradient: Gradient {
                 GradientStop { position: 0; color: "transparent" }
@@ -81,9 +97,9 @@ Item {
                 radius: 1.5
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
-                    GradientStop { position: 0; color: "#0284C7" }
-                    GradientStop { position: 0.5; color: "#38BDF8" }
-                    GradientStop { position: 1; color: "#7DD3FC" }
+                    GradientStop { position: 0; color: Theme.accent }
+                    GradientStop { position: 0.5; color: Theme.accent }
+                    GradientStop { position: 1; color: Theme.accentHover }
                 }
             }
         }
@@ -92,15 +108,6 @@ Item {
             x: 12
             anchors.bottom: parent.bottom; anchors.bottomMargin: 11
             width: parent.width - 24
-            Text {
-                width: parent.width
-                text: tile.t.title || ""
-                color: "white"
-                font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14
-                renderType: Text.NativeRendering
-                lineHeight: 17; lineHeightMode: Text.FixedHeight
-                maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideRight
-            }
             Item {
                 id: details
                 readonly property bool shown: tile.hovered || !tile.t.ready
@@ -128,7 +135,7 @@ Item {
             anchors.fill: parent
             radius: 14
             color: "transparent"
-            border.color: tile.hovered ? "#5A6680" : "#202430"
+            border.color: tile.hovered ? Theme.accent : Theme.line
             Behavior on border.color { ColorAnimation { duration: 240 } }
         }
 
@@ -157,6 +164,7 @@ Item {
         MouseArea {
             id: tileMouse
             anchors.fill: parent
+            anchors.bottomMargin: -48
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: tile.t.canPlay ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: (m) => {

@@ -158,6 +158,7 @@ QString cleanCollectionFilmTitle(const QString &raw);
 QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList continueItemPosterQueries(const LibraryItem &item, const MFile &file);
+QStringList seriesHeroQueries(const LibraryItem &item);
 QString continueItemTitle(const LibraryItem &item, const MFile &file);
 
 /// Название раздачи → простое название для поиска постера (как escapeTitle на сайте).

@@ -5,7 +5,7 @@ import QtQuick
 Item {
     id: b
     property var page
-    property real roomAbove: 0           // сколько места над баннером до верха страницы (свечение не должно упираться)
+    signal togetherRequested()
     readonly property var entries: page ? page.continueEntries : []
     property var chosen: null
     property var lastShown: null
@@ -27,7 +27,8 @@ Item {
     Component.onDestruction: Theme.untrack(Theme.conts, trackedId, frame)
 
     readonly property bool shown: entries.length > 0
-    height: shown ? 360 + 6 + 22 : 0
+    property bool compact: false
+    height: shown ? frame.height + 28 : 0
     opacity: shown ? 1 : 0
     visible: height > 0
     Behavior on height { NumberAnimation { duration: b.shown ? 320 : 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
@@ -49,53 +50,13 @@ Item {
     Item {
         id: frame
         y: 6
-        width: parent.width; height: 360
+        width: parent.width; height: b.compact ? 302 : 360
         readonly property string backdrop: b.e ? b.e.backdrop : ""
 
-        // Пропорции кадра (по умолчанию 16:9 для кинокадров)
-        readonly property real imgAspect: {
-            if (glow.status === Image.Ready && glow.implicitWidth > 0 && glow.implicitHeight > 0)
-                return glow.implicitHeight / glow.implicitWidth
-            if (sharp.status === Image.Ready && sharp.implicitWidth > 0 && sharp.implicitHeight > 0)
-                return sharp.implicitHeight / sharp.implicitWidth
-            return 9.0 / 16.0
-        }
-
-        // Высота кадра при ширине баннера
-        readonly property real fullH: Math.max(360, width * imgAspect)
-
-        // Расстояние от верха баннера до верхнего края окна Windows (LibraryView.kt: roomAbovePx + 6.dp)
-        readonly property real distToWindowTop: (b && b.roomAbove > 28 ? b.roomAbove : 90) + frame.y
-
-        // В широком окне кадр уходит далеко вверх над баннером.
-        // Верхние 30 % кадра тают в прозрачность (видимая часть начинается примерно с 15 %).
-        // Вычисляем, насколько видимая часть выступает выше баннера:
-        readonly property real above: (fullH - 360) / 2 - fullH * 0.15 + 22
-
-        // Если видимый верх свечения выходит за верхнюю рамку окна Windows,
-        // опускаем свечение и четкий кадр ровно настолько, чтобы они уместились (LibraryView.kt: needTop / glowShift):
-        property real glowShift: Math.max(0, above - distToWindowTop)
-        Behavior on glowShift { NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
-
-        // свечение: тот же кадр, размытый, с тающими краями, выходит за края баннера на фон страницы
-        Image {
-            id: glow
-            visible: frame.backdrop !== "" && !Theme.simple
-            source: frame.backdrop !== "" ? "image://suslik/glow:" + frame.backdrop : ""
-            asynchronous: true
-            smooth: true
-            x: 0
-            width: frame.width
-            height: frame.fullH
-            y: (360 - frame.fullH) / 2 + frame.glowShift
-            fillMode: Image.Stretch
-            opacity: status === Image.Ready ? 0.55 : 0
-            Behavior on opacity { NumberAnimation { duration: 350 } }
-        }
         Rounded {
             anchors.fill: parent
             radius: 20
-            Rectangle { anchors.fill: parent; color: "#0B1226" }
+            Rectangle { anchors.fill: parent; color: "#131622" }
             Image {
                 id: sharp
                 source: frame.backdrop !== "" ? "image://suslik" + frame.backdrop : ""
@@ -103,11 +64,11 @@ Item {
                 asynchronous: true
                 smooth: true
                 mipmap: false // mipmap — +33 % памяти к большому кадру
-                x: 0
-                width: frame.width
-                height: frame.fullH
-                y: (360 - frame.fullH) / 2 + frame.glowShift
-                fillMode: Image.Stretch
+                anchors.right: parent.right
+                width: parent.width * 0.8
+                height: parent.height
+                fillMode: Image.PreserveAspectCrop
+                clip: true
                 opacity: status === Image.Ready ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 350 } }
             }
@@ -115,17 +76,17 @@ Item {
                 anchors.fill: parent
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
-                    GradientStop { position: 0; color: "#0B1226" }
-                    GradientStop { position: 0.42; color: "#F20B1226" }
-                    GradientStop { position: 0.78; color: "#330B1226" }
-                    GradientStop { position: 1; color: "#000B1226" }
+                    GradientStop { position: 0; color: "#131622" }
+                    GradientStop { position: 0.34; color: "#F2131622" }
+                    GradientStop { position: 0.72; color: "#33131622" }
+                    GradientStop { position: 1; color: "#00131622" }
                 }
             }
             Rectangle {
                 anchors.fill: parent
                 gradient: Gradient {
                     GradientStop { position: 0.6; color: "transparent" }
-                    GradientStop { position: 1; color: "#AA0B1226" }
+                    GradientStop { position: 1; color: "#AA131622" }
                 }
             }
         }
@@ -142,7 +103,7 @@ Item {
                 width: parent.width
                 Text {
                     text: Ui.tx("library.prodolzhit_prosmotr").toUpperCase()
-                    color: "#9AA3B8"
+                    color: Theme.accent
                     font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12; font.letterSpacing: 1.6
                 }
                 // логотип фильма (прозрачная картинка), как у стриминговых сервисов; без него — название
@@ -167,12 +128,14 @@ Item {
                         width: parent.width
                         text: b.e ? b.e.title : ""
                         color: "white"
-                        font.family: Theme.onest; font.weight: Font.Bold; font.pixelSize: 32
-                        lineHeight: 36; lineHeightMode: Text.FixedHeight
+                        font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: frame.width > 860 ? 36 : 28
+                        lineHeight: font.pixelSize + 6; lineHeightMode: Text.FixedHeight
                         maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideRight
                     }
                 }
-                Flow {
+                Row {
+                    clip: true
+                    height: 37
                     topPadding: 10
                     width: parent.width
                     spacing: 8
@@ -194,14 +157,14 @@ Item {
                     }
                 }
                 Text {
-                    visible: !!(b.e && b.e.overview)
+                    visible: !!(b.e && b.e.overview) && (!b.compact || (!b.e.logo && titleText.lineCount === 1))
                     topPadding: 12
                     width: parent.width
                     text: b.e ? b.e.overview : ""
                     color: "#C3C9D6"
                     font.family: Theme.onest; font.pixelSize: 15
                     lineHeight: 21; lineHeightMode: Text.FixedHeight
-                    maximumLineCount: 3; wrapMode: Text.Wrap; elide: Text.ElideRight
+                    maximumLineCount: b.compact ? 1 : 2; wrapMode: Text.Wrap; elide: Text.ElideRight
                 }
             }
             Column {
@@ -229,30 +192,25 @@ Item {
                     color: "#33FFFFFF"
                     Rectangle {
                         width: parent.width * Math.max(0, Math.min(1, b.e ? b.e.fraction : 0)); height: 4; radius: 2
-                        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "#2563EB" } GradientStop { position: 1; color: "#38BDF8" } }
+                        color: Theme.accent
                     }
                 }
                 Item { width: 1; height: 16 }
-                Btn {
-                    id: play
-                    hoverUp: 1
-                    width: playRow.implicitWidth + 52; height: 44
-                    Rectangle {
-                        anchors.fill: parent; radius: 12
-                        color: play.hovered ? Theme.accentHover : Theme.accent
-                        border.color: Theme.accentEdge
-                        Behavior on color { ColorAnimation { duration: 180 } }
+                Row {
+                    spacing: 10
+                    LampButton {
+                        height: 46
+                        text: "▶   " + Ui.tx("library.prodolzhit")
+                        onClicked: if (b.e) {
+                            Theme.fromContinue = true
+                            b.page.openContinue(b.e.id, b.e.path)
+                        }
                     }
-                    Row {
-                        id: playRow
-                        anchors.centerIn: parent
-                        spacing: 10
-                        Text { text: "▶"; color: "white"; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: Ui.tx("library.prodolzhit"); color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15 }
-                    }
-                    onClicked: if (b.e) {
-                        Theme.fromContinue = true
-                        b.page.openContinue(b.e.id, b.e.path)
+                    OutlineButton {
+                        height: 46
+                        text: Ui.tx("party.smotret_vmeste")
+                        visible: frame.textW >= 394
+                        onClicked: b.togetherRequested()
                     }
                 }
             }
@@ -330,7 +288,7 @@ Item {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                 }
-                Rectangle { anchors.bottom: parent.bottom; height: 3; width: parent.width * Math.max(0, Math.min(1, th.x_ ? th.x_.fraction : 0)); color: "#38BDF8" }
+                Rectangle { anchors.bottom: parent.bottom; height: 3; width: parent.width * Math.max(0, Math.min(1, th.x_ ? th.x_.fraction : 0)); color: Theme.accent }
             }
             Rectangle { anchors.fill: parent; radius: 10; color: "transparent"; border.color: th_hover.hovered ? "#66FFFFFF" : "#26FFFFFF" }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: th.choose() }

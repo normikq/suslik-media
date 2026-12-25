@@ -65,7 +65,7 @@ Sheet {
                                 id: ver
                                 anchors.centerIn: parent
                                 text: rel.modelData.version
-                                color: rel.latest ? "white" : Theme.muted
+                                color: rel.latest ? Theme.accentInk : Theme.muted
                                 font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 12
                             }
                         }
@@ -83,7 +83,7 @@ Sheet {
                             height: line.implicitHeight
                             Rectangle {
                                 y: 7; width: 5; height: 5; radius: 3
-                                color: rel.latest ? "#60A5FA" : Theme.line2
+                                color: rel.latest ? Theme.accent : Theme.line2
                             }
                             Text {
                                 id: line

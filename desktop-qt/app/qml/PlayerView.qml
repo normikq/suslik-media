@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
+import QtQuick.Controls.Basic as C
 import Suslik.Native
 
 // Экран плеера (PlayerView.kt, PlayerOverlays.kt): видео mpv в сцене окна, панели — слои поверх него.
@@ -596,6 +597,8 @@ Item {
             // аудиодорожки и субтитры
             Panel_ {
                 id: tracks
+                width: Math.min(parent.width, 420)
+                anchors.right: parent.right
                 shown: pv.picker === "audio" || pv.picker === "spu"
                 property string kind: "audio"
                 Connections { target: pv; function onPickerChanged() { if (pv.picker === "audio" || pv.picker === "spu") tracks.kind = pv.picker } }
@@ -611,31 +614,62 @@ Item {
                         Text { anchors.verticalCenter: parent.verticalCenter; text: tracks.audio ? Ui.tx("player.audiodorozhki") : Ui.tx("player.subtitry"); color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
                         GlassBtn { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; size: 26; onClicked: pv.picker = ""; PlayerIcon { anchors.centerIn: parent; name: "cross"; size: 11; color: "#99FFFFFF" } }
                     }
-                    Flow {
+                    Flickable {
+                        id: trackScroll
                         width: parent.width
-                        spacing: 6
-                        Text {
-                            visible: tracks.items.filter(t => t.id !== -1).length === 0 && tracks.pending === 0 && !player.engine.loaded
-                            text: Ui.tx("player.dorozhki_esche_ne_opredeleny"); color: "#80FFFFFF"; font.family: Theme.onest; font.pixelSize: 13
+                        height: Math.min(trackChoices.implicitHeight, Math.max(84, pv.height - 370), 330)
+                        contentHeight: trackChoices.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        C.ScrollBar.vertical: C.ScrollBar {}
+                        Connections {
+                            target: tracks
+                            function onKindChanged() { trackScroll.contentY = 0 }
                         }
-                        Repeater {
-                            model: tracks.items
-                            Chip_ {
-                                required property var modelData
-                                label: modelData.label; on: modelData.selected
-                                onClicked: {
-                                    if (tracks.audio) player.selectAudio(modelData.id, modelData.label)
-                                    else player.selectSub(modelData.id, modelData.label)
-                                    pv.picker = ""
+                        Column {
+                            id: trackChoices
+                            width: trackScroll.width - 10
+                            spacing: 6
+                            Text {
+                                visible: tracks.items.filter(t => t.id !== -1).length === 0 && tracks.pending === 0 && !player.engine.loaded
+                                text: Ui.tx("player.dorozhki_esche_ne_opredeleny"); color: "#80FFFFFF"; font.family: Theme.onest; font.pixelSize: 13
+                            }
+                            Repeater {
+                                model: tracks.items
+                                Btn {
+                                    id: trackRow
+                                    width: parent.width; height: 40; hoverUp: 1
+                                    Rectangle {
+                                        anchors.fill: parent; radius: 10
+                                        color: trackRow.modelData.selected ? Theme.accentSoft : trackRow.hovered ? Theme.glassFillHover : "transparent"
+                                    }
+                                    Text {
+                                        x: 12; width: parent.width - 48; anchors.verticalCenter: parent.verticalCenter
+                                        text: trackRow.modelData.label
+                                        font.family: Theme.onest; font.pixelSize: 14
+                                        color: trackRow.modelData.selected ? Theme.accentHover : Theme.text
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        visible: trackRow.modelData.selected
+                                        anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
+                                        text: "✓"; color: Theme.accentHover; font.pixelSize: 16
+                                    }
+                                    required property var modelData
+                                    onClicked: {
+                                        if (tracks.audio) player.selectAudio(modelData.id, modelData.label)
+                                        else player.selectSub(modelData.id, modelData.label)
+                                        pv.picker = ""
+                                    }
                                 }
                             }
-                        }
-                        Repeater {
-                            model: tracks.pending
-                            Rectangle {
-                                width: 70 + (index % 3) * 22; height: 32; radius: 16
-                                color: "#14FFFFFF"; border.color: "#1FFFFFFF"
-                                SequentialAnimation on opacity { loops: Animation.Infinite; NumberAnimation { to: 0.45; duration: 700 } NumberAnimation { to: 1; duration: 700 } }
+                            Repeater {
+                                model: tracks.pending
+                                Rectangle {
+                                    width: 70 + (index % 3) * 22; height: 32; radius: 16
+                                    color: "#14FFFFFF"; border.color: "#1FFFFFFF"
+                                    SequentialAnimation on opacity { loops: Animation.Infinite; NumberAnimation { to: 0.45; duration: 700 } NumberAnimation { to: 1; duration: 700 } }
+                                }
                             }
                         }
                     }
@@ -652,7 +686,7 @@ Item {
                     anchors.right: parent.right; anchors.top: parent.top
                     height: 42; radius: 21
                     width: nextRow.width + 24
-                    color: "#CC161B26"; border.color: "#33FFFFFF"
+                    color: "#D8181922"; border.color: "#33FFFFFF"
                     Row {
                         id: nextRow
                         anchors.verticalCenter: parent.verticalCenter
@@ -945,17 +979,17 @@ Item {
         hoverUp: 1.03
         Rectangle {
             anchors.fill: parent; radius: 16
-            color: ch.on ? "#F2FFFFFF" : ch.hovered ? "#2EFFFFFF" : "#17FFFFFF"
-            border.color: ch.on ? "white" : "#29FFFFFF"
+            color: ch.on ? Theme.accentSoft : ch.hovered ? "#2EFFFFFF" : "#17FFFFFF"
+            border.color: ch.on ? Theme.accentEdge : "#29FFFFFF"
             Behavior on color { ColorAnimation { duration: 140 } }
         }
-        Text { id: chipText; anchors.centerIn: parent; text: ch.label; color: ch.on ? "#0B0E14" : "white"; font.family: Theme.onest; font.pixelSize: 13; font.weight: ch.on ? Font.DemiBold : Font.Normal }
+        Text { id: chipText; anchors.centerIn: parent; text: ch.label; color: ch.on ? Theme.accentHover : "white"; font.family: Theme.onest; font.pixelSize: 13; font.weight: ch.on ? Font.DemiBold : Font.Normal }
     }
 
     component Pill: Btn {
         property string text
         width: pillText.implicitWidth + 32; height: 36
-        Rectangle { anchors.fill: parent; radius: 18; color: "#CC161B26"; border.color: "#4DFFFFFF" }
+        Rectangle { anchors.fill: parent; radius: 18; color: "#D8181922"; border.color: "#4DFFFFFF" }
         Text { id: pillText; anchors.centerIn: parent; text: parent.text; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13 }
     }
 
@@ -988,7 +1022,7 @@ Item {
             width: parent.width
             height: inner.childrenRect.height + pn.padV * 2
             radius: pn.radius
-            color: "#F20E1118"; border.color: "#26FFFFFF"
+            color: "#F2181922"; border.color: "#26FFFFFF"
             y: pn.shown ? 0 : 24
             Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.16, 1, 0.3, 1, 1, 1] } }
             MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: pv.poke() } // клики внутри не закрывают меню
@@ -1034,7 +1068,7 @@ Item {
             y: sb.lineY; height: sb.th; radius: sb.th / 2; color: "#808E96A8"
         }
         // Воспроизведённая часть
-        Rectangle { y: sb.lineY; width: sb.dotX; height: sb.th; radius: sb.th / 2; color: "white" }
+        Rectangle { y: sb.lineY; width: sb.dotX; height: sb.th; radius: sb.th / 2; color: Theme.accent }
         // Главы
         Repeater {
             model: player.chapters

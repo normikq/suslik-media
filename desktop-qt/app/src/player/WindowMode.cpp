@@ -25,6 +25,13 @@ namespace suslik::app {
 namespace {
 /// Пропорции фильма для мини-плеера: от вертикальных до сверхшироких, без сужения — иначе чёрные полосы.
 double clampAspect(double a) { return std::isfinite(a) && a > 0 ? std::clamp(a, 0.4, 4.0) : 16.0 / 9.0; }
+
+#ifdef Q_OS_WIN
+void refreshFrame(QWindow *window) {
+    SetWindowPos(reinterpret_cast<HWND>(window->winId()), nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+#endif
 } // namespace
 
 WindowMode::WindowMode(QObject *parent) : QObject(parent) {
@@ -44,8 +51,15 @@ void WindowMode::setWindow(QWindow *w) {
     m_hwnd = w && w->handle() ? quintptr(w->winId()) : 0;
     if (!w) return;
     w->installEventFilter(this);
+#ifdef Q_OS_WIN
+    const QSize initialSize = w->size();
     TitleBar::style(w);
-    TitleBar::hideCaption(w, true);
+    // Пересчитать клиентскую область до первого показа, сохранив размер из QML.
+    refreshFrame(w);
+    if (w->size() != initialSize) w->resize(initialSize);
+#else
+    w->setFlag(Qt::FramelessWindowHint, true);
+#endif
     // состояние и размер развёрнутого окна приходят следом за сменой состояния: пересчёт — один, в конце цикла событий
     connect(w, &QWindow::windowStateChanged, this, &WindowMode::scheduleState);
     connect(w, &QWindow::screenChanged, this, &WindowMode::scheduleState);
@@ -128,6 +142,19 @@ bool WindowMode::nativeEventFilter(const QByteArray &type, void *message, qintpt
         return p.y >= top && p.y < top + h && p.x >= rc.right - 2 * bw && p.x < rc.right - bw;
     };
     switch (msg->message) {
+    case WM_NCCALCSIZE: {
+        // Qt 6.5.3 при изменении размера учитывает отрицательное поле заголовка дважды.
+        // Сохраняем системные края, расширяя клиентскую область вверх ровно один раз.
+        // При смене режима ориентируемся на фактический стиль HWND, а не на флаги плеера.
+        if (!msg->wParam || (GetWindowLongPtrW(msg->hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION)
+            return false;
+        auto *params = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
+        const LONG top = params->rgrc[0].top;
+        DefWindowProcW(msg->hwnd, msg->message, msg->wParam, msg->lParam);
+        params->rgrc[0].top = top;
+        if (result) *result = 0;
+        return true;
+    }
     case WM_NCHITTEST: {
         if (!own) return false;
         const LRESULT hit = DefWindowProcW(msg->hwnd, msg->message, msg->wParam, msg->lParam);
@@ -174,14 +201,7 @@ bool WindowMode::nativeEventFilter(const QByteArray &type, void *message, qintpt
     default:
         break;
     }
-    // другой монитор (DPI): высота убранной полосы заголовка пересчитывается
-    if (msg->message == WM_DPICHANGED && !m_mini && !m_full) {
-        QTimer::singleShot(0, this, [this] {
-            if (m_w && !m_mini && !m_full) TitleBar::hideCaption(m_w, true);
-            scheduleState();
-        });
-        return false;
-    }
+    if (msg->message == WM_DPICHANGED) scheduleState();
     if (!m_mini || msg->message != WM_SIZING) return false;
     auto *r = reinterpret_cast<RECT *>(msg->lParam);
     const int edge = int(msg->wParam);
@@ -207,15 +227,9 @@ bool WindowMode::nativeEventFilter(const QByteArray &type, void *message, qintpt
 
 void WindowMode::frameless(bool on) {
 #ifdef Q_OS_WIN
-    // свои поля Qt применяет и к окну без рамки: снимаются до, ставятся после
-    if (on) {
-        TitleBar::hideCaption(m_w, false);
-        m_w->setFlag(Qt::FramelessWindowHint, true);
-    } else {
-        m_w->setFlag(Qt::FramelessWindowHint, false);
-        TitleBar::hideCaption(m_w, false);   // поля могли остаться в Qt с прошлого раза: тогда повтор не применится
-        TitleBar::hideCaption(m_w, true);
-    }
+    m_w->setFlag(Qt::FramelessWindowHint, on);
+    // После снятия флага Qt ещё помнит нулевые поля полноэкранного окна.
+    if (!on) refreshFrame(m_w);
 #else
     Q_UNUSED(on)
     m_w->setFlag(Qt::FramelessWindowHint, true); // вне Windows окно всегда без рамки, заголовок свой
@@ -299,14 +313,6 @@ void WindowMode::setFullscreen(bool on) {
 void WindowMode::setOnTop(bool on) {
     if (!m_w || on == m_onTop) return;
     m_w->setFlag(Qt::WindowStaysOnTopHint, on);
-#ifdef Q_OS_WIN
-    // Qt пересоздаёт стиль окна при смене флагов, и система снова рисует свой заголовок над нашим:
-    // поля снимаются и ставятся заново (одинаковые повторно не применяются)
-    if (!m_mini && !m_full && !(m_w->flags() & Qt::FramelessWindowHint)) {
-        TitleBar::hideCaption(m_w, false);
-        TitleBar::hideCaption(m_w, true);
-    }
-#endif
     m_w->show();
     m_onTop = on;
     emit changed();
@@ -358,10 +364,10 @@ void WindowMode::setMini(bool on, double aspect) {
         m_mini = false;
         cloakWhile([this] {
             roundCorners(false);
-            setOnTop(m_topBeforeMini);   // до возврата рамки: смена флага «поверх окон» сбрасывает свои поля
+            setOnTop(m_topBeforeMini);
             frameless(false);
-            m_w->setMinimumSize(m_minBefore);
             m_w->setGeometry(m_before);
+            m_w->setMinimumSize(m_minBefore);
             if (m_maximizedBefore) m_w->setWindowStates(Qt::WindowMaximized);
             m_w->show();
         });

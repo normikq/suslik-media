@@ -12,6 +12,13 @@ Item {
     signal versionsRequested(string title, var ids)
 
     // меню фильма по правой кнопке — одно на страницу: плитка или строка подставляет свой фильм перед показом
+    signal togetherRequested()
+    function focusSearch() {
+        flick.contentY = 0
+        search.input.forceActiveFocus()
+        search.input.selectAll()
+    }
+
     TileMenu { id: tileMenu }
     signal playRequested(var magnetId, string path)
     signal flyTo(int tab, var rect, string poster)
@@ -23,7 +30,7 @@ Item {
         library: lib
         mine: v.mine
         // столько постеров в ряд, сколько влезает (180 px, промежутки 14, поля по 36)
-        columns: Math.max(1, Math.floor((v.width - 72 + 14) / (180 + 14)))
+        columns: Math.max(1, Math.floor((v.width - 72 + 14) / (166 + 14)))
         onVersionsRequested: (title, ids) => v.versionsRequested(title, ids)
         onPlayRequested: (id, path) => v.playRequested(id, path)
     }
@@ -69,35 +76,26 @@ Item {
                 Item {
                     id: headRow
                     width: parent.width; height: 44
-                    Text {
-                        id: title
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: v.mine ? Ui.tx("library.moi_filmy") : Ui.tx("library.moya_biblioteka_alldebrid")
-                        color: "white"
-                        font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 24
-                    }
-                    Text {
-                        id: totalText
-                        anchors { left: title.right; leftMargin: 12; verticalCenter: parent.verticalCenter; verticalCenterOffset: 3 }
-                        text: lp.total
-                        color: Theme.muted
-                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
-                    }
-                    // «Что посмотреть?»: прячется, если заголовку тесно
                     PillButton {
                         id: discoverBtn
-                        anchors { right: search.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
-                        visible: x > totalText.x + totalText.implicitWidth + 24
+                        anchors { right: refresh.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                        visible: x > search.width + 12
                         text: Ui.tx("discover.library_shortcut")
                         icon: "sparkle"
                         onClicked: v.discoverRequested()
                     }
                     Field {
                         id: search
-                        anchors { right: refresh.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
-                        width: 280
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(426, parent.width * 0.55)
                         icon: "search"
                         placeholder: Ui.tx("library.poisk_po_nazvaniyu")
+                        Text {
+                            anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+                            visible: !search.input.activeFocus && !search.text
+                            text: "Ctrl K"; color: Theme.muted
+                            font.family: Theme.onest; font.pixelSize: 12
+                        }
                         onTextChanged: lp.query = text
                     }
                     RefreshButton {
@@ -125,18 +123,34 @@ Item {
                 width: parent.width
                 page: lp
                 visible: !v.mine && lp.query.trim() === "" && lp.category === 0 && shown
-                roomAbove: 28 + y
+                compact: v.height < 870
+                onTogetherRequested: v.togetherRequested()
             }
 
             // вид, сортировка, «только готовые» — одним меню справа
             Item {
                 width: parent.width
-                height: 36 + 10
+                height: 52
+                Text {
+                    id: title
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: v.mine ? Ui.tx("library.moi_filmy") : Ui.tx("library.moya_biblioteka_alldebrid")
+                    color: "white"
+                    font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 24
+                }
+                Text {
+                    id: totalText
+                    anchors { left: title.right; leftMargin: 12; verticalCenter: parent.verticalCenter; verticalCenterOffset: 3 }
+                    text: lp.total
+                    color: Theme.accent
+                    font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
+                }
+                // «Что посмотреть?»: прячется, если заголовку тесно
                 PillButton {
                     id: viewBtn
                     anchors.right: parent.right
                     y: 6
-                    text: Ui.tx("library.vid")
+                    text: Ui.tx(["library.nazvanie", "library.snachala_novye", "library.razmer", "library.izbrannoe"][lp.sortBy] || "library.vid")
                     icon: "funnel"
                     active: lp.onlyReady || viewMenu.visible
                     onClicked: { viewMenu.fit(); viewMenu.popup(viewBtn, viewBtn.width - viewMenu.width, viewBtn.height + 4) }
@@ -156,6 +170,29 @@ Item {
             }
 
             // «Мои фильмы» пусты
+            Flickable {
+                width: parent.width
+                height: 54
+                contentWidth: filters.implicitWidth
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                Row {
+                    id: filters
+                    spacing: 8
+                    Repeater {
+                        model: ["search.vse", "library.filmy", "library.serialy", "library.anime", "library.multfilmy", "library.drugoe"]
+                        PillButton {
+                            required property int index
+                            required property string modelData
+                            text: Ui.tx(modelData)
+                            active: lp.category === index
+                            enabled_: !party.guest
+                            onClicked: lp.category = index
+                        }
+                    }
+                }
+            }
+
             Column {
                 visible: lp.emptyMine
                 width: parent.width
@@ -179,7 +216,7 @@ Item {
                 readonly property int gap: 14
                 readonly property int rowGap: 20
                 readonly property int tileW: Math.floor((width - (cols - 1) * gap) / cols)
-                readonly property int tileH: Math.round(tileW * 1.5)
+                readonly property int tileH: Math.round(tileW * 1.32) + 48
                 readonly property int count: lp.viewMode === 0 ? lp.tiles.length : 0
                 height: count ? Math.ceil(count / cols) * (tileH + rowGap) - rowGap : 0
                 Repeater {
