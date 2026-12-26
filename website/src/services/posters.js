@@ -5,14 +5,61 @@ const path = require("path");
 const axios = require("axios");
 const config = require("../config");
 const stats = require("./stats");
+const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
 
-// Ответы TMDB на поиск постера кэшируются в памяти на сутки (до 3000 названий): одно и то же название не ищется повторно.
-const posterLookupCache = new Map(); // query -> { at, body }
+// Ответы TMDB на поиск постера и баннеров кэшируются в памяти и на диске (до 3000 названий / 300 баннеров):
+// после перезапуска сервера или через сутки не нужно заново ходить в TMDB по тем же фильмам.
+const POSTER_HIT_TTL_MS = 7 * 24 * 3600 * 1000;
+const POSTER_MISS_TTL_MS = 24 * 3600 * 1000;
+const AVATAR_TTL_MS = 24 * 3600 * 1000;
+const posterLookupCache = new Map(); // query -> { at, body, ref }
+const heroCache = new Map(); // query|season -> { at, body }
 const POSTER_SIZES = new Set(["w185", "w342", "w500", "w1280"]);
 const posterInflight = new Map();
+const avatarInflight = new Map();
 const searchInflight = new Map();
 const heroInflight = new Map();
+
+function loadPosterDiskCache() {
+  if (!config.POSTER_LOOKUP_CACHE_FILE) return;
+  try {
+    const saved = JSON.parse(fs.readFileSync(config.POSTER_LOOKUP_CACHE_FILE, "utf8"));
+    const now = Date.now();
+    if (Array.isArray(saved?.lookup)) {
+      for (const [k, v] of saved.lookup) {
+        if (!k || !v || !v.body) continue;
+        const ttl = v.body.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+        if (now - Number(v.at || 0) < ttl) posterLookupCache.set(k, v);
+      }
+    }
+    if (Array.isArray(saved?.hero)) {
+      for (const [k, v] of saved.hero) {
+        if (!k || !v || !v.body) continue;
+        if (now - Number(v.at || 0) < POSTER_HIT_TTL_MS) heroCache.set(k, v);
+      }
+    }
+  } catch {}
+}
+loadPosterDiskCache();
+
+const savePosterDiskCache = makeJsonWriter(
+  config.POSTER_LOOKUP_CACHE_FILE,
+  () => {
+    const now = Date.now();
+    const lookup = [];
+    for (const [k, v] of posterLookupCache) {
+      const ttl = v?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+      if (now - Number(v?.at || 0) < ttl) lookup.push([k, v]);
+    }
+    const hero = [];
+    for (const [k, v] of heroCache) {
+      if (now - Number(v?.at || 0) < POSTER_HIT_TTL_MS) hero.push([k, v]);
+    }
+    return { lookup, hero };
+  },
+  5000
+);
 
 const IMG_FILE = /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
 
@@ -148,7 +195,6 @@ function applySeason(body, data, season) {
 
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
-const heroCache = new Map(); // query|season -> { at, body }
 
 async function searchPoster(rawQuery, opts = {}) {
   const type = opts.type === "tv" ? "tv" : null;
@@ -160,7 +206,7 @@ async function searchPoster(rawQuery, opts = {}) {
   const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
   const key = season ? `${base.ck}|s${season}` : base.ck;
   const hit = heroCache.get(key);
-  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+  if (hit && Date.now() - hit.at < POSTER_HIT_TTL_MS) {
     heroCache.delete(key);
     heroCache.set(key, hit);
     return hit.body;
@@ -173,6 +219,7 @@ async function searchPoster(rawQuery, opts = {}) {
     heroCache.delete(key);
     heroCache.set(key, { at: Date.now(), body });
     if (heroCache.size > 300) heroCache.delete(heroCache.keys().next().value);
+    savePosterDiskCache();
     return body;
   })().finally(() => heroInflight.delete(key));
   heroInflight.set(key, job);
@@ -194,7 +241,8 @@ async function searchBase(rawQuery, type) {
 
   const ck = type ? `tv\0${query.toLowerCase()}` : query.toLowerCase();
   const hit = posterLookupCache.get(ck);
-  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+  const hitTtl = hit?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+  if (hit && Date.now() - hit.at < hitTtl) {
     posterLookupCache.delete(ck);
     posterLookupCache.set(ck, hit);
     return { ck, body: hit.body, ref: hit.ref };
@@ -317,6 +365,7 @@ async function searchBase(rawQuery, type) {
       if (posterLookupCache.size > 3000) {
         posterLookupCache.delete(posterLookupCache.keys().next().value);
       }
+      savePosterDiskCache();
     }
 
     return { ck, body, ref };
@@ -367,9 +416,52 @@ async function fetchPosterImage(size, file) {
   return cached;
 }
 
+async function fetchAvatarImage(userId, avatarUrl) {
+  const safeId = String(userId || "").replace(/[^A-Za-z0-9_-]/g, "");
+  if (!safeId || typeof avatarUrl !== "string" || !avatarUrl.startsWith("https://cdn.discordapp.com/")) {
+    const err = new Error("Invalid avatar");
+    err.status = 404;
+    throw err;
+  }
+  const ext = avatarUrl.includes(".gif") ? "gif" : avatarUrl.includes(".webp") ? "webp" : "png";
+  const contentType = ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : "image/png";
+  const cached = path.join(config.POSTER_DIR, `avatar_${safeId}.${ext}`);
+  try {
+    const st = await fs.promises.stat(cached);
+    if (Date.now() - st.mtimeMs < AVATAR_TTL_MS && st.size > 0) {
+      return { file: cached, contentType };
+    }
+  } catch {}
+
+  const key = `${safeId}|${avatarUrl}`;
+  if (!avatarInflight.has(key)) {
+    avatarInflight.set(
+      key,
+      (async () => {
+        const r = await axios.get(avatarUrl, {
+          responseType: "arraybuffer",
+          timeout: 10000,
+          maxContentLength: 2 * 1024 * 1024,
+          validateStatus: () => true
+        });
+        if (r.status !== 200 || !String(r.headers["content-type"] || "").startsWith("image/")) {
+          throw new Error("HTTP " + r.status);
+        }
+        const tmp = cached + "." + process.pid + ".tmp";
+        await fs.promises.writeFile(tmp, r.data);
+        await fs.promises.rename(tmp, cached);
+      })().finally(() => avatarInflight.delete(key))
+    );
+  }
+
+  await avatarInflight.get(key);
+  return { file: cached, contentType };
+}
+
 module.exports = {
   POSTER_SIZES,
   searchPoster,
   getPosterImagePath,
-  fetchPosterImage
+  fetchPosterImage,
+  fetchAvatarImage
 };

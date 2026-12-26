@@ -85,8 +85,14 @@ std::optional<QString> Store::get(const QString &key) const {
 void Store::put(const QString &key, const std::optional<QString> &value) {
     {
         QMutexLocker l(&m_lock);
-        if (value) m_values.insert(key, *value);
-        else m_values.remove(key);
+        const auto it = m_values.constFind(key);
+        if (value) {
+            if (it != m_values.cend() && *it == *value) return;
+            m_values.insert(key, *value);
+        } else {
+            if (it == m_values.cend()) return;
+            m_values.remove(key);
+        }
     }
     scheduleSave();
 }

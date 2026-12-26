@@ -8,6 +8,8 @@ const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads
 
 let libraryInflight = null;
 let libraryLastGood = null;
+let libraryLastGoodAt = 0;
+let libraryLastGoodGen = -1;
 let libraryFresh = null; // { at, data } — the last AllDebrid answer, reused for a few seconds
 let libraryGen = 0;
 
@@ -94,25 +96,39 @@ async function buildLibrary(gen = libraryGen) {
   return { ok: true, total: normalized.length, magnets: normalized };
 }
 
+function startLibraryFetch() {
+  if (!libraryInflight) {
+    const gen = libraryGen;
+    const job = buildLibrary(gen)
+      .then(d => {
+        const now = Date.now();
+        libraryLastGood = d;
+        libraryLastGoodAt = now;
+        libraryLastGoodGen = gen;
+        if (gen === libraryGen) libraryFresh = { at: now, data: d };
+        return d;
+      })
+      .finally(() => {
+        if (libraryInflight === job) libraryInflight = null;
+      });
+    libraryInflight = job;
+  }
+  return libraryInflight;
+}
+
 async function getLibrary() {
-  if (libraryFresh && Date.now() - libraryFresh.at < config.LIBRARY_CACHE_MS) {
+  const now = Date.now();
+  if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
     return { data: libraryFresh.data, stale: false };
   }
+  // Stale-while-revalidate: если локальных изменений (добавить/удалить раздачу) не было и последний снимок
+  // ещё свежий (до LIBRARY_STALE_MS), отдаём его клиенту сразу, а AllDebrid опрашиваем в фоне.
+  if (libraryLastGood && libraryLastGoodGen === libraryGen && now - libraryLastGoodAt < config.LIBRARY_STALE_MS) {
+    startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
+    return { data: libraryLastGood, stale: false };
+  }
   try {
-    if (!libraryInflight) {
-      const gen = libraryGen;
-      const job = buildLibrary(gen)
-        .then(d => {
-          if (gen === libraryGen) libraryFresh = { at: Date.now(), data: d };
-          return d;
-        })
-        .finally(() => {
-          if (libraryInflight === job) libraryInflight = null;
-        });
-      libraryInflight = job;
-    }
-    const data = await libraryInflight;
-    libraryLastGood = data;
+    const data = await startLibraryFetch();
     return { data, stale: false };
   } catch (err) {
     console.error("Не удалось получить медиатеку:", err.message);

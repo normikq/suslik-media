@@ -48,7 +48,8 @@ fun formatMediaInfo(m: JSONObject): String {
  * instantly on start (and offline); the network refresh replaces it when it arrives.
  */
 /** A poster picture no tile showed for this long leaves the disk cache (see LibraryStore.prunePosters). */
-private const val POSTER_UNUSED_MS = 7L * 86_400_000L
+private const val POSTER_UNUSED_MS = 30L * 86_400_000L
+private const val HERO_TTL_MS = 14L * 86_400_000L
 
 class LibraryStore(context: Context) {
     private val app = context.applicationContext
@@ -57,6 +58,8 @@ class LibraryStore(context: Context) {
     private val animPrefs = app.getSharedPreferences("poster_anim", Context.MODE_PRIVATE)
     private val titlePrefs = app.getSharedPreferences("poster_title", Context.MODE_PRIVATE) // query -> "time|Русское название" or "time|"
     private val episodePrefs = app.getSharedPreferences("last_episode", Context.MODE_PRIVATE)
+    private val profilePrefs = app.getSharedPreferences("profile_cache", Context.MODE_PRIVATE)
+    private val heroPrefs = app.getSharedPreferences("hero_cache", Context.MODE_PRIVATE)
 
     companion object {
         @Volatile private var sharedMagnets: List<Magnet> = emptyList()
@@ -184,7 +187,28 @@ class LibraryStore(context: Context) {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { showMine(m.id, m.mine); Api.describe(e) }
     }
 
+    private fun saveCachedProfile(u: UserProfile?) {
+        if (u == null) {
+            profilePrefs.edit().remove("user").apply()
+            return
+        }
+        val j = JSONObject().put("id", u.id).put("name", u.name).put("role", u.role)
+        u.avatarUrl?.let { j.put("avatar", it) }
+        profilePrefs.edit().putString("user", j.toString()).apply()
+    }
+
     suspend fun restoreSnapshot() {
+        if (profile == null) {
+            val savedProfile = withContext(Dispatchers.IO) {
+                profilePrefs.getString("user", null)?.let { raw ->
+                    runCatching { UserProfile.parse(JSONObject(raw)) }.getOrNull()
+                }
+            }
+            if (savedProfile != null && !savedProfile.isShared) {
+                profile = savedProfile
+                CloudSync.userId = savedProfile.id
+            }
+        }
         if (magnets.isNotEmpty()) return
         val list = withContext(Dispatchers.IO) {
             runCatching { parseLibrary(JSONObject(snapshotFile.readText())) }.getOrNull()
@@ -204,7 +228,9 @@ class LibraryStore(context: Context) {
     // The profile is set BEFORE [authenticated]: flipping it closes the login screen (and the coroutine that called us).
     suspend fun checkSession(): Boolean? = try {
         val s = SessionInfo.parse(Api.get(SessionInfo.PATH))
-        profile = s.user?.takeIf { !it.isShared }
+        val u = s.user?.takeIf { !it.isShared }
+        profile = u
+        if (s.authenticated) saveCachedProfile(u) else saveCachedProfile(null)
         CloudSync.userId = if (s.authenticated) profile?.id else null
         authenticated = s.authenticated
         s.authenticated
@@ -241,6 +267,7 @@ class LibraryStore(context: Context) {
             is DevicePoll.Authorized -> {
                 r.token?.let { Api.deviceToken = it }
                 profile = r.user?.takeIf { !it.isShared }
+                saveCachedProfile(profile)
                 CloudSync.userId = profile?.id
                 pairing = null
                 authenticated = true
@@ -258,6 +285,7 @@ class LibraryStore(context: Context) {
         runCatching { Api.post("/api/logout") }
         Api.deviceToken = null
         profile = null
+        saveCachedProfile(null)
         CloudSync.userId = null
         pairing = null
         authenticated = false
@@ -466,7 +494,26 @@ class LibraryStore(context: Context) {
     private val heroes = java.util.concurrent.ConcurrentHashMap<String, HeroInfo>()
 
     /** [season] > 0: that season's year, description and rating (the server asks TMDB for the season). */
-    fun cachedHero(queries: List<String>, season: Int = 0): HeroInfo? = queries.firstNotNullOfOrNull { heroes[heroKey(it, season)] }
+    fun cachedHero(queries: List<String>, season: Int = 0): HeroInfo? {
+        for (q in queries) {
+            val k = heroKey(q, season)
+            heroes[k]?.let { return it }
+            val stored = heroPrefs.getString(k, null) ?: continue
+            val at = stored.substringBefore('|').toLongOrNull() ?: 0L
+            if (System.currentTimeMillis() - at >= HERO_TTL_MS) continue
+            val j = runCatching { JSONObject(stored.substringAfter('|', "")) }.getOrNull() ?: continue
+            val abs = { key: String -> j.optString(key).takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it } }
+            val bd = abs("backdrop")
+            val ov = j.optString("overview").ifBlank { null }
+            val title = j.optString("title").ifBlank { null }
+            val rt = j.optDouble("rating", 0.0).takeIf { it > 0 }
+            if (bd == null && ov == null && title == null && rt == null) continue
+            val info = HeroInfo(bd, abs("logo"), ov, j.optString("year").ifBlank { null }, rt, title)
+            heroes[k] = info
+            return info
+        }
+        return null
+    }
     private fun heroKey(q: String, season: Int) = if (season > 0) q.lowercase() + "|s" + season else q.lowercase()
 
     /** Null while the server cannot say (offline, an old server without these fields): the banner then stays plain. */
@@ -476,16 +523,27 @@ class LibraryStore(context: Context) {
             try {
                 val j = posterGate.withPermit { Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") + (if (season > 0) "&season=$season" else "")) }
                 if (j.has("animation")) recordAnimation(q.lowercase(), j)
-                val abs = { k: String -> j.optString(k).takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it } }
-                val bd = abs("backdrop") // only a wide frame: a portrait poster across the banner looks broken
+                val rel = { k: String -> j.optString(k).takeIf { it.startsWith("/api/poster/img/") } }
+                val bdRel = rel("backdrop")
+                val logoRel = rel("logo")
+                val bd = bdRel?.let { Api.BASE + it } // only a wide frame: a portrait poster across the banner looks broken
                 val ov = j.optString("overview").ifBlank { null }
                 val title = j.optString("title").ifBlank { null }
                 val rt = j.optDouble("rating", 0.0).takeIf { it > 0 }
 
                 if (bd == null && ov == null && title == null && rt == null) continue
 
-                val info = HeroInfo(bd, abs("logo"), ov, j.optString("year").ifBlank { null }, rt, title)
-                heroes[heroKey(q, season)] = info
+                val info = HeroInfo(bd, logoRel?.let { Api.BASE + it }, ov, j.optString("year").ifBlank { null }, rt, title)
+                val k = heroKey(q, season)
+                heroes[k] = info
+                val saved = JSONObject()
+                bdRel?.let { saved.put("backdrop", it) }
+                logoRel?.let { saved.put("logo", it) }
+                ov?.let { saved.put("overview", it) }
+                info.year?.let { saved.put("year", it) }
+                rt?.let { saved.put("rating", it) }
+                title?.let { saved.put("title", it) }
+                heroPrefs.edit().putString(k, "${System.currentTimeMillis()}|$saved").apply()
                 return info
             } catch (e: CancellationException) { throw e } catch (_: Exception) { }
         }
@@ -577,8 +635,12 @@ class LibraryStore(context: Context) {
         if (postersChanged) { posterVersion++; postersChanged = false }
         if (titlesChanged) { titleVersion++; titlesChanged = false }
         Animation.version++
+        val pending = todo.distinct().take(80)
+        if (pending.isEmpty()) return
+        // Give visible tiles and hero banners 2.5 s of uncontested posterGate / HTTP/1.1 sockets on startup
+        kotlinx.coroutines.delay(2_500)
         var asked = 0
-        for (q in todo.distinct().take(80)) {
+        for (q in pending) {
             try {
                 val j = posterGate.withPermit { Api.get("/api/poster?q=" + URLEncoder.encode(q, "UTF-8")) }
                 val key = q.lowercase()

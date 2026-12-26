@@ -196,6 +196,7 @@ private:
     void pollDeviceAuth();
     void cleanUp();
     void classifyAnimation(bool cacheOnly = false);
+    void scheduleClassifyAnimation();
     void refreshTags(int round);
     void loadLibrary();
     void notifyRefreshWaiters();
@@ -213,6 +214,7 @@ private:
     ApiClient &m_api;
     CloudSync &m_sync;
     Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex, &m_episodes, &m_watch, &m_hidden;
+    Store &m_profileStore, &m_heroIndex;
 
     QList<LibraryItem> m_items;
     QList<Magnet> m_voiceOvers;
@@ -239,6 +241,7 @@ private:
     QSet<QString> m_imagePersist; ///< качающиеся картинки, которые кто-то из ждущих просил положить на диск
     QHash<QString, Hero> m_heroes;
     QSet<QString> m_heroAsked;
+    bool m_classifyScheduled = false;
     QSet<QString> m_mediaAsked;
     std::deque<std::pair<qint64, MFile>> m_mediaQueue;
     bool m_mediaBusy = false;

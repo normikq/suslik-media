@@ -29,17 +29,20 @@ namespace {
 qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 constexpr qint64 DAY = 86400000LL;
 constexpr qint64 POSTER_CAP = 100LL << 20;
-constexpr qint64 POSTER_UNUSED_DAYS = 7;
+constexpr qint64 POSTER_UNUSED_DAYS = 30;
+constexpr qint64 HERO_TTL_DAYS = 14;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
 
-// При кратком сбое шлюза повторяем только чтение сессии и медиатеки.
+// При кратком сбое шлюза или подвисшем соединении повторяем чтение сессии и медиатеки.
 void getWithRetry(ApiClient &api, const QString &path, const std::optional<QString> &etag,
                   ApiClient::Callback cb, int attempt = 0) {
     api.getIfChanged(path, etag, [&api, path, etag, cb = std::move(cb), attempt](const ApiResult &r) {
-        if (attempt < 2 && (r.code == 502 || r.code == 503 || r.code == 504)) {
-            QTimer::singleShot(attempt == 0 ? 1000 : 3000, &api, [&api, path, etag, cb, attempt] {
+        const bool transient = r.code == 502 || r.code == 503 || r.code == 504 ||
+                               r.error.kind == ApiError::Kind::Timeout || r.error.kind == ApiError::Kind::Network;
+        if (attempt < 2 && transient) {
+            QTimer::singleShot(attempt == 0 ? 600 : 2000, &api, [&api, path, etag, cb, attempt] {
                 getWithRetry(api, path, etag, cb, attempt + 1);
             });
             return;
@@ -90,7 +93,8 @@ QStringList nameTags(const LibraryItem &item) {
 Library::Library(ApiClient &api, CloudSync &sync, QObject *parent)
     : QObject(parent), m_api(api), m_sync(sync), m_libraryEtag(Store::of(S("library_etag"))), m_posterIndex(Store::of(S("posters"))),
       m_animIndex(Store::of(S("poster_anim"))), m_titleIndex(Store::of(S("poster_title"))), m_mediaIndex(Store::of(S("media_info"))),
-      m_episodes(Store::of(S("last_episode"))), m_watch(Store::of(S("watch"))), m_hidden(Store::of(S("continue_hidden"))) {
+      m_episodes(Store::of(S("last_episode"))), m_watch(Store::of(S("watch"))), m_hidden(Store::of(S("continue_hidden"))),
+      m_profileStore(Store::of(S("profile_cache"))), m_heroIndex(Store::of(S("hero_cache"))) {
     m_status = tx(S("library.nazhmite_obnovit_chtoby_zagruz"));
     m_profileName = tx(S("profile.user"));
     m_profileNote = tx(S("profile.checking"));
@@ -209,6 +213,14 @@ void Library::start() {
 }
 
 void Library::restoreSnapshot() {
+    // Профиль из прошлого запуска — сразу на экран, не дожидаясь ответа /api/session.
+    if (const auto raw = m_profileStore.get(S("user"))) {
+        const QJsonObject o = QJsonDocument::fromJson(raw->toUtf8()).object();
+        if (const auto u = UserProfile::parse(&o); u && !u->id.isEmpty()) {
+            applyProfile(u);
+            if (!u->isShared()) m_sync.setUserId(u->id);
+        }
+    }
     if (!m_items.isEmpty()) return;
     QFile f(AppDir::file(S("library.json")));
     if (!f.open(QIODevice::ReadOnly)) return;
@@ -231,7 +243,14 @@ void Library::applyProfile(const std::optional<UserProfile> &u) {
     } else {
         m_profileName = u->name.trimmed().isEmpty() ? tx(S("profile.user")) : u->name;
         m_profileNote = u->isAdmin() ? tx(S("profile.admin")) : tx(S("profile.member"));
-        m_avatar = u->avatarUrl.value_or(QString());
+        const QString av = u->avatarUrl.value_or(QString());
+        // Относительный путь /api/avatar/... идёт через ImageProvider: кэшируется на диске и грузится мгновенно
+        m_avatar = av.startsWith(QLatin1Char('/')) ? S("image://suslik") + av : av;
+    }
+    if (u && !u->id.isEmpty()) {
+        QJsonObject o{{S("id"), u->id}, {S("name"), u->name}, {S("role"), u->role}};
+        if (u->avatarUrl && !u->avatarUrl->isEmpty()) o.insert(S("avatar"), *u->avatarUrl);
+        m_profileStore.put(S("user"), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)));
     }
     emit profileChanged();
 }
@@ -243,7 +262,8 @@ void Library::checkSession(std::function<void(std::optional<bool>)> done) {
     getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth, generation](const ApiResult &r) {
         if (m_auth != initialAuth || generation != m_sessionGeneration) { done(false); return; }
         if (!r.ok() || !r.json.value(S("authenticated")).isBool()) {
-            applyProfile(std::nullopt);
+            // Если профиль уже подняли из кэша — не стираем его при временном сетевом сбое
+            if (m_profileStore.get(S("user")) == std::nullopt) applyProfile(std::nullopt);
             setStatus(r.ok() ? tx(S("api.oshibka_servera")) : ApiClient::describe(r.error), 2);
             done(std::nullopt);
             return;
@@ -328,6 +348,7 @@ void Library::logout() {
     m_versionsMap.clear();
     m_versionRoot.clear();
     m_voiceOvers.clear();
+    m_profileStore.put(S("user"), std::nullopt);
     applyProfile(std::nullopt);
     m_sync.setUserId(std::nullopt);
     cancelDeviceAuth();
@@ -344,15 +365,26 @@ void Library::refreshThen(std::function<void()> done) {
 void Library::refresh() {
     if (m_loading) return;
     if (m_auth == -1) {
-        m_loading = true;
-        m_profileNote = tx(S("profile.checking"));
-        emit profileChanged();
-        setStatus(m_profileNote, 0);
-        checkSession([this](std::optional<bool> ok) {
-            m_loading = false;
-            if (ok.value_or(false) || (!ok && !m_items.isEmpty())) loadLibrary();
-            else {
-                emit statusChanged();
+        const bool hasSnapshot = !m_items.isEmpty();
+        if (!hasSnapshot) {
+            m_loading = true;
+            m_profileNote = tx(S("profile.checking"));
+            emit profileChanged();
+            setStatus(m_profileNote, 0);
+        }
+        // Если есть сохранённый снимок — не ждём /api/session последовательно: проверяем сессию и обновляем
+        // медиатеку параллельно (при истёкшей сессии /api/library вернёт 401 и откроет экран входа).
+        if (hasSnapshot) loadLibrary();
+        checkSession([this, hasSnapshot](std::optional<bool> ok) {
+            if (!hasSnapshot) {
+                m_loading = false;
+                if (ok.value_or(false) || (!ok && !m_items.isEmpty())) loadLibrary();
+                else {
+                    emit statusChanged();
+                    notifyRefreshWaiters();
+                }
+            } else if (ok == false) {
+                m_loading = false;
                 notifyRefreshWaiters();
             }
         });
@@ -389,7 +421,7 @@ void Library::loadLibrary() {
             setStatus(tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(m_items.size())}}), 1);
             // медиатека с диска та же — жанры (мультфильмы) и отметки всё равно поднять: без этого после
             // перезапуска мультфильмы узнавались только по названию
-            classifyAnimation();
+            scheduleClassifyAnimation();
             m_tagsRound = 0;
             refreshTags(0);
             return;
@@ -407,7 +439,7 @@ void Library::loadLibrary() {
                         : tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(list.size())}}),
                   stale ? 0 : 1);
         // В фоне: категории (жанр TMDB), отметки DV/HDR/DTS.
-        classifyAnimation();
+        scheduleClassifyAnimation();
         m_tagsRound = 0;
         refreshTags(0);
     });
@@ -799,6 +831,16 @@ void Library::image(const QString &path, std::function<void(const QByteArray &)>
     });
 }
 
+void Library::scheduleClassifyAnimation() {
+    if (m_classifyScheduled) return;
+    m_classifyScheduled = true;
+    // Даём 2.5 с видимым плиткам первого экрана и баннерам забрать HTTP/1.1-сокеты без конкуренции с фоном
+    QTimer::singleShot(2500, this, [this] {
+        m_classifyScheduled = false;
+        if (m_auth != 0) classifyAnimation();
+    });
+}
+
 void Library::classifyAnimation(bool cacheOnly) {
     QStringList todo, legacy;
     for (const auto &item : m_items) {
@@ -862,7 +904,7 @@ void Library::classifyAnimation(bool cacheOnly) {
 }
 
 void Library::refreshTags(int round) {
-    if (round >= 40 || m_auth != 1) return;
+    if (round >= 40 || m_auth == 0) return;
     m_api.get(S("/api/tags"), [this, round](const ApiResult &r) {
         if (!r.ok()) return;
         const QJsonObject tags = r.json.value(S("tags")).toObject();
@@ -896,8 +938,24 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     // Запасной запрос может совпасть у разных экранизаций.
     const QString key = QString::number(series) + S("|") + QString::number(season) + S("|")
         + queries.join(QChar(0x1f)).toLower();
-    const auto hit = m_heroes.constFind(key);
-    if (hit != m_heroes.cend()) return *hit;
+    if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
+    if (const auto stored = m_heroIndex.get(key)) {
+        const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
+        if (now() - at < HERO_TTL_DAYS * DAY) {
+            const QJsonObject j = QJsonDocument::fromJson(after(*stored, QLatin1Char('|')).toUtf8()).object();
+            Hero h;
+            h.backdrop = j.value(S("backdrop")).toString();
+            h.logo = j.value(S("logo")).toString();
+            h.overview = j.value(S("overview")).toString();
+            h.year = j.value(S("year")).toString();
+            h.title = j.value(S("title")).toString();
+            h.rating = j.value(S("rating")).toDouble();
+            if (!h.backdrop.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || h.rating > 0) {
+                m_heroes.insert(key, h);
+                return h;
+            }
+        }
+    }
     if (!m_heroAsked.contains(key)) {
         m_heroAsked.insert(key);
         requestHero(queries, season, series, key, 0);
@@ -938,6 +996,9 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
                       return;
                   }
                   m_heroes.insert(key, h);
+                  const QJsonObject saved{{S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("overview"), h.overview},
+                                          {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating}};
+                  m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
                   emit heroReady();
               });
 }

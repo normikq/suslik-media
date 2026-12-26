@@ -35,6 +35,8 @@ const TRUST_PROXY = process.env.TRUST_PROXY;
 const BETA_CODE = process.env.BETA_CODE || "";
 const UPDATE_TOKEN = process.env.UPDATE_TOKEN || "";
 const LIBRARY_CACHE_MS = Number(process.env.LIBRARY_CACHE_MS || 20000);
+// Stale-while-revalidate: пока кеш моложе этого порога и не было локальных изменений, отдаём мгновенно и обновляем в фоне
+const LIBRARY_STALE_MS = Math.max(LIBRARY_CACHE_MS, Number(process.env.LIBRARY_STALE_MS || 10 * 60 * 1000));
 const MIRROR_TTL = Math.max(1, Number(process.env.MIRROR_TTL_HOURS || 12)) * 3600;
 const MIRROR_DEBUG = process.env.MIRROR_DEBUG === "1";
 const STREAM_IDLE_MS = Number(process.env.STREAM_IDLE_MS || 25000);
@@ -108,6 +110,7 @@ const AUDIO_TRACKS_FILE = path.join(DATA_DIR, "audio-tracks.json"); // внеш�
 const AI_TITLE_FILE = path.join(DATA_DIR, "ai-titles.json"); // названия, предложенные ИИ, и кулдауны (services/aititle.js)
 const MARKERS_FILE = path.join(DATA_DIR, "markers-cache.json"); // заставки и титры из AniSkip (services/markers.js)
 const VARIANT_OFFSETS_FILE = path.join(DATA_DIR, "variant-offsets.json"); // подстройка времени между раздачами в комнатах (services/variant-offsets.js)
+const POSTER_LOOKUP_CACHE_FILE = path.join(DATA_DIR, "poster-lookup-cache.json"); // кеш ответов TMDB (постеры и баннеры)
 // (Комнаты совместного просмотра живут только в памяти: после перезапуска приложения входят заново)
 
 if (!process.env.SESSION_SECRET) {
@@ -135,6 +138,7 @@ module.exports = {
   BETA_CODE,
   UPDATE_TOKEN,
   LIBRARY_CACHE_MS,
+  LIBRARY_STALE_MS,
   MIRROR_TTL,
   MIRROR_DEBUG,
   STREAM_IDLE_MS,
@@ -178,6 +182,7 @@ module.exports = {
   AI_TITLE_FILE,
   MARKERS_FILE,
   VARIANT_OFFSETS_FILE,
+  POSTER_LOOKUP_CACHE_FILE,
   GEMINI_API_KEY,
   AI_TITLE_MODEL,
   AI_TITLE_COOLDOWN_MIN,
