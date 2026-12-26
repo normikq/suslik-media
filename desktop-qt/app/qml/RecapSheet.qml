@@ -61,7 +61,7 @@ Sheet {
     Connections {
         target: recap
         function onSessionChanged() {
-            if (!recap.available && !recap.discordAccount) sheet.open = false
+            if (!recap.available) sheet.open = false
         }
     }
 

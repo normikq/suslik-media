@@ -71,6 +71,7 @@ const PASSWORD_AUTH_ENABLED = process.env.PASSWORD_AUTH_ENABLED !== "false" && B
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : ROOT_DIR;
 const STATS_DIR = path.join(DATA_DIR, "stats");
 const STATS_ENABLED = process.env.STATS_ENABLED !== "false";
+const RECAP_FORCE_OPEN = process.env.RECAP_FORCE_OPEN === "true";
 const REWATCH_GAP_DAYS = 7;
 const STREAK_MIN_SEC = 1800;
 const DISCORD_RECAP_CHANNEL_ID = process.env.DISCORD_RECAP_CHANNEL_ID || "";
@@ -147,6 +148,7 @@ module.exports = {
   DATA_DIR,
   STATS_DIR,
   STATS_ENABLED,
+  RECAP_FORCE_OPEN,
   REWATCH_GAP_DAYS,
   STREAK_MIN_SEC,
   DISCORD_RECAP_CHANNEL_ID,

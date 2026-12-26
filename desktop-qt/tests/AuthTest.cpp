@@ -30,11 +30,13 @@ private slots:
         const auto session = SessionInfo::parse(json(R"({
             "authenticated": true,
             "recap_enabled": false,
+            "recap_window_open": false,
             "recap_share_enabled": true,
             "recap_share_targets": {"channel": false, "voice": true},
             "user": {"id": "u_91823", "recap_opt_out": true}
         })"));
         QVERIFY(!session.recapEnabled);
+        QVERIFY(!session.recapWindowOpen);
         QVERIFY(!session.recapShareChannel);
         QVERIFY(session.recapShareVoice);
         QVERIFY(session.user && session.user->isDiscordAccount());
@@ -42,6 +44,7 @@ private slots:
 
         const auto legacy = SessionInfo::parse(json(R"({"recap_share_enabled": true})"));
         QVERIFY(legacy.recapEnabled && legacy.recapShareChannel && legacy.recapShareVoice);
+        QVERIFY(legacy.recapWindowOpen);
         const auto defaults = SessionInfo::parse(json(R"({"authenticated": true, "user": {"id": "shared"}})"));
         QVERIFY(defaults.recapEnabled && !defaults.recapShareChannel && !defaults.recapShareVoice);
         QVERIFY(defaults.user && !defaults.user->recapOptOut && !defaults.user->isDiscordAccount());

@@ -31,6 +31,7 @@ struct SessionInfo {
     std::optional<UserProfile> user;
     std::optional<QString> discordClientId;
     bool recapEnabled = true;
+    bool recapWindowOpen = true;
     bool recapShareChannel = false;
     bool recapShareVoice = false;
     static SessionInfo parse(const QJsonObject &res);

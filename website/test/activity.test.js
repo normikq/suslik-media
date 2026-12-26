@@ -318,10 +318,12 @@ test("Activity: OAuth возвращает настройки Recap и наст�
   const config = require("../src/config");
   const { setRecapOptOut } = require("../src/services/users");
   const saved = { DISCORD_ALLOWED_USERS: config.DISCORD_ALLOWED_USERS, DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN,
-    DISCORD_GUILD_ID: config.DISCORD_GUILD_ID, DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL };
+    DISCORD_GUILD_ID: config.DISCORD_GUILD_ID, DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL,
+    RECAP_FORCE_OPEN: config.RECAP_FORCE_OPEN };
   Object.assign(config, { DISCORD_ALLOWED_USERS: ["1001"], DISCORD_BOT_TOKEN: "", DISCORD_GUILD_ID: "",
-    DISCORD_RECAP_WEBHOOK_URL: "https://example.invalid/webhook" });
+    DISCORD_RECAP_WEBHOOK_URL: "https://example.invalid/webhook", RECAP_FORCE_OPEN: false });
   t.after(() => Object.assign(config, saved));
+  t.mock.method(Date, "now", () => Date.UTC(2030, 11, 15, 21));
   t.mock.method(axios, "post", async url => {
     if (url.endsWith("/token/revoke")) return {};
     assert.ok(url.endsWith("/oauth2/token"));
@@ -338,13 +340,15 @@ test("Activity: OAuth возвращает настройки Recap и наст�
   t.after(() => server.close());
   await new Promise(resolve => server.once("listening", resolve));
   const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/discord/activity`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: "mock-discord-code" })
+    method: "POST", headers: { "Content-Type": "application/json", "X-Suslik-Tz": "Europe/Moscow" },
+    body: JSON.stringify({ code: "mock-discord-code" })
   });
   assert.equal(response.status, 200);
   const session = await response.json();
   assert.equal(session.user.id, alice.id);
   assert.equal(session.user.recap_opt_out, true);
   assert.equal(session.recap_enabled, Boolean(config.STATS_ENABLED));
+  assert.equal(session.recap_window_open, true);
   assert.equal(session.recap_share_enabled, true);
   assert.deepEqual(session.recap_share_targets, { voice: false, channel: true });
 });

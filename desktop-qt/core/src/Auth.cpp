@@ -36,6 +36,7 @@ SessionInfo SessionInfo::parse(const QJsonObject &res) {
     s.authenticated = optBool(res, QStringLiteral("authenticated"));
     if (s.authenticated) s.user = userOf(res);
     s.recapEnabled = res.value(QLatin1String("recap_enabled")).toBool(true);
+    s.recapWindowOpen = res.value(QLatin1String("recap_window_open")).toBool(true);
     const bool share = optBool(res, QStringLiteral("recap_share_enabled"));
     const auto targets = res.value(QLatin1String("recap_share_targets"));
     s.recapShareChannel = targets.isObject() ? targets.toObject().value(QLatin1String("channel")).toBool() : share;

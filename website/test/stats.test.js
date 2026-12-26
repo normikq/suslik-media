@@ -27,6 +27,7 @@ const users = require("../src/services/users");
 const recapRouter = require("../src/routes/recap");
 const { validPng } = recapRouter;
 const { pendingWriters } = require("../src/utils/json-writer");
+const { recapWindow } = require("../src/utils/recap-session");
 
 const U = "u_100";
 const V = "u_200";
@@ -223,6 +224,7 @@ test("forget_user обрезает собственную историю и со
 });
 
 test("часовые слоты, Новый год, gzip и битые строки", async t => {
+  t.mock.method(Date, "now", () => Date.UTC(2027, 11, 16));
   const evening = Date.UTC(2027, 2, 20, 18, 30);
   const night = watch("magnet:2", evening, 10_800, { tz: "Europe/Moscow" });
   const result = recap.aggregate([night], U, 2027);
@@ -253,6 +255,28 @@ test("часовые слоты, Новый год, gzip и битые стро�
   assert.equal(stats.validateTz("Europe/Moscow"), "Europe/Moscow");
   assert.equal(stats.validateTz("A".repeat(65)), null);
   assert.equal(stats.requestMeta({ get: key => ({ "User-Agent": "Android BRAVIA" })[key] }).dev, "android-tv");
+});
+
+test("итоги учитывают локальную отсечку 16 декабря для событий и слотов", () => {
+  const before = Date.UTC(2027, 11, 15, 20, 30);
+  const after = before + 3600_000;
+  const result = recap.aggregate([
+    watch("magnet:31", before, 3600, { tz: "Europe/Moscow" }),
+    watch("magnet:32", after, 1800),
+    { type: "action", uid: U, ts: after, act: "add_magnet", tz: "Europe/Moscow" }
+  ], U, 2027, "Europe/Moscow");
+  assert.deepEqual(result.titles.map(title => title.tid), ["magnet:31"]);
+  assert.equal(result.months[11], 1800);
+  assert.equal(result.hours[23], 1800);
+  assert.equal(result.hours[0], 0);
+  assert.deepEqual(result.actions, {});
+
+  const utc = recap.aggregate([
+    watch("magnet:33", Date.UTC(2027, 11, 15, 23, 30), 1800),
+    watch("magnet:34", Date.UTC(2027, 11, 16, 0, 30), 1800)
+  ], U, 2027);
+  assert.deepEqual(utc.titles.map(title => title.tid), ["magnet:33"]);
+  assert.equal(utc.totalWatchedSec, 1800);
 });
 
 test("PNG: сигнатура, IHDR, размеры изображения и буфера", () => {
@@ -299,13 +323,17 @@ test("итог голосования записывает победителя 
   assert.equal(pick.participantsCount, 4);
 });
 
-test("API рекапа проверяет аккаунт и публикует серверную подпись через multipart", async t => {
+test("API рекапа проверяет сезон, аккаунт и публикацию, сохраняя доступ к приватности", async t => {
   const express = require("express");
   const uid = users.findOrCreateUser({ id: "50901", username: "Viewer" }, "admin").id;
-  const ts = Date.UTC(2030, 0, 5);
-  const fixture = Array.from({ length: 3 }, (_, i) =>
-    watch("magnet:" + (510 + i), ts + i * 2400_000, 2400, { uid, tz: "Europe/Moscow" }));
-  fs.writeFileSync(path.join(config.STATS_DIR, "events-2030.jsonl"), fixture.map(event => JSON.stringify(event)).join("\n") + "\n");
+  let now = Date.UTC(2030, 11, 15, 20, 59);
+  t.mock.method(Date, "now", () => now);
+  for (const year of [2029, 2030, 2031]) {
+    const ts = Date.UTC(year, 0, 5);
+    const fixture = Array.from({ length: 3 }, (_, i) =>
+      watch("magnet:" + (510 + i), ts + i * 2400_000, 2400, { uid, tz: "Europe/Moscow" }));
+    fs.writeFileSync(path.join(config.STATS_DIR, `events-${year}.jsonl`), fixture.map(event => JSON.stringify(event)).join("\n") + "\n");
+  }
   const app = express();
   app.use(express.json({ limit: "20kb" }));
   app.use((req, res, next) => {
@@ -325,11 +353,15 @@ test("API рекапа проверяет аккаунт и публикует �
   const discordConfig = {
     DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN,
     DISCORD_GUILD_ID: config.DISCORD_GUILD_ID,
-    DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL
+    DISCORD_OWNER_ID: config.DISCORD_OWNER_ID,
+    DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL,
+    RECAP_FORCE_OPEN: config.RECAP_FORCE_OPEN
   };
   t.after(() => Object.assign(config, discordConfig));
   config.DISCORD_BOT_TOKEN = "test-bot";
   config.DISCORD_GUILD_ID = "123456789";
+  config.DISCORD_OWNER_ID = "50901";
+  config.RECAP_FORCE_OPEN = false;
   let voiceLookups = 0;
   t.mock.method(require("axios"), "get", async () => {
     voiceLookups++;
@@ -344,12 +376,27 @@ test("API рекапа проверяет аккаунт и публикует �
     assert.equal(options.body.get("files[0]").type, "image/png");
     return new Response(null, { status: targets.length === 1 ? 403 : 204 });
   });
-  const session = { "X-Test-Session": "discord" };
+  const tz = "Europe/Moscow";
+  const session = { "X-Test-Session": "discord", "X-Suslik-Tz": tz };
+  const list = () => client(base + "/api/recap/years", { headers: session });
+  const read = year => client(base + "/api/recap?year=" + year, { headers: session });
+  const closed = { error: "Итоги года откроются 16 декабря." };
+  const notReady = { error: "Итоги за этот год ещё не готовы." };
+  async function expectError(response, status, json) {
+    const result = await response;
+    assert.equal(result.status, status);
+    assert.deepEqual(await result.json(), json);
+  }
+  const shareWithoutPng = year => client(base + "/api/recap/share?year=" + year, { method: "POST", headers: session });
   assert.equal((await client(base + "/api/recap/years")).status, 401);
   assert.equal((await client(base + "/api/recap/years", { headers: { "X-Test-Session": "shared" } })).status, 403);
-  const years = await client(base + "/api/recap/years", { headers: session });
-  assert.deepEqual(await years.json(), { years: [2030] });
-  const response = await client(base + "/api/recap?year=2030", { headers: session });
+  await expectError(list(), 403, closed);
+  await expectError(read(2030), 403, closed);
+  await expectError(shareWithoutPng(2030), 403, closed);
+  now = Date.UTC(2030, 11, 15, 21);
+  assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2030 });
+  assert.deepEqual(await (await list()).json(), { years: [2030, 2029] });
+  const response = await read(2030);
   const result = await response.json();
   assert.equal(result.totalHours, 2);
   assert.ok(result.archetype.title);
@@ -378,8 +425,32 @@ test("API рекапа проверяет аккаунт и публикует �
   assert.deepEqual(sent.allowed_mentions, { parse: [], users: ["50901"] });
   assert.equal((await share()).status, 429);
   await stats.flushJournal();
-  assert.equal(events(new Date().getUTCFullYear()).filter(e => e.uid === uid && e.act === "recap_share").length, 1);
+  assert.equal(events(2030).filter(e => e.uid === uid && e.act === "recap_share").length, 1);
 
+  now = Date.UTC(2031, 0, 5, 20, 59);
+  assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2030 });
+  assert.deepEqual(await (await list()).json(), { years: [2030, 2029] });
+  assert.equal((await read(2029)).status, 200);
+  await expectError(read(2031), 404, notReady);
+  await expectError(shareWithoutPng(2031), 404, notReady);
+  config.RECAP_FORCE_OPEN = true;
+  await expectError(read(2031), 404, notReady);
+  config.RECAP_FORCE_OPEN = false;
+  now = Date.UTC(2031, 0, 5, 21);
+  await expectError(list(), 403, closed);
+  await expectError(read(2030), 403, closed);
+  await expectError(shareWithoutPng(2030), 403, closed);
+
+  now = Date.UTC(2031, 2, 10);
+  config.RECAP_FORCE_OPEN = true;
+  assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2031 });
+  assert.deepEqual(await (await list()).json(), { years: [2031, 2030, 2029] });
+  assert.equal((await read(2031)).status, 200);
+  config.RECAP_FORCE_OPEN = false;
+  await expectError(list(), 403, closed);
+  stats.onAction(uid, "add_magnet", "magnet:510");
+  await stats.flushJournal();
+  assert.ok(events(2031).some(e => e.uid === uid && e.act === "add_magnet"));
   const opt = await client(base + "/api/recap/opt-out", {
     method: "POST", headers: { ...session, "Content-Type": "application/json" }, body: '{"enabled":true}'
   });

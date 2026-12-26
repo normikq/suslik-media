@@ -126,7 +126,7 @@ Sheet {
                 }
                 OutlineButton {
                     visible: !recapPrivacy.confirming
-                    enabled_: recap.available && !recap.busyPrivacy && !recap.exporting
+                    enabled_: recap.recapEnabled && !recap.busyPrivacy && !recap.exporting
                     text: Ui.tx("recap.delete")
                     onClicked: recapPrivacy.confirming = true
                 }
@@ -145,7 +145,7 @@ Sheet {
                         spacing: 8
                         LampButton {
                             text: Ui.tx("recap.confirm")
-                            enabled_: recap.available && !recap.busyPrivacy && !recap.exporting
+                            enabled_: recap.recapEnabled && !recap.busyPrivacy && !recap.exporting
                             onClicked: {
                                 recapPrivacy.confirming = false
                                 recapPrivacy.waiting = true

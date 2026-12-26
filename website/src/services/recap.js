@@ -5,28 +5,19 @@ const path = require("node:path");
 const config = require("../config");
 const stats = require("./stats");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
+const { localParts, recapWindow } = require("../utils/recap-session");
 const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const formatters = new Map();
+const CACHE_VERSION = 2;
 const caches = new Map();
 const inflight = new Map();
 const sum = (items, select) => items.reduce((total, item) => total + select(item), 0);
 const sorted = events => [...events].sort((a, b) => a.ts - b.ts || b.endTs - a.endTs || String(a.fileKey).localeCompare(String(b.fileKey)));
 
-function localParts(ts, tz) {
-  if (!formatters.has(tz)) {
-    formatters.set(tz, new Intl.DateTimeFormat("en-GB", {
-      timeZone: tz, year: "numeric", month: "numeric", day: "numeric",
-      hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23"
-    }));
-  }
-  const parts = {};
-  for (const { type, value } of formatters.get(tz).formatToParts(ts)) {
-    if (type !== "literal") parts[type] = Number(value);
-  }
-  return parts;
+function inRecap(slot, year) {
+  return slot.year === year && (slot.month < 12 || slot.day < 16);
 }
 
 function localOffset(ts, parts) {
@@ -34,12 +25,13 @@ function localOffset(ts, parts) {
     - Math.floor(ts / 1000) * 1000;
 }
 
-function distribute(event, fallbackTz, visit) {
+function distribute(event, fallbackTz, visit, year) {
   const tz = event.tz || fallbackTz;
   const zone = tz || "UTC";
   const length = event.endTs - event.ts;
   if (length <= 0) {
-    visit(localParts(event.ts, zone), event.watchedSec, Boolean(tz));
+    const parts = localParts(event.ts, zone);
+    if (year === undefined || inRecap(parts, year)) visit(parts, event.watchedSec, Boolean(tz));
     return;
   }
   for (let ts = event.ts; ts < event.endTs;) {
@@ -57,7 +49,9 @@ function distribute(event, fallbackTz, visit) {
       }
       end = Math.min(end, hi * 1000);
     }
-    visit(parts, event.watchedSec * (end - ts) / length, Boolean(tz));
+    if (year === undefined || inRecap(parts, year)) {
+      visit(parts, event.watchedSec * (end - ts) / length, Boolean(tz));
+    }
     ts = end;
   }
 }
@@ -205,7 +199,7 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
 
   for (const event of events) {
     const ts = stats.eventTime(event);
-    if (event.type === "forget_user" || localParts(ts, event.tz || fallbackTz || "UTC").year !== year) continue;
+    if (event.type === "forget_user" || !inRecap(localParts(ts, event.tz || fallbackTz || "UTC"), year)) continue;
     if (event.type === "party_segment") {
       const member = event.members?.find(m => m.uid === uid);
       if (!member) continue;
@@ -241,10 +235,9 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   const days = new Map();
   for (const e of merged) {
     distribute(e, fallbackTz, (slot, sec, knownZone) => {
-      if (slot.year !== year) return;
       months[slot.month - 1] += sec;
       if (knownZone) add(days, Date.UTC(slot.year, slot.month - 1, slot.day), sec);
-    });
+    }, year);
   }
 
   const genres = new Map();
@@ -263,7 +256,7 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     if (event.sub) subtitleSec += sec;
     distribute(event, fallbackTz, (slot, amount, knownZone) => {
       if (knownZone) hours[slot.hour] += amount;
-    });
+    }, year);
   }
 
   return {
@@ -314,7 +307,7 @@ async function build(uid, year, tz, scans) {
   const key = uid + "|" + (tz || "");
   const entry = cacheFor(year);
   const now = Date.now();
-  const matches = data => data?.titlesUpdatedAt === titlesUpdatedAt
+  const matches = data => data?.version === CACHE_VERSION && data.titlesUpdatedAt === titlesUpdatedAt
     && JSON.stringify(data.filesSignature) === signatureKey && now - data.generatedAt < DAY;
   const hit = matches(entry.data) && entry.data.recaps?.[key];
   if (hit && hit.cutoff === cutoff && now - hit.generatedAt < DAY) return hit.recap;
@@ -336,7 +329,7 @@ async function build(uid, year, tz, scans) {
 
   const recap = aggregate(events, uid, year, tz, cutoff ?? -Infinity);
   if (!matches(entry.data)) {
-    entry.data = { generatedAt: now, titlesUpdatedAt, filesSignature: signature, recaps: {} };
+    entry.data = { version: CACHE_VERSION, generatedAt: now, titlesUpdatedAt, filesSignature: signature, recaps: {} };
   }
   entry.data.recaps[key] = { cutoff, generatedAt: now, recap };
   entry.write();
@@ -362,10 +355,11 @@ async function getRecap(uid, year, tz = null) {
   };
 }
 
-async function getYears(uid, tz) {
+async function getYears(uid, tz, maxYear = recapWindow(Date.now(), tz).maxYear) {
   const candidates = new Set();
+  const limit = Math.min(maxYear, 9999);
   for (const year of (await stats.eventFiles()).keys()) {
-    for (const value of [year - 1, year, year + 1]) if (value >= 1000 && value <= 9999) candidates.add(value);
+    for (const value of [year - 1, year, year + 1]) if (value >= 1000 && value <= limit) candidates.add(value);
   }
   const years = [];
   const scans = new Map();

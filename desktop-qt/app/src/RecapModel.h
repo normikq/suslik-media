@@ -35,7 +35,7 @@ public:
     explicit RecapModel(Library &library, QObject *parent = nullptr);
     ~RecapModel() override;
 
-    bool available() const { return recapEnabled() && discordAccount(); }
+    bool available() const { return m_windowOpen && recapEnabled() && discordAccount(); }
     bool discordAccount() const { return m_user.isDiscordAccount(); }
     bool optOut() const { return m_user.recapOptOut; }
     bool recapEnabled() const { return m_recapEnabled; }
@@ -83,6 +83,7 @@ private:
     Library &m_lib;
     core::UserProfile m_user;
     bool m_recapEnabled = true;
+    bool m_windowOpen = true;
     bool m_shareChannel = false;
     bool m_shareVoice = false;
     QVariantList m_years;

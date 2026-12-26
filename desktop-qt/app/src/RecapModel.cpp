@@ -280,22 +280,26 @@ RecapModel::~RecapModel() = default;
 
 void RecapModel::applySession(const core::SessionInfo &session) {
     const bool wasAvailable = available();
+    const bool wasEnabled = recapEnabled();
     const QString previousId = m_user.id;
     m_user = session.authenticated && session.user ? *session.user : core::UserProfile{};
     m_recapEnabled = session.recapEnabled;
+    m_windowOpen = session.recapWindowOpen;
     m_shareChannel = session.recapShareChannel;
     m_shareVoice = session.recapShareVoice;
 
     const bool changedAccount = previousId != m_user.id;
-    if (changedAccount || wasAvailable != available()) {
+    if (changedAccount || wasEnabled != recapEnabled()) {
         ++m_sessionGeneration;
-        ++m_exportGeneration;
-        m_export.reset();
         m_busyPrivacy = false;
-        m_exporting = false;
-        clearRecap();
         setToast({});
         emit busyPrivacyChanged();
+    }
+    if (changedAccount || wasAvailable != available()) {
+        ++m_exportGeneration;
+        m_export.reset();
+        m_exporting = false;
+        clearRecap();
         emit exportingChanged();
     }
     emit sessionChanged();
@@ -423,7 +427,7 @@ void RecapModel::setCollecting(bool collecting) {
 }
 
 void RecapModel::deleteHistory() {
-    if (!available() || m_busyPrivacy || m_exporting) return;
+    if (!discordAccount() || !recapEnabled() || m_busyPrivacy || m_exporting) return;
     m_busyPrivacy = true;
     setToast({});
     emit busyPrivacyChanged();

@@ -17,6 +17,7 @@ const { findOrCreateUser } = require("../services/users");
 const { issueActivityToken, revokeActivityToken } = require("../services/activity");
 const { basePath, sseSender } = require("../utils/helpers");
 const { recapSession, recapUser } = require("../utils/recap-session");
+const { validateTz } = require("../services/stats");
 const rooms = require("../services/rooms");
 const pcSearch = require("../services/pc-search");
 const { getVoiceDuck, setVoiceDuck } = require("../services/voice-duck");
@@ -158,7 +159,7 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
       expires_in,
       site_url: siteUrl(req),
       user: { id: user.id, name: user.name, avatar: user.avatar, role: user.role, ...recapUser(user) },
-      ...recapSession(),
+      ...recapSession(validateTz(req.get("X-Suslik-Tz"))),
 
       ...(presence ? { discord_token: presence, discord_scopes: rpcScopes } : {})
     });

@@ -36,12 +36,13 @@ struct Fixture {
     QByteArray shareResponse = ok("{\"ok\":true}");
     int slowYearMs = 0;
 
-    Fixture() {
-        server.respond = [this](const FakeServer::Request &req) -> FakeServer::Response {
+    explicit Fixture(bool windowOpen = true) {
+        server.respond = [this, windowOpen](const FakeServer::Request &req) -> FakeServer::Response {
             const auto url = QUrl::fromEncoded(req.path);
             const auto path = url.path();
             if (path == S("/api/session"))
-                return {ok(R"({"authenticated":true,"recap_enabled":true,"recap_share_targets":{"channel":true,"voice":true},
+                return {ok(QByteArray(R"({"authenticated":true,"recap_enabled":true,"recap_window_open":)")
+                           + (windowOpen ? "true" : "false") + R"(,"recap_share_targets":{"channel":true,"voice":true},
                                 "user":{"id":"u_42","name":"Зритель","recap_opt_out":true}})")};
             if (path == S("/api/recap/years")) return {ok("{\"years\":" + years + "}")};
             if (path == S("/api/recap")) {
@@ -161,6 +162,22 @@ private slots:
         QVERIFY(history);
         QCOMPARE(history->method, "DELETE");
         QVERIFY(history->body.isEmpty());
+    }
+
+    void privacyOutsideSeason() {
+        Fixture f(false);
+        QTRY_VERIFY(f.model.discordAccount());
+        QVERIFY(f.model.recapEnabled() && !f.model.available());
+        f.model.open();
+        f.model.setCollecting(true);
+        QTRY_VERIFY(!f.model.busyPrivacy());
+        QVERIFY(!f.model.optOut());
+        f.model.deleteHistory();
+        QTRY_VERIFY(!f.model.busyPrivacy());
+        QVERIFY(!f.model.toastError());
+        QCOMPARE(f.count("/api/recap/opt-out"), 1);
+        QCOMPARE(f.count("/api/recap/history"), 1);
+        QCOMPARE(f.count("/api/recap/years?"), 0);
     }
 
     void savesAndSharesPngWithoutImages() {

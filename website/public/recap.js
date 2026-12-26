@@ -536,7 +536,7 @@
     }
 
     function available() {
-      return account() && session.recap_enabled !== false;
+      return account() && session.recap_enabled !== false && session.recap_window_open !== false;
     }
 
     function updateEntries() {
@@ -920,8 +920,10 @@
         updateEntries();
         confirmation.hidden = true;
         status.textContent = t("deleted");
-        if (dialog.open) void showYear();
-        void getYears().catch(() => {});
+        if (available()) {
+          if (dialog.open) void showYear();
+          void getYears().catch(() => {});
+        }
       } catch {
         if (session.user?.id === uid) status.textContent = t("deleteError");
       } finally {

@@ -98,6 +98,26 @@ test("recap session flags reflect server configuration and Discord privacy prefe
   assert.equal(anonymous.recap_enabled, true);
 });
 
+test("session reports the recap window in the validated client time zone", async t => {
+  const saved = config.RECAP_FORCE_OPEN;
+  t.after(() => { config.RECAP_FORCE_OPEN = saved; });
+  config.RECAP_FORCE_OPEN = false;
+  let now = Date.UTC(2030, 11, 15, 21);
+  t.mock.method(Date, "now", () => now);
+  const { cookie } = seedSession({});
+  const session = async tz => (await call("/api/session", { cookie, headers: { "X-Suslik-Tz": tz } })).json;
+  assert.equal((await session("Europe/Moscow")).recap_window_open, true);
+  assert.equal((await session("UTC")).recap_window_open, false);
+  assert.equal((await session("invalid")).recap_window_open, false);
+  now = Date.UTC(2031, 0, 5, 21);
+  assert.equal((await session("Europe/Moscow")).recap_window_open, false);
+  assert.equal((await session("UTC")).recap_window_open, true);
+  now = Date.UTC(2031, 2, 10);
+  config.RECAP_FORCE_OPEN = true;
+  const anonymous = (await call("/api/session")).json;
+  assert.equal(anonymous.recap_window_open, true);
+});
+
 test("recap scripts and styles comply with the CSP served on both entry pages", async () => {
   for (const [url, activity] of [["/", false], ["/?activity", true]]) {
     const response = await fetch(base + url);

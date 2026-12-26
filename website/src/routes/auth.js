@@ -22,6 +22,7 @@ const {
 } = require("../services/users");
 const { readCookie, basePath } = require("../utils/helpers");
 const { recapSession, recapUser } = require("../utils/recap-session");
+const { validateTz } = require("../services/stats");
 
 const router = express.Router();
 
@@ -403,11 +404,12 @@ router.post("/api/sessions/revoke-stale", requireLogin, apiLimiter, (req, res) =
 // 9. Получение текущего состояния сеанса и пользователя
 router.get("/api/session", (req, res) => {
   const isAuth = resolveAuth(req);
+  const recapFlags = recapSession(validateTz(req.get("X-Suslik-Tz")));
 
   if (!isAuth) {
     return res.json({
       authenticated: false,
-      ...recapSession(),
+      ...recapFlags,
       discord_enabled: config.DISCORD_ENABLED,
       password_enabled: config.PASSWORD_AUTH_ENABLED
     });
@@ -426,7 +428,7 @@ router.get("/api/session", (req, res) => {
   res.json({
     authenticated: true,
     user: userInfo,
-    ...recapSession(),
+    ...recapFlags,
     discord_enabled: config.DISCORD_ENABLED,
     // ID приложения Discord (публичный, он и так в ссылке входа): ПК показывает по нему активность в профиле
     discord_client_id: config.DISCORD_CLIENT_ID || "",

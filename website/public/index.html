@@ -733,7 +733,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
 <script src="searchcore.js"></script>
-<script src="recap.js?v=3"></script>
+<script src="recap.js?v=4"></script>
 <script>
 
 const $ = id => document.getElementById(id);
@@ -769,7 +769,7 @@ async function checkSession() {
   if ($("discordLoginBtn")) $("discordLoginBtn").href = discordStartUrl();
 
   try {
-    const data = await api("/api/session");
+    const data = await api("/api/session", { headers: SMRecap.headers("web") });
     sessionUser = data.authenticated ? data.user || null : null;
     discordEnabled = Boolean(data.discord_enabled);
     showApp(data.authenticated);

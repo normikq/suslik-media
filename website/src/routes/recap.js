@@ -8,6 +8,7 @@ const stats = require("../services/stats");
 const recap = require("../services/recap");
 const { archetype } = require("../services/recap-archetype");
 const { userVoiceChannel } = require("../services/discord");
+const { recapWindow } = require("../utils/recap-session");
 
 const router = express.Router();
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -40,9 +41,20 @@ function enabled(req, res, next) {
   next();
 }
 
-function yearOf(req) {
-  const year = req.query.year;
-  return typeof year === "string" && /^[1-9]\d{3}$/.test(year) ? Number(year) : null;
+function inSeason(req, res, next) {
+  const tz = stats.validateTz(req.query.fallbackTz) || stats.validateTz(req.get("X-Suslik-Tz"));
+  const { open, maxYear } = recapWindow(Date.now(), tz);
+  if (!open) return fail(res, 403, "Итоги года откроются 16 декабря.");
+  req.recap = { tz, maxYear };
+  next();
+}
+
+function validYear(req, res, next) {
+  const { year } = req.query;
+  if (typeof year !== "string" || !/^[1-9]\d{3}$/.test(year)) return fail(res, 400, "Укажите год в формате YYYY.");
+  req.recap.year = Number(year);
+  if (req.recap.year > req.recap.maxYear) return fail(res, 404, "Итоги за этот год ещё не готовы.");
+  next();
 }
 
 function shareState(uid, now) {
@@ -79,14 +91,14 @@ router.get("/api/admin/stats-health", requireAdmin, (req, res) => {
   res.json(stats.health());
 });
 
-router.get("/api/recap/years", requireLogin, discordAccount, enabled, apiLimiter, async (req, res) => {
-  res.json({ years: await recap.getYears(req.user.id, stats.validateTz(req.query.fallbackTz)) });
+router.get("/api/recap/years", requireLogin, discordAccount, apiLimiter, inSeason, enabled, async (req, res) => {
+  const { tz, maxYear } = req.recap;
+  res.json({ years: await recap.getYears(req.user.id, tz, maxYear) });
 });
 
-router.get("/api/recap", requireLogin, discordAccount, enabled, apiLimiter, async (req, res) => {
-  const year = yearOf(req);
-  if (!year) return fail(res, 400, "Укажите год в формате YYYY.");
-  const result = await recap.getRecap(req.user.id, year, stats.validateTz(req.query.fallbackTz));
+router.get("/api/recap", requireLogin, discordAccount, apiLimiter, inSeason, validYear, enabled, async (req, res) => {
+  const { year, tz } = req.recap;
+  const result = await recap.getRecap(req.user.id, year, tz);
   if (!result.eligible) return fail(res, 404, "В этом году ты пока мало смотрел — загляни позже.");
   res.json({ ...result, archetype: await archetype(result) });
 });
@@ -104,10 +116,9 @@ router.delete("/api/recap/history", requireLogin, discordAccount, enabled, apiLi
   res.sendStatus(204);
 });
 
-router.post("/api/recap/share", requireLogin, discordAccount, enabled, apiLimiter,
+router.post("/api/recap/share", requireLogin, discordAccount, apiLimiter, inSeason, validYear, enabled,
   express.raw({ type: "image/png", limit: "2mb", inflate: false }), async (req, res) => {
-    const year = yearOf(req);
-    if (!year) return fail(res, 400, "Укажите год в формате YYYY.");
+    const { year, tz } = req.recap;
     if (!req.is("image/png") || !validPng(req.body)) return fail(res, 400, "Нужен PNG до 2 МБ и 4096 × 4096 пикселей.");
     const uid = req.user.id;
     const now = Date.now();
@@ -125,7 +136,7 @@ router.post("/api/recap/share", requireLogin, discordAccount, enabled, apiLimite
         return fail(res, 502, "Не удалось связаться с Discord.");
       }
       if (!target) return fail(res, 503, "Публикация в Discord недоступна. Скачайте PNG на устройство.");
-      const result = await recap.getRecap(uid, year, stats.validateTz(req.query.fallbackTz));
+      const result = await recap.getRecap(uid, year, tz);
       if (!result.eligible) return fail(res, 404, "За этот год пока нет итогов.");
       const { title } = await archetype(result);
       const discordId = uid.slice(2);
