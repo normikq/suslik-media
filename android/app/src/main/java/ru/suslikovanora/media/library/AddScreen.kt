@@ -114,6 +114,7 @@ class AddModel(context: Context, private val scope: CoroutineScope, private val 
     private fun rowKey(prefix: String) = "$prefix:${System.nanoTime()}-${rowIds.incrementAndGet()}"
 
     init {
+        store.onRemoved { id -> onMagnetRemoved(id) }
         runCatching {
             val arr = JSONArray(prefs.getString("items", "[]"))
             for (i in 0 until arr.length()) {
@@ -206,13 +207,45 @@ class AddModel(context: Context, private val scope: CoroutineScope, private val 
         save()
     }
 
+    private fun onMagnetRemoved(id: Long) {
+        if (id <= 0L) return
+        polling.remove(id)?.cancel()
+        var dirty = false
+        for (e in history) {
+            if (e.magnetId == id && e.active) {
+                e.failed = true
+                e.percent = -1
+                e.status = tr("add.otmeneno")
+                dirty = true
+            }
+        }
+        if (dirty) save()
+    }
+
+    private fun isMagnetGone(e: Throwable): Boolean {
+        if (e is Api.HttpError && e.code == 404) return true
+        val msg = e.message.orEmpty().lowercase(java.util.Locale.ROOT)
+        return "does not exist" in msg || "not found" in msg || "не найден" in msg
+    }
+
     private fun follow(e: AddEntry) {
         if (polling[e.magnetId]?.isActive == true) return
         polling[e.magnetId] = scope.launch {
             val started = System.currentTimeMillis()
             while (e.active) {
                 ru.suslikovanora.media.Foreground.pause(if (System.currentTimeMillis() - started < 60_000) 4000 else 15000)
-                val st = runCatching { Api.get("/api/magnets/${e.magnetId}") }.getOrNull() ?: continue
+                if (!e.active) break
+                val st = try {
+                    Api.get("/api/magnets/${e.magnetId}")
+                } catch (err: kotlinx.coroutines.CancellationException) {
+                    throw err
+                } catch (err: Exception) {
+                    if (isMagnetGone(err)) {
+                        e.failed = true; e.percent = -1; e.status = tr("add.otmeneno"); save()
+                        break
+                    }
+                    continue
+                }
                 val total = st.optLong("size"); val done = st.optLong("downloaded")
                 val code = st.optInt("statusCode")
                 val before = Triple(e.title, e.status, e.percent)

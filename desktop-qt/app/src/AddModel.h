@@ -20,7 +20,7 @@ class AddModel : public QObject {
 public:
     explicit AddModel(QObject *parent = nullptr) : QObject(parent) {}
     Library *library() const { return m_lib; }
-    void setLibrary(Library *l) { m_lib = l; }
+    void setLibrary(Library *l);
     QVariantList added() const;
     QString status() const { return m_status; }
     bool statusOk() const { return m_statusOk; }
@@ -37,13 +37,15 @@ signals:
 private:
     struct Added {
         qint64 key = 0;
+        qint64 magnetId = 0;
         QString name, note;
-        bool ok = true, done = false;
+        bool ok = true, done = false, cancelled = false;
         double progress = -1;
     };
     Added *find(qint64 key);
     qint64 push(const QString &name);
     void update(qint64 key, const std::function<void(Added &)> &f);
+    void onMagnetRemoved(qint64 id);
     void follow(qint64 key, qint64 id, bool readyNow, int round = 0, qint64 started = 0);
     void ready(qint64 key, qint64 id, const QString &note);
 

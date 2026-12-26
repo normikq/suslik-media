@@ -177,6 +177,8 @@ signals:
     void pairingChanged();
     void aiChanged();
     void versionChanged();
+    /// Раздача удалена или её загрузка отменена пользователем.
+    void magnetRemoved(qint64 id);
     /// Ответ входа по паролю или кода устройства: пусто — удалось.
     void loginFinished(const QString &error);
     /// Ошибка действия с плиткой (избранное, удаление…).

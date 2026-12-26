@@ -543,6 +543,7 @@ void Library::remove(qint64 id) {
         if (!r.ok()) { emit actionFailed(ApiClient::describe(r.error)); return; }
         m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
         m_versionsBuilt = false;
+        emit magnetRemoved(id);
         bump();
     });
 }

@@ -1384,7 +1384,14 @@
             var pct = st.size > 0 ? ' · ' + Math.floor(st.downloaded * 100 / st.size) + '%' : '';
             note(uid, (st.status || 'Облако качает') + pct);
             step();
-          }, step);
+          }, function (e) {
+            var msg = errText(e).toLowerCase();
+            if ((e && e.status === 404) || msg.indexOf('does not exist') !== -1 || msg.indexOf('not found') !== -1 || msg.indexOf('не найден') !== -1) {
+              reject(new Error('Загрузка отменена.'));
+              return;
+            }
+            step();
+          });
         }, Date.now() - started < 60000 ? 4000 : 15000);
       })();
     });

@@ -21,7 +21,7 @@
     live[id] = { text: tr('status.processing') };
     var stop = SM.downloads.watch(id, function (st) {
       if (!live[id]) return; // загрузку отменили: опрос уже остановлен, поздний ответ не возвращает строку
-      live[id] = { text: st.done ? tr('add.ready_in_lib') : st.failed ? tr('common.error') + ': ' + st.text : st.text, done: st.done, failed: st.failed, stop: stop };
+      live[id] = { text: st.done ? tr('add.ready_in_lib') : st.cancelled ? tr('add.cancelled') : st.failed ? tr('common.error') + ': ' + st.text : st.text, done: st.done, failed: st.failed || st.cancelled, stop: stop };
       if (st.done) SM.app.libraryChanged();
       rerender();
     });
@@ -49,6 +49,7 @@
           save(history().filter(function (y) { return y.id !== x.id; }));
           if (live[x.id] && live[x.id].stop) live[x.id].stop();
           delete live[x.id];
+          if (SM.tabs.search && SM.tabs.search.onRemoved) SM.tabs.search.onRemoved(x.id);
           ui.toast(tr('add.cancelled'));
           SM.app.libraryChanged();
           rerender();

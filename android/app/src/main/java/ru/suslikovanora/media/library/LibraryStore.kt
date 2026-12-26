@@ -319,12 +319,16 @@ class LibraryStore(context: Context) {
         }
     }
 
+    private val removedListeners = mutableListOf<(Long) -> Unit>()
+    fun onRemoved(listener: (Long) -> Unit) { removedListeners += listener }
+
     /** "cancel" while downloading, "delete" when ready. Returns an error message or null. */
     suspend fun remove(m: Magnet): String? = try {
         Api.post("/api/magnets/${m.id}/${if (m.downloading) "cancel" else "delete"}")
         magnets = magnets.filter { it.id != m.id }
         items = items.filter { it.m.id != m.id }
         patchSnapshot { arr -> for (i in arr.length() - 1 downTo 0) if (arr.optJSONObject(i)?.optLong("id") == m.id) arr.remove(i) }
+        removedListeners.forEach { it(m.id) }
         null
     } catch (e: CancellationException) {
         throw e

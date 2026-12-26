@@ -134,3 +134,55 @@ test('поиск Tizen: статус «уже в медиатеке» сбрас
   await new Promise((r) => setImmediate(r));
   assert.equal(addCalls, 2);
 });
+
+test('поиск Tizen: отмена активной загрузки сразу очищает статус и разрешает добавить снова', async () => {
+  const itemsRef = { current: [] };
+  let addCalls = 0;
+  const apiMock = {
+    get: async (url) => {
+      if (url.startsWith('/api/search?')) {
+        return {
+          tookMs: 50,
+          providers: [{ name: 'Rutor', ok: true, count: 1 }],
+          results: [{ id: 'hit_dl', title: 'Inception (2010) BDRip 1080p', size: 2000, seeders: 20, leechers: 3, kind: 'movie', source: 'Rutor' }]
+        };
+      }
+      const err = new Error('This magnet does not exist');
+      err.code = 502;
+      throw err;
+    },
+    post: async () => {
+      addCalls++;
+      return { id: 888, ready: false };
+    },
+    describe: (e) => String(e)
+  };
+
+  const env = loadSearchTab(itemsRef, apiMock);
+  let box = env.render();
+  const input = findAll(box, (n) => n.attrs['data-key'] === 'q')[0];
+  input.setValue('Inception');
+  input.go();
+  await new Promise((r) => setImmediate(r));
+
+  box = env.render();
+  findAll(box, (n) => n.attrs['data-key'] === 'rhit_dl')[0].onclick();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(addCalls, 1);
+
+  box = env.render();
+  let notes = findAll(box, (n) => (n.attrs.class || '').includes('note'));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /идёт загрузка/);
+
+  // Отменяем загрузку: статус сразу исчезает, повторный клик снова запускает добавление
+  env.tab.onRemoved(888);
+  box = env.render();
+  notes = findAll(box, (n) => (n.attrs.class || '').includes('note'));
+  assert.equal(notes.length, 0);
+
+  findAll(box, (n) => n.attrs['data-key'] === 'rhit_dl')[0].onclick();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(addCalls, 2);
+  env.tab.onRemoved(888); // остановить таймер опроса
+});

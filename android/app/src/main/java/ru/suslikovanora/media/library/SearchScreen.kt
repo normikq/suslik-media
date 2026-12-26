@@ -88,6 +88,25 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
         private set
 
     val libraryItems: List<LibraryItem> get() = store.items
+    private val polling = HashMap<Long, kotlinx.coroutines.Job>()
+
+    init {
+        store.onRemoved { id -> onMagnetRemoved(id) }
+    }
+
+    private fun onMagnetRemoved(id: Long) {
+        if (id <= 0L) return
+        polling.remove(id)?.cancel()
+        if (notes.values.any { it.magnetId == id }) {
+            notes = notes.filterValues { it.magnetId != id }
+        }
+    }
+
+    private fun isMagnetGone(e: Throwable): Boolean {
+        if (e is Api.HttpError && e.code == 404) return true
+        val msg = e.message.orEmpty().lowercase(Locale.ROOT)
+        return "does not exist" in msg || "not found" in msg || "не найден" in msg
+    }
 
     fun run() {
         val rawQ = query.trim()
@@ -144,10 +163,14 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
 
     fun add(h: SearchHit) {
         note(h.id, tr("search.dobavlyayu"), true)
-        scope.launch {
+        var job: kotlinx.coroutines.Job? = null
+        job = scope.launch {
+            var magnetId = 0L
             try {
                 val r = Api.post("/api/search/add", JSONObject().put("id", h.id), repeatable = false)
                 val id = r.optLong("id")
+                magnetId = id
+                if (id > 0L) job?.let { polling[id] = it }
                 if (r.optBoolean("ready")) {
                     note(h.id, tr("search.gotovo_uzhe_v_biblioteke"), true, id, inLibrary = true)
                     store.refresh()
@@ -158,7 +181,16 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
                 val started = System.currentTimeMillis()
                 repeat(60) {
                     ru.suslikovanora.media.Foreground.pause(if (System.currentTimeMillis() - started < 60_000) 4000 else 15000)
-                    val st = runCatching { Api.get("/api/magnets/$id") }.getOrNull() ?: return@repeat
+                    if (notes[h.id]?.magnetId != id) return@launch
+                    val res = runCatching { Api.get("/api/magnets/$id") }
+                    val st = res.getOrElse { err ->
+                        if (isMagnetGone(err)) {
+                            if (notes[h.id]?.magnetId == id) notes = notes - h.id
+                            return@launch
+                        }
+                        return@repeat
+                    }
+                    if (notes[h.id]?.magnetId != id) return@launch
                     val total = st.optLong("size"); val done = st.optLong("downloaded")
                     val code = st.optInt("statusCode")
                     if (code == 4 || st.optBoolean("ready")) {
@@ -170,7 +202,17 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
                     if (code >= 5) { note(h.id, tr("add.oshibka_p", "p" to st.optString("status")), false, id); return@launch }
                     note(h.id, st.optString("status").ifBlank { tr("add.obrabotka") } + if (total > 0) " · ${done * 100 / total}%" else "", true, id)
                 }
-            } catch (e: Exception) { note(h.id, Api.describe(e), false) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                note(h.id, Api.describe(e), false)
+            } finally {
+                if (magnetId > 0L) polling.remove(magnetId)
+            }
+        }
+        job.invokeOnCompletion {
+            val id = notes[h.id]?.magnetId ?: 0L
+            if (id > 0L && polling[id] === job) polling.remove(id)
         }
     }
 

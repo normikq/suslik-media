@@ -307,6 +307,20 @@ void SearchModel::syncNotesWithLibrary() {
     if (dirty) emit changed();
 }
 
+void SearchModel::onMagnetRemoved(qint64 id) {
+    if (id <= 0 || m_notes.isEmpty()) return;
+    bool dirty = false;
+    for (auto it = m_notes.begin(); it != m_notes.end();) {
+        if (it->magnetId == id) {
+            it = m_notes.erase(it);
+            dirty = true;
+        } else {
+            ++it;
+        }
+    }
+    if (dirty) emit changed();
+}
+
 void SearchModel::add(const QString &hitId) {
     const SearchHit *found = nullptr;
     for (const auto &h : m_hits)
@@ -364,9 +378,22 @@ void SearchModel::follow(const QString &hitId, qint64 id, bool readyNow, int rou
     QPointer<SearchModel> self(this);
     QTimer::singleShot(nowMs() - started < 60000 ? 4000 : 15000, this, [self, hitId, id, round, started] {
         if (!self) return;
+        const auto cur = self->m_notes.constFind(hitId);
+        if (cur == self->m_notes.constEnd() || cur->magnetId != id) return;
         self->m_lib->api().get(S("/api/magnets/%1").arg(id), [self, hitId, id, round, started](const ApiResult &r) {
             if (!self) return;
-            if (!r.ok()) { self->follow(hitId, id, false, round + 1, started); return; }
+            const auto now = self->m_notes.constFind(hitId);
+            if (now == self->m_notes.constEnd() || now->magnetId != id) return;
+            if (!r.ok()) {
+                const QString err = r.error.message.toLower();
+                if (r.error.code == 404 || err.contains(S("does not exist")) || err.contains(S("not found")) || err.contains(S("не найден"))) {
+                    self->m_notes.remove(hitId);
+                    emit self->changed();
+                    return;
+                }
+                self->follow(hitId, id, false, round + 1, started);
+                return;
+            }
             const QJsonObject &st = r.json;
             const qint64 total = st.value(S("size")).toInteger(), got = st.value(S("downloaded")).toInteger();
             const int code = st.value(S("statusCode")).toInt();
@@ -386,10 +413,13 @@ void SearchModel::setLibrary(Library *l) {
     if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
     m_lib = l;
     // раздача докачалась или удалена — отметки поиска и «Смотреть» / «Найти раздачу» пересчитываются
-    if (m_lib) connect(m_lib, &Library::versionChanged, this, [this] {
-        syncNotesWithLibrary();
-        if (!m_aiRaw.isEmpty() && !m_aiBusy) rematch(false);
-    });
+    if (m_lib) {
+        connect(m_lib, &Library::versionChanged, this, [this] {
+            syncNotesWithLibrary();
+            if (!m_aiRaw.isEmpty() && !m_aiBusy) rematch(false);
+        });
+        connect(m_lib, &Library::magnetRemoved, this, &SearchModel::onMagnetRemoved);
+    }
 }
 
 QString SearchModel::normTitle(const QString &s) {

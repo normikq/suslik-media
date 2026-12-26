@@ -150,6 +150,7 @@ private:
     void publish(bool ruPending, const std::optional<std::pair<QList<core::SearchHit>, QString>> &ru);
     void setNote(const QString &id, const QString &text, bool ok, qint64 magnetId = 0, bool inLibrary = false);
     void syncNotesWithLibrary();
+    void onMagnetRemoved(qint64 id);
     void follow(const QString &hitId, qint64 id, bool readyNow, int round = 0, qint64 started = 0);
     void ready(const QString &hitId, qint64 id, const QString &note);
     /// force — новый ответ сервера; без него (медиатека изменилась) карточки пересоздаются, только если что-то поменялось.
