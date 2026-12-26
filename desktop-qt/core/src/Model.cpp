@@ -1108,7 +1108,13 @@ QString versionLine(const LibraryItem &v, bool inSection) {
     return {};
 }
 
-std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(const QList<LibraryItem> &list, const PosterOf &posterOf) {
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf) {
+    return groupVersions(list, posterOf, VersionGrouping::SameEdition);
+}
+
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf, VersionGrouping grouping) {
     QHash<QString, int> byKey;       // ключ → номер группы
     QList<QList<LibraryItem>> groups;
     QList<LibraryItem> shown;
@@ -1118,13 +1124,15 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(c
         if (it.playable.isNone() || !it.m.ready() || isBlank(base)) { shown << it; continue; }
         const QString kind = it.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s");
         QString ed;
-        if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
-            const QString e = *ai->edition;
-            if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
-                e == QLatin1String("unrated") || e == QLatin1String("remastered"))
-                ed = e;
+        if (grouping == VersionGrouping::SameEdition || !it.playable.isMovie()) {
+            if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
+                const QString &e = *ai->edition;
+                if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
+                    e == QLatin1String("unrated") || e == QLatin1String("remastered"))
+                    ed = e;
+            }
+            if (ed.isEmpty()) ed = parseEdition(it.m.name);
         }
-        if (ed.isEmpty()) ed = parseEdition(it.m.name);
         const QString edKey = ed.isEmpty() ? QString() : (QLatin1Char('|') + ed);
         QStringList keys;
         if (posterOf)

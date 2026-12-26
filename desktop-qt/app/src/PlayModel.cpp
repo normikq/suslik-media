@@ -353,7 +353,7 @@ QString PlayModel::versionTitle() const {
 QVariantList PlayModel::versionIds() const {
     QVariantList out;
     if (!m_lib) return out;
-    const auto versions = m_lib->versionsOf(m_id);
+    const auto versions = m_lib->versionsOf(m_id, VersionGrouping::AllMovieEditions);
     if (kind() == 1) {
         for (const auto &s : seriesSeasons(versions))
             if (s.number == seasonNumber())

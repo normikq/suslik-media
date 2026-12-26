@@ -122,6 +122,7 @@ Item {
                     width: parent.width
                     Text { topPadding: 2; bottomPadding: 5; text: tile.t.subtitle || ""; color: "#9BA4B5"; font.family: Theme.onest; font.pixelSize: 12; renderType: Text.NativeRendering }
                     Rectangle {
+                        visible: !tile.t.ready && st.text.length > 0
                         width: st.implicitWidth + 14; height: st.implicitHeight + 4
                         radius: 6; color: "#181B24"; border.color: "#2A3040"
                         Text { id: st; anchors.centerIn: parent; text: tile.t.status || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11; renderType: Text.NativeRendering }

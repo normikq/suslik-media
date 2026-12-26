@@ -464,6 +464,36 @@ private slots:
         QCOMPARE(ids(versions.value(1)), (QList<qint64>{1, 2}));
     }
 
+    void movieCardCombinesCutsButPlaybackGroupsKeepThemSeparate() {
+        const QString plain = S("Blade Runner (1982).mkv");
+        const QString finalCut = S("Blade.Runner.1982.The.Final.Cut.2160p.mkv");
+        auto release = [](qint64 id, const QString &name) {
+            return magnet(id, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)});
+        };
+        auto cut = release(1, finalCut);
+        AiTitle ai;
+        ai.status = S("accepted");
+        ai.base = S("Бегущий по лезвию");
+        ai.year = 1982;
+        ai.edition = S("directors_cut");
+        cut.aiTitle = ai;
+        auto hdr = release(2, plain);
+        ai.edition = S("default");
+        hdr.aiTitle = ai;
+        const auto items = prepareItems({cut, hdr, release(3, S("Blade.Runner.2049.2017.2160p.mkv"))});
+        const PosterOf poster = [](const LibraryItem &item) -> std::optional<QString> {
+            return item.m.id == 3 ? S("/blade-runner-2049.jpg") : S("/blade-runner.jpg");
+        };
+
+        const auto [shown, versions] = groupVersions(items, poster, VersionGrouping::AllMovieEditions);
+        QCOMPARE(ids(shown), (QList<qint64>{1, 3}));
+        auto versionIds = ids(versions.value(1));
+        std::sort(versionIds.begin(), versionIds.end());
+        QCOMPARE(versionIds, (QList<qint64>{1, 2}));
+        QCOMPARE(ids(groupVersions(items, poster).first), (QList<qint64>{1, 2, 3}));
+        QCOMPARE(ids(groupVersions(items, {}, VersionGrouping::AllMovieEditions).first), (QList<qint64>{1, 3}));
+    }
+
     void matchesLibrarySearchSupportsTranslitAndSeparators() {
         const QString name = S("Zavod_2018_WEB-DL 1080p.mkv");
         const auto zavod = prepareItems({magnet(1, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)})}).first();

@@ -71,6 +71,7 @@ public:
     const LibraryItem *item(qint64 id) const;
     /// Все версии одного фильма / сериала, сгруппированные groupVersions.
     QList<core::LibraryItem> versionsOf(qint64 magnetId) const;
+    QList<core::LibraryItem> versionsOf(qint64 magnetId, core::VersionGrouping grouping) const;
     qint64 seasonVersion(const core::SeasonOptions &season, qint64 fallback = 0) const;
     void saveSeasonVersion(qint64 id, int number);
     /// Профиль медиафайла от сервера (/api/tags profiles).
@@ -263,9 +264,12 @@ private:
     std::vector<std::function<void()>> m_refreshWaiters;
     int m_tagsRound = 0;
     QHash<qint64, core::PartyVariant> m_serverProfiles;
-    mutable bool m_versionsBuilt = false;
-    mutable QHash<qint64, QList<LibraryItem>> m_versionsMap;
-    mutable QHash<qint64, qint64> m_versionRoot;
+    struct VersionGroups {
+        QHash<qint64, QList<LibraryItem>> versions;
+        QHash<qint64, qint64> roots;
+    };
+    mutable std::optional<VersionGroups> m_sameEditionGroups;
+    mutable std::optional<VersionGroups> m_allMovieEditionGroups;
 };
 
 } // namespace suslik::app

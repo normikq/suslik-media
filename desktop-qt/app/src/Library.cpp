@@ -107,7 +107,8 @@ Library::Library(ApiClient &api, CloudSync &sync, QObject *parent)
 
 void Library::bump() {
     // Любое изменение медиатеки (флаги «Моё»/«Избранное», названия, постеры) делает версии versionsOf() устаревшими
-    m_versionsBuilt = false;
+    m_sameEditionGroups.reset();
+    m_allMovieEditionGroups.reset();
     // Несколько изменений подряд — один пересчёт страниц.
     // Не чаще раза в 400 мс: фоновые ответы (жанры, постеры, названия — каждые 120 мс) иначе пересобирали
     // страницы медиатеки несколько раз в секунду.
@@ -173,20 +174,22 @@ void Library::saveSeasonVersion(qint64 id, int number) {
 }
 
 QList<LibraryItem> Library::versionsOf(qint64 magnetId) const {
+    return versionsOf(magnetId, VersionGrouping::SameEdition);
+}
+
+QList<LibraryItem> Library::versionsOf(qint64 magnetId, VersionGrouping grouping) const {
     if (magnetId <= 0 || m_items.isEmpty()) return {};
-    if (!m_versionsBuilt) {
-        const auto [shown, vMap] = groupVersions(m_items, [this](const LibraryItem &i) { return posterPathOf(i); });
-        m_versionsMap = vMap;
-        m_versionRoot.clear();
-        for (auto it = m_versionsMap.constBegin(); it != m_versionsMap.constEnd(); ++it) {
-            for (const auto &ver : it.value()) {
-                m_versionRoot.insert(ver.m.id, it.key());
-            }
+    auto &groups = grouping == VersionGrouping::SameEdition ? m_sameEditionGroups : m_allMovieEditionGroups;
+    if (!groups) {
+        groups.emplace();
+        groups->versions = groupVersions(m_items, [this](const LibraryItem &i) { return posterPathOf(i); }, grouping).second;
+        for (auto it = groups->versions.constBegin(); it != groups->versions.constEnd(); ++it) {
+            for (const auto &ver : it.value())
+                groups->roots.insert(ver.m.id, it.key());
         }
-        m_versionsBuilt = true;
     }
-    if (const auto rootIt = m_versionRoot.constFind(magnetId); rootIt != m_versionRoot.cend()) {
-        return m_versionsMap.value(*rootIt);
+    if (const auto root = groups->roots.constFind(magnetId); root != groups->roots.cend()) {
+        return groups->versions.value(*root);
     }
     if (const LibraryItem *single = item(magnetId)) return {*single};
     return {};
@@ -203,9 +206,6 @@ void Library::publish(const QList<Magnet> &list) {
     m_voiceOvers.clear();
     for (const Magnet &m : list) (isVoiceOverOnly(m) ? m_voiceOvers : library) << m;
     m_items = prepareItems(library);
-    m_versionsBuilt = false;
-    m_versionsMap.clear();
-    m_versionRoot.clear();
     bump();
 }
 
@@ -347,9 +347,8 @@ void Library::logout() {
     m_api.post(S("/api/logout"), {}, [](const ApiResult &) {});
     m_api.setDeviceToken(std::nullopt);
     m_items.clear();
-    m_versionsBuilt = false;
-    m_versionsMap.clear();
-    m_versionRoot.clear();
+    m_sameEditionGroups.reset();
+    m_allMovieEditionGroups.reset();
     m_voiceOvers.clear();
     m_profileStore.put(S("user"), std::nullopt);
     applyProfile(std::nullopt);
@@ -544,7 +543,8 @@ void Library::remove(qint64 id) {
     m_api.post(path, {}, [this, id](const ApiResult &r) {
         if (!r.ok()) { emit actionFailed(ApiClient::describe(r.error)); return; }
         m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
-        m_versionsBuilt = false;
+        m_sameEditionGroups.reset();
+        m_allMovieEditionGroups.reset();
         emit magnetRemoved(id);
         bump();
     });
@@ -557,7 +557,6 @@ void Library::setAi(const QHash<qint64, std::optional<AiTitle>> &answers) {
         const auto a = answers.constFind(i.m.id);
         if (a != answers.cend()) i = i.withAiTitle(*a);
     }
-    m_versionsBuilt = false;
     bump();
 }
 
@@ -721,7 +720,8 @@ QVariantMap Library::categoryCounts(bool mine) const {
         if (i.m.ready() && (!mine || i.m.mine)) by[int(category(i))] << i;
     QVariantMap out;
     for (int k = 1; k < 6; ++k)
-        out.insert(QString::number(k), int(groupVersions(by[k], [this](const LibraryItem &i) { return posterPathOf(i); }).first.size()));
+        out.insert(QString::number(k), int(groupVersions(by[k], [this](const LibraryItem &i) { return posterPathOf(i); },
+                                                        VersionGrouping::AllMovieEditions).first.size()));
     return out;
 }
 
@@ -773,7 +773,6 @@ void Library::recordPoster(const QString &key, Poster poster) {
     m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + poster.path
                           + QLatin1Char('|') + poster.year.value_or(QString()));
     if (!poster.path.isEmpty()) m_posters.insert(key, poster);
-    if (previous.path != poster.path) m_versionsBuilt = false;
     if (previous.path != poster.path || previous.year != poster.year || poster.path.isEmpty()) bump();
 }
 

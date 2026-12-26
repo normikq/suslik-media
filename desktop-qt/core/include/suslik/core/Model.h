@@ -218,7 +218,11 @@ struct SeasonOptions {
 QList<SeasonOptions> seriesSeasons(const QList<LibraryItem> &versions);
 
 /// Один фильм или сериал, добавленный несколько раз: одна плитка. second — id показанного → все версии по порядку.
-std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(const QList<LibraryItem> &list, const PosterOf &posterOf = {});
+enum class VersionGrouping { SameEdition, AllMovieEditions };
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf = {});
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf, VersionGrouping grouping);
 
 QList<MFile> subtitlesFor(const Magnet &m, const MFile &video);
 QList<MFile> externalAudioFor(const Magnet &m, const MFile &video);

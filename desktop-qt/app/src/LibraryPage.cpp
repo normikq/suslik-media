@@ -326,7 +326,8 @@ void LibraryPage::rebuild() {
         }
     });
     // Один фильм, добавленный несколько раз, — одна плитка.
-    auto [shown, versionsOf] = groupVersions(list, [this](const LibraryItem &i) { return m_lib->posterPathOf(i); });
+    auto [shown, versionsOf] = groupVersions(list, [this](const LibraryItem &i) { return m_lib->posterPathOf(i); },
+                                             VersionGrouping::AllMovieEditions);
     m_versionsOf = versionsOf;
     m_total = int(shown.size());
     const int pageSize = m_viewMode == 0 ? m_columns * PAGE_ROWS : PAGE_ROWS * 4;
@@ -697,7 +698,7 @@ QString LibraryPage::versionsLabel(int n) const { return versionsWord(n); }
 void LibraryPage::chooseVersion(qint64 id) {
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;
-    const auto vs = m_lib->versionsOf(id);
+    const auto vs = m_lib->versionsOf(id, VersionGrouping::AllMovieEditions);
     auto &ui = core::Store::of(S("player_ui"));
     const QString mag = QString::number(id);
     ui.put(S("vmagnet:m") + mag, mag);
