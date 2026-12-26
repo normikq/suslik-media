@@ -62,6 +62,27 @@ test("у пульта: Activity не занимает место в плеере
   assert.ok(room.empty_since > 0);
 });
 
+test("шкала Activity использует длительность версии ведущего и сбрасывается при смене фильма", () => {
+  const room = rooms.getOrCreateChannelRoom("773333333333333333", alice);
+  const act = (user, body) => rooms.handleRoomAction(room.id, user, body);
+  rooms.joinRoom(room.id, alice, "pc_clock");
+  rooms.joinRoom(room.id, bob, "tv_clock");
+  try {
+    assert.ok(act(alice, { type: "change_file", file: { key: "42|a.mkv", name: "A", ad_id: 42 } }).ok);
+    assert.ok(act(bob, { type: "variant_change", client_id: "tv_clock", variant_key: "42|a.mkv", duration_ms: 90000 }).ok);
+    assert.equal(rooms.getRoomPublicData(room).host_duration_ms, null);
+    assert.ok(act(alice, { type: "variant_change", client_id: "pc_clock", variant_key: "42|a.mkv", duration_ms: 120000 }).ok);
+    assert.equal(rooms.getRoomPublicData(room).host_duration_ms, 120000);
+    assert.equal(act(bob, { type: "seek", pos: 30 }).ok, false);
+    assert.ok(act(alice, { type: "seek", pos: 30 }).ok);
+    assert.ok(act(alice, { type: "change_file", file: { key: "43|b.mkv", name: "B", ad_id: 43 } }).ok);
+    assert.equal(rooms.getRoomPublicData(room).host_duration_ms, null);
+  } finally {
+    rooms.leaveRoom(room.id, "pc_clock", true);
+    rooms.leaveRoom(room.id, "tv_clock", true);
+  }
+});
+
 test("ведущий закрыл Activity: ведущим становится тот, кто остался у пульта", () => {
   const room = rooms.getOrCreateChannelRoom("444444444444444444", alice);
   const leaveA = rooms.addWatcher(room, alice);
