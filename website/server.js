@@ -4,6 +4,9 @@ require("dotenv").config();
 
 const config = require("./src/config");
 const { createApp } = require("./src/app");
+const stats = require("./src/services/stats");
+
+if (stats.enabled) stats.loadCutoffs().catch(err => console.error("[stats] Не удалось прочитать отметки удаления:", err.message));
 
 const app = createApp();
 

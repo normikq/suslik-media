@@ -187,11 +187,11 @@ const providers = {
   }
 };
 
-// Русскоязычные трекеры (приоритетные): rutor, rutracker, kinozal.
+// Русскоязычные трекеры (приоритетные): rutor, rutracker, nnmclub.
 Object.assign(providers, require("./search-ru").make({ int, parseSize, normHash }));
 
 function enabledProviders() {
-  const wanted = String(process.env.SEARCH_PROVIDERS || "rutor,rutracker,kinozal,nnmclub,prowlarr,jackett,apibay,nyaa")
+  const wanted = String(process.env.SEARCH_PROVIDERS || "rutor,rutracker,nnmclub,prowlarr,jackett,apibay,nyaa")
     .split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
   return wanted.filter(n => providers[n] && providers[n].enabled());
 }
@@ -285,7 +285,7 @@ async function search(rawQuery) {
   return out;
 }
 
-// Закрытые трекеры (rutracker, kinozal): magnet/.torrent берутся только когда пользователь жмёт «В библиотеку».
+// Закрытые трекеры (rutracker, nnmclub): magnet/.torrent берутся только когда пользователь жмёт «В библиотеку».
 async function resolveLazy(r) {
   const p = providers[r.providerKey];
   if (!r.lazy || !p || !p.resolve) return { magnet: "", infoHash: "" };

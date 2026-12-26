@@ -171,11 +171,14 @@ public:
 
 signals:
     void authenticatedChanged();
+    void sessionChanged(const suslik::core::SessionInfo &session);
     void statusChanged();
     void profileChanged();
     void pairingChanged();
     void aiChanged();
     void versionChanged();
+    /// Раздача удалена или её загрузка отменена пользователем.
+    void magnetRemoved(qint64 id);
     /// Ответ входа по паролю или кода устройства: пусто — удалось.
     void loginFinished(const QString &error);
     /// Ошибка действия с плиткой (избранное, удаление…).
@@ -195,6 +198,7 @@ private:
     void pollDeviceAuth();
     void cleanUp();
     void classifyAnimation(bool cacheOnly = false);
+    void scheduleClassifyAnimation();
     void refreshTags(int round);
     void loadLibrary();
     void notifyRefreshWaiters();
@@ -212,10 +216,12 @@ private:
     ApiClient &m_api;
     CloudSync &m_sync;
     Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex, &m_episodes, &m_watch, &m_hidden;
+    Store &m_profileStore, &m_heroIndex;
 
     QList<LibraryItem> m_items;
     QList<Magnet> m_voiceOvers;
     int m_auth = -1;
+    quint64 m_sessionGeneration = 0;
     bool m_loading = false;
     QString m_status;
     int m_statusKind = 0;
@@ -237,6 +243,7 @@ private:
     QSet<QString> m_imagePersist; ///< качающиеся картинки, которые кто-то из ждущих просил положить на диск
     QHash<QString, Hero> m_heroes;
     QSet<QString> m_heroAsked;
+    bool m_classifyScheduled = false;
     QSet<QString> m_mediaAsked;
     std::deque<std::pair<qint64, MFile>> m_mediaQueue;
     bool m_mediaBusy = false;

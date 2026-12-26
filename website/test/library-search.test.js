@@ -7,8 +7,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-library-"));
-process.env.KINOZAL_COOKIE = "pass=test";
-process.env.KINOZAL_URL = "https://tracker.example.org";
 const { fetchMagnetTrees, getMagnetFileList, treeCache } = require("../src/services/alldebrid");
 
 test("AllDebrid: до трёх пакетов одновременно, все id запрошены по одному разу", async t => {
@@ -49,22 +47,4 @@ test("AllDebrid: ответ без поля magnets не очищает кэш �
   t.mock.method(axios, "post", async () => ({ status: 200, data: { data: {} } }));
   await buildLibrary();
   assert.ok(treeCache.has(456));
-});
-
-test("Kinozal: отдельный запрос хеша, кэш и запасной путь через страницу", async t => {
-  const hash = "0123456789abcdef".repeat(2) + "01234567";
-  const { kinozal } = require("../search-ru").make({ normHash: h => h.toLowerCase() });
-  const calls = [];
-  t.mock.method(axios, "request", async ({ url }) => {
-    const u = new URL(url);
-    calls.push(u.pathname);
-    if (u.pathname === "/get_srv_details.php" && u.searchParams.get("id") === "2") {
-      return { status: 404, headers: {}, data: "" };
-    }
-    return { status: 200, headers: {}, data: "<li>Hash: " + hash + "</li>" };
-  });
-  for (const id of ["1", "1", "2"]) {
-    assert.equal((await kinozal.resolve({ lazy: { id } })).infoHash, hash);
-  }
-  assert.deepEqual(calls, ["/get_srv_details.php", "/get_srv_details.php", "/details.php"]);
 });

@@ -2,20 +2,31 @@
  * Suslik Media в Discord Activity — пульт комнаты голосового канала (docs/DISCORD-ACTIVITY.md).
  * Видео здесь не играет: раздачи тяжёлые (MKV, DTS), их играют приложения. Здесь — что смотрим, кто ведущий,
  * медиатека («Включить в комнате», «Предложить», категории, карточка фильма), голосование и «Рулетка», «Посоветовать фильм» (ИИ),
- * «Следующая серия», «Открыть в приложении», «Позвать в чат» и статус «Смотрит …» в профиле Discord.
+ * «Следующая серия», «Открыть в приложении», «Пригласить в чат» и статус «Смотрит …» в профиле Discord.
  * Медиатека разбирается тем же model.js, что у ТВ (копия tizen/js/model.js; тест сверяет копии).
  */
 (function () {
   'use strict';
+  function parseCustomId(value) {
+    if (typeof value !== 'string') return null;
+    var match = /^recap:(\d{4})$/.exec(value);
+    if (match) return { type: 'recap', year: Number(match[1]) };
+    match = /^room:([A-Za-z0-9_-]{4,32})$/.exec(value);
+    return match ? { type: 'room', roomId: match[1] } : null;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { parseCustomId: parseCustomId };
+    return;
+  }
+
   var D = window.SMDiscord, model = window.SM.model, SC = window.SM.searchcore;
   var app = document.getElementById('app');
-
   var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме']];
   var SORTS = [['new', 'Сначала новые'], ['name', 'По названию (А–Я)'], ['year', 'По году (сначала свежие)'], ['rating', 'По рейтингу']];
 
   var S = {
-    clientId: '', token: '', site: '', me: null,
-    room: null, offset: 0,
+    clientId: '', token: '', site: '', me: null, recapLinkId: null, roomLinkId: null,
+    room: null, linkedRoom: false, roomVoice: false, rpcVoice: null, offset: 0,
     items: [], shown: [], versions: {}, byId: {},
     tab: 'now', query: '', sheet: null,
     // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
@@ -30,8 +41,7 @@
     mineLib: { cat: 'all', sort: 'new' },
     mineQuery: '',
     // «Посоветовать фильм»: POST /api/search/ai-discovery (Gemini + TMDB, docs/AI-DISCOVERY.md)
-    ai: { q: '', asked: '', busy: 0, items: null, err: '' },
-    inviteFallback: false
+    ai: { q: '', asked: '', busy: 0, items: null, err: '' }
   };
   try {
     var savedLib = JSON.parse(localStorage.getItem('sm.act.lib') || '{}') || {};
@@ -46,6 +56,10 @@
 
   // ---- значки: белые линии, как в приложениях ----
   var ICONS = {
+    clock: '<circle cx="12" cy="12" r="9.5"/><path d="M12 6v6l4 2"/>',
+    fire: '<path d="M12 2c1 6-4 6-3 11-2-1-2-3-2-4-7 10 5 17 10 10 4-6-2-13-5-17z"/>',
+    recap: '<path d="M4 20h16M6 16v-4m6 4V5m6 11V9"/>',
+    settings: '<path d="M10 3h4l.6 2.4 2 .9 2.2-1.1 2 3.5-1.7 1.7v2.2l1.7 1.7-2 3.5-2.2-1.1-2 .9L14 20h-4l-.6-2.4-2-.9-2.2 1.1-2-3.5 1.7-1.7v-2.2L3.2 8.7l2-3.5 2.2 1.1 2-.9L10 3z"/><circle cx="12" cy="11.5" r="3"/>',
     play: '<path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>',
     pause: '<rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
     next: '<path d="M5 5v14l10-7z" fill="currentColor" stroke="none"/><path d="M18.5 5v14"/>',
@@ -82,6 +96,33 @@
     s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
     return s;
   }
+
+  var recapLocale = {};
+  var recap = SMRecap.create({
+    client: 'discord',
+    url: function (path) { return path.slice(1); },
+    transport: activityFetch,
+    icon: icon,
+    translate: function (key, fallback) { return recapLocale[key] || fallback; },
+    shareLink: function (year, data) {
+      var hours = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 }).format(data.totalHours);
+      return shareInDiscord({
+        message: 'Мой киноархетип ' + year + ' — «' + data.archetype.title + '» (' + hours + ' ч). Посмотри свои итоги!',
+        customId: 'recap:' + year,
+        linkId: S.recapLinkId
+      });
+    }
+  });
+
+  fetch('activity/ru.json').then(function (res) { return res.ok ? res.json() : {}; })
+    .then(function (data) {
+      recapLocale = data.recap || {};
+      recap.refreshLabels();
+    }).catch(function () {});
+
+  var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]));
+  var recapSettings = recap.settingsButton();
+  recapSettings.replaceChildren(icon('settings'));
 
   /** Элемент: h('div', { class, text, on: { click } }, [дети]). Текст — только через textContent. */
   function h(tag, attrs, kids) {
@@ -122,12 +163,20 @@
   }
 
   // ---- сеть: ключ Activity в заголовке (cookie в iframe Discord не живут) ----
-  function api(path, body, noAuth, retried) {
-    var opts = { method: body === undefined ? 'GET' : 'POST', headers: {} };
-    if (!noAuth && S.token) opts.headers.Authorization = 'Bearer ' + S.token;
+  function activityFetch(path, opts = {}, noAuth, retried) {
+    var headers = { ...opts.headers };
+    if (!noAuth && S.token) headers.Authorization = 'Bearer ' + S.token;
+    return fetch(path, { ...opts, headers }).then(function (res) {
+      if (res.status === 401 && !noAuth && !retried && !opts.signal?.aborted) {
+        return login().then(function () { return activityFetch(path, opts, noAuth, true); });
+      }
+      return res;
+    });
+  }
+  function api(path, body, noAuth) {
+    var opts = { method: body === undefined ? 'GET' : 'POST', headers: SMRecap.headers('discord') };
     if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-    return fetch(path, opts).then(function (res) {
-      if (res.status === 401 && !noAuth && !retried) return login().then(function () { return api(path, body, noAuth, true); });
+    return activityFetch(path, opts, noAuth).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (j) {
         if (!res.ok) { var err = new Error(j.error || ('Ошибка сервера: ' + res.status)); err.userMessage = j.error; err.status = res.status; throw err; }
         return j;
@@ -143,7 +192,7 @@
   function refuse(flag) { try { localStorage.setItem(flag, '1'); } catch (x) { /* без хранилища */ } }
   function authorize() {
     var tries = [];
-    if (wants('sm.act.nopresence') && wants('sm.act.novoice')) tries.push({ scopes: ['identify', PRESENCE_SCOPE, VOICE_SCOPE], off: 'sm.act.novoice' });
+    if (D.info.channelId && wants('sm.act.nopresence') && wants('sm.act.novoice')) tries.push({ scopes: ['identify', PRESENCE_SCOPE, VOICE_SCOPE], off: 'sm.act.novoice' });
     if (wants('sm.act.nopresence')) tries.push({ scopes: ['identify', PRESENCE_SCOPE], off: 'sm.act.nopresence' });
     tries.push({ scopes: ['identify'] });
     function attempt(i) {
@@ -156,15 +205,27 @@
     }
     return attempt(0);
   }
-  // Токен Discord (разрешён статус или голос): один AUTHENTICATE, потом статус и подписка на речь.
-  // Старый сервер не присылает discord_scopes — тогда токен только для статуса
+  // SHARE_LINK ждёт AUTHENTICATE даже при входе только с identify.
+  var rpcAuthentication = Promise.resolve();
+  function shareInDiscord(opts) {
+    return rpcAuthentication.then(function () { return D.shareLink(opts); });
+  }
   function authenticateRpc(token, scopes) {
     scopes = scopes || [PRESENCE_SCOPE];
-    D.authenticate(token).then(function () {
+    return D.authenticate(token).then(function () {
       if (scopes.indexOf(PRESENCE_SCOPE) >= 0) presence.ready();
-      if (scopes.indexOf(VOICE_SCOPE) >= 0) voice.start();
-      else voice.unavailable();
-    }, function () { voice.unavailable(); });
+      S.rpcVoice = scopes.indexOf(VOICE_SCOPE) >= 0;
+      syncRoomVoice();
+    }, function (error) {
+      console.warn('Discord отклонил AUTHENTICATE', error.code);
+      S.rpcVoice = false;
+      syncRoomVoice();
+    });
+  }
+  function syncRoomVoice() {
+    if (!S.roomVoice) return;
+    if (S.rpcVoice === true) voice.start();
+    else if (S.rpcVoice === false) voice.unavailable();
   }
   function login() {
     if (loggingIn) return loggingIn;
@@ -177,8 +238,9 @@
       S.token = r.token;
       S.site = r.site_url || '';
       S.me = r.user;
-      if (r.discord_token) authenticateRpc(r.discord_token, r.discord_scopes);
-      else voice.unavailable();
+      rpcAuthentication = r.discord_token ? authenticateRpc(r.discord_token, r.discord_scopes) : Promise.resolve();
+      if (!r.discord_token) { S.rpcVoice = false; syncRoomVoice(); }
+      recap.setSession(r);
     }).then(function () { loggingIn = null; }, function (e) { loggingIn = null; throw e; });
     return loggingIn;
   }
@@ -224,6 +286,7 @@
       // любая раздача фильма -> первая в группе (её плитка на экране): список предложений считает фильмы, а не раздачи
       S.headOf = {};
       Object.keys(g.versions).forEach(function (head) { g.versions[head].forEach(function (v) { S.headOf[v.m.id] = Number(head); }); });
+      syncSearchNotes();
       classifyLibrary();
     });
   }
@@ -496,7 +559,7 @@
   var voice = (function () {
     var started = false, talking = {}, queue = {}; // discord id -> таймер повтора; discord id -> последний запрос
     function send(userId, speaking) {
-      if (!S.room || !S.token) return;
+      if (!S.room || !S.roomVoice || !S.token) return;
       var roomId = S.room.id, body = { user_id: userId, speaking: speaking };
       var prev = queue[userId] || Promise.resolve();
       var next = prev.then(function () {
@@ -512,6 +575,7 @@
       return String(id);
     }
     function onStart(d) {
+      if (!S.roomVoice) return;
       var id = idOf(d);
       if (!id || talking[id]) return;
       talking[id] = setInterval(function () { send(id, true); }, 5000);
@@ -538,7 +602,10 @@
       });
     }
     function unavailable() { if (!started) { S.voiceState = 'denied'; render(); } }
-    return { start: start, unavailable: unavailable };
+    function clear() {
+      Object.keys(talking).forEach(function (id) { clearInterval(talking[id]); delete talking[id]; });
+    }
+    return { start: start, unavailable: unavailable, clear: clear };
   })();
 
   function loadDuck() {
@@ -587,19 +654,20 @@
   }
   /** Плитки библиотеки после поиска, категории и сортировки. */
   function libraryList(mineOnly) {
-    var q = (mineOnly ? S.mineQuery : S.query).trim().toLowerCase(),
+    var q = (mineOnly ? S.mineQuery : S.query).trim(),
         cat = mineOnly ? S.mineLib.cat : S.lib.cat,
         sort = mineOnly ? S.mineLib.sort : S.lib.sort;
     var source = mineOnly ? S.shown.filter(function (it) { return it.m.mine; }) : S.shown;
     var list = source.filter(function (it) {
-      if (q && it.searchText.indexOf(q) < 0 && titleOf(it).toLowerCase().indexOf(q) < 0) return false;
+      if (q && !model.matchesLibrarySearch(it, titleOf(it), q)) return false;
       return cat === 'all' || categoryOf(it) === cat;
     });
-    var byId = function (a, b) { return b.m.id - a.m.id; };
-    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru') || byId(a, b); }
-      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a) || byId(a, b); }
-      : sort === 'rating' ? function (a, b) { return ratingOf(b) - ratingOf(a) || byId(a, b); }
-      : byId;
+    if (sort === 'new') return list;
+    var order = new Map(list.map(function (it, i) { return [it, i]; }));
+    var byOrder = function (a, b) { return order.get(a) - order.get(b); };
+    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru') || byOrder(a, b); }
+      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a) || byOrder(a, b); }
+      : function (a, b) { return ratingOf(b) - ratingOf(a) || byOrder(a, b); };
     return list.slice().sort(cmp);
   }
   /** Сведения TMDB нужны всей медиатеке (категории, рейтинг): спрашиваем в фоне, по готовности — перерисовка. */
@@ -633,14 +701,21 @@
   }
 
   // ---- поток событий комнаты (с переходом на опрос, если прокси Discord держит поток) ----
+  function roomPath(id, suffix) {
+    return 'api/activity/rooms/' + encodeURIComponent(id) + (suffix || '') + (S.linkedRoom ? '?invite=1' : '');
+  }
   function startStream() {
     if (S.stream) S.stream.abort();
     if (!S.room) { S.stream = null; return; } // комнату закрыли, пока ждали переподключения
     var ctrl = new AbortController(), id = S.room.id, gotData = false;
     S.stream = ctrl;
     var fallback = setTimeout(function () { if (!gotData) startPolling(); }, 7000);
-    fetch('api/activity/rooms/' + id + '/events', { headers: { Authorization: 'Bearer ' + S.token }, signal: ctrl.signal })
+    fetch(roomPath(id, '/events'), { headers: { Authorization: 'Bearer ' + S.token }, signal: ctrl.signal })
       .then(function (res) {
+        if (res.status === 404) {
+          if (S.stream === ctrl) roomClosed();
+          return;
+        }
         if (res.status === 401) return login().then(function () { throw new Error('relogin'); });
         if (!res.ok || !res.body) throw new Error('stream ' + res.status);
         var reader = res.body.getReader(), dec = new TextDecoder(), buf = '';
@@ -679,15 +754,29 @@
   var refreshing = false;
   function refreshRoom() {
     if (refreshing || !S.room) return;
+    var id = S.room.id;
     refreshing = true;
-    api('api/activity/rooms/' + S.room.id).then(function (r) { noteServerTime(r.server_time); setRoom(r.room); }, function (e) {
-      if (e.status === 404) roomClosed();
+    api(roomPath(id)).then(function (r) {
+      if (S.room && S.room.id === id) { noteServerTime(r.server_time); setRoom(r.room); }
+    }, function (e) {
+      if (e.status === 404 && S.room && S.room.id === id) roomClosed();
     }).then(function () { refreshing = false; });
   }
-  // Комнату удалили (сервер перезапустился, все ушли): та же кнопка Activity открывает новую.
-  // Комнату закрыл ведущий (roomClosed) — новую открываем только по кнопке «Открыть новую комнату»
-  function reopenRoom() {
-    api('api/activity/room', { channel_id: D.info.channelId }).then(function (r) { S.closed = false; setRoom(r.room); startStream(); }, function () {});
+  function reopenRoom(event) {
+    var button = event.currentTarget;
+    button.disabled = true;
+    openChannelRoom().catch(function (e) {
+      toast(errText(e), true);
+      button.disabled = false;
+    });
+  }
+  function linkedVoiceButton(label, style) {
+    if (!D.info.channelId) return null;
+    var button = btn(style, 'play', label, reopenRoom, { hidden: true });
+    api('api/activity/voice-context?channel_id=' + encodeURIComponent(D.info.channelId)).then(function (r) {
+      button.hidden = r.in_voice === false;
+    }, function () { /* Проверка контекста недоступна. */ });
+    return button;
   }
   // Комнату закрыл ведущий: поток и опрос стоят, на экране — «Комната закрыта»
   function roomClosed() {
@@ -695,6 +784,8 @@
     S.stream = null; // запланированное переподключение сверяет S.stream со своим потоком и не запустится
     stopPolling();
     S.room = null;
+    S.roomVoice = false;
+    voice.clear();
     S.sheet = null;
     cancelSheetLoad();
     S.closed = true;
@@ -706,12 +797,15 @@
     api('api/activity/rooms/' + S.room.id + '/close', {}).then(roomClosed, function (e) { toast(errText(e), true); render(); });
   }
   function renderClosed() {
+    var linked = S.linkedRoom;
+    var create = linked ? linkedVoiceButton('Создать новую комнату', 'lamp small')
+      : btn('lamp small', 'play', 'Открыть новую комнату', reopenRoom);
     app.replaceChildren(
       h('div', { class: 'top' }, [h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Вместе' })])]),
       h('div', { class: 'page' }, [h('div', { class: 'panel' }, [
-        h('div', { class: 'h', text: 'Комната закрыта' }),
-        h('div', { class: 'muted', text: 'Ведущий закрыл комнату: код больше не работает, список фильмов сброшен.' }),
-        h('div', { class: 'row', style: 'margin-top:12px' }, [btn('lamp small', 'play', 'Открыть новую комнату', reopenRoom)])
+        h('h1', { class: 'h', text: linked ? 'Киновечер уже закончился' : 'Комната закрыта' }),
+        linked ? null : h('div', { class: 'muted', text: 'Ведущий закрыл комнату: код больше не работает, список фильмов сброшен.' }),
+        create ? h('div', { class: 'row', style: 'margin-top:12px' }, [create]) : null
       ])])
     );
   }
@@ -846,21 +940,48 @@
     if (ok) return Promise.resolve();
     try { return navigator.clipboard.writeText(text); } catch (e) { return Promise.reject(e); }
   }
-  // «Позвать в чат»: бот сервера пишет в чат голосового канала; бота нет — ссылку копируем сами (сразу по нажатию,
-  // пока Discord разрешает копирование, поэтому после первого «бота нет» сервер больше не спрашиваем)
-  function joinLink() { return S.site ? S.site + '/join/' + encodeURIComponent(S.room.id) : ''; }
-  function copyInvite(link) {
-    if (!link) { toast('Сервер не знает свой адрес: позовите кодом ' + prettyCode(S.room.id) + '.', true); return; }
-    copyText(link).then(function () { toast('Ссылка скопирована! Отправьте её в чат канала.'); },
-      function () { toast('Отправьте в чат канала: ' + link); });
+  function showInviteLink(customId) {
+    var url = 'https://discord.com/activities/' + encodeURIComponent(S.clientId) + '?custom_id=' + encodeURIComponent(customId);
+    var field = h('input', { class: 'invite-url', type: 'text', readonly: true, 'aria-label': 'Ссылка на киновечер', value: url });
+    var status = h('p', { class: 'muted', role: 'status', text: 'Вставьте ссылку в чат или ЛС Discord.' });
+    var dialog = h('dialog', { class: 'sheet invite-dialog', 'aria-labelledby': 'invite-heading' }, [
+      h('div', { class: 'sheet-head' }, [
+        h('h2', { id: 'invite-heading', text: 'Приглашение в комнату' })
+      ]),
+      status,
+      field,
+      h('div', { class: 'row' }, [
+        btn('lamp small', 'copy', 'Скопировать ссылку', function () {
+          copyText(url).then(function () {
+            status.textContent = 'Ссылка скопирована. Вставьте её в чат или ЛС Discord.';
+          }, function () {
+            field.focus();
+            field.select();
+            status.textContent = 'Скопируйте выделенную ссылку и вставьте её в чат или ЛС Discord.';
+          });
+        }),
+        btn('small', null, 'Закрыть', function () { dialog.close(); })
+      ])
+    ]);
+    dialog.addEventListener('close', function () { dialog.remove(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
   }
-  function invite() {
-    if (S.inviteFallback) { copyInvite(joinLink()); return; }
-    api('api/activity/rooms/' + S.room.id + '/invite', {}).then(function (r) {
-      if (r.sent) { toast('Приглашение отправлено в чат канала!'); return; }
-      if (r.reason === 'no_bot') S.inviteFallback = true;
-      copyInvite(r.link || joinLink());
-    }, function (e) { toast(errText(e), true); });
+  function inviteInChat(event) {
+    var button = event.currentTarget;
+    var customId = 'room:' + S.room.id;
+    var file = S.room.file, info = file && resolve(file.key);
+    var film = info ? titleOf(info.it) : file && file.name;
+    button.disabled = true;
+    shareInDiscord({
+      message: film ? 'Смотрим «' + film + '» вместе. Присоединяйся!' : 'Присоединяйся к киновечеру в Suslik Media!',
+      customId: customId,
+      linkId: S.roomLinkId
+    }).then(function (r) {
+      if (r.success) toast('Приглашение отправлено.');
+    }, function () {
+      showInviteLink(customId);
+    }).finally(function () { button.disabled = false; });
   }
   function copyCode() {
     var code = prettyCode(S.room.id);
@@ -877,8 +998,12 @@
       h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Suslik Media' })]),
       h('div', { class: 'grow' }),
       tabs(),
-      h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
-        [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
+      h('div', { class: 'top-room-actions' }, [
+        recapEntry,
+        recapSettings,
+        h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
+          [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
+      ])
     ]);
     var page = h('div', { class: 'page' });
     if (S.tab === 'library') page.appendChild(viewLibrary());
@@ -992,7 +1117,8 @@
         h('div', { class: 'row' }, [
           btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { goSearch('library'); }),
           btn('', 'dice', 'Случайный фильм', function () { rollRandom(); }),
-          btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); })
+          btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); }),
+          S.linkedRoom ? btn('', 'devices', 'Открыть в приложении', openInApp) : null
         ])
       ])]));
     }
@@ -1019,7 +1145,7 @@
         btn('small', 'copy', null, copyCode, { title: 'Скопировать код', 'aria-label': 'Скопировать код' })]),
       h('div', { class: 'small muted', text: 'Для входа с ТВ, ПК или телефона' }),
       h('div', { class: 'row', style: 'margin-top:12px' }, [
-        btn('small', 'chat', 'Позвать в чат', invite, { title: 'Отправить в чат голосового канала код и ссылку на комнату' })]),
+        btn('small', 'chat', 'Пригласить в чат', inviteInChat)]),
       viewPeople()
     ]);
     var sound = viewDuck();
@@ -1117,7 +1243,7 @@
   function duckCopy(d) { return { enabled: d.enabled, level: d.level, min_ms: d.min_ms == null ? 400 : d.min_ms }; }
   function viewDuck() {
     var d = S.duck;
-    if (!d || !S.me || !/^u_\d+$/.test(S.me.id)) return null;
+    if (!S.roomVoice || !d || !S.me || !/^u_\d+$/.test(S.me.id)) return null;
     d = duckCopy(d);
     var note = S.voiceState === 'denied' ? 'Discord не разрешил этой странице видеть, кто говорит: с вашего пульта речь не учитывается. Приглушение работает, если Activity открыта у кого-то ещё в канале.'
       : S.voiceState === 'failed' ? 'Discord не прислал, кто говорит: с вашего пульта речь не учитывается.'
@@ -1207,7 +1333,30 @@
     return SC.filter(all, { query: F.asked, kind: f.kind, preset: f.preset, resolution: f.resolution || null,
       onlySeeded: f.onlySeeded, onlyRu: f.onlyRu, refine: f.refine, sort: f.sort });
   }
-  function note(uid, text, bad) { S.find.notes[uid] = { text: text, bad: !!bad }; render(); }
+  function note(uid, text, bad, opts) {
+    var o = opts || {};
+    var mid = o.magnetId || 0;
+    var inLib = !!o.inLibrary;
+    S.find.notes[uid] = {
+      text: text,
+      bad: !!bad,
+      done: !!o.done,
+      magnetId: mid,
+      inLibrary: inLib,
+      seenInLibrary: !!(inLib && mid && S.byId[mid])
+    };
+    render();
+  }
+  function syncSearchNotes() {
+    var notes = S.find && S.find.notes;
+    if (!notes) return;
+    Object.keys(notes).forEach(function (uid) {
+      var n = notes[uid];
+      if (!n || !n.inLibrary || !n.magnetId) return;
+      if (S.byId[n.magnetId]) n.seenInLibrary = true;
+      else if (n.seenInLibrary) delete notes[uid];
+    });
+  }
   function addHit(hit, how) {
     note(hit.uid, 'Добавляю…');
     var p;
@@ -1236,7 +1385,14 @@
             var pct = st.size > 0 ? ' · ' + Math.floor(st.downloaded * 100 / st.size) + '%' : '';
             note(uid, (st.status || 'Облако качает') + pct);
             step();
-          }, step);
+          }, function (e) {
+            var msg = errText(e).toLowerCase();
+            if ((e && e.status === 404) || msg.indexOf('does not exist') !== -1 || msg.indexOf('not found') !== -1 || msg.indexOf('не найден') !== -1) {
+              reject(new Error('Загрузка отменена.'));
+              return;
+            }
+            step();
+          });
         }, Date.now() - started < 60000 ? 4000 : 15000);
       })();
     });
@@ -1250,9 +1406,9 @@
   }
   function useAdded(uid, id, how) {
     var it = S.byId[id];
-    if (!it) { note(uid, 'Добавлено. В медиатеке появится, когда сервер её обработает.'); return; }
+    if (!it) { note(uid, 'Добавлено. В медиатеке появится, когда сервер её обработает.', false, { done: true, magnetId: id, inLibrary: true }); return; }
     var entries = entriesOf(it);
-    note(uid, 'Готово: в медиатеке.');
+    note(uid, 'Готово: в медиатеке.', false, { done: true, magnetId: id, inLibrary: true });
     if (entries.length === 1) {
       if (how === 'play' && isHost()) putEntry(it, entries[0]); else suggest(it, entries[0]);
     } else {
@@ -1323,7 +1479,7 @@
     })).concat([btn('small', 'fwd', null, function () { go(F.page + 1); }, { disabled: F.page >= pages - 1, title: 'Дальше' })]));
   }
   function hitCard(r, host) {
-    var n = S.find.notes[r.uid], busy = n && !n.bad && n.text !== 'Готово: в медиатеке.';
+    var n = S.find.notes[r.uid], busy = n && !n.bad && !n.done;
     var clean = r.release.cleanTitle || r.title;
     var badges = SC.badges(r.release).map(function (b) { return h('span', { class: 'rb ' + b.tone, text: b.text }); });
     var meta = [
@@ -1436,7 +1592,7 @@
 
   /** «Сейчас», пока фильм не выбран: последние добавленные — включить или открыть в один клик. */
   function viewFresh() {
-    var list = S.shown.slice().sort(function (a, b) { return b.m.id - a.m.id; }).slice(0, 8);
+    var list = S.shown.slice(0, 8);
     if (!list.length) return null;
     return h('div', { class: 'panel' }, [
       h('div', { class: 'row', style: 'margin-bottom:12px' }, [
@@ -2100,34 +2256,86 @@
     if (l) { l.textContent = text; l.className = 'boot-line' + (bad ? ' bad' : ''); }
   }
 
+  var roomTimersStarted = false;
+  function activateRoom(r, linked) {
+    S.closed = false;
+    S.linkedRoom = linked;
+    S.roomVoice = !!D.info.channelId && (!linked || D.info.channelId === r.channel_id);
+    noteServerTime(r.server_time);
+    if (r.me) S.me = r.me;
+    if (linked) {
+      setRoom(r.room);
+      startStream();
+    } else {
+      S.room = r.room;
+      bootLine('Загружаем медиатеку…');
+    }
+    if (S.roomVoice) loadDuck().then(render);
+    syncRoomVoice();
+    return loadLibrary().catch(function (e) {
+      toast('Медиатека не загрузилась: ' + errText(e), true);
+    }).then(function () {
+      render();
+      if (!linked && S.room) startStream();
+      if (roomTimersStarted) return;
+      roomTimersStarted = true;
+      setInterval(tick, 1000);
+      // Медиатека меняется (добавили раздачи).
+      setInterval(function () { if (S.room) loadLibrary().then(render, function () {}); }, 5 * 60 * 1000);
+    });
+  }
+
+  function openChannelRoom() {
+    bootLine('Открываем комнату канала…');
+    return api('api/activity/room', { channel_id: D.info.channelId }).then(function (r) {
+      return activateRoom(r, false);
+    });
+  }
+
+  function openLinkedRoom(id) {
+    S.linkedRoom = true;
+    bootLine('Открываем киновечер…');
+    return api(roomPath(id)).then(function (r) {
+      return activateRoom(r, true);
+    }, function (e) {
+      if (e.status !== 404) throw e;
+      roomClosed();
+    });
+  }
+
+  function openLinkedRecap(year) {
+    var reopen = btn('lamp', null, 'Открыть итоги снова', function () { recap.open(year); }, { 'aria-haspopup': 'dialog' });
+    app.replaceChildren(h('main', { class: 'boot' }, [
+      h('h1', { class: 'h', text: 'Итоги года · ' + year }),
+      h('div', { class: 'row' }, [
+        reopen,
+        linkedVoiceButton('Перейти в комнату', '')
+      ])
+    ]));
+    reopen.focus();
+    recap.open(year);
+  }
+
   function boot() {
     if (!D.inDiscord) {
       bootLine('Это страница для Discord. Зайдите в голосовой канал, нажмите «Активности» и выберите Suslik Media.');
       return;
     }
+    var link = parseCustomId(D.info.customId);
     api('api/activity/config', undefined, true).then(function (cfg) {
       if (!cfg.client_id || !cfg.enabled) throw new Error('На сервере не настроен вход через Discord.');
       S.clientId = cfg.client_id;
+      S.recapLinkId = cfg.recap_link_id || null;
+      S.roomLinkId = cfg.room_link_id || null;
       return D.start(S.clientId);
     }).then(function () {
-      if (!D.info.channelId) throw new Error('Запустите Activity в голосовом канале: комната привязывается к нему.');
+      if (!link && !D.info.channelId) throw new Error('Запустите Activity в голосовом канале: комната привязывается к нему.');
       bootLine('Входим через Discord…');
       return login();
     }).then(function () {
-      bootLine('Открываем комнату канала…');
-      return api('api/activity/room', { channel_id: D.info.channelId });
-    }).then(function (r) {
-      S.room = r.room;
-      if (r.me) S.me = r.me;
-      bootLine('Загружаем медиатеку…');
-      loadDuck().then(render);
-      return loadLibrary().catch(function (e) { toast('Медиатека не загрузилась: ' + errText(e), true); });
-    }).then(function () {
-      render();
-      startStream();
-      setInterval(tick, 1000);
-      // Медиатека меняется (добавили раздачу): раз в 5 минут перечитываем
-      setInterval(function () { loadLibrary().then(render, function () {}); }, 5 * 60 * 1000);
+      if (link && link.type === 'recap') return openLinkedRecap(link.year);
+      if (link && link.type === 'room') return openLinkedRoom(link.roomId);
+      return openChannelRoom();
     }).catch(function (e) { bootLine(errText(e), true); });
   }
 
@@ -2138,6 +2346,7 @@
     var token = S.token;
     if (!token) return;
     S.token = null;
+    recap.setSession({});
     try {
       fetch('api/auth/discord/activity/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true })
         .catch(function () {});

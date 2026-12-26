@@ -598,7 +598,8 @@ data class LibraryItem(
     fun withAiTitle(ai: AiTitle?): LibraryItem {
         val nm = m.copy(aiTitle = ai)
         val base = titleOf(nm)
-        return copy(m = nm, playable = buildPlayable(nm), baseTitle = base, posterQueries = posterQueriesOf(nm, base), searchText = searchTextOf(nm))
+        val playable = buildPlayable(nm)
+        return copy(m = nm, playable = playable, baseTitle = base, posterQueries = posterQueriesOf(nm, base, playable), searchText = searchTextOf(nm))
     }
 }
 
@@ -611,22 +612,82 @@ private fun searchTextOf(m: Magnet): String {
 /** The tile's title: the AI's one once the owner accepted it (services/aititle.js), otherwise the regexes'. */
 private fun titleOf(m: Magnet): String = m.aiTitle?.takeIf { it.accepted }?.base ?: cleanTitle(m.name)
 
-/** Poster lookups in order: the AI's original title with year when accepted («Dune (2021)»), the tile's title, the main file. */
-private fun posterQueriesOf(m: Magnet, base: String): List<String> {
-    val main = mainVideo(m)
-    val ai = m.aiTitle?.takeIf { it.accepted }?.posterQuery
-    return listOfNotNull(ai, base, main?.let { cleanTitle(it.name.ifBlank { it.path.substringAfterLast('/') }) }).distinct()
+/** Prefer a dated poster query from the accepted AI answer or the movie's release or file name. */
+private fun posterQueriesOf(m: Magnet, base: String, playable: Playable): List<String> {
+    val mainName = mainVideo(m)?.let { it.name.ifBlank { basename(it.path) } }
+    val ai = m.aiTitle?.takeIf { it.accepted }
+    val year = if (ai?.year == null && playable is Playable.Movie && base.isNotBlank()) {
+        extractYear(m.name) ?: mainName?.let(::extractYear)
+    } else null
+    val aiQuery = ai?.posterQuery
+    val first = year?.let { "${aiQuery ?: base} ($it)" } ?: aiQuery
+    return listOfNotNull(first, base, aiQuery, mainName?.let(::cleanTitle)).distinct()
 }
 
 fun prepareItems(list: List<Magnet>): List<LibraryItem> = list.map { m ->
     val base = titleOf(m)
+    val playable = buildPlayable(m)
     LibraryItem(
         m = m,
-        playable = buildPlayable(m),
+        playable = playable,
         baseTitle = base,
-        posterQueries = posterQueriesOf(m, base),
+        posterQueries = posterQueriesOf(m, base, playable),
         searchText = searchTextOf(m)
     )
+}
+
+private val SEARCH_SEP = Regex("""[._\-–—:;,!?'"«»()\[\]{}|/\\\s]+""")
+
+private fun searchNorm(s: String): String =
+    s.lowercase(Locale.ROOT).replace('ё', 'е').replace(SEARCH_SEP, " ").trim()
+
+private fun translitFold(norm: String): String {
+    val sb = StringBuilder(norm.length)
+    for (c in norm) {
+        when (c) {
+            'а' -> sb.append('a')
+            'б' -> sb.append('b')
+            'в' -> sb.append('v')
+            'г' -> sb.append('g')
+            'д' -> sb.append('d')
+            'е', 'ё', 'э' -> sb.append('e')
+            'ж' -> sb.append("zh")
+            'з' -> sb.append('z')
+            'и' -> sb.append('i')
+            'й', 'ы' -> sb.append('y')
+            'к' -> sb.append('k')
+            'л' -> sb.append('l')
+            'м' -> sb.append('m')
+            'н' -> sb.append('n')
+            'о' -> sb.append('o')
+            'п' -> sb.append('p')
+            'р' -> sb.append('r')
+            'с' -> sb.append('s')
+            'т' -> sb.append('t')
+            'у' -> sb.append('u')
+            'ф' -> sb.append('f')
+            'х' -> sb.append('h')
+            'ц' -> sb.append("ts")
+            'ч' -> sb.append("ch")
+            'ш' -> sb.append("sh")
+            'щ' -> sb.append("sch")
+            'ъ', 'ь' -> {}
+            'ю' -> sb.append("yu")
+            'я' -> sb.append("ya")
+            else -> sb.append(c)
+        }
+    }
+    return sb.toString().replace("shch", "sch").replace("kh", "h").replace("yo", "e")
+}
+
+/** Library search: normalizes punctuation/«ё» and folds Russian transliteration («завод 2018» finds «Zavod_2018_...»). */
+fun matchesLibrarySearch(item: LibraryItem, displayTitle: String, query: String): Boolean {
+    val nq = searchNorm(query)
+    if (nq.isEmpty()) return true
+    val hay = searchNorm(item.searchText + "\n" + displayTitle)
+    if (nq in hay) return true
+    val tq = translitFold(nq)
+    return tq.isNotEmpty() && tq in translitFold(hay)
 }
 
 private fun episodesRu(n: Int) = "$n " + pluralRu(n, "серия", "серии", "серий")
@@ -644,7 +705,7 @@ fun seriesLine(p: Playable.Series): String {
     return "$range${episodesRu(eps)}"
 }
 
-private val YEAR_IN_NAME = Regex("""\b(19\d{2}|20\d{2})\b""")
+private val YEAR_IN_NAME = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
 private val YEAR_BRACKETED = Regex("""[(\[{](19\d{2}|20\d{2})[)\]}]""")
 private val SEASON_RANGE_REGEX = Regex(
     """(?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*""",

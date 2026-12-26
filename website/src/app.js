@@ -19,6 +19,7 @@ const updatesRoutes = require("./routes/updates");
 const mediaRoutes = require("./routes/media");
 const roomsRoutes = require("./routes/rooms");
 const syncRoutes = require("./routes/sync");
+const recapRoutes = require("./routes/recap");
 const tagsRoutes = require("./routes/tags");
 const tvRoutes = require("./routes/tvstream");
 const customAudioRoutes = require("./routes/custom-audio");
@@ -95,6 +96,7 @@ function createApp() {
   app.use(mediaRoutes);
   app.use(roomsRoutes);
   app.use(syncRoutes);
+  app.use(recapRoutes);
   app.use(tagsRoutes);
   app.use(tvRoutes);
   app.use(customAudioRoutes);

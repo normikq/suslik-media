@@ -37,7 +37,7 @@ router.post("/api/search/add", requireLogin, apiLimiter, async (req, res) => {
     if (r.magnet) attempts.push(() => adUploadMagnet(r.magnet));
     if (r.lazy) {
       attempts.push(async () => {
-        // closed trackers (rutracker/kinozal): magnet from the topic page / info hash
+        // closed trackers (rutracker/nnmclub): magnet from the topic page / info hash
         const lz = await torrentSearch.resolveLazy(r);
         if (!lz.magnet) throw adFail(502, "Не удалось получить magnet-ссылку со страницы раздачи.");
         return adUploadMagnet(lz.magnet);

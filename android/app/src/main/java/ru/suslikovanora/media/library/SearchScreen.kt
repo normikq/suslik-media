@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,14 @@ import java.util.Date
 import java.util.Locale
 import ru.suslikovanora.media.tr
 
+data class SearchNote(
+    val text: String,
+    val ok: Boolean,
+    val magnetId: Long = 0L,
+    val inLibrary: Boolean = false,
+    val seenInLibrary: Boolean = false
+)
+
 /**
  * Search state lives outside the screen (owned by the activity), so results, filters and the "adding…" notes
  * survive switching tabs, and polling for a download continues while another tab is open.
@@ -74,9 +83,30 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
     var onlyRu by mutableStateOf(false)
     var refine by mutableStateOf("")
     var shownCount by mutableStateOf(PAGE)
-    var notes by mutableStateOf(mapOf<String, Pair<String, Boolean>>()) // id -> (text, ok)
+    var notes by mutableStateOf(mapOf<String, SearchNote>()) // id -> SearchNote
     var activeQuery by mutableStateOf("")
         private set
+
+    val libraryItems: List<LibraryItem> get() = store.items
+    private val polling = HashMap<Long, kotlinx.coroutines.Job>()
+
+    init {
+        store.onRemoved { id -> onMagnetRemoved(id) }
+    }
+
+    private fun onMagnetRemoved(id: Long) {
+        if (id <= 0L) return
+        polling.remove(id)?.cancel()
+        if (notes.values.any { it.magnetId == id }) {
+            notes = notes.filterValues { it.magnetId != id }
+        }
+    }
+
+    private fun isMagnetGone(e: Throwable): Boolean {
+        if (e is Api.HttpError && e.code == 404) return true
+        val msg = e.message.orEmpty().lowercase(Locale.ROOT)
+        return "does not exist" in msg || "not found" in msg || "не найден" in msg
+    }
 
     fun run() {
         val rawQ = query.trim()
@@ -97,27 +127,92 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
         }
     }
 
-    private fun note(id: String, text: String, ok: Boolean) { notes = notes + (id to (text to ok)) }
+    private fun note(id: String, text: String, ok: Boolean, magnetId: Long = 0L, inLibrary: Boolean = false) {
+        val seen = inLibrary && magnetId > 0L && store.items.any { it.m.id == magnetId }
+        notes = notes + (id to SearchNote(text, ok, magnetId, inLibrary, seen))
+    }
+
+    /** Clears "in library" notes once their magnet has appeared in the library and was later removed. */
+    fun syncNotesWithLibrary(items: List<LibraryItem> = store.items) {
+        if (notes.isEmpty()) return
+        val ids = items.mapTo(HashSet(items.size)) { it.m.id }
+        var dirty = false
+        val next = LinkedHashMap<String, SearchNote>(notes.size)
+        for ((hitId, n) in notes) {
+            if (n.inLibrary && n.magnetId > 0L) {
+                if (n.magnetId in ids) {
+                    if (!n.seenInLibrary) { next[hitId] = n.copy(seenInLibrary = true); dirty = true }
+                    else next[hitId] = n
+                } else if (n.seenInLibrary) {
+                    dirty = true
+                } else {
+                    next[hitId] = n
+                }
+            } else {
+                next[hitId] = n
+            }
+        }
+        if (dirty) notes = next
+    }
+
+    fun noteFor(hitId: String, presentIds: Set<Long>): SearchNote? {
+        val n = notes[hitId] ?: return null
+        if (n.inLibrary && n.seenInLibrary && n.magnetId > 0L && n.magnetId !in presentIds) return null
+        return n
+    }
 
     fun add(h: SearchHit) {
         note(h.id, tr("search.dobavlyayu"), true)
-        scope.launch {
+        var job: kotlinx.coroutines.Job? = null
+        job = scope.launch {
+            var magnetId = 0L
             try {
                 val r = Api.post("/api/search/add", JSONObject().put("id", h.id), repeatable = false)
                 val id = r.optLong("id")
-                if (r.optBoolean("ready")) { note(h.id, tr("search.gotovo_uzhe_v_biblioteke"), true); store.refresh(); return@launch }
-                note(h.id, tr("add.dobavleno_alldebrid_kachaet"), true)
+                magnetId = id
+                if (id > 0L) job?.let { polling[id] = it }
+                if (r.optBoolean("ready")) {
+                    note(h.id, tr("search.gotovo_uzhe_v_biblioteke"), true, id, inLibrary = true)
+                    store.refresh()
+                    syncNotesWithLibrary()
+                    return@launch
+                }
+                note(h.id, tr("add.dobavleno_alldebrid_kachaet"), true, id)
                 val started = System.currentTimeMillis()
                 repeat(60) {
                     ru.suslikovanora.media.Foreground.pause(if (System.currentTimeMillis() - started < 60_000) 4000 else 15000)
-                    val st = runCatching { Api.get("/api/magnets/$id") }.getOrNull() ?: return@repeat
+                    if (notes[h.id]?.magnetId != id) return@launch
+                    val res = runCatching { Api.get("/api/magnets/$id") }
+                    val st = res.getOrElse { err ->
+                        if (isMagnetGone(err)) {
+                            if (notes[h.id]?.magnetId == id) notes = notes - h.id
+                            return@launch
+                        }
+                        return@repeat
+                    }
+                    if (notes[h.id]?.magnetId != id) return@launch
                     val total = st.optLong("size"); val done = st.optLong("downloaded")
                     val code = st.optInt("statusCode")
-                    if (code == 4 || st.optBoolean("ready")) { note(h.id, tr("search.gotovo_fayly_v_biblioteke"), true); store.refresh(); return@launch }
-                    if (code >= 5) { note(h.id, tr("add.oshibka_p", "p" to st.optString("status")), false); return@launch }
-                    note(h.id, st.optString("status").ifBlank { tr("add.obrabotka") } + if (total > 0) " · ${done * 100 / total}%" else "", true)
+                    if (code == 4 || st.optBoolean("ready")) {
+                        note(h.id, tr("search.gotovo_fayly_v_biblioteke"), true, id, inLibrary = true)
+                        store.refresh()
+                        syncNotesWithLibrary()
+                        return@launch
+                    }
+                    if (code >= 5) { note(h.id, tr("add.oshibka_p", "p" to st.optString("status")), false, id); return@launch }
+                    note(h.id, st.optString("status").ifBlank { tr("add.obrabotka") } + if (total > 0) " · ${done * 100 / total}%" else "", true, id)
                 }
-            } catch (e: Exception) { note(h.id, Api.describe(e), false) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                note(h.id, Api.describe(e), false)
+            } finally {
+                if (magnetId > 0L) polling.remove(magnetId)
+            }
+        }
+        job.invokeOnCompletion {
+            val id = notes[h.id]?.magnetId ?: 0L
+            if (id > 0L && polling[id] === job) polling.remove(id)
         }
     }
 
@@ -134,6 +229,9 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
 fun SearchScreen(m: SearchModel, listState: LazyListState, onLogout: () -> Unit, modifier: Modifier = Modifier) {
     // Filtering and sorting parse every hit: once per change of the results or filters, not at every recomposition (the keyboard's, scrolling)
     val shown = remember(m.hits, m.kind, m.preset, m.resolution, m.sort, m.onlySeeded, m.onlyRu, m.refine, m.activeQuery) { m.shown() }
+    val libraryItems = m.libraryItems
+    val presentIds = remember(libraryItems) { libraryItems.mapTo(HashSet(libraryItems.size)) { it.m.id } }
+    LaunchedEffect(libraryItems) { m.syncNotesWithLibrary(libraryItems) }
     LazyColumn(
         modifier.fillMaxSize(), state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 80.dp)
@@ -188,7 +286,7 @@ fun SearchScreen(m: SearchModel, listState: LazyListState, onLogout: () -> Unit,
             }
             Spacer(Modifier.height(10.dp))
         }
-        items(shown.take(m.shownCount), key = { it.id }) { h -> HitRow(h, m.notes[h.id], Modifier.animateItem(fadeInSpec = tween(260), fadeOutSpec = tween(180))) { m.add(h) } }
+        items(shown.take(m.shownCount), key = { it.id }) { h -> HitRow(h, m.noteFor(h.id, presentIds), Modifier.animateItem(fadeInSpec = tween(260), fadeOutSpec = tween(180))) { m.add(h) } }
         if (shown.size > m.shownCount) item(key = "more") {
             Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
                 OutlineButton(tr("search.show_more", "count" to (shown.size - m.shownCount))) { m.shownCount += SearchModel.PAGE }
@@ -248,7 +346,7 @@ private fun ReleaseBadges(r: ReleaseInfo) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HitRow(h: SearchHit, note: Pair<String, Boolean>?, modifier: Modifier, onAdd: () -> Unit) {
+private fun HitRow(h: SearchHit, note: SearchNote?, modifier: Modifier, onAdd: () -> Unit) {
     val clean = h.release.cleanTitle.ifBlank { h.title }
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(Sm.glassFill)
@@ -271,10 +369,10 @@ private fun HitRow(h: SearchHit, note: Pair<String, Boolean>?, modifier: Modifie
                 Text(h.source, color = Sm.muted, fontFamily = Onest, fontSize = 12.5.sp)
                 if (h.date.isNotBlank()) Text(h.date, color = Sm.muted, fontFamily = Onest, fontSize = 12.5.sp)
             }
-            note?.let { (t, ok) -> Text(t, color = if (ok) Sm.ok else Sm.bad, fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp)) }
+            note?.let { n -> Text(n.text, color = if (n.ok) Sm.ok else Sm.bad, fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp)) }
         }
         Spacer(Modifier.width(10.dp))
-        val canAdd = note == null || !note.second
+        val canAdd = note == null || !note.ok
         LampButton("＋", enabled = canAdd, onClick = onAdd)
     }
 }

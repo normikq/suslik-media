@@ -30,6 +30,7 @@ class SearchModel : public QObject {
     Q_PROPERTY(int aiInLibrary READ aiInLibrary NOTIFY aiChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool ruSearching READ ruSearching NOTIFY changed)
+    Q_PROPERTY(bool kzSearching READ kzSearching NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool statusOk READ statusOk NOTIFY changed)
     Q_PROPERTY(QVariantList providers READ providers NOTIFY changed)
@@ -69,6 +70,7 @@ public:
     int aiInLibrary() const;
     bool busy() const { return m_busy; }
     bool ruSearching() const { return m_ruSearching; }
+    bool kzSearching() const { return m_kzSearching; }
     QString status() const { return m_status; }
     bool statusOk() const { return m_statusOk; }
     QVariantList providers() const;
@@ -137,10 +139,21 @@ signals:
     void aiChanged();
 
 private:
+    struct HitNote {
+        QString text;
+        bool ok = true;
+        qint64 magnetId = 0;        ///< id раздачи в AllDebrid / медиатеке
+        bool inLibrary = false;     ///< true после завершения добавления («Готово — …»)
+        bool seenInLibrary = false; ///< true, как только раздача появилась в m_lib
+    };
+
     int safePage() const { return std::clamp(m_page, 1, totalPages()); }
     void refilter(bool resetPage);
-    void publish(bool ruPending, const std::optional<std::pair<QList<core::SearchHit>, QString>> &ru);
-    void setNote(const QString &id, const QString &text, bool ok);
+    using LocalResult = std::optional<std::pair<QList<core::SearchHit>, QString>>;
+    void publish(bool ruPending, bool kzPending, const LocalResult &ru, const LocalResult &kz);
+    void setNote(const QString &id, const QString &text, bool ok, qint64 magnetId = 0, bool inLibrary = false);
+    void syncNotesWithLibrary();
+    void onMagnetRemoved(qint64 id);
     void follow(const QString &hitId, qint64 id, bool readyNow, int round = 0, qint64 started = 0);
     void ready(const QString &hitId, qint64 id, const QString &note);
     /// force — новый ответ сервера; без него (медиатека изменилась) карточки пересоздаются, только если что-то поменялось.
@@ -153,10 +166,10 @@ private:
     QList<core::SearchProviderInfo> m_providers, m_serverProviders;
     bool m_serverFailed = false;
     QString m_serverError;
-    bool m_hasRu = false;
+    bool m_hasRu = false, m_hasKz = false;
     qint64 m_t0 = 0;
-    QHash<QString, std::pair<QString, bool>> m_notes;
-    bool m_busy = false, m_ruSearching = false;
+    QHash<QString, HitNote> m_notes;
+    bool m_busy = false, m_ruSearching = false, m_kzSearching = false;
     QString m_status;
     bool m_statusOk = true;
     int m_page = 1, m_pageSize = 25;

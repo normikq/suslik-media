@@ -1,10 +1,16 @@
 #include "suslik/core/Auth.h"
 #include "suslik/core/SiteAddress.h"
 #include "JsonOpt.h"
+#include <QRegularExpression>
 
 namespace suslik::core {
 
 using namespace json;
+
+bool UserProfile::isDiscordAccount() const {
+    static const QRegularExpression discordId(QStringLiteral("\\Au_[0-9]{1,25}\\z"));
+    return discordId.match(id).hasMatch();
+}
 
 std::optional<UserProfile> UserProfile::parse(const QJsonObject *u) {
     if (!u) return std::nullopt;
@@ -13,7 +19,10 @@ std::optional<UserProfile> UserProfile::parse(const QJsonObject *u) {
     p.name = str(*u, QStringLiteral("name"));
     if (p.name.trimmed().isEmpty()) p.name = str(*u, QStringLiteral("username"));
     p.role = str(*u, QStringLiteral("role"));
-    if (const QString a = str(*u, QStringLiteral("avatar")); !a.trimmed().isEmpty()) p.avatarUrl = a;
+    p.recapOptOut = optBool(*u, QStringLiteral("recap_opt_out"));
+    const QString proxy = str(*u, QStringLiteral("avatar_proxy"));
+    const QString av = proxy.startsWith(QLatin1String("/api/avatar/")) ? proxy : str(*u, QStringLiteral("avatar"));
+    if (!av.trimmed().isEmpty()) p.avatarUrl = av;
     return p;
 }
 
@@ -28,6 +37,12 @@ SessionInfo SessionInfo::parse(const QJsonObject &res) {
     SessionInfo s;
     s.authenticated = optBool(res, QStringLiteral("authenticated"));
     if (s.authenticated) s.user = userOf(res);
+    s.recapEnabled = res.value(QLatin1String("recap_enabled")).toBool(true);
+    s.recapWindowOpen = res.value(QLatin1String("recap_window_open")).toBool(true);
+    const bool share = optBool(res, QStringLiteral("recap_share_enabled"));
+    const auto targets = res.value(QLatin1String("recap_share_targets"));
+    s.recapShareChannel = targets.isObject() ? targets.toObject().value(QLatin1String("channel")).toBool() : share;
+    s.recapShareVoice = targets.isObject() ? targets.toObject().value(QLatin1String("voice")).toBool() : share;
     if (const QString id = str(res, QStringLiteral("discord_client_id")); !id.trimmed().isEmpty()) s.discordClientId = id;
     return s;
 }

@@ -53,7 +53,7 @@ Rectangle {
                 const p = mapToItem(input, m.x, m.y)
                 input.cursorPosition = input.positionAt(p.x, p.y)
             }
-            editMenu.popup(f, m.x, m.y)
+            editMenu.openAt(f, m.x + 2, m.y + 2)
         }
     }
     SmMenu {

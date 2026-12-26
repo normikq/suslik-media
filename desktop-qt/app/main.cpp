@@ -1,6 +1,7 @@
 #include "src/AppDir.h"
 #include "src/ImageProvider.h"
 #include "src/Library.h"
+#include "src/RecapModel.h"
 #include "src/LibraryPage.h"
 #include "src/PlayModel.h"
 #include "src/AddModel.h"
@@ -116,6 +117,7 @@ int main(int argc, char *argv[]) {
     core::ApiClient api(site);
     core::CloudSync sync(api);
     app::Library library(api, sync);
+    app::RecapModel recap(library);
     app::Ui ui(QStringLiteral(SM_VERSION), !site.isEmpty());
     app::Updater updater(api, QStringLiteral(SM_VERSION));
     app::Prefs prefs(api, updater);
@@ -188,6 +190,7 @@ int main(int argc, char *argv[]) {
     engine.addImageProvider(QStringLiteral("icon"), new app::IconProvider);
     engine.rootContext()->setContextProperty(QStringLiteral("Ui"), &ui);
     engine.rootContext()->setContextProperty(QStringLiteral("lib"), &library);
+    engine.rootContext()->setContextProperty(QStringLiteral("recap"), &recap);
     engine.rootContext()->setContextProperty(QStringLiteral("prefs"), &prefs);
     engine.rootContext()->setContextProperty(QStringLiteral("updater"), &updater);
     engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);

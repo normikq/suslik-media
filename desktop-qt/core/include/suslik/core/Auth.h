@@ -14,9 +14,11 @@ struct UserProfile {
     QString name;
     QString role;
     std::optional<QString> avatarUrl;
+    bool recapOptOut = false;
 
     bool isAdmin() const { return role == QLatin1String("admin"); }
     bool isShared() const { return id == QLatin1String(SHARED_ID); }
+    bool isDiscordAccount() const;
     /// `user` из /api/session или опроса кода устройства. Нет пользователя — пусто.
     static std::optional<UserProfile> parse(const QJsonObject *u);
     bool operator==(const UserProfile &) const = default;
@@ -28,6 +30,10 @@ struct SessionInfo {
     bool authenticated = false;
     std::optional<UserProfile> user;
     std::optional<QString> discordClientId;
+    bool recapEnabled = true;
+    bool recapWindowOpen = true;
+    bool recapShareChannel = false;
+    bool recapShareVoice = false;
     static SessionInfo parse(const QJsonObject &res);
 };
 

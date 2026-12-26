@@ -35,6 +35,8 @@ const TRUST_PROXY = process.env.TRUST_PROXY;
 const BETA_CODE = process.env.BETA_CODE || "";
 const UPDATE_TOKEN = process.env.UPDATE_TOKEN || "";
 const LIBRARY_CACHE_MS = Number(process.env.LIBRARY_CACHE_MS || 20000);
+// Stale-while-revalidate: пока кеш моложе этого порога и не было локальных изменений, отдаём мгновенно и обновляем в фоне
+const LIBRARY_STALE_MS = Math.max(LIBRARY_CACHE_MS, Number(process.env.LIBRARY_STALE_MS || 10 * 60 * 1000));
 const MIRROR_TTL = Math.max(1, Number(process.env.MIRROR_TTL_HOURS || 12)) * 3600;
 const MIRROR_DEBUG = process.env.MIRROR_DEBUG === "1";
 const STREAM_IDLE_MS = Number(process.env.STREAM_IDLE_MS || 25000);
@@ -65,10 +67,20 @@ const DISCORD_REDIRECT_URI = process.env.DISCORD_REDIRECT_URI || "";
 const DISCORD_ENABLED = Boolean(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET);
 // Discord Activity: внешний адрес сайта для ссылок «Открыть в приложении» (внутри Activity видно только discordsays.com)
 const ACTIVITY_SITE_URL = (process.env.ACTIVITY_SITE_URL || "").trim().replace(/\/+$/, "");
+const DISCORD_RECAP_LINK_ID = (process.env.DISCORD_RECAP_LINK_ID || "").trim() || null;
+const DISCORD_ROOM_LINK_ID = (process.env.DISCORD_ROOM_LINK_ID || "").trim() || null;
 const PASSWORD_AUTH_ENABLED = process.env.PASSWORD_AUTH_ENABLED !== "false" && Boolean(SITE_PASSWORD);
 
 // Where small runtime files live (sessions, library cache, metadata cache). Defaults to the website folder.
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : ROOT_DIR;
+const STATS_DIR = path.join(DATA_DIR, "stats");
+const STATS_ENABLED = process.env.STATS_ENABLED !== "false";
+const RECAP_FORCE_OPEN = process.env.RECAP_FORCE_OPEN === "true";
+const REWATCH_GAP_DAYS = 7;
+const STREAK_MIN_SEC = 1800;
+const DISCORD_RECAP_CHANNEL_ID = process.env.DISCORD_RECAP_CHANNEL_ID || "";
+const DISCORD_RECAP_WEBHOOK_URL = process.env.DISCORD_RECAP_WEBHOOK_URL || "";
+const AI_RECAP_DAILY_MAX = 200;
 const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 const UPDATES_DIR = process.env.UPDATES_DIR ? path.resolve(process.env.UPDATES_DIR) : path.join(DATA_DIR, "updates");
 const BETA_DIR = path.join(UPDATES_DIR, "beta");
@@ -77,7 +89,7 @@ const REPORTS_DIR = path.join(DATA_DIR, "reports");
 const POSTER_DIR = path.join(DATA_DIR, "poster-cache");
 
 // Ensure runtime directories exist
-for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, POSTER_DIR]) {
+for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, POSTER_DIR, ...(STATS_ENABLED ? [STATS_DIR] : [])]) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
 }
 
@@ -98,6 +110,7 @@ const AUDIO_TRACKS_FILE = path.join(DATA_DIR, "audio-tracks.json"); // внеш�
 const AI_TITLE_FILE = path.join(DATA_DIR, "ai-titles.json"); // названия, предложенные ИИ, и кулдауны (services/aititle.js)
 const MARKERS_FILE = path.join(DATA_DIR, "markers-cache.json"); // заставки и титры из AniSkip (services/markers.js)
 const VARIANT_OFFSETS_FILE = path.join(DATA_DIR, "variant-offsets.json"); // подстройка времени между раздачами в комнатах (services/variant-offsets.js)
+const POSTER_LOOKUP_CACHE_FILE = path.join(DATA_DIR, "poster-lookup-cache.json"); // кеш ответов TMDB (постеры и баннеры)
 // (Комнаты совместного просмотра живут только в памяти: после перезапуска приложения входят заново)
 
 if (!process.env.SESSION_SECRET) {
@@ -125,6 +138,7 @@ module.exports = {
   BETA_CODE,
   UPDATE_TOKEN,
   LIBRARY_CACHE_MS,
+  LIBRARY_STALE_MS,
   MIRROR_TTL,
   MIRROR_DEBUG,
   STREAM_IDLE_MS,
@@ -138,6 +152,14 @@ module.exports = {
   SERVER_REV,
   SESSION_MAX_AGE_MS,
   DATA_DIR,
+  STATS_DIR,
+  STATS_ENABLED,
+  RECAP_FORCE_OPEN,
+  REWATCH_GAP_DAYS,
+  STREAK_MIN_SEC,
+  DISCORD_RECAP_CHANNEL_ID,
+  DISCORD_RECAP_WEBHOOK_URL,
+  AI_RECAP_DAILY_MAX,
   PUBLIC_DIR,
   UPDATES_DIR,
   BETA_DIR,
@@ -160,6 +182,7 @@ module.exports = {
   AI_TITLE_FILE,
   MARKERS_FILE,
   VARIANT_OFFSETS_FILE,
+  POSTER_LOOKUP_CACHE_FILE,
   GEMINI_API_KEY,
   AI_TITLE_MODEL,
   AI_TITLE_COOLDOWN_MIN,
@@ -183,5 +206,7 @@ module.exports = {
   DISCORD_REDIRECT_URI,
   DISCORD_ENABLED,
   ACTIVITY_SITE_URL,
+  DISCORD_RECAP_LINK_ID,
+  DISCORD_ROOM_LINK_ID,
   PASSWORD_AUTH_ENABLED
 };

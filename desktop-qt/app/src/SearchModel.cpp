@@ -1,6 +1,7 @@
 #include "SearchModel.h"
 #include "AddModel.h"
 #include "trackers/BrowserBridge.h"
+#include "trackers/KinozalClient.h"
 #include "trackers/RuTrackerClient.h"
 
 #include "suslik/core/ApiClient.h"
@@ -118,7 +119,7 @@ QVariantList SearchModel::providers() const {
     return out;
 }
 
-bool SearchModel::localActive() const { return RuTracker::isReady(); }
+bool SearchModel::localActive() const { return RuTracker::isReady() || Kinozal::isReady(); }
 
 QVariantList SearchModel::presets() const {
     QVariantList out;
@@ -162,9 +163,9 @@ QVariantList SearchModel::rows() const {
             {S("kind"), kindText},
             {S("source"), h.source + (h.localTrackerId && !h.source.contains(pc) ? pc : QString())},
             {S("date"), h.date},
-            {S("note"), note != m_notes.constEnd() ? note->first : QString()},
-            {S("noteOk"), note != m_notes.constEnd() ? note->second : true},
-            {S("canAdd"), note == m_notes.constEnd() || !note->second},
+            {S("note"), note != m_notes.constEnd() ? note->text : QString()},
+            {S("noteOk"), note != m_notes.constEnd() ? note->ok : true},
+            {S("canAdd"), note == m_notes.constEnd() || !note->ok},
         };
     }
     return out;
@@ -196,29 +197,41 @@ void SearchModel::run(const QString &rawQuery) {
     const int gen = ++m_gen; // новый поиск отменяет недописанный прошлый
     m_busy = true;
     m_ruSearching = false;
+    m_kzSearching = false;
     m_status = tx(S("search.oprashivaem_trekery"));
     m_statusOk = true;
     m_t0 = nowMs();
     emit changed();
 
     m_hasRu = RuTracker::isReady() && TrackerSettings::isEnabled(S("rutracker"));
-    // RuTracker с ПК бывает в разы дольше сервера: его ответ ждём отдельно, сервер показываем сразу
-    auto ruResult = std::make_shared<std::optional<std::pair<QList<SearchHit>, QString>>>();
+    m_hasKz = Kinozal::isReady() && TrackerSettings::isEnabled(S("kinozal"));
+    // Локальные трекеры с ПК бывают в разы дольше сервера: их ответы ждём отдельно, сервер показываем сразу
+    auto ruResult = std::make_shared<LocalResult>();
+    auto kzResult = std::make_shared<LocalResult>();
     auto serverDone = std::make_shared<bool>(false);
     QPointer<SearchModel> self(this);
+    auto finishLocal = [self, gen, ruResult, kzResult, serverDone] {
+        if (!self || self->m_gen != gen || !*serverDone) return;
+        const bool ruPending = self->m_hasRu && !*ruResult;
+        const bool kzPending = self->m_hasKz && !*kzResult;
+        self->publish(ruPending, kzPending, *ruResult, *kzResult);
+    };
     if (m_hasRu) {
-        rutracker::search(q, this, [self, gen, ruResult, serverDone](const QList<SearchHit> &hits, const QString &error) {
+        rutracker::search(q, this, [self, gen, ruResult, finishLocal](const QList<SearchHit> &hits, const QString &error) {
             if (!self || self->m_gen != gen) return;
             *ruResult = std::make_pair(hits, error);
-            if (*serverDone) {
-                self->publish(false, *ruResult);
-                self->m_ruSearching = false;
-                emit self->changed();
-            }
+            finishLocal();
+        });
+    }
+    if (m_hasKz) {
+        kinozal::search(q, this, [self, gen, kzResult, finishLocal](const QList<SearchHit> &hits, const QString &error) {
+            if (!self || self->m_gen != gen) return;
+            *kzResult = std::make_pair(hits, error);
+            finishLocal();
         });
     }
     m_lib->api().get(S("/api/search?q=") + QString::fromLatin1(QUrl::toPercentEncoding(q)),
-        [self, gen, ruResult, serverDone](const ApiResult &r) {
+        [self, gen, ruResult, kzResult, serverDone](const ApiResult &r) {
             if (!self || self->m_gen != gen) return;
             self->m_serverHits.clear();
             self->m_serverProviders.clear();
@@ -231,43 +244,59 @@ void SearchModel::run(const QString &rawQuery) {
                     if (!ReleaseParser::isNonVideo(h.title) && TrackerSettings::isSourceEnabledForHit(h.source)) self->m_serverHits << h;
             }
             *serverDone = true;
-            const bool pending = self->m_hasRu && !*ruResult;
-            self->publish(pending, *ruResult);
-            self->m_busy = false; // можно искать заново, не дожидаясь RuTracker
+            const bool ruPending = self->m_hasRu && !*ruResult;
+            const bool kzPending = self->m_hasKz && !*kzResult;
+            self->publish(ruPending, kzPending, *ruResult, *kzResult);
+            self->m_busy = false; // можно искать заново, не дожидаясь локальных трекеров
             emit self->changed();
         });
 }
 
-void SearchModel::publish(bool ruPending, const std::optional<std::pair<QList<SearchHit>, QString>> &ru) {
+void SearchModel::publish(bool ruPending, bool kzPending, const LocalResult &ru, const LocalResult &kz) {
     QList<SearchHit> hits = m_serverHits;
     QList<SearchProviderInfo> providers = m_serverProviders;
-    const bool ruOk = ru && ru->second.isEmpty();
-    if (ru) {
-        if (ruOk) {
+    QSet<QString> seen;
+    for (const auto &h : hits)
+        if (h.topicId) seen.insert(h.source.toLower() + QLatin1Char(':') + *h.topicId);
+    auto appendLocal = [&](const LocalResult &res, const QString &label) -> bool {
+        if (!res) return false;
+        const bool ok = res->second.isEmpty();
+        if (ok) {
             QList<SearchHit> local;
-            for (const auto &h : ru->first)
+            for (const auto &h : res->first)
                 if (!ReleaseParser::isNonVideo(h.title)) local << h;
-            QSet<QString> topics;
-            for (const auto &h : hits)
-                if (h.topicId) topics.insert(*h.topicId);
             QList<SearchHit> front;
-            for (const auto &h : local)
-                if (!h.topicId || !topics.contains(*h.topicId)) front << h;
+            for (const auto &h : local) {
+                const QString key = h.topicId ? h.source.toLower() + QLatin1Char(':') + *h.topicId : QString();
+                if (key.isEmpty() || !seen.contains(key)) {
+                    if (!key.isEmpty()) seen.insert(key);
+                    front << h;
+                }
+            }
             hits = front + hits;
-            providers << SearchProviderInfo{tx(S("search.rutracker_pc")), true, int(local.size()), {}};
+            providers << SearchProviderInfo{label, true, int(local.size()), {}};
         } else {
-            providers << SearchProviderInfo{tx(S("search.rutracker_pc")), false, 0, ru->second};
+            providers << SearchProviderInfo{label, false, 0, res->second};
         }
-    }
+        return ok;
+    };
+    const bool kzOk = appendLocal(kz, tx(S("search.kinozal_pc")));
+    const bool ruOk = appendLocal(ru, tx(S("search.rutracker_pc")));
+    const bool anyLocalOk = ruOk || kzOk;
+    const bool anyPending = ruPending || kzPending;
     m_hits = hits;
     m_providers = providers;
     m_ruSearching = ruPending;
+    m_kzSearching = kzPending;
     int failed = 0;
     for (const auto &p : providers)
         if (!p.ok) ++failed;
     const QString took = QLocale().toString((nowMs() - m_t0) / 1000.0, 'f', 1);
-    const QString wait = ruPending ? tx(S("search.rutracker_still_searching")) : QString();
-    if (m_serverFailed && !ruOk) {
+    const QString wait = ruPending && kzPending ? tx(S("search.local_both_still_searching"))
+                         : ruPending            ? tx(S("search.rutracker_still_searching"))
+                         : kzPending            ? tx(S("search.kinozal_still_searching"))
+                                                : QString();
+    if (m_serverFailed && !anyLocalOk) {
         m_status = (m_serverError.isEmpty() ? tx(S("search.error_searching")) : m_serverError) + wait;
         m_statusOk = false;
     } else {
@@ -275,14 +304,50 @@ void SearchModel::publish(bool ruPending, const std::optional<std::pair<QList<Se
                                    : tx(S("search.naydeno_p_za_p"), {{"total", QString::number(hits.size())}, {"sec", took}}) +
                                          (failed > 0 ? tx(S("search.ne_otvetili_failed"), {{"failed", QString::number(failed)}}) : QString())) +
                    wait;
-        m_statusOk = !hits.isEmpty() || ruPending;
+        m_statusOk = !hits.isEmpty() || anyPending;
     }
     refilter(false);
 }
 
-void SearchModel::setNote(const QString &id, const QString &text, bool ok) {
-    m_notes[id] = {text, ok};
+void SearchModel::setNote(const QString &id, const QString &text, bool ok, qint64 magnetId, bool inLibrary) {
+    const bool seen = inLibrary && magnetId > 0 && m_lib && m_lib->item(magnetId) != nullptr;
+    m_notes[id] = HitNote{text, ok, magnetId, inLibrary, seen};
     emit changed();
+}
+
+void SearchModel::syncNotesWithLibrary() {
+    if (!m_lib || m_notes.isEmpty()) return;
+    bool dirty = false;
+    for (auto it = m_notes.begin(); it != m_notes.end();) {
+        if (it->inLibrary && it->magnetId > 0) {
+            if (m_lib->item(it->magnetId) != nullptr) {
+                it->seenInLibrary = true;
+                ++it;
+            } else if (it->seenInLibrary) {
+                it = m_notes.erase(it);
+                dirty = true;
+            } else {
+                ++it;
+            }
+        } else {
+            ++it;
+        }
+    }
+    if (dirty) emit changed();
+}
+
+void SearchModel::onMagnetRemoved(qint64 id) {
+    if (id <= 0 || m_notes.isEmpty()) return;
+    bool dirty = false;
+    for (auto it = m_notes.begin(); it != m_notes.end();) {
+        if (it->magnetId == id) {
+            it = m_notes.erase(it);
+            dirty = true;
+        } else {
+            ++it;
+        }
+    }
+    if (dirty) emit changed();
 }
 
 void SearchModel::add(const QString &hitId) {
@@ -313,6 +378,32 @@ void SearchModel::add(const QString &hitId) {
                 name = name.replace(bad, S("_")).left(80) + S(".torrent");
                 self->m_lib->api().postTorrent(bytes, name, onAdded);
             });
+        } else if (!tid.isEmpty() && *h.localTrackerId == S("kinozal")) {
+            setNote(h.id, tx(S("search.downloading_torrent")), true);
+            auto tryTorrent = [self, h, tid, onAdded](const QString &fallbackError) {
+                if (!self) return;
+                kinozal::downloadTorrent(tid, self, [self, h, onAdded, fallbackError](const QByteArray &bytes) {
+                    if (!self) return;
+                    if (bytes.isEmpty()) {
+                        self->setNote(h.id, fallbackError.isEmpty() ? tx(S("search.failed_download_torrent")) : fallbackError, false);
+                        return;
+                    }
+                    static const QRegularExpression bad(S("[^a-zA-Z0-9а-яА-ЯёЁ ._-]"));
+                    QString name = h.release.cleanTitle.trimmed().isEmpty() ? h.title : h.release.cleanTitle;
+                    name = name.replace(bad, S("_")).left(80) + S(".torrent");
+                    self->m_lib->api().postTorrent(bytes, name, onAdded);
+                });
+            };
+            kinozal::resolveMagnet(tid, h.title, this, [self, onAdded, tryTorrent](const QString &resolvedMagnet) {
+                if (!self) return;
+                if (resolvedMagnet.isEmpty()) { tryTorrent({}); return; }
+                self->m_lib->api().post(S("/api/magnets"), {{S("magnet"), resolvedMagnet}},
+                    [self, onAdded, tryTorrent](const ApiResult &r) {
+                        if (!self) return;
+                        if (r.ok()) { onAdded(r); return; }
+                        tryTorrent(ApiClient::describe(r.error));
+                    });
+            });
         } else {
             setNote(h.id, tx(S("search.no_link_or_torrent")), false);
         }
@@ -323,10 +414,10 @@ void SearchModel::add(const QString &hitId) {
 
 void SearchModel::ready(const QString &hitId, qint64 id, const QString &note) {
     QPointer<SearchModel> self(this);
-    rejectIfNoVideo(*m_lib, id, [self, hitId, note](std::optional<QString> rejected) {
+    rejectIfNoVideo(*m_lib, id, [self, hitId, id, note](std::optional<QString> rejected) {
         if (!self) return;
         if (rejected) self->setNote(hitId, *rejected, false);
-        else self->setNote(hitId, note, true);
+        else self->setNote(hitId, note, true, id, true);
         self->m_lib->refresh();
     });
 }
@@ -334,24 +425,37 @@ void SearchModel::ready(const QString &hitId, qint64 id, const QString &note) {
 void SearchModel::follow(const QString &hitId, qint64 id, bool readyNow, int round, qint64 started) {
     if (round == 0) {
         if (readyNow) { ready(hitId, id, tx(S("add.gotovo_uzhe_v_biblioteke"))); return; }
-        setNote(hitId, tx(S("add.dobavleno_alldebrid_kachaet")), true);
+        setNote(hitId, tx(S("add.dobavleno_alldebrid_kachaet")), true, id, false);
         started = nowMs();
     }
     // ~12 минут: дальше не спрашиваем, но и «качает…» навсегда не оставляем
-    if (round >= 60) { setNote(hitId, tx(S("add.dolgo_kachaet")), true); return; }
+    if (round >= 60) { setNote(hitId, tx(S("add.dolgo_kachaet")), true, id, true); return; }
     QPointer<SearchModel> self(this);
     QTimer::singleShot(nowMs() - started < 60000 ? 4000 : 15000, this, [self, hitId, id, round, started] {
         if (!self) return;
+        const auto cur = self->m_notes.constFind(hitId);
+        if (cur == self->m_notes.constEnd() || cur->magnetId != id) return;
         self->m_lib->api().get(S("/api/magnets/%1").arg(id), [self, hitId, id, round, started](const ApiResult &r) {
             if (!self) return;
-            if (!r.ok()) { self->follow(hitId, id, false, round + 1, started); return; }
+            const auto now = self->m_notes.constFind(hitId);
+            if (now == self->m_notes.constEnd() || now->magnetId != id) return;
+            if (!r.ok()) {
+                const QString err = r.error.message.toLower();
+                if (r.error.code == 404 || err.contains(S("does not exist")) || err.contains(S("not found")) || err.contains(S("не найден"))) {
+                    self->m_notes.remove(hitId);
+                    emit self->changed();
+                    return;
+                }
+                self->follow(hitId, id, false, round + 1, started);
+                return;
+            }
             const QJsonObject &st = r.json;
             const qint64 total = st.value(S("size")).toInteger(), got = st.value(S("downloaded")).toInteger();
             const int code = st.value(S("statusCode")).toInt();
             if (code == 4 || st.value(S("ready")).toBool()) { self->ready(hitId, id, tx(S("add.gotovo_fayly_v_biblioteke"))); return; }
-            if (code >= 5) { self->setNote(hitId, tx(S("add.oshibka_p"), {{"p", st.value(S("status")).toString()}}), false); return; }
+            if (code >= 5) { self->setNote(hitId, tx(S("add.oshibka_p"), {{"p", st.value(S("status")).toString()}}), false, id, false); return; }
             const QString s = st.value(S("status")).toString();
-            self->setNote(hitId, (s.trimmed().isEmpty() ? tx(S("add.obrabotka")) : s) + (total > 0 ? S(" · %1%").arg(got * 100 / total) : QString()), true);
+            self->setNote(hitId, (s.trimmed().isEmpty() ? tx(S("add.obrabotka")) : s) + (total > 0 ? S(" · %1%").arg(got * 100 / total) : QString()), true, id, false);
             self->follow(hitId, id, false, round + 1, started);
         });
     });
@@ -363,8 +467,14 @@ void SearchModel::setLibrary(Library *l) {
     if (m_lib == l) return;
     if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
     m_lib = l;
-    // раздача докачалась или удалена — «Смотреть» и «Найти раздачу» пересчитываются
-    if (m_lib) connect(m_lib, &Library::versionChanged, this, [this] { if (!m_aiRaw.isEmpty() && !m_aiBusy) rematch(false); });
+    // раздача докачалась или удалена — отметки поиска и «Смотреть» / «Найти раздачу» пересчитываются
+    if (m_lib) {
+        connect(m_lib, &Library::versionChanged, this, [this] {
+            syncNotesWithLibrary();
+            if (!m_aiRaw.isEmpty() && !m_aiBusy) rematch(false);
+        });
+        connect(m_lib, &Library::magnetRemoved, this, &SearchModel::onMagnetRemoved);
+    }
 }
 
 QString SearchModel::normTitle(const QString &s) {

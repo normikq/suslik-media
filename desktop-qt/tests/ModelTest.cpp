@@ -367,14 +367,15 @@ private slots:
     void acceptedAiTitleNamesTheTileAndItsPoster() {
         const auto items = prepareItems(parseLibrary(aiLibrary(S("accepted"))));
         QCOMPARE(items[1].baseTitle, S("Тачки 2"));
-        QCOMPARE(items[1].posterQueries.first(), S("Тачки 2"));
+        const QStringList queries{S("Тачки 2 (2011)"), S("Тачки 2")};
+        QCOMPARE(items[1].posterQueries.mid(0, 2), queries);
         const LibraryItem suggested = prepareItems(parseLibrary(aiLibrary(S("suggested"))))[1];
         QVERIFY(suggested.baseTitle != S("Тачки 2") || suggested.m.name.contains(S("Тачки")));
         AiTitle ai = *suggested.m.aiTitle;
         ai.status = S("accepted");
         const LibraryItem accepted = suggested.withAiTitle(ai);
         QCOMPARE(accepted.baseTitle, S("Тачки 2"));
-        QCOMPARE(accepted.posterQueries.first(), S("Тачки 2"));
+        QCOMPARE(accepted.posterQueries.mid(0, 2), queries);
         ai.status = S("rejected");
         const LibraryItem rejected = accepted.withAiTitle(ai);
         QCOMPARE(rejected.baseTitle, cleanTitle(suggested.m.name));
@@ -430,6 +431,42 @@ private slots:
         QVERIFY(!parseAiTitle(&b)->kind);
     }
 
+    void movieYearBetweenUnderscoresIsUsedForPostersAndGrouping() {
+        const QString name = S("Zavod_2018_WEB-DL 1080p.mkv");
+        const auto release = magnet(1, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)});
+        auto same = release, other = release, fileYear = release;
+        same.id = 2;
+        same.name = S("Zavod (2018) BDRip");
+        other.id = 3;
+        other.name = S("Zavod_2019_WEB-DL 1080p.mkv");
+        fileYear.id = 4;
+        fileYear.name = S("Zavod");
+        const auto items = prepareItems({release, same, other, fileYear});
+        QCOMPARE(extractYear(name).value_or(0), 2018);
+        const QStringList queries{S("Zavod (2018)"), S("Zavod")};
+        QCOMPARE(items[0].posterQueries, queries);
+        QCOMPARE(items[3].posterQueries, queries);
+        const auto [shown, versions] = groupVersions(items);
+        QCOMPARE(ids(shown), (QList<qint64>{1, 3, 4}));
+        QCOMPARE(ids(versions.value(1)), (QList<qint64>{1, 2}));
+    }
+
+    void matchesLibrarySearchSupportsTranslitAndSeparators() {
+        const QString name = S("Zavod_2018_WEB-DL 1080p.mkv");
+        const auto zavod = prepareItems({magnet(1, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)})}).first();
+        QVERIFY(matchesLibrarySearch(zavod, S("Комендантский час"), S("завод")));
+        QVERIFY(matchesLibrarySearch(zavod, S("Комендантский час"), S("Завод 2018")));
+        QVERIFY(matchesLibrarySearch(zavod, S("Комендантский час"), S("zavod 2018")));
+        QVERIFY(!matchesLibrarySearch(zavod, S("Комендантский час"), S("интерстеллар")));
+
+        const auto kholop = prepareItems({magnet(2, S("Kholop.2019.1080p.mkv"), S("Ready"), 4, 0, 0, {aiFile(0, S("Kholop.2019.1080p.mkv"), 4000)})}).first();
+        QVERIFY(matchesLibrarySearch(kholop, S("Kholop"), S("холоп 2019")));
+
+        const auto ruFile = prepareItems({magnet(3, S("Завод (2018) 1080p"), S("Ready"), 4, 0, 0, {aiFile(0, S("Завод.mkv"), 4000)})}).first();
+        QVERIFY(matchesLibrarySearch(ruFile, S("Завод"), S("zavod 2018")));
+        QVERIFY(matchesLibrarySearch(ruFile, S("Завод"), S("")));
+    }
+
     void acceptedAiOriginalTitleWithYearIsTheFirstPosterQuery() {
         const auto item = prepareItems(parseLibrary(json("{\"magnets\":[{\"id\":1,\"name\":\"Дюна (2021) BDRip\",\"statusCode\":4,\n"
 "            \"files\":[{\"name\":\"Dune.2021.mkv\",\"path\":\"Dune.2021.mkv\",\"type\":\"file\",\"size\":4000,\"sourceLink\":\"https://host/1\"}],\n"
@@ -439,6 +476,8 @@ private slots:
         QVERIFY(!item.posterQueries.contains(S("Dune (2021)")));
         AiTitle ai = *item.m.aiTitle;
         ai.status = S("accepted");
+        QCOMPARE(item.withAiTitle(ai).posterQueries.mid(0, 2), (QStringList{S("Dune (2021)"), S("Дюна")}));
+        ai.year.reset();
         QCOMPARE(item.withAiTitle(ai).posterQueries.mid(0, 2), (QStringList{S("Dune (2021)"), S("Дюна")}));
         const QJsonObject n = json("{\"base\":\"X\",\"original\":null,\"year\":null,\"status\":\"accepted\"}");
         const auto none = parseAiTitle(&n);

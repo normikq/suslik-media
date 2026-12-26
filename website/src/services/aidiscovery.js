@@ -221,7 +221,13 @@ async function mapLimit(list, limit, fn) {
  * Бросает AiError: "disabled", "empty" (короткий запрос), "cooldown" (retryAfterMs), "daily" (retryAfterMs),
  * "busy", "bad". lookup — поиск постера (для тестов), по умолчанию posters.searchPoster.
  */
-async function discover(rawQuery, owner, now = Date.now(), { fresh = false, lookup = posters.searchPoster, refLookup = lookup === posters.searchPoster ? posters.tmdbRef : null } = {}) {
+async function discover(rawQuery, owner, now = Date.now(), options) {
+  const result = await discoverItems(rawQuery, owner, now, options);
+  if (result.items.length) require("./stats").onAction(owner, "ai_discovery", null, now);
+  return result;
+}
+
+async function discoverItems(rawQuery, owner, now, { fresh = false, lookup = posters.searchPoster, refLookup = lookup === posters.searchPoster ? posters.tmdbRef : null } = {}) {
   if (!enabled()) throw new AiError("disabled", "Подбор через ИИ на сервере не настроен.");
   const query = oneLine(rawQuery).slice(0, MAX_QUERY);
   const key = norm(query);

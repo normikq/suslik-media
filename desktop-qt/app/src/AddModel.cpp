@@ -35,6 +35,29 @@ void rejectIfNoVideo(Library &lib, qint64 id, std::function<void(std::optional<Q
     });
 }
 
+void AddModel::setLibrary(Library *l) {
+    if (m_lib == l) return;
+    if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
+    m_lib = l;
+    if (m_lib) connect(m_lib, &Library::magnetRemoved, this, &AddModel::onMagnetRemoved);
+}
+
+void AddModel::onMagnetRemoved(qint64 id) {
+    if (id <= 0) return;
+    bool dirty = false;
+    for (Added &a : m_added) {
+        if (a.magnetId == id && !a.done && !a.cancelled) {
+            a.note = tx(S("add.otmeneno"));
+            a.ok = false;
+            a.done = true;
+            a.cancelled = true;
+            a.progress = -1;
+            dirty = true;
+        }
+    }
+    if (dirty) emit changed();
+}
+
 QVariantList AddModel::added() const {
     QVariantList out;
     for (const Added &a : m_added)
@@ -133,6 +156,7 @@ void AddModel::ready(qint64 key, qint64 id, const QString &note) {
 // Состояние AllDebrid до готовности (тогда медиатека обновляется) или ошибки: первую минуту раз в 4 с, потом раз в 15 с.
 void AddModel::follow(qint64 key, qint64 id, bool readyNow, int round, qint64 started) {
     if (round == 0) {
+        update(key, [id](Added &a) { a.magnetId = id; });
         if (readyNow) { ready(key, id, tx(S("add.gotovo_uzhe_v_biblioteke"))); return; }
         update(key, [](Added &a) { a.note = tx(S("add.dobavleno_alldebrid_kachaet")); });
         started = nowMs();
@@ -142,9 +166,25 @@ void AddModel::follow(qint64 key, qint64 id, bool readyNow, int round, qint64 st
     QPointer<AddModel> self(this);
     QTimer::singleShot(nowMs() - started < 60000 ? 4000 : 15000, this, [self, key, id, round, started] {
         if (!self) return;
+        if (const Added *a = self->find(key); !a || a->cancelled || a->done) return;
         self->m_lib->api().get(S("/api/magnets/%1").arg(id), [self, key, id, round, started](const ApiResult &r) {
             if (!self) return;
-            if (!r.ok()) { self->follow(key, id, false, round + 1, started); return; }
+            if (const Added *a = self->find(key); !a || a->cancelled || a->done) return;
+            if (!r.ok()) {
+                const QString err = r.error.message.toLower();
+                if (r.error.code == 404 || err.contains(S("does not exist")) || err.contains(S("not found")) || err.contains(S("не найден"))) {
+                    self->update(key, [](Added &a) {
+                        a.note = tx(S("add.otmeneno"));
+                        a.ok = false;
+                        a.done = true;
+                        a.cancelled = true;
+                        a.progress = -1;
+                    });
+                    return;
+                }
+                self->follow(key, id, false, round + 1, started);
+                return;
+            }
             const QJsonObject &st = r.json;
             const qint64 total = st.value(S("size")).toInteger(), got = st.value(S("downloaded")).toInteger();
             const int code = st.value(S("statusCode")).toInt();

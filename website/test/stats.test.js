@@ -1,0 +1,575 @@
+"use strict";
+
+const os = require("node:os");
+const fs = require("node:fs");
+const path = require("node:path");
+const zlib = require("node:zlib");
+const { once } = require("node:events");
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-stats-test-"));
+process.env.STATS_ENABLED = "true";
+process.env.GEMINI_API_KEY = "";
+process.env.TMDB_API_KEY = "test-tmdb-key";
+process.env.SITE_PASSWORD = "test-password";
+process.env.PASSWORD_AUTH_ENABLED = "true";
+process.env.DISCORD_BOT_TOKEN = "";
+process.env.DISCORD_RECAP_WEBHOOK_URL = "https://discord.com/api/webhooks/123/test";
+
+const config = require("../src/config");
+const stats = require("../src/services/stats");
+const recap = require("../src/services/recap");
+const { searchPoster } = require("../src/services/posters");
+const sync = require("../src/services/sync");
+const rooms = require("../src/services/rooms");
+const users = require("../src/services/users");
+const recapRouter = require("../src/routes/recap");
+const { validPng } = recapRouter;
+const { pendingWriters } = require("../src/utils/json-writer");
+const { recapWindow } = require("../src/utils/recap-session");
+
+const U = "u_100";
+const V = "u_200";
+const T = Date.UTC(2027, 0, 3, 10);
+const DAY = 86_400_000;
+
+test.after(async () => {
+  await stats.flushJournal();
+  for (const writer of pendingWriters) {
+    if (writer.flushAsync) await writer.flushAsync();
+    else writer.flush();
+  }
+  fs.rmSync(config.DATA_DIR, { recursive: true, force: true });
+});
+
+function events(year = 2027) {
+  const file = path.join(config.STATS_DIR, `events-${year}.jsonl`);
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+}
+
+function tick(uid, key, ts, pos, options = {}) {
+  const { receivedAt = ts, tracks, cid } = options;
+  return sync.apply(uid, { watch: [{ key, pos, len: 2_400_000, at: ts, cid }], tracks }, receivedAt,
+    { tz: "Europe/Moscow", dev: "android-tv" });
+}
+
+function watch(tid, ts, watchedSec, fields = {}) {
+  return {
+    v: 1, type: "watch", uid: U, tid, fileKey: tid + "|file.mkv", ts,
+    endTs: ts + watchedSec * 1000, watchedSec, durSec: 7200, maxPosSec: watchedSec, ...fields
+  };
+}
+
+test("sync совместим с миллисекундами, 2×, перемотками, простоем и выключенными субтитрами", () => {
+  const fileKey = "42|Show.S01E02.2160p.HDR10.mkv";
+  const cid = "s:show_s1:default";
+  tick(U, fileKey, T, 60_000, { cid });
+  assert.equal(stats.health().activeWatchSessions, 1);
+  stats.expireSessions(T + 900_000);
+  assert.equal(stats.health().activeWatchSessions, 0);
+  assert.equal(events().length, 0);
+
+  tick(U, fileKey, T + 10_000, 80_000, { cid, tracks: [
+    { key: "m42", at: T + 10_000, audio: "Дубляж", spu: "__off__", quality: "2160p HDR10" }
+  ] });
+  tick(U, fileKey, T + 20_000, 1_000_000);
+  tick(U, fileKey, T + 30_000, 100_000);
+  tick(U, fileKey, T + 40_000, 990_000);
+  tick(U, fileKey, T + 50_000, 1_020_000);
+  tick(U, fileKey, T + 1_851_000, 2_000_000);
+  tick(U, "43|idle.mkv", T + 1_851_000, 60_000);
+  tick("shared", "44|guest.mkv", T, 60_000);
+
+  const writer = pendingWriters.find(w => w.flush === stats.flushStatsSync);
+  assert.ok(writer);
+  writer.flush();
+  const written = events();
+  assert.equal(written.length, 1);
+  assert.deepEqual(written[0], {
+    v: 1, type: "watch", uid: U, fileKey, tid: "cid:" + cid, s: 1, e: 2,
+    ts: T, endTs: T + 50_000, tz: "Europe/Moscow", dev: "android-tv",
+    watchedSec: 40, maxPosSec: 1020, durSec: 2400, audio: "dub", sub: null, qual: "4k-hdr"
+  });
+});
+
+test("алиасы объединяют избранное, просмотр и карточку TMDB", () => {
+  const magnet = "magnet:48120";
+  const cid = "cid:m:dune_2024:default";
+  const canonical = "tmdb:movie:693134";
+  stats.linkAlias(magnet, cid, T);
+  stats.upsertTitleFromTmdb("Dune Part Two", { title: "Dune Part Two" }, {
+    title: "Дюна: Часть вторая", genres: ["фантастика", "приключения"], runtime: 166
+  }, { id: 693134, media_type: "movie" }, { cid: cid.slice(4) }, T);
+  const updatedAt = stats.titles.metaUpdatedAt;
+  stats.linkAlias(canonical, magnet, T);
+  assert.equal(stats.titles.metaUpdatedAt, updatedAt);
+  assert.equal(stats.resolveTid(stats.rawTid("Dune Part Two")), canonical);
+  assert.equal(stats.resolveTid(magnet), canonical);
+  stats.titles.aliases["magnet:91"] = "magnet:92";
+  stats.titles.aliases["magnet:92"] = "magnet:91";
+  assert.equal(stats.resolveTid("magnet:92"), stats.resolveTid("magnet:91"));
+  delete stats.titles.aliases["magnet:91"];
+  delete stats.titles.aliases["magnet:92"];
+  const result = recap.aggregate([
+    { type: "action", uid: U, ts: T, act: "favorite", tid: magnet },
+    watch(cid, T, 3600, { maxPosSec: 7150 })
+  ], U, 2027);
+  assert.equal(result.titles.length, 1);
+  assert.equal(result.topTitles[0].tid, canonical);
+  assert.equal(result.topTitles[0].isFavoriteYear, 1);
+});
+
+test("досмотр требует реального просмотра и считает повторы отдельными кластерами", () => {
+  const tid = "magnet:1";
+  const scrub = watch(tid, T - 10 * DAY, 10, { maxPosSec: 7150 });
+  assert.deepEqual(recap.completion([scrub], "movie"), { completed: false, rewatchCount: 0 });
+  const first = watch(tid, T, 3600);
+  const second = watch(tid, T + 15 * 3600_000, 3600, { maxPosSec: 7200 });
+  assert.deepEqual(recap.completion([second, first, scrub], "movie"), { completed: true, rewatchCount: 0 });
+  const rewatch = watch(tid, T + 11 * DAY, 7200);
+  assert.deepEqual(recap.completion([rewatch, second, scrub, first], "movie"), { completed: true, rewatchCount: 1 });
+  assert.equal(recap.completion([watch(tid, T, 3600, { durSec: 14400, maxPosSec: 14300 })], "movie").completed, true);
+});
+
+test("смена раздачи сохраняет неперекрытые минуты, параллельные вкладки ограничены временем", () => {
+  const tid = "magnet:8";
+  const first = watch(tid, T, 2400, { fileKey: "8|1080p.mkv" });
+  const second = watch(tid, T + 2100_000, 2400, { fileKey: "9|4K.mkv" });
+  const other = watch("magnet:10", T, 4500);
+  const result = recap.aggregate([second, first, other], U, 2027, "Europe/Moscow");
+  assert.equal(result.totalWatchedSec, 4500);
+  assert.equal(result.titles.find(t => t.tid === tid).watchedSec, 4500);
+  assert.equal(result.streak, 1);
+  assert.equal(result.months[0], 4500);
+});
+
+test("комната считает только реальные пересечения потоков и завершает сегмент при sweep", t => {
+  let now = T;
+  t.mock.method(Date, "now", () => now);
+  const host = { id: U, name: "First" };
+  const peer = { id: V, name: "Second" };
+  const room = rooms.getOrCreateChannelRoom("123456789", host);
+  const act = action => rooms.handleRoomAction(room.id, host, { client_id: "host", ...action });
+  assert.ok(rooms.joinRoom(room.id, host, "host").ok);
+  assert.ok(act({ type: "change_file", file: { key: "48120|Dune.mkv" } }).ok);
+  assert.ok(act({ type: "play" }).ok);
+  now += 5400_000;
+  assert.ok(rooms.joinRoom(room.id, peer, "peer").ok);
+  assert.ok(rooms.joinRoom(room.id, peer, "peer").ok);
+  now += 100_000;
+  rooms.leaveRoom(room.id, "peer");
+  now += 20_000;
+  rooms.leaveRoom(room.id, "peer");
+  now += 30_000;
+  assert.ok(rooms.joinRoom(room.id, peer, "peer").ok);
+  now += 120_000;
+  rooms.leaveRoom(room.id, "peer", true);
+  const leftAt = now;
+  const file = { key: "12|Candidate.mkv", name: "Candidate" };
+  assert.ok(rooms.suggestFile(room.id, host, file).ok);
+  assert.ok(rooms.suggestFile(room.id, host, { key: "13|Other.mkv" }).ok);
+  assert.ok(rooms.startPoll(room.id, host).ok);
+  assert.equal(rooms.finishPoll(room), null);
+  rooms.leaveRoom(room.id, "host", true);
+  now += 301_000;
+  rooms.sweepRooms();
+  stats.flushStatsSync();
+  const journal = events();
+  const event = journal.find(e => e.roomId === room.id && e.type === "party_segment");
+  assert.equal(event.source, "discord-activity");
+  assert.equal(event.endedAt, now);
+  assert.equal(event.members.find(m => m.uid === V).toTs, leftAt);
+  assert.deepEqual(event.members.map(m => [m.uid, m.coPlayingSec, m.host, m.peersSec]), [
+    [U, 240, true, { [V]: 240 }], [V, 240, false, { [U]: 240 }]
+  ]);
+  assert.equal(journal.some(e => e.roomId === room.id && e.type === "party_pick"), false);
+});
+
+test("forget_user обрезает собственную историю и сохраняет часы напарника", async () => {
+  const a = users.findOrCreateUser({ id: "300", username: "Alice" });
+  const b = users.findOrCreateUser({ id: "400", username: "Bob" });
+  const base = Date.UTC(2028, 2, 1);
+  const before = watch("magnet:20", base, 600, { uid: a.id });
+  const after = watch("magnet:21", base + 601_000, 600, { uid: a.id });
+  fs.writeFileSync(path.join(config.STATS_DIR, "events-2028.jsonl"), [before, after].map(e => JSON.stringify(e) + "\n").join(""));
+  stats.onPartySegment({
+    roomId: "time", tid: before.tid, fileKey: before.fileKey, startedAt: base, endedAt: base + 900_000,
+    members: [a, b].map((u, i) => ({
+      uid: u.id, fromTs: base, toTs: base + 900_000, coPlayingSec: 900,
+      peersSec: { [i ? a.id : b.id]: 900 }, host: !i
+    }))
+  });
+  await stats.flushJournal();
+  assert.equal((await recap.getRecap(a.id, 2028)).totalWatchedSec, 1200);
+  await stats.forgetUser(a.id, base + 600_000);
+  await recap.invalidateUser(a.id);
+  const own = await recap.getRecap(a.id, 2028);
+  assert.equal(own.totalWatchedSec, 600);
+  assert.equal(own.togetherSec, 300);
+  assert.equal((await recap.getRecap(b.id, 2028)).peers[0].name, "Alice");
+
+  await stats.optOut(a.id, true, base + 700_000);
+  stats.onAction(a.id, "favorite", "magnet:21", base + 710_000);
+  await stats.flushJournal();
+  assert.equal(events(2028).some(e => e.type === "action" && e.uid === a.id), false);
+  const peer = await recap.getRecap(b.id, 2028);
+  assert.equal(peer.togetherSec, 900);
+  assert.deepEqual(peer.peers[0], { uid: null, name: "Скрытый зритель", avatar: null, watchedSec: 900 });
+
+  await stats.forgetUser(a.id, Date.UTC(2029, 0, 3));
+  assert.equal((await recap.getRecap(a.id, 2028)).totalWatchedSec, 0);
+  assert.equal((await recap.getRecap(b.id, 2028)).togetherSec, 900);
+});
+
+test("часовые слоты, Новый год, gzip и битые строки", async t => {
+  t.mock.method(Date, "now", () => Date.UTC(2027, 11, 16));
+  const evening = Date.UTC(2027, 2, 20, 18, 30);
+  const night = watch("magnet:2", evening, 10_800, { tz: "Europe/Moscow" });
+  const result = recap.aggregate([night], U, 2027);
+  assert.deepEqual([result.hours[21], result.hours[22], result.hours[23], result.hours[0]], [1800, 3600, 3600, 1800]);
+  assert.equal(result.dayBadge, "Ночной зритель");
+  const noTz = recap.aggregate([{ ...night, tz: null }], U, 2027);
+  assert.equal(noTz.dayBadge, null);
+  assert.equal(noTz.streak, 0);
+  assert.equal(noTz.totalWatchedSec, 10_800);
+
+  const boundary = Date.UTC(2026, 11, 31, 22, 30);
+  const uid = "u_333";
+  const rows = [0, 1, 2].map(n => watch("magnet:" + (500 + n), boundary + n * 2400_000, 2400, { uid, tz: "Europe/Moscow" }));
+  const file = path.join(config.STATS_DIR, "events-2026.jsonl");
+  fs.writeFileSync(file + ".gz", zlib.gzipSync(rows.map(e => JSON.stringify(e)).join("\n") + "\n"));
+  assert.deepEqual(await recap.getYears(uid, null), [2027]);
+  assert.equal((await recap.getRecap(uid, 2027)).totalWatchedSec, 7200);
+  assert.equal((await recap.getRecap(uid, 2026)).totalWatchedSec, 0);
+
+  const skipped = stats.counters.stats_parse_skipped_lines;
+  fs.writeFileSync(file, "broken\n" + JSON.stringify(rows[0]) + "\n");
+  const reader = t.mock.method(stats, "readEvents");
+  assert.deepEqual(await recap.getYears(uid, null), []);
+  assert.equal(reader.mock.calls.filter(({ arguments: [name] }) => name === "events-2026.jsonl").length, 1);
+  assert.equal(stats.counters.stats_parse_skipped_lines, skipped + 1);
+  assert.equal((await recap.getRecap(uid, 2027)).totalWatchedSec, 2400);
+  fs.writeFileSync(file, JSON.stringify(rows[0]) + "\n");
+  assert.equal(stats.validateTz("Europe/Moscow"), "Europe/Moscow");
+  assert.equal(stats.validateTz("A".repeat(65)), null);
+  assert.equal(stats.requestMeta({ get: key => ({ "User-Agent": "Android BRAVIA" })[key] }).dev, "android-tv");
+});
+
+test("итоги учитывают локальную отсечку 16 декабря для событий и слотов", () => {
+  const before = Date.UTC(2027, 11, 15, 20, 30);
+  const after = before + 3600_000;
+  const result = recap.aggregate([
+    watch("magnet:31", before, 3600, { tz: "Europe/Moscow" }),
+    watch("magnet:32", after, 1800),
+    { type: "action", uid: U, ts: after, act: "add_magnet", tz: "Europe/Moscow" }
+  ], U, 2027, "Europe/Moscow");
+  assert.deepEqual(result.titles.map(title => title.tid), ["magnet:31"]);
+  assert.equal(result.months[11], 1800);
+  assert.equal(result.hours[23], 1800);
+  assert.equal(result.hours[0], 0);
+  assert.deepEqual(result.actions, {});
+
+  const utc = recap.aggregate([
+    watch("magnet:33", Date.UTC(2027, 11, 15, 23, 30), 1800),
+    watch("magnet:34", Date.UTC(2027, 11, 16, 0, 30), 1800)
+  ], U, 2027);
+  assert.deepEqual(utc.titles.map(title => title.tid), ["magnet:33"]);
+  assert.equal(utc.totalWatchedSec, 1800);
+});
+
+test("PNG: сигнатура, IHDR, размеры изображения и буфера", () => {
+  const png = Buffer.alloc(33);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  png.writeUInt32BE(13, 8);
+  png.write("IHDR", 12);
+  png.writeUInt32BE(4096, 16);
+  png.writeUInt32BE(1, 20);
+  assert.equal(validPng(png), true);
+  assert.equal(validPng(png.subarray(0, 32)), false);
+  assert.equal(validPng(Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)])), false);
+  png.writeUInt32BE(4097, 16);
+  assert.equal(validPng(png), false);
+  png.writeUInt32BE(100, 16);
+  png.write("IDAT", 12);
+  assert.equal(validPng(png), false);
+  png.write("IHDR", 12);
+  png[0] = 0;
+  assert.equal(validPng(png), false);
+});
+
+test("итог голосования записывает победителя и объединяет авторов, зрителей и плееры", () => {
+  const host = { id: "u_700", name: "Host" };
+  const proposer = { id: "u_701", name: "Proposer" };
+  const voter = { id: "u_702", name: "Voter" };
+  const player = { id: "u_703", name: "Player" };
+  const room = rooms.getOrCreateChannelRoom("456789123", host);
+  rooms.touchWatcher(room, host);
+  rooms.touchWatcher(room, voter);
+  assert.ok(rooms.joinRoom(room.id, player, "playing-member").ok);
+  const a = { key: "704|Candidate.mkv", name: "Candidate", canonical_id: "m:candidate:default" };
+  assert.ok(rooms.suggestFile(room.id, proposer, a).ok);
+  assert.ok(rooms.suggestFile(room.id, host, { key: "705|Other.mkv" }).ok);
+  assert.ok(rooms.startPoll(room.id, host).ok);
+  assert.ok(rooms.vote(room.id, voter, a.key).ok);
+  assert.ok(rooms.finishPollNow(room.id, host).ok);
+  assert.ok(rooms.closeRoom(room.id, host).ok);
+  stats.flushStatsSync();
+  const pick = events(new Date().getUTCFullYear()).find(e => e.roomId === room.id && e.type === "party_pick");
+  assert.equal(pick.proposedBy, proposer.id);
+  assert.equal(pick.winnerTid, "cid:m:candidate:default");
+  assert.deepEqual(pick.votes, { [voter.id]: pick.winnerTid });
+  assert.equal(pick.participantsCount, 4);
+});
+
+test("API рекапа проверяет сезон, аккаунт и публикацию, сохраняя доступ к приватности", async t => {
+  const express = require("express");
+  const uid = users.findOrCreateUser({ id: "50901", username: "Viewer" }, "admin").id;
+  let now = Date.UTC(2030, 11, 15, 20, 59);
+  t.mock.method(Date, "now", () => now);
+  for (const year of [2029, 2030, 2031]) {
+    const ts = Date.UTC(year, 0, 5);
+    const fixture = Array.from({ length: 3 }, (_, i) =>
+      watch("magnet:" + (510 + i), ts + i * 2400_000, 2400, { uid, tz: "Europe/Moscow" }));
+    fs.writeFileSync(path.join(config.STATS_DIR, `events-${year}.jsonl`), fixture.map(event => JSON.stringify(event)).join("\n") + "\n");
+  }
+  const app = express();
+  app.use(express.json({ limit: "20kb" }));
+  app.use((req, res, next) => {
+    if (req.get("X-Test-Session") === "discord") {
+      req.session = { authenticated: true, uid };
+      req.activity = true;
+    }
+    if (req.get("X-Test-Session") === "shared") req.session = { authenticated: true };
+    next();
+  });
+  app.use(recapRouter);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = globalThis.fetch;
+  const discordConfig = {
+    DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN,
+    DISCORD_GUILD_ID: config.DISCORD_GUILD_ID,
+    DISCORD_OWNER_ID: config.DISCORD_OWNER_ID,
+    DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL,
+    RECAP_FORCE_OPEN: config.RECAP_FORCE_OPEN
+  };
+  t.after(() => Object.assign(config, discordConfig));
+  config.DISCORD_BOT_TOKEN = "test-bot";
+  config.DISCORD_GUILD_ID = "123456789";
+  config.DISCORD_OWNER_ID = "50901";
+  config.RECAP_FORCE_OPEN = false;
+  let voiceLookups = 0;
+  t.mock.method(require("axios"), "get", async () => {
+    voiceLookups++;
+    return { data: { channel_id: "987654321" } };
+  });
+  const targets = [];
+  let sent;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    targets.push(url);
+    assert.ok(options.body instanceof FormData);
+    sent = JSON.parse(options.body.get("payload_json"));
+    assert.equal(options.body.get("files[0]").type, "image/png");
+    return new Response(null, { status: targets.length === 1 ? 403 : 204 });
+  });
+  const tz = "Europe/Moscow";
+  const session = { "X-Test-Session": "discord", "X-Suslik-Tz": tz };
+  const list = () => client(base + "/api/recap/years", { headers: session });
+  const read = year => client(base + "/api/recap?year=" + year, { headers: session });
+  const closed = { error: "Итоги года откроются 16 декабря." };
+  const notReady = { error: "Итоги за этот год ещё не готовы." };
+  async function expectError(response, status, json) {
+    const result = await response;
+    assert.equal(result.status, status);
+    assert.deepEqual(await result.json(), json);
+  }
+  const shareWithoutPng = year => client(base + "/api/recap/share?year=" + year, { method: "POST", headers: session });
+  assert.equal((await client(base + "/api/recap/years")).status, 401);
+  assert.equal((await client(base + "/api/recap/years", { headers: { "X-Test-Session": "shared" } })).status, 403);
+  await expectError(list(), 403, closed);
+  await expectError(read(2030), 403, closed);
+  await expectError(shareWithoutPng(2030), 403, closed);
+  now = Date.UTC(2030, 11, 15, 21);
+  assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2030 });
+  assert.deepEqual(await (await list()).json(), { years: [2030, 2029] });
+  const response = await read(2030);
+  const result = await response.json();
+  assert.equal(result.totalHours, 2);
+  assert.ok(result.archetype.title);
+  assert.equal((await client(base + "/api/admin/stats-health", { headers: session })).status, 200);
+
+  const png = Buffer.alloc(33);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  png.writeUInt32BE(13, 8);
+  png.write("IHDR", 12);
+  png.writeUInt32BE(1280, 16);
+  png.writeUInt32BE(720, 20);
+  const share = (query = "year=2030") => client(base + "/api/recap/share?" + query, {
+    method: "POST", headers: { ...session, "Content-Type": "image/png" }, body: png
+  });
+  config.DISCORD_RECAP_WEBHOOK_URL = "";
+  assert.equal((await share()).status, 503);
+  config.DISCORD_RECAP_WEBHOOK_URL = discordConfig.DISCORD_RECAP_WEBHOOK_URL;
+  assert.equal((await share("year=2031")).status, 404);
+  assert.equal((await share("year=2030&mode=voice")).status, 502);
+  assert.equal((await share()).status, 200);
+  assert.equal(voiceLookups, 1);
+  assert.deepEqual(targets, [
+    "https://discord.com/api/v10/channels/987654321/messages", config.DISCORD_RECAP_WEBHOOK_URL
+  ]);
+  assert.match(sent.content, /Итоги 2030 года от <@50901>: \*\*2 ч\*\*/);
+  assert.deepEqual(sent.allowed_mentions, { parse: [], users: ["50901"] });
+  assert.equal((await share()).status, 429);
+  await stats.flushJournal();
+  assert.equal(events(2030).filter(e => e.uid === uid && e.act === "recap_share").length, 1);
+
+  now = Date.UTC(2031, 0, 5, 20, 59);
+  assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2030 });
+  assert.deepEqual(await (await list()).json(), { years: [2030, 2029] });
+  assert.equal((await read(2029)).status, 200);
+  await expectError(read(2031), 404, notReady);
+  await expectError(shareWithoutPng(2031), 404, notReady);
+  config.RECAP_FORCE_OPEN = true;
+  await expectError(read(2031), 404, notReady);
+  config.RECAP_FORCE_OPEN = false;
+  now = Date.UTC(2031, 0, 5, 21);
+  await expectError(list(), 403, closed);
+  await expectError(read(2030), 403, closed);
+  await expectError(shareWithoutPng(2030), 403, closed);
+
+  now = Date.UTC(2031, 2, 10);
+  config.RECAP_FORCE_OPEN = true;
+  assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2031 });
+  assert.deepEqual(await (await list()).json(), { years: [2031, 2030, 2029] });
+  assert.equal((await read(2031)).status, 200);
+  config.RECAP_FORCE_OPEN = false;
+  await expectError(list(), 403, closed);
+  stats.onAction(uid, "add_magnet", "magnet:510");
+  await stats.flushJournal();
+  assert.ok(events(2031).some(e => e.uid === uid && e.act === "add_magnet"));
+  const opt = await client(base + "/api/recap/opt-out", {
+    method: "POST", headers: { ...session, "Content-Type": "application/json" }, body: '{"enabled":true}'
+  });
+  assert.deepEqual(await opt.json(), { enabled: true });
+  assert.equal(users.getUser(uid).recap_opt_out, true);
+  assert.equal((await client(base + "/api/recap/history", { method: "DELETE", headers: session })).status, 204);
+});
+
+test("платформа определяется для привязанных устройств, Activity и веб-сессий", () => {
+  function device({ name, ua, activity, session, client }) {
+    return stats.requestMeta({
+      get: key => ({ "User-Agent": ua, "X-Suslik-Client": client })[key],
+      activity, session, device: name ? { name } : undefined
+    }).dev;
+  }
+
+  assert.equal(device({ name: "Suslik Media Windows", ua: "Mozilla/5.0" }), "desktop-qt");
+  assert.equal(device({ name: "Suslik Media Android", ua: "okhttp/4.12.0" }), "android");
+  assert.equal(device({ name: "Suslik Media TV", ua: "okhttp/4.12.0" }), "android-tv");
+  assert.equal(device({ name: "Suslik Media Samsung TV" }), "tizen");
+  assert.equal(device({ ua: "okhttp/4.12.0" }), "android");
+  assert.equal(device({ ua: "Android BRAVIA" }), "android-tv");
+  assert.equal(device({ ua: "Mozilla/5.0", session: { authenticated: true }, client: "unknown" }), "web");
+  assert.equal(device({ ua: "Mozilla/5.0" }), null);
+  assert.equal(device({ activity: true, name: "Suslik Media Windows" }), "discord");
+  assert.equal(device({ activity: true, name: "Suslik Media Windows", client: "tizen" }), "tizen");
+});
+
+test("сырые имена совпадают с запросами постера, а алиасы повышают ранг", () => {
+  const name = "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.H.265-FLUX";
+  assert.equal(stats.rawTid(name), stats.rawTid("Dune Part Two"));
+  assert.equal(stats.rawTid("2012 (2009)"), stats.rawTid("2012"));
+  assert.equal(stats.rawTid("Example.Movie.WEB-DL.x264.mkv"), stats.rawTid("Example Movie"));
+
+  for (const [seasonOrEditionA, seasonOrEditionB] of [
+    ["s:show_s1:default", "s:show_s2:default"],
+    ["m:show_2022:theatrical", "m:show_2022:directors_cut"]
+  ]) {
+    const title = "Alias test " + seasonOrEditionA;
+    const a = "cid:" + seasonOrEditionA;
+    const b = "cid:" + seasonOrEditionB;
+    stats.identify({ cid: seasonOrEditionA, name: title });
+    stats.identify({ cid: seasonOrEditionB, name: title });
+    assert.equal(stats.resolveTid(stats.rawTid(title)), a);
+    assert.equal(stats.resolveTid(b), b);
+  }
+
+  const raw = stats.rawTid("Three alias levels");
+  const magnet = stats.identify({ name: "Three alias levels", magnetId: 817 });
+  stats.identify({ name: "Three alias levels", magnetId: 818 });
+  assert.equal(stats.resolveTid(magnet), "magnet:817");
+  assert.equal(stats.resolveTid("magnet:818"), "magnet:818");
+  stats.linkAlias(magnet, "cid:m:three_alias_levels:default");
+  stats.linkAlias("cid:m:three_alias_levels:default", "tmdb:movie:819");
+  assert.equal(stats.resolveTid(raw), "tmdb:movie:819");
+});
+
+test("жанры TMDB стабильны в баннере, а кэш-хит восстанавливает карточку", async t => {
+  const axios = require("axios");
+  const tmdb = {
+    id: 821, media_type: "tv", name: "Фантастический сериал", original_name: "Recap Genre Show",
+    original_language: "ru", poster_path: "/recap-genre.jpg", genre_ids: [10765]
+  };
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) return { data: { results: [tmdb] } };
+    if (url.endsWith("/tv/821")) {
+      return { data: { genres: [{ id: 10765, name: "НФ и фэнтези" }], episode_run_time: [] } };
+    }
+    return { data: {} };
+  });
+
+  const release = "Recap.Genre.Show.2022.1080p.WEB-DL";
+  const tid = "tmdb:tv:821";
+  stats.identify({ magnetId: 822, name: release });
+  const base = await searchPoster(tmdb.original_name);
+  assert.deepEqual(base.genres, ["фантастика и фэнтези"]);
+  assert.equal(stats.resolveTid("magnet:822"), tid);
+  const updatedAt = stats.titles.metaUpdatedAt;
+  const hero = await searchPoster(tmdb.original_name, { hero: true });
+  assert.deepEqual(hero.genres, base.genres);
+  assert.equal(stats.titles.metaUpdatedAt, updatedAt);
+
+  delete stats.titles.items[tid];
+  await searchPoster(tmdb.original_name);
+  assert.deepEqual(stats.titles.items[tid].genres, base.genres);
+  assert.equal(axios.get.mock.calls.filter(({ arguments: [url] }) => url.endsWith("/search/multi")).length, 1);
+});
+
+test("разрешение файла не превращается в сезон, а аниме и ffprobe учитываются", () => {
+  const files = [
+    ["831|Film.720x400.mkv", null, null],
+    ["832|Film.704x396.mkv", null, null],
+    ["833|[SubsPlease] Frieren - 04 (1080p).mkv", null, 4],
+    ["834|Show/Season 2/E03.mkv", 2, 3],
+    ["835|feature.mkv", null, null]
+  ];
+  const { store } = require("../src/services/mediatags");
+  store.set("835", { t: ["Dolby Vision"], meta: { w: 3840, h: 2160 }, at: T });
+  try {
+    for (const [key] of files) {
+      tick("u_830", key, T, 60_000);
+      tick("u_830", key, T + 10_000, 70_000);
+    }
+    stats.flushStatsSync();
+  } finally {
+    store.delete("835");
+  }
+  const watched = events().filter(event => event.type === "watch" && event.uid === "u_830");
+  assert.deepEqual(watched.map(({ fileKey, s, e }) => [fileKey, s, e]), files);
+  assert.equal(watched.at(-1).qual, "4k-hdr");
+  const { titles } = recap.aggregate(watched, "u_830", 2027);
+  assert.equal(titles.find(title => title.tid === "magnet:831").kind, "movie");
+  assert.equal(titles.find(title => title.tid === "magnet:833").kind, "tv");
+});
+
+test("инвалидация работает при отсутствующем каталоге статистики", async t => {
+  const original = fs.promises.readdir;
+  t.mock.method(fs.promises, "readdir", (directory, ...args) => directory === config.STATS_DIR
+    ? Promise.reject(Object.assign(new Error("Missing stats directory"), { code: "ENOENT" }))
+    : original(directory, ...args));
+  await recap.invalidateUser("u_840");
+});

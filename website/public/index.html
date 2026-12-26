@@ -396,7 +396,8 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=42">
+<link rel="stylesheet" href="redesign.css?v=44">
+<link rel="stylesheet" href="recap.css?v=3">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
   html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 34px; height: 34px; margin: -17px 0 0 -17px; z-index: 50;
@@ -510,6 +511,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
         <button type="button" class="side-cat secondary" data-cat="cartoon"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><circle cx="6" cy="5.5" r="2.5"/><circle cx="18" cy="5.5" r="2.5"/><path d="M9 12h.01M15 12h.01M9 16c1.5 1.5 4.5 1.5 6 0"/></svg></span><span class="side-name">Мультфильмы</span><span class="side-count">0</span></button>
         <button type="button" class="side-cat secondary" data-cat="other"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 11.5h.01M15 11.5h.01M9 15.5c1.5 1.2 4.5 1.2 6 0"/></svg></span><span class="side-name">Другое</span><span class="side-count">0</span></button>
         <div class="side-caption">Сервис</div>
+        <button type="button" id="sideRecap" class="side-cat secondary side-service" hidden><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></svg></span></button>
         <button type="button" id="sideAppsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true">⇩</span><span class="side-name">Приложения</span></button>
         <button type="button" id="sideSessionsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="side-name">Сессии</span></button>
       </nav>
@@ -534,6 +536,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
           </div>
           <div><h2>Suslik Media</h2><p data-i18n="app.tagline">Медиатека, поиск и просмотр фильмов онлайн.</p></div>
         </div>
+        <button id="mobileRecap" class="secondary" type="button" hidden></button>
         <button id="mobileSessions" class="secondary btn-logout-mobile" type="button" aria-label="Активные сессии">Сессии</button>
         <button id="mobileLogout" class="secondary btn-logout-mobile" type="button">Выйти</button>
       </div>
@@ -632,6 +635,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
       </section>
 
       <section id="sessionsTab" class="hidden">
+        <div id="recapPrivacy"></div>
         <div class="panel sessions-panel">
           <div class="sessions-head">
             <div><h2>Активные сессии</h2><p class="sessions-hint">Браузеры и устройства (ПК, ТВ), где выполнен вход в ваш аккаунт. Завершите сессию, если не узнаёте устройство.</p></div>
@@ -729,19 +733,26 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
 <script src="searchcore.js"></script>
+<script src="recap.js?v=4"></script>
 <script>
 
 const $ = id => document.getElementById(id);
 // Сайт лежит в <база>/media/, API — в <база>/api/; база — корень домена или путь сервера (docs/MIGRATION.md)
 const API_ROOT = new URL(".", location.href).pathname.replace(/\/media\/$/, "/").replace(/\/$/, "");
 const apiUrl = p => typeof p === "string" && p.startsWith("/api/") ? API_ROOT + p : p;
+const recap = SMRecap.create({ client: "web", url: apiUrl, translate: (key, fallback) => tr("recap." + key, fallback) });
+recap.addEntry($("sideRecap"));
+recap.addEntry($("mobileRecap"), "compact");
+recap.mountPrivacy($("recapPrivacy"));
+window.addEventListener("i18nready", recap.refreshLabels);
 async function api(path, options={}) {
-  const response = await fetch(apiUrl(path), { credentials:"same-origin", ...options, headers:{"Content-Type":"application/json", ...(options.headers||{})} });
+  const syncHeaders = /^\/api\/sync(?:[/?]|$)/.test(path) ? SMRecap.headers("web") : {};
+  const response = await fetch(apiUrl(path), { credentials:"same-origin", ...options, headers:{"Content-Type":"application/json", ...syncHeaders, ...(options.headers||{})} });
   const data = await response.json().catch(()=>({error:"Некорректный ответ сервера"}));
   if (!response.ok) throw new Error(data.error || `Не удалось выполнить запрос (${response.status})`);
   return data;
 }
-function showApp(authenticated) { document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
+function showApp(authenticated) { if (!authenticated) recap.setSession({}); document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
 // In the app (1.2+) the library is native: the hidden web copy is not loaded at all.
 function webLibraryNeeded(){ return !document.documentElement.classList.contains("suslik-native"); }
 async function checkSession() {
@@ -758,10 +769,11 @@ async function checkSession() {
   if ($("discordLoginBtn")) $("discordLoginBtn").href = discordStartUrl();
 
   try {
-    const data = await api("/api/session");
+    const data = await api("/api/session", { headers: SMRecap.headers("web") });
     sessionUser = data.authenticated ? data.user || null : null;
     discordEnabled = Boolean(data.discord_enabled);
     showApp(data.authenticated);
+    if (data.authenticated) recap.setSession(data);
     if (!data.discord_enabled && $("discordLoginArea")) {
       $("discordLoginArea").style.display = "none";
     }
@@ -1782,7 +1794,7 @@ function groupLibraryVersions(list){
     const kind=kind0==="movie"?"m":"s";
     // год принятого ответа ИИ важнее года в имени раздачи: «Dune.2021» и «Dune.BDRip» — одна плитка
     const aiYear=m.aiTitle&&m.aiTitle.status==="accepted"&&m.aiTitle.year;
-    const year=aiYear?[null,String(aiYear)]:/\b(19\d{2}|20\d{2})\b/.exec(m.name||"");
+    const year=aiYear?[null,String(aiYear)]:/(?<!\d)(19\d{2}|20\d{2})(?!\d)/.exec(m.name||"");
     const poster=posterPathOf(m);
     const keys=[];
     if(poster) keys.push(kind+"|poster|"+poster);
@@ -1805,10 +1817,10 @@ function tileTitle(m){
   for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&h.r) return h.r; }
   return displayTitle(m);
 }
-// Ответ о постере, сохранённый до русских названий (без r): спросить ещё раз
-function posterTitleUnknown(m){
+// Первичный запрос ещё не проверен или его ответ был сохранён без русского названия (без r).
+function primaryPosterUnknown(m){
   const q=getPosterQueries(m)[0], h=q&&posterDb()[q.toLowerCase()];
-  return !!(h&&h.u&&h.r===undefined);
+  return !!(q&&(!h||(h.u&&h.r===undefined)));
 }
 function posterPathOf(m){
   const db=posterDb();
@@ -1821,7 +1833,7 @@ async function fillPosterPaths(){
   if(fillPostersRunning||!cachedLibrary||!cachedLibrary.length) return;
   fillPostersRunning=true;
   try{
-    const todo=[...new Set(cachedLibrary.filter(m=>Number(m.statusCode)===4&&(!posterPathOf(m)||posterTitleUnknown(m))).map(m=>getPosterQueries(m)[0]).filter(Boolean))].slice(0,80);
+    const todo=[...new Set(cachedLibrary.filter(m=>Number(m.statusCode)===4&&(!posterPathOf(m)||primaryPosterUnknown(m))).map(m=>getPosterQueries(m)[0]).filter(Boolean))].slice(0,80);
     for(const q of todo){ await getPoster(q); await wait(120); }
     if(todo.length) renderLibrary(false);
   }catch{} finally{ fillPostersRunning=false; }
@@ -1836,7 +1848,7 @@ const LATEST_YEAR=new Date().getFullYear()+2;
 function extractYear(name){
   const s=String(name||"");
   const b=/[(\[{](19\d{2}|20\d{2})[)\]}]/.exec(s); if(b&&Number(b[1])<=LATEST_YEAR) return Number(b[1]);
-  for(const m of s.matchAll(/\b(19\d{2}|20\d{2})\b/g)) if(Number(m[1])<=LATEST_YEAR) return Number(m[1]);
+  for(const m of s.matchAll(/(?<!\d)(19\d{2}|20\d{2})(?!\d)/g)) if(Number(m[1])<=LATEST_YEAR) return Number(m[1]);
   return null;
 }
 function releaseYear(m){
@@ -2237,8 +2249,9 @@ function psHead(s,magnet,label,token){
     s.querySelector(".ps-coll-sub").textContent=kind+" • "+filmCountRu(films.length)+(years.length?" • "+(lo===hi?lo:lo+"–"+hi):"");
     s.querySelector(".ps-coll-note span").textContent=(kind==="Сборник"?"Найден ":"Найдена ")+kind.toLowerCase()+". Выберите фильм для просмотра.";
   }
-  const pq=(magnet&&aiPosterQuery(magnet))||base; // постер и описание — по оригиналу с годом, если ИИ его дал
-  getPoster(pq).then(u=>{
+  const queries=magnet?getPosterQueries(magnet):[base];
+  const pq=queries[0]||base;
+  getFirstPoster(queries).then(u=>{
     if(!u||token!==playSheetToken) return;
     s._poster=apiUrl(u); for(const img of s.querySelectorAll(".ps-poster img, .ps-film-art img")) img.src=s._poster;
   }).catch(()=>{});
@@ -2501,14 +2514,14 @@ function getPosterQueries(m) {
 }
 function computePosterQueries(m) {
   const base = displayTitle(m);
-  const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
-  if (main) {
-    const mainName = String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop();
-    const mainBase = escapeTitle(mainName);
-    if (mainBase && !queries.includes(mainBase)) queries.push(mainBase);
-  }
-  return queries;
+  const mainName = main ? String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop() : "";
+  const ai = m.aiTitle;
+  const aiQuery = aiPosterQuery(m);
+  const year = base.trim() && !(ai && ai.status === "accepted" && ai.year) && playableKind(m) === "movie"
+    ? extractYear(m.name) || extractYear(mainName) : null;
+  const first = year ? (aiQuery || base) + " (" + year + ")" : aiQuery;
+  return [...new Set([first, base, aiQuery, mainName && escapeTitle(mainName)].filter(Boolean))];
 }
 function isAnimationKnown(m) {
   const db = getAnimDb();
@@ -2652,13 +2665,24 @@ function renderLibrary(animate=true) {
     renderLibraryNow(animate);
   });
 }
-// Поиск по медиатеке: «ё» как «е», точки, подчёркивания и скобки — как пробелы («the odyssey» находит «The.Odyssey»)
+// Поиск по медиатеке: «ё» как «е», точки, подчёркивания и скобки — как пробелы («the odyssey» находит «The.Odyssey»), плюс транслит («завод» находит «Zavod_2018»)
 const searchNorm = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[._\-–—:;,!?'"«»()[\]{}|/\\]+/g, " ").replace(/\s+/g, " ").trim();
+const TRANSLIT_RU = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i", й: "y",
+  к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f",
+  х: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sch", ъ: "", ы: "y", ь: "", э: "e", ю: "yu", я: "ya"
+};
+const translitFold = norm => String(norm || "").replace(/[а-яё]/g, ch => TRANSLIT_RU[ch] ?? ch).replace(/shch/g, "sch").replace(/kh/g, "h").replace(/yo/g, "e");
 // Где ищем: название на плитке (русское из ответа о постере — «Пассажиры» у «Passengers.2016…»), имя раздачи,
 // принятое название ИИ и оригинальное, пути файлов
 function searchText(m) {
   const ai = m.aiTitle && m.aiTitle.status === "accepted" ? [m.aiTitle.base, m.aiTitle.original] : [];
   return searchNorm([tileTitle(m), displayTitle(m), m.name, ...ai, ...(m.files || []).map(f => f.path)].filter(Boolean).join(" \n "));
+}
+function matchesLibrarySearch(m, needle, foldedNeedle) {
+  if (!needle) return true;
+  const hay = searchText(m);
+  return hay.includes(needle) || (Boolean(foldedNeedle) && translitFold(hay).includes(foldedNeedle));
 }
 function renderLibraryNow(animate=true) {
   const target=$("libraryResults"), query=$("librarySearch") ? $("librarySearch").value.trim().toLowerCase() : "";
@@ -2674,8 +2698,9 @@ function renderLibraryNow(animate=true) {
   const sort = $("librarySort") ? $("librarySort").value : "newest";
 
   const needle = searchNorm(query);
+  const foldedNeedle = needle ? translitFold(needle) : "";
   let filtered = cachedLibrary.filter(m => {
-    if (needle && !searchText(m).includes(needle)) return false;
+    if (needle && !matchesLibrarySearch(m, needle, foldedNeedle)) return false;
     if (onlyReady && Number(m.statusCode) !== 4) return false;
     if (activeCategory === "mine") { if (!m.mine) return false; }
     else if (activeCategory !== "all" && getItemCategory(m) !== activeCategory) return false;
@@ -2743,8 +2768,7 @@ function renderLibraryNow(animate=true) {
     for (const t of collapseTags(getItemTags(magnet))) { const x = document.createElement("span"); x.className = "tile-badge badge-tag " + (t.startsWith("Dolby") ? "badge-dv" : t === "HDR" ? "badge-hdr" : "badge-dts"); x.textContent = t; badges.append(x); }
     if (versions) { const vb = document.createElement("span"); vb.className = "tile-badge badge-type badge-ver"; vb.textContent = versionsWord(versions.length); badges.append(vb); }
     art.append(badges);
-    const videoFile = (magnet.files || []).find(f => /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i.test(f.path || ""));
-    const posterQueries = [...new Set([aiPosterQuery(magnet), displayTitle(magnet), videoFile ? escapeTitle(videoFile.name || videoFile.path.split("/").pop()) : ""].filter(Boolean))];
+    const posterQueries = getPosterQueries(magnet);
 
     if(old && old.tile){
       const prevImg=old.tile.querySelector(".tile-art img");
@@ -2761,10 +2785,10 @@ function renderLibraryNow(animate=true) {
       art.prepend(img);
     }
     whenVisible(tile, ()=>(async()=>{
-      let url=null;
-      for (const q of posterQueries) { url=await getPoster(q); if(url) break; }
+      const url=await getFirstPoster(posterQueries);
       const shown=tileTitle(magnet); title.textContent=shown; if(name) name.textContent=shown; // русское название TMDB пришло с постером
-      if(url && art.isConnected && !art.querySelector("img")){
+      const currentImg=art.querySelector("img");
+      if(url && art.isConnected && currentImg?.getAttribute("src")!==apiUrl(url)){
         const img=document.createElement("img"); img.alt="Постер: "+(posterQueries[0]||magnet.name); img.decoding="async";
         img.onerror=()=>{ img.remove(); art.classList.add("poster-missing"); };
         // Плитка ~170–260 px: на телефоне хватает w342 (меньше трафика и декодирования), на ПК/retina — w500.
@@ -2773,7 +2797,7 @@ function renderLibraryNow(animate=true) {
         img.src=apiUrl(url);
         try { if (img.decode) await img.decode(); else if (!img.complete) await new Promise(resolve=>{img.onload=resolve;img.onerror=resolve;}); } catch {}
         if (!img.complete || !img.naturalWidth) { img.remove(); art.classList.add("poster-missing"); return; }
-        if (art.isConnected) { art.prepend(img); requestAnimationFrame(()=>{ if(img.isConnected) img.classList.add("poster-loaded"); }); }
+        if (art.isConnected) { currentImg?.remove(); art.prepend(img); requestAnimationFrame(()=>{ if(img.isConnected) img.classList.add("poster-loaded"); }); }
       }
     })().catch(()=>{}).finally(()=>{
       if (tile.isConnected) tile.classList.remove("mosaic-pending");
@@ -2901,6 +2925,13 @@ async function getPoster(title) {
     return u;
   }).catch(()=>null);
   posterCache.set(key,task); return task;
+}
+async function getFirstPoster(queries) {
+  for (const q of queries) {
+    const url = await getPoster(q);
+    if (url) return url;
+  }
+  return null;
 }
 async function signedMirror(link,name=""){
   // Players have no session cookie, so the server signs a time-limited mirror URL for this link.

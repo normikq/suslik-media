@@ -64,6 +64,15 @@ function getUser(id) {
   return usersMap.get(id) || null;
 }
 
+async function setRecapOptOut(id, enabled) {
+  const user = usersMap.get(id);
+  if (!user || typeof enabled !== "boolean") return false;
+  user.recap_opt_out = enabled;
+  saveUsers();
+  await saveUsers.flushAsync();
+  return true;
+}
+
 function getUserByDiscordId(discordId) {
   const dId = String(discordId);
   for (const u of usersMap.values()) {
@@ -314,6 +323,7 @@ function adoptDevice(sdevId, userId) {
 module.exports = {
   SHARED_USER,
   getUser,
+  setRecapOptOut,
   getUserByDiscordId,
   findOrCreateUser,
   touchUser,

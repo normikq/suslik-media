@@ -79,13 +79,14 @@ Window {
                 onSelect: (t) => win.select(t)
                 onChooseCategory: (c) => { if (win.tab === 1) minePage.category = c; else libraryPage.category = c }
                 onSettings: settingsSheet.open = true
+                onRecapRequested: recapSheet.open = true
                 onLogout: lib.logout()
             }
 
             Item {
                 id: pages
-                // сверху — место под свой заголовок окна (TitleBar): кнопки окна не заходят на шапку страницы
-                anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: 22; bottom: parent.bottom }
+                // сверху — место под свой заголовок окна (TitleBar): прокрутка страниц не заходит под кнопки окна
+                anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: titleBar.visible ? titleBar.height : 0; bottom: parent.bottom }
                 clip: true
                 Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
                 Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
@@ -169,6 +170,7 @@ Window {
     }
     Dialogs { id: dialogs; anchors.fill: parent; defaultPage: win.tab === 1 ? minePage.model : libraryPage.model }
     SettingsSheet { id: settingsSheet; anchors.fill: parent }
+    RecapSheet { id: recapSheet; anchors.fill: parent }
     WhatsNew { id: releases; anchors.fill: parent }
     // Экран плеера: вылет из постера и отлёт обратно (Main.kt + ExitFlight.kt). playerPresence: 0 — медиатека, 1 — плеер.
     property real playerPresence: 0
@@ -314,6 +316,7 @@ Window {
         width: parent.width
         visible: !windowMode.fullscreen && !windowMode.mini
         shown: !player.open || !playerLoader.item || playerLoader.item.barsShown
+        plate: !player.open && win.playerPresence === 0
         // в плеере слева его кнопки «Назад» и «Поверх окон» (до 118 px)
         dragLeft: player.open ? 130 : 0
         onActivity: if (player.open && playerLoader.item) playerLoader.item.poke()
@@ -350,7 +353,7 @@ Window {
     onSignedInChanged: if (signedIn) { updater.check(); whatsNewDelay.start() }
     Timer { id: whatsNewDelay; interval: 700; onTriggered: updater.loadWhatsNew() }
 
-    // проверка вёрстки без мыши: SM_OPEN=play:<id>:<путь> | versions:<id>,<id> | settings | add[:film|audio:<magnet>]
+    // проверка вёрстки без мыши: SM_OPEN=play:<id>:<путь> | versions:<id>,<id> | settings | recap | add[:film|audio:<magnet>]
     // | search:<запрос> | discover[:запрос] | trackers[:вкладка] | together[:create|<код>] | toast:<текст>
     Timer {
         running: Ui.env("SM_OPEN") !== ""
@@ -360,6 +363,7 @@ Window {
             if (a[0] === "play") dialogs.play_(Number(a[1]), a.slice(2).join(":"))
             else if (a[0] === "versions") dialogs.versions(libraryPage.model, "Версии", a[1].split(",").map(Number))
             else if (a[0] === "settings") { settingsSheet.open = true; if (a[1]) settingsSheet.scrollTo(Number(a[1])) }
+            else if (a[0] === "recap") recapSheet.open = true
             else if (a[0] === "add") {
                 win.select(3)
                 if (a[1] === "audio") { addPage.mode = 1; addPage.audioModel.addInput(a.slice(2).join(":")) }
@@ -378,7 +382,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: win.signedIn && win.tab <= 1 && !player.open && !party.guest && !dialogs.modalOpen && !settingsSheet.open && !releases.open
+        enabled: win.signedIn && win.tab <= 1 && !player.open && !party.guest && !dialogs.modalOpen && !settingsSheet.open && !recapSheet.open && !releases.open
         onActivated: (win.tab === 1 ? minePage : libraryPage).focusSearch()
     }
     Shortcut {
