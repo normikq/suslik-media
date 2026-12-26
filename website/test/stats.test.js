@@ -94,6 +94,52 @@ test("sync совместим с миллисекундами, 2×, перемо
   });
 });
 
+test("копии прогресса сохраняются в sync, а журнал учитывает просмотр один раз", () => {
+  const year = 2034;
+  const start = Date.UTC(year, 1, 1);
+  const file = "810|Film.1080p.mkv";
+  const variant = "811|Film.2160p.mkv";
+  const cid = "m:variant_test:default";
+
+  for (const [uid, dev, offset] of [["u_810", "android", 0], ["u_811", "desktop-qt", 3]]) {
+    for (const elapsed of [0, 60_000]) {
+      const at = start + elapsed;
+      const pos = 10_000 + elapsed;
+      sync.apply(uid, { watch: [{ key: file, pos, len: 5_400_000, at, cid }] }, at, { dev });
+      sync.apply(uid, { watch: [{ key: variant, pos, len: 5_400_000, at: at + offset, cid }] }, at + offset, { dev });
+    }
+    assert.deepEqual(sync.changesSince(uid).watch.map(({ key, pos }) => [key, pos]), [
+      [file, 70_000], [variant, 70_000]
+    ]);
+
+    // После реальной смены версии следующее обновление приходит только от нового файла.
+    sync.apply(uid, { watch: [
+      { key: variant, pos: 100_000, len: 5_400_000, at: start + 90_000, cid }
+    ] }, start + 90_000, { dev });
+  }
+
+  const series = "s:variant_test_s1:default";
+  for (const elapsed of [0, 60_000]) {
+    // Одинаковое время само по себе не делает две записи копиями.
+    tick("u_813", file, start + elapsed, 10_000 + elapsed, { cid });
+    tick("u_813", variant, start + elapsed, 90_000 + elapsed, { cid });
+    for (const episode of [1, 2]) {
+      tick("u_812", `812|Show.S01E0${episode}.mkv`, start + elapsed, 10_000 + elapsed, { cid: series });
+    }
+  }
+
+  stats.expireSessions(start + 990_000);
+  stats.flushStatsSync();
+  for (const uid of ["u_810", "u_811"]) {
+    assert.deepEqual(events(year).filter(event => event.uid === uid).map(({ fileKey, watchedSec, qual }) =>
+      [fileKey, watchedSec, qual]), [[file, 60, "1080p"], [variant, 30, "4k"]]);
+  }
+  assert.deepEqual(events(year).filter(event => event.uid === "u_812").map(({ e, watchedSec }) =>
+    [e, watchedSec]), [[1, 60], [2, 60]]);
+  assert.deepEqual(events(year).filter(event => event.uid === "u_813").map(({ fileKey, watchedSec }) =>
+    [fileKey, watchedSec]), [[file, 60], [variant, 60]]);
+});
+
 test("алиасы объединяют избранное, просмотр и карточку TMDB", () => {
   const magnet = "magnet:48120";
   const cid = "cid:m:dune_2024:default";

@@ -22,6 +22,7 @@ const DEVICES = new Set(["desktop-qt", "android", "android-tv", "tizen", "web", 
 const ACTIONS = new Set(["add_magnet", "favorite", "custom_audio", "ai_discovery", "recap_share"]);
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
 const TID_RE = /^(?:tmdb:(?:movie|tv):\d+|cid:.{1,200}|magnet:\d{1,20}|raw:[a-f0-9]{12})$/;
+const VARIANT_TIMESTAMP_TOLERANCE_MS = 20;
 const sessions = new Map();
 const anchorsAfter = new Map();
 const queue = new Map();
@@ -265,8 +266,26 @@ function episodeOf(fileKey) {
 }
 
 function saveSession(session) {
-  const { prevAtMs, receivedAt, ...event } = session;
+  const { prevAtMs, receivedAt, lastProgress, ...event } = session;
   if (event.watchedSec > 0) enqueue(event);
+}
+
+function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
+  const titleId = resolveTid(tid);
+  const knownMovie = episode.e === null && /^(?:tmdb:movie:|cid:m:)/.test(titleId);
+  if (!knownMovie && (episode.s === null || episode.e === null)) return false;
+
+  // Android reuses the timestamp. Desktop can stamp the two copies separately.
+  const tolerance = dev === "desktop-qt" ? VARIANT_TIMESTAMP_TOLERANCE_MS : 0;
+  for (const other of sessions.values()) {
+    if (other.uid === uid && other.fileKey !== fileKey && other.dev === dev
+      && other.s === episode.s && other.e === episode.e
+      && Math.abs(other.prevAtMs - next.a) <= tolerance
+      && Math.abs(other.receivedAt - receivedAt) < 900_000
+      && other.lastProgress.p === next.p && other.lastProgress.l === next.l
+      && resolveTid(other.tid) === titleId) return true;
+  }
+  return false;
 }
 
 function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
@@ -274,13 +293,17 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   if (!canRecord(uid) || next.a <= cutoff) return;
   const magnetId = fileKey.split("|")[0];
   const tid = identify({ magnetId, cid: next.cid });
+  const episode = episodeOf(fileKey);
+  const dev = DEVICES.has(meta.dev) ? meta.dev : null;
+  const receivedAt = next.c ?? Date.now();
   const posSec = Math.floor(next.p / 1000);
   const durSec = next.l > 0 ? Math.floor(next.l / 1000) : null;
   const key = uid + ":" + fileKey;
   let session = sessions.get(key);
   if (session && next.a < session.prevAtMs) return;
+  if (isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) return;
   if (session && (next.a - session.prevAtMs > 1800_000 || resolveTid(session.tid) !== resolveTid(tid)
-    || next.c - session.receivedAt >= 900_000)) {
+    || receivedAt - session.receivedAt >= 900_000)) {
     saveSession(session);
     session = null;
   }
@@ -288,7 +311,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     const anchor = old && old.a > cutoff
       && next.a > old.a && next.a - old.a <= 1800_000 ? old : next;
     session = {
-      type: "watch", uid, fileKey, tid, ...episodeOf(fileKey),
+      type: "watch", uid, fileKey, tid, ...episode,
       ts: anchor.a, endTs: anchor.a, prevAtMs: anchor.a,
       watchedSec: 0, maxPosSec: Math.floor(anchor.p / 1000), durSec: null
     };
@@ -301,8 +324,9 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     session.maxPosSec = posSec;
   }
   Object.assign(session, trackMeta(tracks, fileKey, magnetId), {
-    prevAtMs: next.a, endTs: next.a, receivedAt: next.c ?? Date.now(),
-    durSec: durSec ?? session.durSec, dev: DEVICES.has(meta.dev) ? meta.dev : null,
+    prevAtMs: next.a, endTs: next.a, receivedAt,
+    lastProgress: { p: next.p, l: next.l },
+    durSec: durSec ?? session.durSec, dev,
     tz: normalizeTz(meta.tz)
   });
 }
