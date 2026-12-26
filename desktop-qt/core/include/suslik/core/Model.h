@@ -171,6 +171,8 @@ QString tileTitle(const LibraryItem &item, const std::function<std::optional<QSt
 QString episodeLabel(const QString &base, const Season &s, const Episode &e);
 std::optional<Season> watchedSeason(const LibraryItem &item, const QString &path);
 QList<LibraryItem> prepareItems(const QList<Magnet> &list);
+/// Поиск по медиатеке: с нормализацией разделителей/«ё» и транслитом («завод 2018» находит «Zavod_2018_...»).
+bool matchesLibrarySearch(const LibraryItem &item, const QString &displayTitle, const QString &query);
 /// «Сезоны 1–3 · 24 серии» (или «3 фильма» для сборника).
 QString seriesLine(const Playable &series);
 

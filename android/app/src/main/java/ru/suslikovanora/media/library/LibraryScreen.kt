@@ -366,9 +366,9 @@ fun LibraryScreen(
     val all = store.items
     val source = if (mineOnly) all.filter { it.m.mine } else all
     val filtered = remember(source, query, category, Animation.version, store.titleVersion) {
-        val q = query.trim().lowercase()
-        // the Russian title from TMDB is searched too: «дюна» finds «Dune.2021.2160p»
-        var list = if (q.isEmpty()) source else source.filter { it.searchText.contains(q) || store.titleOf(it).lowercase().contains(q) }
+        val q = query.trim()
+        // the Russian title from TMDB and translit are searched too: «дюна» finds «Dune.2021.2160p», «завод» finds «Zavod_2018»
+        var list = if (q.isEmpty()) source else source.filter { matchesLibrarySearch(it, store.titleOf(it), q) }
         if (category != Category.All) {
             list = list.filter { itemCategory(it) == category }
         }

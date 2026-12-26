@@ -465,3 +465,18 @@ test('smartQualityScore и qualityScore: шкала разрешения и ко
   assert.equal(vProbed.label.indexOf('4K') === 0, true);
   assert.equal(vProbed.score, 400);
 });
+
+test('matchesLibrarySearch: транслит и разделители («завод 2018» находит «Zavod_2018_...»)', () => {
+  const [zavod] = M.prepareItems([mag([file(0, 'Zavod_2018_WEB-DL 1080p.mkv', 4000)], { id: 1, name: 'Zavod_2018_WEB-DL 1080p.mkv' })]);
+  assert.equal(M.matchesLibrarySearch(zavod, 'Комендантский час', 'завод'), true);
+  assert.equal(M.matchesLibrarySearch(zavod, 'Комендантский час', 'Завод 2018'), true);
+  assert.equal(M.matchesLibrarySearch(zavod, 'Комендантский час', 'zavod 2018'), true);
+  assert.equal(M.matchesLibrarySearch(zavod, 'Комендантский час', 'интерстеллар'), false);
+
+  const [kholop] = M.prepareItems([mag([file(0, 'Kholop.2019.1080p.mkv', 4000)], { id: 2, name: 'Kholop.2019.1080p.mkv' })]);
+  assert.equal(M.matchesLibrarySearch(kholop, 'Kholop', 'холоп 2019'), true);
+
+  const [ruFile] = M.prepareItems([mag([file(0, 'Завод.mkv', 4000)], { id: 3, name: 'Завод (2018) 1080p' })]);
+  assert.equal(M.matchesLibrarySearch(ruFile, 'Завод', 'zavod 2018'), true);
+  assert.equal(M.matchesLibrarySearch(ruFile, 'Завод', ''), true);
+});

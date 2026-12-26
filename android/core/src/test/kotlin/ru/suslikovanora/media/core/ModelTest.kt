@@ -749,4 +749,21 @@ class ModelTest {
         assertEquals("", vUnknown.quality)
         assertEquals(false, vUnknown.label.contains("1080p"))
     }
+
+    @Test
+    fun matchesLibrarySearchSupportsTranslitAndSeparators() {
+        val name = "Zavod_2018_WEB-DL 1080p.mkv"
+        val zavod = prepareItems(listOf(Magnet(1L, name, "Ready", 4, 0, 0, listOf(aiFile(0, name, 4000)), true))).first()
+        assertTrue(matchesLibrarySearch(zavod, "Комендантский час", "завод"))
+        assertTrue(matchesLibrarySearch(zavod, "Комендантский час", "Завод 2018"))
+        assertTrue(matchesLibrarySearch(zavod, "Комендантский час", "zavod 2018"))
+        assertFalse(matchesLibrarySearch(zavod, "Комендантский час", "интерстеллар"))
+
+        val kholop = prepareItems(listOf(Magnet(2L, "Kholop.2019.1080p.mkv", "Ready", 4, 0, 0, listOf(aiFile(0, "Kholop.2019.1080p.mkv", 4000)), true))).first()
+        assertTrue(matchesLibrarySearch(kholop, "Kholop", "холоп 2019"))
+
+        val ruFile = prepareItems(listOf(Magnet(3L, "Завод (2018) 1080p", "Ready", 4, 0, 0, listOf(aiFile(0, "Завод.mkv", 4000)), true))).first()
+        assertTrue(matchesLibrarySearch(ruFile, "Завод", "zavod 2018"))
+        assertTrue(matchesLibrarySearch(ruFile, "Завод", ""))
+    }
 }

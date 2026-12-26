@@ -636,6 +636,60 @@ fun prepareItems(list: List<Magnet>): List<LibraryItem> = list.map { m ->
     )
 }
 
+private val SEARCH_SEP = Regex("""[._\-–—:;,!?'"«»()\[\]{}|/\\\s]+""")
+
+private fun searchNorm(s: String): String =
+    s.lowercase(Locale.ROOT).replace('ё', 'е').replace(SEARCH_SEP, " ").trim()
+
+private fun translitFold(norm: String): String {
+    val sb = StringBuilder(norm.length)
+    for (c in norm) {
+        when (c) {
+            'а' -> sb.append('a')
+            'б' -> sb.append('b')
+            'в' -> sb.append('v')
+            'г' -> sb.append('g')
+            'д' -> sb.append('d')
+            'е', 'ё', 'э' -> sb.append('e')
+            'ж' -> sb.append("zh")
+            'з' -> sb.append('z')
+            'и' -> sb.append('i')
+            'й', 'ы' -> sb.append('y')
+            'к' -> sb.append('k')
+            'л' -> sb.append('l')
+            'м' -> sb.append('m')
+            'н' -> sb.append('n')
+            'о' -> sb.append('o')
+            'п' -> sb.append('p')
+            'р' -> sb.append('r')
+            'с' -> sb.append('s')
+            'т' -> sb.append('t')
+            'у' -> sb.append('u')
+            'ф' -> sb.append('f')
+            'х' -> sb.append('h')
+            'ц' -> sb.append("ts")
+            'ч' -> sb.append("ch")
+            'ш' -> sb.append("sh")
+            'щ' -> sb.append("sch")
+            'ъ', 'ь' -> {}
+            'ю' -> sb.append("yu")
+            'я' -> sb.append("ya")
+            else -> sb.append(c)
+        }
+    }
+    return sb.toString().replace("shch", "sch").replace("kh", "h").replace("yo", "e")
+}
+
+/** Library search: normalizes punctuation/«ё» and folds Russian transliteration («завод 2018» finds «Zavod_2018_...»). */
+fun matchesLibrarySearch(item: LibraryItem, displayTitle: String, query: String): Boolean {
+    val nq = searchNorm(query)
+    if (nq.isEmpty()) return true
+    val hay = searchNorm(item.searchText + "\n" + displayTitle)
+    if (nq in hay) return true
+    val tq = translitFold(nq)
+    return tq.isNotEmpty() && tq in translitFold(hay)
+}
+
 private fun episodesRu(n: Int) = "$n " + pluralRu(n, "серия", "серии", "серий")
 
 /** «Сезоны 1–3 · 24 серии» for a series row of the picker («3 фильма» for a collection). */

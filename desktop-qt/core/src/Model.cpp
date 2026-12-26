@@ -831,6 +831,68 @@ QList<LibraryItem> prepareItems(const QList<Magnet> &list) {
     return out;
 }
 
+namespace {
+QString searchNorm(const QString &s) {
+    static const QRegularExpression sep(QStringLiteral(R"([._\-–—:;,!?'"«»()\[\]{}|/\\\s]+)"));
+    QString out = s.toLower();
+    out.replace(QChar(0x0451), QChar(0x0435)); // ё -> е
+    out.replace(sep, QStringLiteral(" "));
+    return out.trimmed();
+}
+
+QString translitFold(const QString &norm) {
+    QString out;
+    out.reserve(norm.size());
+    for (const QChar c : norm) {
+        switch (c.unicode()) {
+        case 0x0430: out += QLatin1Char('a'); break; // а
+        case 0x0431: out += QLatin1Char('b'); break; // б
+        case 0x0432: out += QLatin1Char('v'); break; // в
+        case 0x0433: out += QLatin1Char('g'); break; // г
+        case 0x0434: out += QLatin1Char('d'); break; // д
+        case 0x0435: case 0x0451: case 0x044D: out += QLatin1Char('e'); break; // е, ё, э
+        case 0x0436: out += QStringLiteral("zh"); break; // ж
+        case 0x0437: out += QLatin1Char('z'); break; // з
+        case 0x0438: out += QLatin1Char('i'); break; // и
+        case 0x0439: case 0x044B: out += QLatin1Char('y'); break; // й, ы
+        case 0x043A: out += QLatin1Char('k'); break; // к
+        case 0x043B: out += QLatin1Char('l'); break; // л
+        case 0x043C: out += QLatin1Char('m'); break; // м
+        case 0x043D: out += QLatin1Char('n'); break; // н
+        case 0x043E: out += QLatin1Char('o'); break; // о
+        case 0x043F: out += QLatin1Char('p'); break; // п
+        case 0x0440: out += QLatin1Char('r'); break; // р
+        case 0x0441: out += QLatin1Char('s'); break; // с
+        case 0x0442: out += QLatin1Char('t'); break; // т
+        case 0x0443: out += QLatin1Char('u'); break; // у
+        case 0x0444: out += QLatin1Char('f'); break; // ф
+        case 0x0445: out += QLatin1Char('h'); break; // х
+        case 0x0446: out += QStringLiteral("ts"); break; // ц
+        case 0x0447: out += QStringLiteral("ch"); break; // ч
+        case 0x0448: out += QStringLiteral("sh"); break; // ш
+        case 0x0449: out += QStringLiteral("sch"); break; // щ
+        case 0x044A: case 0x044C: break; // ъ, ь
+        case 0x044E: out += QStringLiteral("yu"); break; // ю
+        case 0x044F: out += QStringLiteral("ya"); break; // я
+        default: out += c; break;
+        }
+    }
+    out.replace(QStringLiteral("shch"), QStringLiteral("sch"));
+    out.replace(QStringLiteral("kh"), QStringLiteral("h"));
+    out.replace(QStringLiteral("yo"), QStringLiteral("e"));
+    return out;
+}
+} // namespace
+
+bool matchesLibrarySearch(const LibraryItem &item, const QString &displayTitle, const QString &query) {
+    const QString nq = searchNorm(query);
+    if (nq.isEmpty()) return true;
+    const QString hay = searchNorm(item.searchText + QLatin1Char('\n') + displayTitle);
+    if (hay.contains(nq)) return true;
+    const QString tq = translitFold(nq);
+    return !tq.isEmpty() && translitFold(hay).contains(tq);
+}
+
 QString seriesLine(const Playable &p) {
     QList<int> nums;
     int eps = 0;

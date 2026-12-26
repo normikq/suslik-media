@@ -296,7 +296,9 @@ async function searchBase(rawQuery, type) {
 
     let match = await findPoster(title);
     let fallbackFailed = false;
-    if (!match || (Number.isFinite(match.vote_count) && match.vote_count < 25)) {
+    const matchIsNearYear = Boolean(match && year && yearOfTmdb(match) !== year);
+    const matchHasWeakVotes = Boolean(match && Number.isFinite(match.vote_count) && match.vote_count < 25);
+    if (!match || matchIsNearYear || matchHasWeakVotes) {
       const cyrillic = latinToCyrillic(title);
       if (cyrillic) {
         const failedBefore = failed;
@@ -305,9 +307,11 @@ async function searchBase(rawQuery, type) {
         if (!match) {
           match = fallback;
         } else if (fallback?.original_language === "ru") {
-          const preservesExactYear = !year || yearOfTmdb(match) !== year || yearOfTmdb(fallback) === year;
+          const fallbackIsExactYear = Boolean(year && yearOfTmdb(fallback) === year);
+          const preservesExactYear = !year || yearOfTmdb(match) !== year || fallbackIsExactYear;
           const votesNeeded = Math.min(25, 3 * Math.max(1, tmdbStat(match, "vote_count")));
-          if (preservesExactYear && tmdbStat(fallback, "vote_count") >= votesNeeded) match = fallback;
+          const upgradesYear = matchIsNearYear && fallbackIsExactYear && tmdbStat(fallback, "vote_count") >= 5;
+          if (upgradesYear || (preservesExactYear && tmdbStat(fallback, "vote_count") >= votesNeeded)) match = fallback;
         }
       }
     }

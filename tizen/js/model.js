@@ -862,13 +862,43 @@
     };
   }
 
+  var SEARCH_SEP = /[._\-–—:;,!?'"«»()[\]{}|/\\\s]+/g;
+  var TRANSLIT_RU = {
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y',
+    'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f',
+    'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya'
+  };
+
+  function searchNorm(s) {
+    return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(SEARCH_SEP, ' ').trim();
+  }
+
+  function translitFold(norm) {
+    var out = '';
+    for (var i = 0; i < norm.length; i++) {
+      var ch = norm[i];
+      out += TRANSLIT_RU[ch] !== undefined ? TRANSLIT_RU[ch] : ch;
+    }
+    return out.replace(/shch/g, 'sch').replace(/kh/g, 'h').replace(/yo/g, 'e');
+  }
+
+  /** Поиск по медиатеке: с нормализацией разделителей/«ё» и транслитом («завод 2018» находит «Zavod_2018_...»). */
+  function matchesLibrarySearch(item, displayTitle, query) {
+    var nq = searchNorm(query);
+    if (!nq) return true;
+    var hay = searchNorm((item && item.searchText ? item.searchText : '') + '\n' + (displayTitle || ''));
+    if (hay.indexOf(nq) >= 0) return true;
+    var tq = translitFold(nq);
+    return !!tq && translitFold(hay).indexOf(tq) >= 0;
+  }
+
   SM.model = {
     parseLibrary: parseLibrary, magnet: magnet, mainVideo: mainVideo, buildPlayable: buildPlayable,
     cleanTitle: cleanTitle, titleKey: titleKey, groupVersions: groupVersions, seriesLine: seriesLine, versionLine: versionLine,
     sortVersions: sortVersions, itemYear: itemYear, itemPart: itemPart, isCollection: isCollection, collectionLabel: collectionLabel,
     qualityScore: qualityScore, smartQualityScore: smartQualityScore, buildPartyVariant: buildPartyVariant, itemSeasons: itemSeasons, nameSeason: nameSeason,
     formatBytes: formatBytes, statusRu: statusRu, episodeLabel: episodeLabel,
-    prepareItems: prepareItems, subtitlesFor: subtitlesFor, externalAudioFor: externalAudioFor,
+    prepareItems: prepareItems, matchesLibrarySearch: matchesLibrarySearch, subtitlesFor: subtitlesFor, externalAudioFor: externalAudioFor,
     isVoiceOverOnly: isVoiceOverOnly, dubLabel: dubLabel, customName: customName, externalChoices: externalChoices, externalIn: externalIn,
     watchKey: watchKey, watchInfo: watchInfo, parseEpisode: parseEpisode, basename: basename, tileTitle: tileTitle
   };

@@ -2665,13 +2665,24 @@ function renderLibrary(animate=true) {
     renderLibraryNow(animate);
   });
 }
-// Поиск по медиатеке: «ё» как «е», точки, подчёркивания и скобки — как пробелы («the odyssey» находит «The.Odyssey»)
+// Поиск по медиатеке: «ё» как «е», точки, подчёркивания и скобки — как пробелы («the odyssey» находит «The.Odyssey»), плюс транслит («завод» находит «Zavod_2018»)
 const searchNorm = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[._\-–—:;,!?'"«»()[\]{}|/\\]+/g, " ").replace(/\s+/g, " ").trim();
+const TRANSLIT_RU = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i", й: "y",
+  к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f",
+  х: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sch", ъ: "", ы: "y", ь: "", э: "e", ю: "yu", я: "ya"
+};
+const translitFold = norm => String(norm || "").replace(/[а-яё]/g, ch => TRANSLIT_RU[ch] ?? ch).replace(/shch/g, "sch").replace(/kh/g, "h").replace(/yo/g, "e");
 // Где ищем: название на плитке (русское из ответа о постере — «Пассажиры» у «Passengers.2016…»), имя раздачи,
 // принятое название ИИ и оригинальное, пути файлов
 function searchText(m) {
   const ai = m.aiTitle && m.aiTitle.status === "accepted" ? [m.aiTitle.base, m.aiTitle.original] : [];
   return searchNorm([tileTitle(m), displayTitle(m), m.name, ...ai, ...(m.files || []).map(f => f.path)].filter(Boolean).join(" \n "));
+}
+function matchesLibrarySearch(m, needle, foldedNeedle) {
+  if (!needle) return true;
+  const hay = searchText(m);
+  return hay.includes(needle) || (Boolean(foldedNeedle) && translitFold(hay).includes(foldedNeedle));
 }
 function renderLibraryNow(animate=true) {
   const target=$("libraryResults"), query=$("librarySearch") ? $("librarySearch").value.trim().toLowerCase() : "";
@@ -2687,8 +2698,9 @@ function renderLibraryNow(animate=true) {
   const sort = $("librarySort") ? $("librarySort").value : "newest";
 
   const needle = searchNorm(query);
+  const foldedNeedle = needle ? translitFold(needle) : "";
   let filtered = cachedLibrary.filter(m => {
-    if (needle && !searchText(m).includes(needle)) return false;
+    if (needle && !matchesLibrarySearch(m, needle, foldedNeedle)) return false;
     if (onlyReady && Number(m.statusCode) !== 4) return false;
     if (activeCategory === "mine") { if (!m.mine) return false; }
     else if (activeCategory !== "all" && getItemCategory(m) !== activeCategory) return false;

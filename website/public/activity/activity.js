@@ -654,19 +654,20 @@
   }
   /** Плитки библиотеки после поиска, категории и сортировки. */
   function libraryList(mineOnly) {
-    var q = (mineOnly ? S.mineQuery : S.query).trim().toLowerCase(),
+    var q = (mineOnly ? S.mineQuery : S.query).trim(),
         cat = mineOnly ? S.mineLib.cat : S.lib.cat,
         sort = mineOnly ? S.mineLib.sort : S.lib.sort;
     var source = mineOnly ? S.shown.filter(function (it) { return it.m.mine; }) : S.shown;
     var list = source.filter(function (it) {
-      if (q && it.searchText.indexOf(q) < 0 && titleOf(it).toLowerCase().indexOf(q) < 0) return false;
+      if (q && !model.matchesLibrarySearch(it, titleOf(it), q)) return false;
       return cat === 'all' || categoryOf(it) === cat;
     });
-    var byId = function (a, b) { return b.m.id - a.m.id; };
-    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru') || byId(a, b); }
-      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a) || byId(a, b); }
-      : sort === 'rating' ? function (a, b) { return ratingOf(b) - ratingOf(a) || byId(a, b); }
-      : byId;
+    if (sort === 'new') return list;
+    var order = new Map(list.map(function (it, i) { return [it, i]; }));
+    var byOrder = function (a, b) { return order.get(a) - order.get(b); };
+    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru') || byOrder(a, b); }
+      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a) || byOrder(a, b); }
+      : function (a, b) { return ratingOf(b) - ratingOf(a) || byOrder(a, b); };
     return list.slice().sort(cmp);
   }
   /** Сведения TMDB нужны всей медиатеке (категории, рейтинг): спрашиваем в фоне, по готовности — перерисовка. */
@@ -1591,7 +1592,7 @@
 
   /** «Сейчас», пока фильм не выбран: последние добавленные — включить или открыть в один клик. */
   function viewFresh() {
-    var list = S.shown.slice().sort(function (a, b) { return b.m.id - a.m.id; }).slice(0, 8);
+    var list = S.shown.slice(0, 8);
     if (!list.length) return null;
     return h('div', { class: 'panel' }, [
       h('div', { class: 'row', style: 'margin-bottom:12px' }, [

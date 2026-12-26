@@ -451,6 +451,22 @@ private slots:
         QCOMPARE(ids(versions.value(1)), (QList<qint64>{1, 2}));
     }
 
+    void matchesLibrarySearchSupportsTranslitAndSeparators() {
+        const QString name = S("Zavod_2018_WEB-DL 1080p.mkv");
+        const auto zavod = prepareItems({magnet(1, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)})}).first();
+        QVERIFY(matchesLibrarySearch(zavod, S("Комендантский час"), S("завод")));
+        QVERIFY(matchesLibrarySearch(zavod, S("Комендантский час"), S("Завод 2018")));
+        QVERIFY(matchesLibrarySearch(zavod, S("Комендантский час"), S("zavod 2018")));
+        QVERIFY(!matchesLibrarySearch(zavod, S("Комендантский час"), S("интерстеллар")));
+
+        const auto kholop = prepareItems({magnet(2, S("Kholop.2019.1080p.mkv"), S("Ready"), 4, 0, 0, {aiFile(0, S("Kholop.2019.1080p.mkv"), 4000)})}).first();
+        QVERIFY(matchesLibrarySearch(kholop, S("Kholop"), S("холоп 2019")));
+
+        const auto ruFile = prepareItems({magnet(3, S("Завод (2018) 1080p"), S("Ready"), 4, 0, 0, {aiFile(0, S("Завод.mkv"), 4000)})}).first();
+        QVERIFY(matchesLibrarySearch(ruFile, S("Завод"), S("zavod 2018")));
+        QVERIFY(matchesLibrarySearch(ruFile, S("Завод"), S("")));
+    }
+
     void acceptedAiOriginalTitleWithYearIsTheFirstPosterQuery() {
         const auto item = prepareItems(parseLibrary(json("{\"magnets\":[{\"id\":1,\"name\":\"Дюна (2021) BDRip\",\"statusCode\":4,\n"
 "            \"files\":[{\"name\":\"Dune.2021.mkv\",\"path\":\"Dune.2021.mkv\",\"type\":\"file\",\"size\":4000,\"sourceLink\":\"https://host/1\"}],\n"

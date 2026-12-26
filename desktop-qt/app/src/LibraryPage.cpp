@@ -311,11 +311,11 @@ void LibraryPage::rebuild() {
     if (!m_lib) return;
     const QList<LibraryItem> &all = m_lib->items();
     // поиск, «только готовые», категория
-    const QString q = m_query.trimmed().toLower();
+    const QString q = m_query.trimmed();
     QList<LibraryItem> list;
     for (const auto &i : all) {
         if (m_mine && !i.m.mine) continue;
-        if (!q.isEmpty() && !i.searchText.contains(q) && !m_lib->titleOf(i).toLower().contains(q)) continue; // «дюна» находит «Dune.2021»
+        if (!q.isEmpty() && !matchesLibrarySearch(i, m_lib->titleOf(i), q)) continue; // «дюна» → «Dune.2021», «завод» → «Zavod_2018»
         if (m_onlyReady && !i.m.ready()) continue;
         if (m_category != 0 && int(m_lib->category(i)) != m_category) continue;
         list << i;
@@ -329,7 +329,7 @@ void LibraryPage::rebuild() {
         if (a.m.favorite != b.m.favorite) return a.m.favorite;
         switch (m_sortBy) {
         case 0: return titles.value(a.m.id) < titles.value(b.m.id);
-        case 1: return a.m.id > b.m.id;
+        case 1: return false; // порядок ответа сервера: новые и передобавленные раздачи сверху
         case 2: return a.m.size > b.m.size;
         default: return false;
         }

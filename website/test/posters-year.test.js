@@ -106,6 +106,20 @@ test("posters: кириллический фолбэк заменяет совп
   }
 });
 
+test("posters: точный год русского оригинала по транслиту побеждает популярное совпадение ±1 год (Zavod 2018 vs Curfew 2019)", async () => {
+  TMDB["zavod2"] = [
+    { id: 40, media_type: "tv", name: "Curfew", original_language: "en", first_air_date: "2019-02-22", poster_path: "/curfew.jpg", vote_count: 160, popularity: 20 }
+  ];
+  TMDB["завод2"] = [
+    { id: 41, media_type: "movie", original_language: "ru", original_title: "Завод", release_date: "2018-09-07", poster_path: "/zavod-ru.jpg", vote_count: 84, popularity: 4 }
+  ];
+  const before = multiQueries.length;
+  const res = await searchPoster("Zavod2 (2018)");
+  assert.deepEqual(multiQueries.slice(before), ["Zavod2", "Завод2"]);
+  assert.equal(res.title_ru, "Завод");
+  assert.equal(res.poster, "/api/poster/img/w500/zavod-ru.jpg");
+});
+
 test("posters: год ±1 подходит, без совпадения — без постера («Айда»: другой год не берём), без года — как раньше", async () => {
   assert.equal((await searchPoster("Frieren Beyond Journey's End (2024)")).poster, "/api/poster/img/w500/frieren.jpg");
   asked.length = 0;
