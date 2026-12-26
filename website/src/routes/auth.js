@@ -21,6 +21,7 @@ const {
   revokeDeviceById
 } = require("../services/users");
 const { readCookie, basePath } = require("../utils/helpers");
+const { recapSession, recapUser } = require("../utils/recap-session");
 
 const router = express.Router();
 
@@ -406,6 +407,7 @@ router.get("/api/session", (req, res) => {
   if (!isAuth) {
     return res.json({
       authenticated: false,
+      ...recapSession(),
       discord_enabled: config.DISCORD_ENABLED,
       password_enabled: config.PASSWORD_AUTH_ENABLED
     });
@@ -417,12 +419,14 @@ router.get("/api/session", (req, res) => {
     name: req.user.name,
     username: req.user.username,
     avatar: req.user.avatar,
-    role: req.user.role
+    role: req.user.role,
+    ...recapUser(req.user)
   };
 
   res.json({
     authenticated: true,
     user: userInfo,
+    ...recapSession(),
     discord_enabled: config.DISCORD_ENABLED,
     // ID приложения Discord (публичный, он и так в ссылке входа): ПК показывает по нему активность в профиле
     discord_client_id: config.DISCORD_CLIENT_ID || "",

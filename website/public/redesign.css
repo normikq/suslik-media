@@ -2217,6 +2217,15 @@ body:has(#appPanel:not(.hidden)) > main > .hero {
 }
 
 /* ===== Боковая панель: коллекции и «Сервис» (как в приложении для ПК) ===== */
+#sideRecap, #mobileRecap {
+  border: 1px solid #ffb02e55;
+  background: #ffb02e16;
+  color: #ffcf82;
+}
+#sideRecap:hover, #mobileRecap:hover { background: #ffb02e28; }
+#sideRecap { justify-content: space-between; }
+#mobileRecap { padding-inline: 9px; white-space: nowrap; }
+#recapPrivacy .recap-privacy { margin-bottom: 12px; }
 .side-collection { display: none; }
 @media (min-width: 901px) {
   html:not(.suslik-native) .side-collection {

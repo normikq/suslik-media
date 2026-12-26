@@ -61,6 +61,65 @@ async function passwordLogin() {
   return res.setCookie.map(c => c.split(";")[0]).find(c => c.startsWith("movieportal.sid="));
 }
 
+test("recap session flags reflect server configuration and Discord privacy preferences", async t => {
+  const keys = ["STATS_ENABLED", "DISCORD_BOT_TOKEN", "DISCORD_GUILD_ID", "DISCORD_RECAP_CHANNEL_ID", "DISCORD_RECAP_WEBHOOK_URL"];
+  const saved = Object.fromEntries(keys.map(key => [key, config[key]]));
+  t.after(() => Object.assign(config, saved));
+  Object.assign(config, {
+    STATS_ENABLED: false, DISCORD_BOT_TOKEN: "bot", DISCORD_GUILD_ID: "",
+    DISCORD_RECAP_CHANNEL_ID: "invalid", DISCORD_RECAP_WEBHOOK_URL: ""
+  });
+  const user = users.findOrCreateUser({ id: "1003", username: "recap" });
+  const { cookie } = seedSession({ uid: user.id });
+  const first = (await call("/api/session", { cookie })).json;
+  assert.equal(first.recap_enabled, false);
+  assert.equal(first.recap_share_enabled, false);
+  assert.equal(first.user.recap_opt_out, false);
+
+  await users.setRecapOptOut(user.id, true);
+  config.STATS_ENABLED = true;
+  config.DISCORD_GUILD_ID = "999";
+  const second = (await call("/api/session", { cookie })).json;
+  assert.equal(second.recap_enabled, true);
+  assert.equal(second.recap_share_enabled, true);
+  assert.equal(second.user.recap_opt_out, true);
+
+  config.DISCORD_BOT_TOKEN = "";
+  config.DISCORD_RECAP_WEBHOOK_URL = "https://example.invalid/webhook";
+  const shared = (await call("/api/session", { cookie: seedSession({}).cookie })).json;
+  assert.equal(shared.recap_share_enabled, true);
+  assert.equal(shared.user.id, "shared");
+  assert.equal(Object.hasOwn(shared.user, "recap_opt_out"), false);
+  const anonymous = (await call("/api/session")).json;
+  assert.equal(anonymous.authenticated, false);
+  assert.equal(anonymous.recap_enabled, true);
+});
+
+test("recap scripts and styles comply with the CSP served on both entry pages", async () => {
+  for (const [url, activity] of [["/", false], ["/?activity", true]]) {
+    const response = await fetch(base + url);
+    const html = await response.text();
+    const csp = response.headers.get("content-security-policy");
+    const script = csp.split("; ").find(rule => rule.startsWith("script-src "));
+    assert.ok(script.includes("'self'"));
+    assert.doesNotMatch(script, /unsafe-inline/);
+    assert.ok(csp.includes("img-src 'self' data: blob: https://cdn.discordapp.com"));
+    assert.doesNotMatch(html, /<[a-z][^<>]*\son[a-z]+\s*=/i);
+    const [, js] = html.match(/<script src="(recap\.js\?v=\w+)"/);
+    const [, css] = html.match(/<link rel="stylesheet" href="(recap\.css\?v=\w+)"/);
+    for (const asset of [js, css]) {
+      if (activity) assert.match(asset, /\?v=[0-9a-f]{10}$/);
+      assert.equal((await fetch(new URL(asset, base))).status, 200);
+    }
+    const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
+    if (activity) assert.equal(inline.length, 0);
+    for (const [, code] of inline) {
+      const hash = crypto.createHash("sha256").update(code.replace(/\r\n?/g, "\n")).digest("base64");
+      assert.ok(script.includes(`'sha256-${hash}'`));
+    }
+  }
+});
+
 test("sessions: only own sessions are listed and revocable", async () => {
   const a = seedSession({ uid: userA.id, meta: { ua: "Firefox/130 Linux", at: Date.now() } });
   const b = seedSession({ uid: userB.id, meta: { ua: "Chrome/130 Windows", at: Date.now() } });

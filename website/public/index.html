@@ -396,7 +396,8 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=42">
+<link rel="stylesheet" href="redesign.css?v=43">
+<link rel="stylesheet" href="recap.css?v=1">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
   html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 34px; height: 34px; margin: -17px 0 0 -17px; z-index: 50;
@@ -510,6 +511,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
         <button type="button" class="side-cat secondary" data-cat="cartoon"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><circle cx="6" cy="5.5" r="2.5"/><circle cx="18" cy="5.5" r="2.5"/><path d="M9 12h.01M15 12h.01M9 16c1.5 1.5 4.5 1.5 6 0"/></svg></span><span class="side-name">Мультфильмы</span><span class="side-count">0</span></button>
         <button type="button" class="side-cat secondary" data-cat="other"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 11.5h.01M15 11.5h.01M9 15.5c1.5 1.2 4.5 1.2 6 0"/></svg></span><span class="side-name">Другое</span><span class="side-count">0</span></button>
         <div class="side-caption">Сервис</div>
+        <button type="button" id="sideRecap" class="side-cat secondary side-service" hidden></button>
         <button type="button" id="sideAppsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true">⇩</span><span class="side-name">Приложения</span></button>
         <button type="button" id="sideSessionsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="side-name">Сессии</span></button>
       </nav>
@@ -534,6 +536,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
           </div>
           <div><h2>Suslik Media</h2><p data-i18n="app.tagline">Медиатека, поиск и просмотр фильмов онлайн.</p></div>
         </div>
+        <button id="mobileRecap" class="secondary" type="button" hidden></button>
         <button id="mobileSessions" class="secondary btn-logout-mobile" type="button" aria-label="Активные сессии">Сессии</button>
         <button id="mobileLogout" class="secondary btn-logout-mobile" type="button">Выйти</button>
       </div>
@@ -632,6 +635,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
       </section>
 
       <section id="sessionsTab" class="hidden">
+        <div id="recapPrivacy"></div>
         <div class="panel sessions-panel">
           <div class="sessions-head">
             <div><h2>Активные сессии</h2><p class="sessions-hint">Браузеры и устройства (ПК, ТВ), где выполнен вход в ваш аккаунт. Завершите сессию, если не узнаёте устройство.</p></div>
@@ -729,19 +733,25 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
 <script src="searchcore.js"></script>
+<script src="recap.js?v=1"></script>
 <script>
 
 const $ = id => document.getElementById(id);
 // Сайт лежит в <база>/media/, API — в <база>/api/; база — корень домена или путь сервера (docs/MIGRATION.md)
 const API_ROOT = new URL(".", location.href).pathname.replace(/\/media\/$/, "/").replace(/\/$/, "");
 const apiUrl = p => typeof p === "string" && p.startsWith("/api/") ? API_ROOT + p : p;
+const recap = SMRecap.create({ client: "web", url: apiUrl, translate: (key, fallback) => tr("recap." + key, fallback) });
+recap.addEntry($("sideRecap"));
+recap.addEntry($("mobileRecap"), "compact");
+recap.mountPrivacy($("recapPrivacy"));
 async function api(path, options={}) {
-  const response = await fetch(apiUrl(path), { credentials:"same-origin", ...options, headers:{"Content-Type":"application/json", ...(options.headers||{})} });
+  const syncHeaders = /^\/api\/sync(?:[/?]|$)/.test(path) ? SMRecap.headers("web") : {};
+  const response = await fetch(apiUrl(path), { credentials:"same-origin", ...options, headers:{"Content-Type":"application/json", ...syncHeaders, ...(options.headers||{})} });
   const data = await response.json().catch(()=>({error:"Некорректный ответ сервера"}));
   if (!response.ok) throw new Error(data.error || `Не удалось выполнить запрос (${response.status})`);
   return data;
 }
-function showApp(authenticated) { document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
+function showApp(authenticated) { if (!authenticated) recap.setSession({}); document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
 // In the app (1.2+) the library is native: the hidden web copy is not loaded at all.
 function webLibraryNeeded(){ return !document.documentElement.classList.contains("suslik-native"); }
 async function checkSession() {
@@ -762,6 +772,7 @@ async function checkSession() {
     sessionUser = data.authenticated ? data.user || null : null;
     discordEnabled = Boolean(data.discord_enabled);
     showApp(data.authenticated);
+    if (data.authenticated) recap.setSession(data);
     if (!data.discord_enabled && $("discordLoginArea")) {
       $("discordLoginArea").style.display = "none";
     }

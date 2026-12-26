@@ -66,6 +66,15 @@ button { font: inherit; color: inherit; }
 .code-pill { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: var(--glass-fill); border: 1px solid var(--glass-edge); cursor: pointer; white-space: nowrap; }
 .code-pill b { font-family: var(--display); letter-spacing: 0.08em; }
 .code-pill small { color: var(--muted); }
+.top .recap-entry {
+  padding: 6px 9px;
+  border: 1px solid #ffb02e55;
+  border-radius: 10px;
+  background: #ffb02e16;
+  color: #ffcf82;
+  white-space: nowrap;
+}
+.top .recap-settings-entry { flex: none; padding-inline: 8px; }
 
 .page { padding: 18px 16px 40px; max-width: 1180px; margin: 0 auto; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; align-items: start; }

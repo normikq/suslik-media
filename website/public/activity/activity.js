@@ -9,6 +9,18 @@
   'use strict';
   var D = window.SMDiscord, model = window.SM.model, SC = window.SM.searchcore;
   var app = document.getElementById('app');
+  var recapLocale = {};
+  var recap = SMRecap.create({
+    client: 'discord',
+    url: function (path) { return path.slice(1); },
+    transport: activityFetch,
+    translate: function (key, fallback) { return recapLocale[key] || fallback; }
+  });
+  var recapEntry = recap.addEntry(document.createElement('button'));
+  recapEntry.type = 'button';
+  var recapSettings = recap.settingsButton();
+  fetch('activity/ru.json').then(function (res) { return res.ok ? res.json() : {}; })
+    .then(function (data) { recapLocale = data.recap || {}; }).catch(function () {});
 
   var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме']];
   var SORTS = [['new', 'Сначала новые'], ['name', 'По названию (А–Я)'], ['year', 'По году (сначала свежие)'], ['rating', 'По рейтингу']];
@@ -122,12 +134,20 @@
   }
 
   // ---- сеть: ключ Activity в заголовке (cookie в iframe Discord не живут) ----
-  function api(path, body, noAuth, retried) {
-    var opts = { method: body === undefined ? 'GET' : 'POST', headers: {} };
-    if (!noAuth && S.token) opts.headers.Authorization = 'Bearer ' + S.token;
+  function activityFetch(path, opts = {}, noAuth, retried) {
+    var headers = { ...opts.headers };
+    if (!noAuth && S.token) headers.Authorization = 'Bearer ' + S.token;
+    return fetch(path, { ...opts, headers }).then(function (res) {
+      if (res.status === 401 && !noAuth && !retried && !opts.signal?.aborted) {
+        return login().then(function () { return activityFetch(path, opts, noAuth, true); });
+      }
+      return res;
+    });
+  }
+  function api(path, body, noAuth) {
+    var opts = { method: body === undefined ? 'GET' : 'POST', headers: SMRecap.headers('discord') };
     if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-    return fetch(path, opts).then(function (res) {
-      if (res.status === 401 && !noAuth && !retried) return login().then(function () { return api(path, body, noAuth, true); });
+    return activityFetch(path, opts, noAuth).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (j) {
         if (!res.ok) { var err = new Error(j.error || ('Ошибка сервера: ' + res.status)); err.userMessage = j.error; err.status = res.status; throw err; }
         return j;
@@ -177,6 +197,7 @@
       S.token = r.token;
       S.site = r.site_url || '';
       S.me = r.user;
+      recap.setSession(r);
       if (r.discord_token) authenticateRpc(r.discord_token, r.discord_scopes);
       else voice.unavailable();
     }).then(function () { loggingIn = null; }, function (e) { loggingIn = null; throw e; });
@@ -854,6 +875,8 @@
       h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Вместе' })]),
       h('div', { class: 'grow' }),
       tabs(),
+      recapEntry,
+      recapSettings,
       h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
         [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
     ]);
@@ -2019,6 +2042,7 @@
     var token = S.token;
     if (!token) return;
     S.token = null;
+    recap.setSession({});
     try {
       fetch('api/auth/discord/activity/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true })
         .catch(function () {});

@@ -60,13 +60,14 @@ setInterval(() => {
 
 async function destination(req) {
   const token = config.DISCORD_BOT_TOKEN;
-  const voice = token && config.DISCORD_GUILD_ID && req.query.mode === "voice"
-    ? await userVoiceChannel(req.user.discord_id).catch(() => null) : null;
-  const channel = voice || config.DISCORD_RECAP_CHANNEL_ID;
+  const toVoice = req.query.mode === "voice";
+  const channel = toVoice
+    ? token && config.DISCORD_GUILD_ID && await userVoiceChannel(req.user.discord_id)
+    : config.DISCORD_RECAP_CHANNEL_ID;
   if (token && /^\d{1,25}$/.test(channel)) {
     return { url: `https://discord.com/api/v10/channels/${channel}/messages`, headers: { Authorization: `Bot ${token}` } };
   }
-  return config.DISCORD_RECAP_WEBHOOK_URL ? { url: config.DISCORD_RECAP_WEBHOOK_URL } : null;
+  return !toVoice && config.DISCORD_RECAP_WEBHOOK_URL ? { url: config.DISCORD_RECAP_WEBHOOK_URL } : null;
 }
 
 function discordText(value) {
@@ -116,7 +117,13 @@ router.post("/api/recap/share", requireLogin, discordAccount, enabled, apiLimite
     }
     pendingShares.add(uid);
     try {
-      const target = await destination(req);
+      let target;
+      try {
+        target = await destination(req);
+      } catch {
+        stats.counters.stats_share_errors++;
+        return fail(res, 502, "Не удалось связаться с Discord.");
+      }
       if (!target) return fail(res, 503, "Публикация в Discord недоступна. Скачайте PNG на устройство.");
       const result = await recap.getRecap(uid, year, stats.validateTz(req.query.fallbackTz));
       if (!result.eligible) return fail(res, 404, "За этот год пока нет итогов.");

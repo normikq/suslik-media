@@ -292,6 +292,42 @@ test("ключ Activity: живёт, отзывается, неизвестны�
   assert.equal(verifyActivityToken(token), null);
 });
 
+test("Activity: OAuth возвращает настройки Recap и настроенные каналы публикации", async t => {
+  const axios = require("axios");
+  const config = require("../src/config");
+  const { setRecapOptOut } = require("../src/services/users");
+  const saved = { DISCORD_ALLOWED_USERS: config.DISCORD_ALLOWED_USERS, DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN,
+    DISCORD_GUILD_ID: config.DISCORD_GUILD_ID, DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL };
+  Object.assign(config, { DISCORD_ALLOWED_USERS: ["1001"], DISCORD_BOT_TOKEN: "", DISCORD_GUILD_ID: "",
+    DISCORD_RECAP_WEBHOOK_URL: "https://example.invalid/webhook" });
+  t.after(() => Object.assign(config, saved));
+  t.mock.method(axios, "post", async url => {
+    if (url.endsWith("/token/revoke")) return {};
+    assert.ok(url.endsWith("/oauth2/token"));
+    return { data: { access_token: "mock", scope: "identify" } };
+  });
+  t.mock.method(axios, "get", async url => {
+    assert.ok(url.endsWith("/users/@me"));
+    return { data: { id: "1001", username: "alice" } };
+  });
+  await setRecapOptOut(alice.id, true);
+  t.after(() => setRecapOptOut(alice.id, false));
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/discord/activity`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: "mock-discord-code" })
+  });
+  assert.equal(response.status, 200);
+  const session = await response.json();
+  assert.equal(session.user.id, alice.id);
+  assert.equal(session.user.recap_opt_out, true);
+  assert.equal(session.recap_enabled, Boolean(config.STATS_ENABLED));
+  assert.equal(session.recap_share_enabled, true);
+  assert.deepEqual(session.recap_share_targets, { voice: false, channel: true });
+});
+
 test("сервер: страница Activity встраивается только в Discord, API — по ключу, /join — код для приложения", async () => {
   const { createApp } = require("../src/app");
   const server = createApp().listen(0, "127.0.0.1");
