@@ -461,6 +461,8 @@ private slots:
         AiTitle ai = *item.m.aiTitle;
         ai.status = S("accepted");
         QCOMPARE(item.withAiTitle(ai).posterQueries.mid(0, 2), (QStringList{S("Dune (2021)"), S("Дюна")}));
+        ai.year.reset();
+        QCOMPARE(item.withAiTitle(ai).posterQueries.mid(0, 2), (QStringList{S("Dune (2021)"), S("Дюна")}));
         const QJsonObject n = json("{\"base\":\"X\",\"original\":null,\"year\":null,\"status\":\"accepted\"}");
         const auto none = parseAiTitle(&n);
         QVERIFY(!none->original);

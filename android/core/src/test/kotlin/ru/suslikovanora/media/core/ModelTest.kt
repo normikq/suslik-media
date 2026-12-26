@@ -629,8 +629,10 @@ class ModelTest {
         assertEquals("Dune", item.m.aiTitle?.original)
         assertEquals(2021, item.m.aiTitle?.year)
         assertFalse("Dune (2021)" in item.posterQueries)
-        val accepted = item.withAiTitle(item.m.aiTitle!!.copy(status = "accepted"))
-        assertEquals(listOf("Dune (2021)", "Дюна"), accepted.posterQueries.take(2))
+        val answer = item.m.aiTitle!!.copy(status = "accepted")
+        val queries = listOf("Dune (2021)", "Дюна")
+        assertEquals(queries, item.withAiTitle(answer).posterQueries.take(2))
+        assertEquals(queries, item.withAiTitle(answer.copy(year = null)).posterQueries.take(2))
         // без оригинала — как раньше; null в JSON — не строка "null"
         val none = parseAiTitle(JSONObject("""{"base":"X","original":null,"year":null,"status":"accepted"}"""))!!
         assertNull(none.original)

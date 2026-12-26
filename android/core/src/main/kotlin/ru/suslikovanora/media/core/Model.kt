@@ -619,8 +619,9 @@ private fun posterQueriesOf(m: Magnet, base: String, playable: Playable): List<S
     val year = if (ai?.year == null && playable is Playable.Movie && base.isNotBlank()) {
         extractYear(m.name) ?: mainName?.let(::extractYear)
     } else null
-    val first = year?.let { "$base ($it)" } ?: ai?.posterQuery
-    return listOfNotNull(first, base, ai?.posterQuery, mainName?.let(::cleanTitle)).distinct()
+    val aiQuery = ai?.posterQuery
+    val first = year?.let { "${aiQuery ?: base} ($it)" } ?: aiQuery
+    return listOfNotNull(first, base, aiQuery, mainName?.let(::cleanTitle)).distinct()
 }
 
 fun prepareItems(list: List<Magnet>): List<LibraryItem> = list.map { m ->

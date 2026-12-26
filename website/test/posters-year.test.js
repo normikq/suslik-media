@@ -85,6 +85,27 @@ test("posters: обратная транслитерация при слабом
   assert.deepEqual(multiQueries.slice(before), ["Zavod", "Завод", "Brat", "Брат"]);
 });
 
+test("posters: кириллический фолбэк заменяет совпадение при достаточном перевесе русского оригинала", async () => {
+  const cases = [
+    { latin: "Raketa", cyrillic: "Ракета", language: "en", votes: 100 },
+    { latin: "Kamen", cyrillic: "Камен", language: "ru", votes: 4 },
+    { latin: "Nebo", cyrillic: "Небо", language: "ru", votes: 9, replace: true },
+    { latin: "Burya", cyrillic: "Буря", language: "ru", votes: 100, fallbackYear: 2019 },
+    { latin: "Luna", cyrillic: "Луна", language: "ru", votes: 0, latinVotes: 0 }
+  ];
+  for (const [i, { latin, cyrillic, language, votes, replace, fallbackYear = 2018, latinVotes = 3 }] of cases.entries()) {
+    TMDB[latin.toLowerCase()] = [
+      { id: 20 + i, media_type: "movie", original_language: "sl", release_date: "2018-01-01", poster_path: "/latin.jpg", vote_count: latinVotes }
+    ];
+    TMDB[cyrillic.toLowerCase()] = [
+      { id: 30 + i, media_type: "movie", original_language: language, release_date: `${fallbackYear}-01-01`, poster_path: "/cyrillic.jpg", vote_count: votes, popularity: 10 }
+    ];
+    const body = await searchPoster(`${latin} (2018)`);
+    assert.deepEqual(multiQueries.slice(-2), [latin, cyrillic]);
+    assert.equal(body.poster, replace ? "/api/poster/img/w500/cyrillic.jpg" : "/api/poster/img/w500/latin.jpg", latin);
+  }
+});
+
 test("posters: год ±1 подходит, без совпадения — без постера («Айда»: другой год не берём), без года — как раньше", async () => {
   assert.equal((await searchPoster("Frieren Beyond Journey's End (2024)")).poster, "/api/poster/img/w500/frieren.jpg");
   asked.length = 0;

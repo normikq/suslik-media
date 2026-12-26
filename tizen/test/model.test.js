@@ -314,10 +314,12 @@ test('buildPlayable: принятые тип и сезон от ИИ', () => {
   assert.deepEqual(M.buildPlayable(mag(two, { name: 'Show', aiTitle: ai('series', 5) })).seasons.map((s) => s.season), [1, 2]);
 });
 
-test('prepareItems: постер — сначала оригинал с годом от ИИ', () => {
+test('prepareItems: постер — сначала оригинал с годом от ИИ или из раздачи', () => {
   const ai = { base: 'Дюна', season: null, kind: 'movie', original: 'Dune', year: 2021, model: 'm', at: 1, status: 'accepted' };
   const it = M.prepareItems([mag([file(0, 'Dune.2021.mkv', 4000)], { name: 'Дюна (2021) BDRip', aiTitle: ai })])[0];
   assert.deepEqual(it.posterQueries.slice(0, 2), ['Dune (2021)', 'Дюна']);
+  const noAiYear = M.prepareItems([mag(it.m.files, { name: it.m.name, aiTitle: Object.assign({}, ai, { year: null }) })])[0];
+  assert.deepEqual(noAiYear.posterQueries.slice(0, 2), ['Dune (2021)', 'Дюна']);
   const sug = M.prepareItems([mag([file(0, 'Dune.2021.mkv', 4000)], { name: 'Дюна (2021) BDRip', aiTitle: Object.assign({}, ai, { status: 'suggested' }) })])[0];
   assert.ok(sug.posterQueries.indexOf('Dune (2021)') < 0);
   const parsed = M.parseLibrary({ magnets: [{ id: 1, name: 'A', statusCode: 4, files: [], aiTitle: { base: 'Дюна', original: ' Dune ', year: 2021, status: 'accepted' } }] })[0];

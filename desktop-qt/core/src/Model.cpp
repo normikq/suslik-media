@@ -373,7 +373,7 @@ QStringList posterQueriesOf(const Magnet &m, const QString &base, const Playable
         if (!year) year = extractYear(mainName);
     }
     QStringList out;
-    if (year) out << QStringLiteral("%1 (%2)").arg(base).arg(*year);
+    if (year) out << QStringLiteral("%1 (%2)").arg(aiQuery.value_or(base)).arg(*year);
     else if (aiQuery) out << *aiQuery;
     out << base;
     if (year && aiQuery) out << *aiQuery;

@@ -2520,7 +2520,7 @@ function computePosterQueries(m) {
   const aiQuery = aiPosterQuery(m);
   const year = base.trim() && !(ai && ai.status === "accepted" && ai.year) && playableKind(m) === "movie"
     ? extractYear(m.name) || extractYear(mainName) : null;
-  const first = year ? base + " (" + year + ")" : aiQuery;
+  const first = year ? (aiQuery || base) + " (" + year + ")" : aiQuery;
   return [...new Set([first, base, aiQuery, mainName && escapeTitle(mainName)].filter(Boolean))];
 }
 function isAnimationKnown(m) {

@@ -254,9 +254,12 @@ async function searchBase(rawQuery, type) {
         const failedBefore = failed;
         const fallback = await findPoster(cyrillic);
         fallbackFailed = !fallback && failed > failedBefore;
-        if (fallback) {
-          const byYear = year && match ? Number(yearOfTmdb(fallback) === year) - Number(yearOfTmdb(match) === year) : 0;
-          if (!match || (byYear || compareTmdbStats(match, fallback)) > 0) match = fallback;
+        if (!match) {
+          match = fallback;
+        } else if (fallback?.original_language === "ru") {
+          const preservesExactYear = !year || yearOfTmdb(match) !== year || yearOfTmdb(fallback) === year;
+          const votesNeeded = Math.min(25, 3 * Math.max(1, tmdbStat(match, "vote_count")));
+          if (preservesExactYear && tmdbStat(fallback, "vote_count") >= votesNeeded) match = fallback;
         }
       }
     }

@@ -748,7 +748,7 @@
       var year = (!ai || !ai.year) && playable.kind === 'movie' && base.trim() ?
         extractYear(m.name) || extractYear(mainName) : null;
       var queries = [];
-      [year ? base + ' (' + year + ')' : aiQuery, base, aiQuery, main ? cleanTitle(mainName) : null].forEach(function (q) {
+      [year ? (aiQuery || base) + ' (' + year + ')' : aiQuery, base, aiQuery, main ? cleanTitle(mainName) : null].forEach(function (q) {
         if (q !== null && queries.indexOf(q) < 0) queries.push(q);
       });
       return {
