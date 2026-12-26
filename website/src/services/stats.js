@@ -70,20 +70,42 @@ function validateTz(value) {
   return null;
 }
 
-function requestMeta(req) {
+function deviceOf(req) {
   const client = req.get("X-Suslik-Client");
+  if (DEVICES.has(client)) return client;
+  if (req.activity) return "discord";
+
+  const name = req.device?.name || "";
+  if (/samsung tv|tizen/i.test(name)) return "tizen";
+  if (/\btv\b/i.test(name)) return "android-tv";
+  if (/android/i.test(name)) return "android";
+  if (/windows|linux|mac|desktop/i.test(name)) return "desktop-qt";
+
   const ua = req.get("User-Agent") || "";
-  const dev = DEVICES.has(client) ? client : req.activity ? "discord"
-    : /Tizen/i.test(ua) ? "tizen"
-      : /Android/i.test(ua) && /TV|BRAVIA|MIBOX|AFT/i.test(ua) ? "android-tv"
-        : /Electron|Qt/i.test(ua) ? "desktop-qt" : null;
-  return { dev, tz: validateTz(req.get("X-Suslik-Tz")) };
+  if (/Tizen/i.test(ua)) return "tizen";
+  if (/Android|okhttp/i.test(ua)) return /TV|BRAVIA|MIBOX|AFT/i.test(ua) ? "android-tv" : "android";
+  if (/Electron|Qt/i.test(ua)) return "desktop-qt";
+  if (req.session?.authenticated && !req.device && /^Mozilla\//i.test(ua)) return "web";
+  return null;
+}
+
+function requestMeta(req) {
+  return { dev: deviceOf(req), tz: validateTz(req.get("X-Suslik-Tz")) };
 }
 
 function rawTid(name) {
   if (typeof name !== "string" || !name.trim()) return null;
   const query = name.trim().slice(0, 160);
-  const clean = (posterQueryVariants(query)[1] || query).normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+  const variant = posterQueryVariants(query)[1] || query;
+  const words = variant.normalize("NFKC").replace(/\.(?:mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i, "")
+    .replace(/[._]+/g, " ");
+  // Match the cleanup used by escapeTitle() before the web client requests a poster.
+  const title = words
+    .replace(/\b(?:2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h[ .]?26[45]|x26[45]|aac|dts|ddp?5?[ .]?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$/i, "")
+    .replace(/[\[\](){}]/g, " ")
+    .replace(/^(.+?\S)\s+\b(?:19|20)\d{2}\b.*$/, "$1")
+    .replace(/[\s-]+$/, "").trim();
+  const clean = (title || words).toLowerCase().replace(/\s+/g, " ").trim();
   return "raw:" + createHash("sha1").update(clean).digest("hex").slice(0, 12);
 }
 
@@ -111,8 +133,10 @@ function linkAlias(from, to, now = Date.now()) {
   if (!enabled || !from || !to || !TID_RE.test(from) || !TID_RE.test(to)) return;
   const left = resolveTid(from);
   const right = resolveTid(to);
-  if (left === right || (rank(left) === 3 && rank(right) === 3)) return;
-  const [alias, target] = rank(left) >= rank(right) ? [right, left] : [left, right];
+  const leftRank = rank(left);
+  const rightRank = rank(right);
+  if (leftRank === rightRank) return;
+  const [alias, target] = leftRank > rightRank ? [right, left] : [left, right];
   // Refuse to extend a malformed chain loaded from disk.
   if (titles.aliases[target] || titles.aliases[alias]) return;
   titles.aliases[alias] = target;
@@ -185,10 +209,13 @@ function trackMeta(tracks, fileKey, magnetId) {
     : /\b(?:ru|rus)|(?:^|[^\p{L}])рус/iu.test(sp) ? "ru"
       : /\b(?:en|eng)|(?:^|[^\p{L}])англ/iu.test(sp) ? "en" : "other";
   const profile = store.get(magnetId);
-  const resolution = parseResolution(tracks?.quality) || profile?.resolution || parseResolution(path);
+  const dimensions = profile?.meta;
+  const streams = dimensions?.w > 0 && dimensions?.h > 0
+    ? [{ codec_type: "video", width: dimensions.w, height: dimensions.h }] : [];
+  const resolution = parseResolution(tracks?.quality) || parseResolution(path, streams);
   const trackTech = parseVideoTech(tracks?.quality);
   const tech = /\bSDR\b/i.test(tracks?.quality || "") || trackTech !== "SDR" ? trackTech
-    : profile?.videoTech || parseVideoTech(path, [], profile?.t || []);
+    : parseVideoTech(path, [], profile?.t || []);
   const qual = resolution === "4K" ? (/^(?:DV|HDR10\+?)$/.test(tech) ? "4k-hdr" : "4k")
     : resolution === "1080p" ? "1080p" : ["720p", "480p"].includes(resolution) ? "720p-sd" : null;
   return { audio, sub, qual };
@@ -211,11 +238,9 @@ function onAction(uid, act, tid, ts = Date.now()) {
 }
 
 function episodeOf(fileKey) {
-  const both = /(?:^|[^a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})|(?:^|\D)(\d{1,3})x(\d{1,4})(?!\d)/i.exec(fileKey);
-  if (both) return { s: Number(both[1] ?? both[3]), e: Number(both[2] ?? both[4]) };
-  const season = /(?:season|сезон)[ ._-]*(\d{1,3})/iu.exec(fileKey);
-  const episode = /(?:^|[^a-z0-9])(?:e|episode|серия)[ ._-]*(\d{1,4})/iu.exec(fileKey);
-  return { s: season ? Number(season[1]) : null, e: episode ? Number(episode[1]) : null };
+  const path = fileKey.slice(fileKey.indexOf("|") + 1);
+  const episode = require("./custom-audio").videoEpisode(path);
+  return { s: episode?.season ?? null, e: episode?.episode ?? null };
 }
 
 function saveSession(session) {

@@ -291,7 +291,20 @@ function cacheFor(year) {
   return entry;
 }
 
-async function build(uid, year, tz) {
+async function readUserEvents(uid, name, signature, scans) {
+  const previous = scans?.get(name);
+  if (previous?.size === signature.size && previous.mtimeMs === signature.mtimeMs) return previous.events;
+
+  const events = [];
+  for await (const event of stats.readEvents(name)) {
+    if (event.uid === uid || event.proposedBy === uid || event.votes?.[uid]
+      || (event.type === "party_segment" && event.members?.some(m => m.uid === uid))) events.push(event);
+  }
+  scans?.set(name, { ...signature, events });
+  return events;
+}
+
+async function build(uid, year, tz, scans) {
   const signature = await stats.filesSignature(year);
   if (!Object.keys(signature).length) return aggregate([], uid, year, tz);
   await stats.loadCutoffs();
@@ -306,19 +319,19 @@ async function build(uid, year, tz) {
   const hit = matches(entry.data) && entry.data.recaps?.[key];
   if (hit && hit.cutoff === cutoff && now - hit.generatedAt < DAY) return hit.recap;
   const events = [];
-  for (const name of Object.keys(signature)) {
-    for await (const event of stats.readEvents(name)) {
-      if (event.uid !== uid && event.proposedBy !== uid && !event.votes?.[uid]
-        && !(event.type === "party_segment" && event.members?.some(m => m.uid === uid))) continue;
+  const start = Date.UTC(year - 1, 11, 30);
+  const end = Date.UTC(year + 1, 0, 2);
+  for (const [name, fileSignature] of Object.entries(signature)) {
+    for (const event of await readUserEvents(uid, name, fileSignature, scans)) {
       const ts = stats.eventTime(event);
-      if (ts >= Date.UTC(year - 1, 11, 30) && ts <= Date.UTC(year + 1, 0, 2)) events.push(event);
+      if (ts >= start && ts <= end) events.push(event);
     }
   }
   // An append, alias update or history deletion during streaming invalidates this snapshot.
   if (stats.titles.metaUpdatedAt !== titlesUpdatedAt || (stats.cutoffs.get(uid) ?? null) !== cutoff
     || JSON.stringify(await stats.filesSignature(year)) !== signatureKey
     || (stats.cutoffs.get(uid) ?? null) !== cutoff || stats.titles.metaUpdatedAt !== titlesUpdatedAt) {
-    return build(uid, year, tz);
+    return build(uid, year, tz, scans);
   }
 
   const recap = aggregate(events, uid, year, tz, cutoff ?? -Infinity);
@@ -330,10 +343,14 @@ async function build(uid, year, tz) {
   return recap;
 }
 
-async function getRecap(uid, year, tz = null) {
+function cachedRecap(uid, year, tz, scans) {
   const key = JSON.stringify([uid, year, tz]);
-  if (!inflight.has(key)) inflight.set(key, build(uid, year, tz).finally(() => inflight.delete(key)));
-  const recap = await inflight.get(key);
+  if (!inflight.has(key)) inflight.set(key, build(uid, year, tz, scans).finally(() => inflight.delete(key)));
+  return inflight.get(key);
+}
+
+async function getRecap(uid, year, tz = null) {
+  const recap = await cachedRecap(uid, year, tz);
   return {
     ...recap,
     peers: recap.peers.map(({ uid: peerId, watchedSec }) => {
@@ -351,14 +368,23 @@ async function getYears(uid, tz) {
     for (const value of [year - 1, year, year + 1]) if (value >= 1000 && value <= 9999) candidates.add(value);
   }
   const years = [];
+  const scans = new Map();
   for (const year of [...candidates].sort((a, b) => b - a)) {
-    if ((await getRecap(uid, year, tz)).eligible) years.push(year);
+    if ((await cachedRecap(uid, year, tz, scans)).eligible) years.push(year);
+    // Lower years can only reference files up to this UTC year.
+    for (const name of scans.keys()) {
+      if (Number(name.slice(7, 11)) > year) scans.delete(name);
+    }
   }
   return years;
 }
 
 async function invalidateUser(uid) {
-  for (const name of await fs.promises.readdir(config.STATS_DIR)) {
+  const files = await fs.promises.readdir(config.STATS_DIR).catch(err => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  for (const name of files || []) {
     const match = /^recap-cache-(\d{4})\.json$/.exec(name);
     if (match) cacheFor(Number(match[1]));
   }
@@ -370,7 +396,7 @@ async function invalidateUser(uid) {
         changed = true;
       }
     }
-    if (changed) {
+    if (changed && files) {
       entry.write();
       await entry.write.flushAsync();
     }

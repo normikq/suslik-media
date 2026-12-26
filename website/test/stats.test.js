@@ -11,6 +11,7 @@ const assert = require("node:assert/strict");
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-stats-test-"));
 process.env.STATS_ENABLED = "true";
 process.env.GEMINI_API_KEY = "";
+process.env.TMDB_API_KEY = "test-tmdb-key";
 process.env.SITE_PASSWORD = "test-password";
 process.env.PASSWORD_AUTH_ENABLED = "true";
 process.env.DISCORD_BOT_TOKEN = "";
@@ -19,6 +20,7 @@ process.env.DISCORD_RECAP_WEBHOOK_URL = "https://discord.com/api/webhooks/123/te
 const config = require("../src/config");
 const stats = require("../src/services/stats");
 const recap = require("../src/services/recap");
+const { searchPoster } = require("../src/services/posters");
 const sync = require("../src/services/sync");
 const rooms = require("../src/services/rooms");
 const users = require("../src/services/users");
@@ -220,7 +222,7 @@ test("forget_user обрезает собственную историю и со
   assert.equal((await recap.getRecap(b.id, 2028)).togetherSec, 900);
 });
 
-test("часовые слоты, Новый год, gzip и битые строки", async () => {
+test("часовые слоты, Новый год, gzip и битые строки", async t => {
   const evening = Date.UTC(2027, 2, 20, 18, 30);
   const night = watch("magnet:2", evening, 10_800, { tz: "Europe/Moscow" });
   const result = recap.aggregate([night], U, 2027);
@@ -242,9 +244,11 @@ test("часовые слоты, Новый год, gzip и битые стро�
 
   const skipped = stats.counters.stats_parse_skipped_lines;
   fs.writeFileSync(file, "broken\n" + JSON.stringify(rows[0]) + "\n");
-  assert.equal((await recap.getRecap(uid, 2027)).totalWatchedSec, 2400);
-  assert.equal(stats.counters.stats_parse_skipped_lines, skipped + 1);
+  const reader = t.mock.method(stats, "readEvents");
   assert.deepEqual(await recap.getYears(uid, null), []);
+  assert.equal(reader.mock.calls.filter(({ arguments: [name] }) => name === "events-2026.jsonl").length, 1);
+  assert.equal(stats.counters.stats_parse_skipped_lines, skipped + 1);
+  assert.equal((await recap.getRecap(uid, 2027)).totalWatchedSec, 2400);
   fs.writeFileSync(file, JSON.stringify(rows[0]) + "\n");
   assert.equal(stats.validateTz("Europe/Moscow"), "Europe/Moscow");
   assert.equal(stats.validateTz("A".repeat(65)), null);
@@ -297,7 +301,7 @@ test("итог голосования записывает победителя 
 
 test("API рекапа проверяет аккаунт и публикует серверную подпись через multipart", async t => {
   const express = require("express");
-  const uid = users.findOrCreateUser({ id: "509", username: "Viewer" }, "admin").id;
+  const uid = users.findOrCreateUser({ id: "50901", username: "Viewer" }, "admin").id;
   const ts = Date.UTC(2030, 0, 5);
   const fixture = Array.from({ length: 3 }, (_, i) =>
     watch("magnet:" + (510 + i), ts + i * 2400_000, 2400, { uid, tz: "Europe/Moscow" }));
@@ -305,7 +309,10 @@ test("API рекапа проверяет аккаунт и публикует �
   const app = express();
   app.use(express.json({ limit: "20kb" }));
   app.use((req, res, next) => {
-    if (req.get("X-Test-Session") === "discord") req.session = { authenticated: true, uid };
+    if (req.get("X-Test-Session") === "discord") {
+      req.session = { authenticated: true, uid };
+      req.activity = true;
+    }
     if (req.get("X-Test-Session") === "shared") req.session = { authenticated: true };
     next();
   });
@@ -315,13 +322,27 @@ test("API рекапа проверяет аккаунт и публикует �
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;
   const client = globalThis.fetch;
+  const discordConfig = {
+    DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN,
+    DISCORD_GUILD_ID: config.DISCORD_GUILD_ID,
+    DISCORD_RECAP_WEBHOOK_URL: config.DISCORD_RECAP_WEBHOOK_URL
+  };
+  t.after(() => Object.assign(config, discordConfig));
+  config.DISCORD_BOT_TOKEN = "test-bot";
+  config.DISCORD_GUILD_ID = "123456789";
+  let voiceLookups = 0;
+  t.mock.method(require("axios"), "get", async () => {
+    voiceLookups++;
+    return { data: { channel_id: "987654321" } };
+  });
+  const targets = [];
   let sent;
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(url, config.DISCORD_RECAP_WEBHOOK_URL);
+    targets.push(url);
     assert.ok(options.body instanceof FormData);
     sent = JSON.parse(options.body.get("payload_json"));
     assert.equal(options.body.get("files[0]").type, "image/png");
-    return new Response(null, { status: 204 });
+    return new Response(null, { status: targets.length === 1 ? 403 : 204 });
   });
   const session = { "X-Test-Session": "discord" };
   assert.equal((await client(base + "/api/recap/years")).status, 401);
@@ -340,12 +361,21 @@ test("API рекапа проверяет аккаунт и публикует �
   png.write("IHDR", 12);
   png.writeUInt32BE(1280, 16);
   png.writeUInt32BE(720, 20);
-  const share = () => client(base + "/api/recap/share?year=2030", {
+  const share = (query = "year=2030") => client(base + "/api/recap/share?" + query, {
     method: "POST", headers: { ...session, "Content-Type": "image/png" }, body: png
   });
+  config.DISCORD_RECAP_WEBHOOK_URL = "";
+  assert.equal((await share()).status, 503);
+  config.DISCORD_RECAP_WEBHOOK_URL = discordConfig.DISCORD_RECAP_WEBHOOK_URL;
+  assert.equal((await share("year=2031")).status, 404);
+  assert.equal((await share("year=2030&mode=voice")).status, 502);
   assert.equal((await share()).status, 200);
-  assert.match(sent.content, /Итоги 2030 года от <@509>: \*\*2 ч\*\*/);
-  assert.deepEqual(sent.allowed_mentions, { parse: [], users: ["509"] });
+  assert.equal(voiceLookups, 1);
+  assert.deepEqual(targets, [
+    "https://discord.com/api/v10/channels/987654321/messages", config.DISCORD_RECAP_WEBHOOK_URL
+  ]);
+  assert.match(sent.content, /Итоги 2030 года от <@50901>: \*\*2 ч\*\*/);
+  assert.deepEqual(sent.allowed_mentions, { parse: [], users: ["50901"] });
   assert.equal((await share()).status, 429);
   await stats.flushJournal();
   assert.equal(events(new Date().getUTCFullYear()).filter(e => e.uid === uid && e.act === "recap_share").length, 1);
@@ -356,4 +386,119 @@ test("API рекапа проверяет аккаунт и публикует �
   assert.deepEqual(await opt.json(), { enabled: true });
   assert.equal(users.getUser(uid).recap_opt_out, true);
   assert.equal((await client(base + "/api/recap/history", { method: "DELETE", headers: session })).status, 204);
+});
+
+test("платформа определяется для привязанных устройств, Activity и веб-сессий", () => {
+  function device({ name, ua, activity, session, client }) {
+    return stats.requestMeta({
+      get: key => ({ "User-Agent": ua, "X-Suslik-Client": client })[key],
+      activity, session, device: name ? { name } : undefined
+    }).dev;
+  }
+
+  assert.equal(device({ name: "Suslik Media Windows", ua: "Mozilla/5.0" }), "desktop-qt");
+  assert.equal(device({ name: "Suslik Media Android", ua: "okhttp/4.12.0" }), "android");
+  assert.equal(device({ name: "Suslik Media TV", ua: "okhttp/4.12.0" }), "android-tv");
+  assert.equal(device({ name: "Suslik Media Samsung TV" }), "tizen");
+  assert.equal(device({ ua: "okhttp/4.12.0" }), "android");
+  assert.equal(device({ ua: "Android BRAVIA" }), "android-tv");
+  assert.equal(device({ ua: "Mozilla/5.0", session: { authenticated: true }, client: "unknown" }), "web");
+  assert.equal(device({ ua: "Mozilla/5.0" }), null);
+  assert.equal(device({ activity: true, name: "Suslik Media Windows" }), "discord");
+  assert.equal(device({ activity: true, name: "Suslik Media Windows", client: "tizen" }), "tizen");
+});
+
+test("сырые имена совпадают с запросами постера, а алиасы повышают ранг", () => {
+  const name = "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.H.265-FLUX";
+  assert.equal(stats.rawTid(name), stats.rawTid("Dune Part Two"));
+  assert.equal(stats.rawTid("2012 (2009)"), stats.rawTid("2012"));
+  assert.equal(stats.rawTid("Example.Movie.WEB-DL.x264.mkv"), stats.rawTid("Example Movie"));
+
+  for (const [seasonOrEditionA, seasonOrEditionB] of [
+    ["s:show_s1:default", "s:show_s2:default"],
+    ["m:show_2022:theatrical", "m:show_2022:directors_cut"]
+  ]) {
+    const title = "Alias test " + seasonOrEditionA;
+    const a = "cid:" + seasonOrEditionA;
+    const b = "cid:" + seasonOrEditionB;
+    stats.identify({ cid: seasonOrEditionA, name: title });
+    stats.identify({ cid: seasonOrEditionB, name: title });
+    assert.equal(stats.resolveTid(stats.rawTid(title)), a);
+    assert.equal(stats.resolveTid(b), b);
+  }
+
+  const raw = stats.rawTid("Three alias levels");
+  const magnet = stats.identify({ name: "Three alias levels", magnetId: 817 });
+  stats.identify({ name: "Three alias levels", magnetId: 818 });
+  assert.equal(stats.resolveTid(magnet), "magnet:817");
+  assert.equal(stats.resolveTid("magnet:818"), "magnet:818");
+  stats.linkAlias(magnet, "cid:m:three_alias_levels:default");
+  stats.linkAlias("cid:m:three_alias_levels:default", "tmdb:movie:819");
+  assert.equal(stats.resolveTid(raw), "tmdb:movie:819");
+});
+
+test("жанры TMDB стабильны в баннере, а кэш-хит восстанавливает карточку", async t => {
+  const axios = require("axios");
+  const tmdb = {
+    id: 821, media_type: "tv", name: "Фантастический сериал", original_name: "Recap Genre Show",
+    original_language: "ru", poster_path: "/recap-genre.jpg", genre_ids: [10765]
+  };
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) return { data: { results: [tmdb] } };
+    if (url.endsWith("/tv/821")) {
+      return { data: { genres: [{ id: 10765, name: "НФ и фэнтези" }], episode_run_time: [] } };
+    }
+    return { data: {} };
+  });
+
+  const release = "Recap.Genre.Show.2022.1080p.WEB-DL";
+  const tid = "tmdb:tv:821";
+  stats.identify({ magnetId: 822, name: release });
+  const base = await searchPoster(tmdb.original_name);
+  assert.deepEqual(base.genres, ["фантастика и фэнтези"]);
+  assert.equal(stats.resolveTid("magnet:822"), tid);
+  const updatedAt = stats.titles.metaUpdatedAt;
+  const hero = await searchPoster(tmdb.original_name, { hero: true });
+  assert.deepEqual(hero.genres, base.genres);
+  assert.equal(stats.titles.metaUpdatedAt, updatedAt);
+
+  delete stats.titles.items[tid];
+  await searchPoster(tmdb.original_name);
+  assert.deepEqual(stats.titles.items[tid].genres, base.genres);
+  assert.equal(axios.get.mock.calls.filter(({ arguments: [url] }) => url.endsWith("/search/multi")).length, 1);
+});
+
+test("разрешение файла не превращается в сезон, а аниме и ffprobe учитываются", () => {
+  const files = [
+    ["831|Film.720x400.mkv", null, null],
+    ["832|Film.704x396.mkv", null, null],
+    ["833|[SubsPlease] Frieren - 04 (1080p).mkv", null, 4],
+    ["834|Show/Season 2/E03.mkv", 2, 3],
+    ["835|feature.mkv", null, null]
+  ];
+  const { store } = require("../src/services/mediatags");
+  store.set("835", { t: ["Dolby Vision"], meta: { w: 3840, h: 2160 }, at: T });
+  try {
+    for (const [key] of files) {
+      tick("u_830", key, T, 60_000);
+      tick("u_830", key, T + 10_000, 70_000);
+    }
+    stats.flushStatsSync();
+  } finally {
+    store.delete("835");
+  }
+  const watched = events().filter(event => event.type === "watch" && event.uid === "u_830");
+  assert.deepEqual(watched.map(({ fileKey, s, e }) => [fileKey, s, e]), files);
+  assert.equal(watched.at(-1).qual, "4k-hdr");
+  const { titles } = recap.aggregate(watched, "u_830", 2027);
+  assert.equal(titles.find(title => title.tid === "magnet:831").kind, "movie");
+  assert.equal(titles.find(title => title.tid === "magnet:833").kind, "tv");
+});
+
+test("инвалидация работает при отсутствующем каталоге статистики", async t => {
+  const original = fs.promises.readdir;
+  t.mock.method(fs.promises, "readdir", (directory, ...args) => directory === config.STATS_DIR
+    ? Promise.reject(Object.assign(new Error("Missing stats directory"), { code: "ENOENT" }))
+    : original(directory, ...args));
+  await recap.invalidateUser("u_840");
 });

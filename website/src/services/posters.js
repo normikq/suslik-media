@@ -92,7 +92,9 @@ async function addBannerExtras(body, match, rawQuery) {
   const ov = typeof details?.overview === "string" ? details.overview.trim() : "";
   if (ov) body.overview = ov.slice(0, 600);
   // Карточка фильма в Discord Activity: жанры по-русски и длительность (у сериала — серии)
-  const genres = (Array.isArray(details?.genres) ? details.genres : []).map(g => (typeof g?.name === "string" ? g.name.trim().toLowerCase() : "")).filter(Boolean);
+  const genres = (Array.isArray(details?.genres) ? details.genres : [])
+    .map(g => GENRES_RU[g?.id] || (typeof g?.name === "string" ? g.name.trim().toLowerCase() : ""))
+    .filter(Boolean);
   if (genres.length) body.genres = genres.slice(0, 4);
   const runtime = Number(details?.runtime) || Number(Array.isArray(details?.episode_run_time) ? details.episode_run_time[0] : 0) || 0;
   if (runtime > 0 && runtime < 1000) body.runtime = Math.round(runtime);
@@ -123,7 +125,7 @@ const heroCache = new Map(); // query|season -> { at, body }
 
 async function searchPoster(rawQuery, opts = {}) {
   const base = await searchBase(rawQuery);
-  if (base.ref && (opts.cid || opts.magnetId)) {
+  if (base.ref) {
     stats.upsertTitleFromTmdb(rawQuery, null, base.body, base.ref, { magnetId: opts.magnetId, cid: opts.cid });
   }
   if (!opts.hero || !base.ref) return base.body;
@@ -250,8 +252,6 @@ async function searchBase(rawQuery) {
       original_language: match.original_language || null,
       animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16)
     } : null;
-
-    if (ref) stats.upsertTitleFromTmdb(rawQuery, match, body, ref);
 
     // «Постера нет» после сбоя сети по части вариантов — не окончательный ответ: не запоминаем, клиент спросит снова.
     if (!match && failed) {

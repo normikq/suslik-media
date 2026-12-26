@@ -749,6 +749,7 @@ module.exports = {
   TRACK_ID_RE,
   checkFormats,
   parseAudioName,
+  videoEpisode,
   titleMatches,
   matchToMovie,
   bdecode,

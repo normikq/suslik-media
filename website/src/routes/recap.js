@@ -13,7 +13,8 @@ const router = express.Router();
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PNG_IHDR = Buffer.from("IHDR");
 const PNG_MAX = 2 * 1024 * 1024;
-const shareAttempts = new Map();
+const shares = new Map();
+const pendingShares = new Set();
 
 function validPng(body) {
   if (!Buffer.isBuffer(body) || body.length < 33 || body.length > PNG_MAX
@@ -44,25 +45,22 @@ function yearOf(req) {
   return typeof year === "string" && /^[1-9]\d{3}$/.test(year) ? Number(year) : null;
 }
 
-function permitShare(uid, now) {
+function shareState(uid, now) {
   const day = new Date(now).toISOString().slice(0, 10);
-  const previous = shareAttempts.get(uid);
-  const count = previous?.day === day ? previous.count : 0;
-  if (count >= 5 || (previous && now - previous.last < 300_000)) return false;
-  shareAttempts.set(uid, { day, count: count + 1, last: now });
-  return true;
+  const previous = shares.get(uid);
+  return { day, count: previous?.day === day ? previous.count : 0, last: previous?.last ?? -Infinity };
 }
 
 setInterval(() => {
   const now = Date.now();
-  for (const [uid, attempt] of shareAttempts) {
-    if (now - attempt.last >= 86_400_000) shareAttempts.delete(uid);
+  for (const [uid, share] of shares) {
+    if (now - share.last >= 86_400_000) shares.delete(uid);
   }
 }, 3600_000).unref();
 
 async function destination(req) {
   const token = config.DISCORD_BOT_TOKEN;
-  const voice = token && config.DISCORD_GUILD_ID && (req.activity || req.query.mode === "voice")
+  const voice = token && config.DISCORD_GUILD_ID && req.query.mode === "voice"
     ? await userVoiceChannel(req.user.discord_id).catch(() => null) : null;
   const channel = voice || config.DISCORD_RECAP_CHANNEL_ID;
   if (token && /^\d{1,25}$/.test(channel)) {
@@ -111,32 +109,44 @@ router.post("/api/recap/share", requireLogin, discordAccount, enabled, apiLimite
     if (!year) return fail(res, 400, "Укажите год в формате YYYY.");
     if (!req.is("image/png") || !validPng(req.body)) return fail(res, 400, "Нужен PNG до 2 МБ и 4096 × 4096 пикселей.");
     const uid = req.user.id;
-    if (!permitShare(uid, Date.now())) return fail(res, 429, "Публиковать итоги можно раз в 5 минут и до 5 раз в сутки.");
-    const target = await destination(req);
-    if (!target) return fail(res, 503, "Публикация в Discord недоступна. Скачайте PNG на устройство.");
-    const result = await recap.getRecap(uid, year, stats.validateTz(req.query.fallbackTz));
-    if (!result.eligible) return fail(res, 404, "За этот год пока нет итогов.");
-    const { title } = await archetype(result);
-    const discordId = uid.slice(2);
-    const hours = Math.round(result.totalHours * 10) / 10;
-    const body = new FormData();
-    body.set("payload_json", JSON.stringify({
-      content: `🎬 Итоги ${year} года от <@${discordId}>: **${hours} ч** · **${result.movies}** фильм. · Архетип: «${discordText(title)}»`,
-      allowed_mentions: { parse: [], users: [discordId] },
-      attachments: [{ id: 0, filename: `recap-${year}.png` }]
-    }));
-    body.set("files[0]", new Blob([req.body], { type: "image/png" }), `recap-${year}.png`);
-    try {
-      const response = await fetch(target.url, {
-        method: "POST", headers: target.headers, body, signal: AbortSignal.timeout(10_000), redirect: "error"
-      });
-      if (!response.ok) throw new Error("Discord status " + response.status);
-    } catch {
-      stats.counters.stats_share_errors++;
-      return fail(res, 502, "Discord не принял карточку.");
+    const now = Date.now();
+    const { count, last } = shareState(uid, now);
+    if (pendingShares.has(uid) || count >= 5 || now - last < 300_000) {
+      return fail(res, 429, "Публиковать итоги можно раз в 5 минут и до 5 раз в сутки.");
     }
-    stats.onAction(uid, "recap_share", null);
-    res.json({ ok: true });
+    pendingShares.add(uid);
+    try {
+      const target = await destination(req);
+      if (!target) return fail(res, 503, "Публикация в Discord недоступна. Скачайте PNG на устройство.");
+      const result = await recap.getRecap(uid, year, stats.validateTz(req.query.fallbackTz));
+      if (!result.eligible) return fail(res, 404, "За этот год пока нет итогов.");
+      const { title } = await archetype(result);
+      const discordId = uid.slice(2);
+      const hours = Math.round(result.totalHours * 10) / 10;
+      const body = new FormData();
+      body.set("payload_json", JSON.stringify({
+        content: `🎬 Итоги ${year} года от <@${discordId}>: **${hours} ч** · **${result.movies}** фильм. · Архетип: «${discordText(title)}»`,
+        allowed_mentions: { parse: [], users: [discordId] },
+        attachments: [{ id: 0, filename: `recap-${year}.png` }]
+      }));
+      body.set("files[0]", new Blob([req.body], { type: "image/png" }), `recap-${year}.png`);
+      try {
+        const response = await fetch(target.url, {
+          method: "POST", headers: target.headers, body, signal: AbortSignal.timeout(10_000), redirect: "error"
+        });
+        if (!response.ok) throw new Error("Discord status " + response.status);
+      } catch {
+        stats.counters.stats_share_errors++;
+        return fail(res, 502, "Discord не принял карточку.");
+      }
+      const at = Date.now();
+      const published = shareState(uid, at);
+      shares.set(uid, { day: published.day, count: published.count + 1, last: at });
+      stats.onAction(uid, "recap_share", null, at);
+      res.json({ ok: true });
+    } finally {
+      pendingShares.delete(uid);
+    }
   }
 );
 

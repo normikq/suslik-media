@@ -175,10 +175,11 @@ find "$data/backups" -maxdepth 1 -type f -name 'stats-????-??-??.tar.gz' -mtime 
 ```
 
 Для январского сжатия журнала прошлого UTC-года добавьте отдельное задание в crontab
-с правом остановить и запустить службу. Остановка через systemd даёт серверу сбросить активные сессии.
+с правом остановить и запустить службу. Дата учитывает стандартное окно офлайн-синхронизации в 10 дней.
+Остановка через systemd даёт серверу сбросить активные сессии.
 
 ```cron
-30 4 3 1 * /usr/local/sbin/suslik-stats-archive /srv/suslik/data suslik-media.service
+30 4 15 1 * /usr/local/sbin/suslik-stats-archive /srv/suslik/data suslik-media.service
 ```
 
 ```bash
