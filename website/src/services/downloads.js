@@ -18,7 +18,7 @@ const downloadOwnerById = new Map(); // magnet id -> ip
 // долгоживущим cookie "sdev" (случайный токен; IP меняется при переходе Wi-Fi <-> мобильная сеть, поэтому
 // на него нельзя опираться). Записи без владельца (добавлены раньше или напрямую в AllDebrid) удалять может любой.
 // Отключить проверку: OWNER_LOCK=false.
-const magnetOwners = new Map(); // magnet id -> { dev, ip, at }
+const magnetOwners = new Map(); // magnet id -> { dev, ip, at, submittedName? }
 try {
   for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(config.OWNERS_FILE, "utf8")))) {
     if (v && typeof v.dev === "string") magnetOwners.set(k, v);
@@ -33,11 +33,20 @@ function setLibraryChangedHook(fn) {
   if (typeof fn === "function") libraryChangedHook = fn;
 }
 
-function recordOwner(id, dev, ip) {
+function recordOwner(id, dev, ip, submittedName) {
   if (id === undefined || id === null) return;
+  const key = String(id);
+  const name = typeof submittedName === "string" ? submittedName.trim().slice(0, 400) : "";
   // Уже известная раздача (AllDebrid вернул тот же id на повторное добавление): владелец остаётся прежним
-  if (magnetOwners.has(String(id))) return;
-  magnetOwners.set(String(id), { dev, ip, at: Date.now() });
+  const owner = magnetOwners.get(key);
+  if (owner) {
+    if (owner.dev === dev && !owner.submittedName && name) {
+      owner.submittedName = name;
+      persistOwners();
+    }
+    return;
+  }
+  magnetOwners.set(key, { dev, ip, at: Date.now(), ...(name && { submittedName: name }) });
   stats.onAction(dev, "add_magnet", "magnet:" + id);
   if (magnetOwners.size > 5000) {
     for (const k of [...magnetOwners.keys()].slice(0, magnetOwners.size - 5000)) {
@@ -102,6 +111,11 @@ function ownedBy(owner) {
   return out;
 }
 
+function submittedDownloadName(id) {
+  const name = magnetOwners.get(String(id))?.submittedName;
+  return typeof name === "string" ? name : undefined;
+}
+
 // Первый вход через Discord: раздачи, добавленные с этого устройства, переходят пользователю
 function adoptOwners(fromDev, toUser) {
   if (!fromDev || fromDev === toUser) return 0;
@@ -148,12 +162,12 @@ function reserveDownloadSlot(req, res) {
   let completed = false;
   return {
     dev,
-    attach(id, ready, { restarting = false } = {}) {
+    attach(id, ready, { restarting = false, submittedName } = {}) {
       if (completed) return;
       completed = true;
       state.pending = Math.max(0, state.pending - 1);
       if (!restarting) {
-        recordOwner(id, dev, ip);
+        recordOwner(id, dev, ip, submittedName);
         // require внутри: shelf сам зависит от этого модуля.
         if (id !== undefined && id !== null) require("./shelf").setOnShelf(dev, id, true);
       }
@@ -191,6 +205,7 @@ module.exports = {
   deleteOwner,
   adoptOwners,
   ownedBy,
+  submittedDownloadName,
   releaseTrackedDownload,
   reserveDownloadSlot,
   cleanupFinishedDownloads,

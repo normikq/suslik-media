@@ -259,6 +259,7 @@
   "library.tolko_gotovye": "Только готовые",
   "downloads.title": "Мои загрузки",
   "downloads.loading": "Проверяем очередь…",
+  "downloads.reading_name": "Получаем название…",
   "downloads.empty": "Очередь пуста",
   "downloads.empty_detail": "Добавленные раздачи появятся здесь.",
   "downloads.unavailable": "Сервер не вернул очередь загрузок.",

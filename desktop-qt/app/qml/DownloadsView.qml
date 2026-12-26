@@ -213,7 +213,7 @@ Item {
                     spacing: 7
                     LampButton {
                         visible: row.problem
-                        enabled_: !row.job.busy
+                        enabled_: !row.job.busy && row.job.name !== ""
                         icon: "search"
                         text: Ui.tx("downloads.alternative")
                         onClicked: view.alternativeRequested(row.job.id, row.job.title, row.job.year)

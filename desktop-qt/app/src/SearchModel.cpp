@@ -379,10 +379,7 @@ void SearchModel::add(const QString &hitId, qint64 alternativeFor) {
             return;
         }
         const bool ready = r.json.value(S("ready")).toBool();
-        if (!ready) {
-            const auto name = r.json.value(S("name")).toString().trimmed();
-            emit self->downloadAccepted(magnetId, name.isEmpty() ? title : name);
-        }
+        if (!ready) emit self->downloadAccepted(magnetId, title);
         self->follow(id, magnetId, ready);
         if (alternativeFor > 0) emit self->alternativeAdded(alternativeFor);
     };

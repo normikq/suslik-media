@@ -68,6 +68,7 @@ private:
     struct Submission { QJsonObject download; QDeadlineTimer deadline; };
     QHash<qint64, Submission> m_recent;
     QHash<qint64, Submission> m_observed;
+    QHash<qint64, QString> m_titleHints;
     QElapsedTimer m_legacyPoll;
     QHash<qint64, bool> m_actions;
     QTimer m_timer;

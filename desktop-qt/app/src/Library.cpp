@@ -887,6 +887,7 @@ void Library::scheduleClassifyAnimation() {
 void Library::classifyAnimation(bool cacheOnly) {
     QStringList todo, legacy;
     for (const auto &item : m_items) {
+        if (!item.m.ready()) continue;
         bool genreKnown = isCartoon(item) || isAnime(item);
         bool posterKnown = false, titleFresh = false;
         for (const QString &q : item.posterQueries) {

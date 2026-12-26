@@ -8,7 +8,7 @@ const config = require("../config");
 const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin, deviceId } = require("../middleware/auth");
 const { adAuth, adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
-const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy } = require("../services/downloads");
+const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy, submittedDownloadName } = require("../services/downloads");
 const { deleteMagnet } = require("../services/cleanup");
 const { getLibrary, libraryChanged, getMagnetStatuses } = require("../services/library");
 
@@ -31,7 +31,7 @@ router.get("/api/downloads", requireLogin, apiLimiter, async (req, res) => {
       const statusCode = statusCodeOf(m);
       if (statusCode === null || statusCode === 4) continue;
       downloads.push({
-        id: Number(m.id), name: m.filename || m.name || `Magnet ${m.id}`,
+        id: Number(m.id), name: m.filename || m.name || `Magnet ${m.id}`, submittedName: submittedDownloadName(m.id),
         statusCode, status: m.status || "", size: metric(m.size), downloaded: metric(m.downloaded),
         downloadSpeed: metric(m.downloadSpeed), seeders: metric(m.seeders)
       });
@@ -100,7 +100,9 @@ router.post("/api/magnets", requireLogin, apiLimiter, async (req, res) => {
   if (!slot) return;
   try {
     const item = await adUploadMagnet(magnet);
-    slot.attach(item.id, Boolean(item.ready) || Number(item.statusCode) === 4);
+    let submittedName;
+    try { submittedName = new URL(magnet).searchParams.get("dn"); } catch {}
+    slot.attach(item.id, Boolean(item.ready) || Number(item.statusCode) === 4, { submittedName });
     const hash = typeof item.hash === "string" ? item.hash.trim().toLowerCase() : null;
     const sha256 = hash ? crypto.createHash("sha256").update(hash).digest("hex") : null;
     res.json({ ok: true, id: item.id, name: item.name || "Magnet", ready: Boolean(item.ready), hash, sha256 });
@@ -134,7 +136,7 @@ router.post(
     if (!slot) return;
     try {
       const item = await adUploadTorrent(bytes, filename);
-      slot.attach(item.id, Boolean(item.ready) || Number(item.statusCode) === 4);
+      slot.attach(item.id, Boolean(item.ready) || Number(item.statusCode) === 4, { submittedName: filename.slice(0, -8) });
       const hash = typeof item.hash === "string" ? item.hash.trim().toLowerCase() : null;
       const sha256 = hash ? crypto.createHash("sha256").update(hash).digest("hex") : null;
       res.json({

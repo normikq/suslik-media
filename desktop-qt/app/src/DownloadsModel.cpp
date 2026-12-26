@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QLocale>
 #include <QPointer>
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -18,6 +19,12 @@ constexpr int ActiveInterval = 5000;
 constexpr int BackgroundInterval = 30000;
 constexpr int NoPeers = 15; // AllDebrid: File not available - no peer
 const QLocale Ru(QLocale::Russian);
+
+QString usableName(const QString &name) {
+    static const QRegularExpression placeholder(S(R"(^\s*(?:(?:no[\s._-]*name|unnamed|unknown|magnet(?:\s+\d+)?|torrent|без названия)(?:\.torrent)?|[\da-f]{40}|[\da-f]{64}|[a-z2-7]{32})\s*$)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    return placeholder.match(name).hasMatch() ? QString() : name.trimmed();
+}
 
 QString stateOf(const QJsonObject &d) {
     const int code = d.value(S("statusCode")).toInt(-1);
@@ -57,6 +64,7 @@ void DownloadsModel::resetSession() {
     m_snapshot = {};
     m_recent.clear();
     m_observed.clear();
+    m_titleHints.clear();
     m_legacyPoll.invalidate();
     beginResetModel();
     m_rows.clear();
@@ -147,11 +155,17 @@ void DownloadsModel::refresh() {
 
 QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
     const auto id = d.value(S("id")).toInteger();
-    const QString name = d.value(S("name")).toString();
     const LibraryItem *item = m_library->item(id);
-    const auto fallback = item ? QList<LibraryItem>() : prepareItems({Magnet{.id = id, .name = name}});
+    const auto libraryName = item ? usableName(item->m.name) : QString();
+    auto name = usableName(d.value(S("name")).toString());
+    if (name.isEmpty()) name = libraryName;
+    if (name.isEmpty()) name = usableName(d.value(S("submittedName")).toString());
+    if (name.isEmpty()) name = m_titleHints.value(id);
+    if (libraryName != name || name.isEmpty()) item = nullptr;
+    const auto fallback = item || name.isEmpty() ? QList<LibraryItem>() : prepareItems({Magnet{.id = id, .name = name}});
     if (!item && !fallback.isEmpty()) item = &fallback.first();
-    const QString title = item ? m_library->titleOf(*item) : name;
+    QString title = item ? m_library->titleOf(*item) : name;
+    if (title.isEmpty()) title = name.isEmpty() ? tx(S("downloads.reading_name")) : name;
     const QString poster = item ? m_library->posterPath(item->posterQueries) : QString();
     const QString year = item ? m_library->yearOf(*item) : QString();
     const QString state = stateOf(d);
@@ -163,10 +177,10 @@ QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
     const double progress = size > 0 && got >= 0 ? std::clamp(double(got) / double(size), 0.0, 1.0) : -1;
     const qint64 minutes = speed > 0 && got >= 0 && size > got ? qint64(std::ceil(double(size - got) / speed / 60)) : 0;
     QString bytes;
-    if (got >= 0) bytes = got == 0 ? S("0") : Ru.formattedDataSize(got, 1, QLocale::DataSizeTraditionalFormat);
+    if (got > 0) bytes = Ru.formattedDataSize(got, 1, QLocale::DataSizeTraditionalFormat);
     if (size > 0) {
         const auto total = Ru.formattedDataSize(size, 1, QLocale::DataSizeTraditionalFormat);
-        bytes = got >= 0 ? tx(S("downloads.bytes_of"), {{"got", bytes}, {"total", total}}) : total;
+        bytes = got >= 0 ? tx(S("downloads.bytes_of"), {{"got", got == 0 ? S("0") : bytes}, {"total", total}}) : total;
     }
     const auto release = ReleaseParser::parse(name);
     const QString releaseYear = year.isEmpty() && release.year ? QString::number(*release.year) : year;
@@ -174,7 +188,7 @@ QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
     if (!releaseYear.isEmpty()) subtitle << releaseYear;
     if (release.resolution != Resolution::UNKNOWN) subtitle << label(release.resolution);
     if (release.ripType != RipType::UNKNOWN) subtitle << label(release.ripType);
-    return {{S("id"), id}, {S("title"), title.isEmpty() ? name : title}, {S("name"), name}, {S("year"), releaseYear},
+    return {{S("id"), id}, {S("title"), title}, {S("name"), name}, {S("year"), releaseYear},
             {S("subtitle"), subtitle.join(S(" · "))}, {S("poster"), poster}, {S("state"), state},
             {S("providerStatus"), d.value(S("status")).toString()}, {S("bytes"), bytes}, {S("progress"), progress},
             {S("speed"), state == S("active") && speed > 0 ? Ru.formattedDataSize(speed, 1, QLocale::DataSizeTraditionalFormat) : QString()},
@@ -212,7 +226,8 @@ void DownloadsModel::syncLegacy() {
 void DownloadsModel::track(qint64 id, const QString &name) {
     if (!m_library || m_library->authenticated() != 1 || id <= 0) return;
     m_observed.remove(id);
-    const QJsonObject queued{{S("id"), id}, {S("name"), name}, {S("statusCode"), 0}};
+    if (const auto title = usableName(name); !title.isEmpty()) m_titleHints.insert(id, title);
+    const QJsonObject queued{{S("id"), id}, {S("statusCode"), 0}};
     m_recent.insert(id, {queued, QDeadlineTimer(120000)});
     renderRows();
     refresh();
@@ -253,8 +268,14 @@ void DownloadsModel::renderRows() {
         } else if (m_legacy || m_recent.contains(it.key())) {
             for (const auto &key : {S("statusCode"), S("status"), S("size"), S("downloaded"), S("seeders"), S("downloadSpeed")})
                 if (status.contains(key)) (*d)[key] = status.value(key);
+            const auto filename = usableName(status.value(S("filename")).toString());
+            if (!filename.isEmpty()) (*d)[S("name")] = filename;
         }
         ++it;
+    }
+    for (auto it = m_titleHints.begin(); it != m_titleHints.end();) {
+        if (!next.contains(it.key())) it = m_titleHints.erase(it);
+        else ++it;
     }
     bool leftQueue = false;
     for (int i = rowCount() - 1; i >= 0; --i) {

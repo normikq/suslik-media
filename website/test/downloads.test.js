@@ -23,10 +23,10 @@ test("Личная очередь: реальные счётчики, повто
   const other = "b".repeat(32);
   recordOwner(102, owner, "127.0.0.1");
   recordOwner(201, other, "127.0.0.1");
-  const stopped = { id: 101, filename: "Example", statusCode: 15, size: 1000, downloaded: 180 };
+  const stopped = { id: 101, filename: "noname", statusCode: 15, size: 1000, downloaded: 180 };
   const magnets = [{ id: 102, statusCode: 4 }, { id: 201, statusCode: 1, downloadSpeed: 123 }];
   const actions = [];
-  t.mock.method(search, "getResult", id => id === "example" && { title: stopped.filename, magnet: "magnet:?xt=urn:btih:example" });
+  t.mock.method(search, "getResult", id => id === "example" && { title: "Example Film 2026", magnet: "magnet:?xt=urn:btih:example" });
   t.mock.method(axios, "post", async (url, form) => {
     if (url.endsWith("/magnet/status")) return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
     if (url.endsWith("/magnet/upload")) {
@@ -68,8 +68,8 @@ test("Личная очередь: реальные счётчики, повто
   assert.equal((await added.json()).id, 101);
   const initial = await request("/api/downloads", owner);
   assert.equal(initial.headers.get("cache-control"), "private, no-store");
-  assert.deepEqual((await initial.json()).downloads.map(d => [d.id, d.statusCode, d.downloaded, d.downloadSpeed]),
-    [[101, 15, 180, null]]);
+  assert.deepEqual((await initial.json()).downloads.map(d => [d.id, d.name, d.submittedName, d.statusCode, d.downloaded, d.downloadSpeed]),
+    [[101, "noname", "Example Film 2026", 15, 180, null]]);
   assert.equal((await request("/api/downloads/101/retry", other, "POST")).status, 403);
   assert.equal((await request("/api/downloads/102/cancel", owner, "POST")).status, 409);
   assert.equal((await request("/api/downloads/101/retry", owner, "POST")).status, 200);
