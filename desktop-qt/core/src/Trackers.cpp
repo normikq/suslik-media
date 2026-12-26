@@ -556,15 +556,15 @@ QString Kinozal::buildMagnet(const QString &infoHash, const QString &title) {
 }
 
 std::optional<QString> Kinozal::formatTrackerCookies(const QJsonArray &cookies, const QString &baseUrl) {
-    QString domain = QUrl(baseUrl).host();
-    if (domain.isEmpty()) domain = S("kinozal.tv");
-    if (domain.startsWith(S("www."))) domain = domain.mid(4);
-    const QString pattern = domain.contains(S("kinozal")) ? S("kinozal") : domain;
+    const QString root = cookieDomain(baseUrl).toLower();
     CookieList map;
     for (const auto &v : cookies) {
         const QJsonObject c = v.toObject();
-        const QString d = json::str(c, S("domain")), name = json::str(c, S("name")), value = json::str(c, S("value"));
-        if (d.contains(pattern, Qt::CaseInsensitive) && !name.trimmed().isEmpty() && !value.trimmed().isEmpty()) {
+        QString d = json::str(c, S("domain")).trimmed().toLower();
+        while (d.startsWith(QLatin1Char('.'))) d.remove(0, 1);
+        const QString name = json::str(c, S("name")), value = json::str(c, S("value"));
+        const bool sameMirror = d == root || d.endsWith(QLatin1Char('.') + root);
+        if (sameMirror && !name.trimmed().isEmpty() && !value.trimmed().isEmpty()) {
             bool replaced = false;
             for (auto &p : map)
                 if (p.first == name) { p.second = value; replaced = true; }
@@ -585,7 +585,9 @@ std::optional<QString> Kinozal::extractFirefoxCookies(const QByteArray &bytes, c
     }
     // В moz_cookies SQLite колонки (name, value, host, path) идут подряд без разделителей:
     // «uid123456.kinozal.tv/», «pass<hash>.kinozal.tv/». Привязка к домену отсекает чужие сайты с такими же именами кук.
-    const QString host = S(R"(\.?(?:(?:www|dl)\.)?)") + QRegularExpression::escape(domainKeyword) + S(R"(\.[a-z]{2,6}/)");
+    const QString host = domainKeyword.contains(QLatin1Char('.'))
+                             ? S(R"(\.?(?:(?:www|dl)\.)?)") + QRegularExpression::escape(domainKeyword) + S("/")
+                             : S(R"(\.?(?:(?:www|dl)\.)?)") + QRegularExpression::escape(domainKeyword) + S(R"(\.[a-z]{2,6}/)");
     const auto lastMatch = [&](const QString &pattern) -> QString {
         const QRegularExpression rx(pattern, QRegularExpression::CaseInsensitiveOption);
         QString val;

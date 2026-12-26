@@ -203,21 +203,29 @@ private slots:
         const QJsonArray arr{
             QJsonObject{{S("domain"), S(".kinozal.tv")}, {S("name"), S("uid")}, {S("value"), S("42")}},
             QJsonObject{{S("domain"), S(".kinozal.tv")}, {S("name"), S("pass")}, {S("value"), S("secretpass123")}},
+            QJsonObject{{S("domain"), S(".kinozal.me")}, {S("name"), S("uid")}, {S("value"), S("99")}},
+            QJsonObject{{S("domain"), S(".kinozal.me")}, {S("name"), S("pass")}, {S("value"), S("otherMirrorPass")}},
             QJsonObject{{S("domain"), S(".google.com")}, {S("name"), S("NID")}, {S("value"), S("n")}}};
+        // Куки от другого зеркала (.me) не должны перезаписывать выбранное (.tv) и наоборот
         QCOMPARE(Kinozal::formatTrackerCookies(arr, S("https://kinozal.tv")).value_or(QString()), S("uid=42; pass=secretpass123"));
+        QCOMPARE(Kinozal::formatTrackerCookies(arr, S("https://kinozal.me")).value_or(QString()), S("uid=99; pass=otherMirrorPass"));
+        QVERIFY(!Kinozal::formatTrackerCookies(arr, S("https://kinozal.guru")));
         QVERIFY(!Kinozal::formatTrackerCookies(QJsonArray{arr[0]}, S("https://kinozal.tv")));
 
         QByteArray db("SQLite format 3\0\0junk", 22);
         // Другой сайт с теми же именами кук (uid/pass) не должен перехватываться
         db += QByteArray("\x01") + "uid" + "11111" + ".other-site.com/";
         db += QByteArray("\x01") + "pass" + "WRONG_OTHER_SITE_PASS_VALUE" + ".other-site.com/";
-        // Строки moz_cookies для kinozal.tv (в SQLite name, value, host, path идут подряд)
+        // Строки moz_cookies для kinozal.tv и kinozal.me (в SQLite name, value, host, path идут подряд)
         db += QByteArray("\x01") + "uid" + "98765" + ".kinozal.tv/";
         db += QByteArray("\x01") + "pass" + "AbCdEfGhIjKlMnOpQrSt" + ".kinozal.tv/";
-        // Более свежая запись в WAL должна победить старую
+        // Более свежая запись в WAL для .tv должна победить старую, а .me не должна подменить .tv
         db += QByteArray("\x01") + "pass" + "FreshWalPass12345678" + ".kinozal.tv/";
+        db += QByteArray("\x01") + "uid" + "55555" + ".kinozal.me/";
+        db += QByteArray("\x01") + "pass" + "MirrorMePass98765432" + ".kinozal.me/";
         QString err;
-        QCOMPARE(Kinozal::extractFirefoxCookies(db, S("kinozal"), &err).value_or(QString()), S("uid=98765; pass=FreshWalPass12345678"));
+        QCOMPARE(Kinozal::extractFirefoxCookies(db, S("kinozal.tv"), &err).value_or(QString()), S("uid=98765; pass=FreshWalPass12345678"));
+        QCOMPARE(Kinozal::extractFirefoxCookies(db, S("kinozal.me"), &err).value_or(QString()), S("uid=55555; pass=MirrorMePass98765432"));
     }
 };
 

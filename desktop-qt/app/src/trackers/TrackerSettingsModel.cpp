@@ -47,10 +47,10 @@ std::optional<QString> firefoxCookies(const QString &file, QString *error) {
     return RuTracker::extractFirefoxCookies(bytes, S("rutracker"), error);
 }
 
-std::optional<QString> firefoxKinozalCookies(const QString &file, QString *error) {
+std::optional<QString> firefoxKinozalCookies(const QString &file, const QString &baseUrl, QString *error) {
     const QByteArray bytes = readFirefoxCookieDb(file, error);
     if (bytes.isEmpty()) return std::nullopt;
-    return Kinozal::extractFirefoxCookies(bytes, S("kinozal"), error);
+    return Kinozal::extractFirefoxCookies(bytes, Kinozal::cookieDomain(baseUrl), error);
 }
 } // namespace
 
@@ -292,7 +292,7 @@ void TrackerSettingsModel::captureKinozal() {
     }
     if (target.type == BrowserType::FIREFOX) {
         QString err;
-        const auto c = firefoxKinozalCookies(target.cookieFile, &err);
+        const auto c = firefoxKinozalCookies(target.cookieFile, kzUrl, &err);
         m_kzBusy = false;
         if (c) capturedKinozal(target.type, *c);
         else {

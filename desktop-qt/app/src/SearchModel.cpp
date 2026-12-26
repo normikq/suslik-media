@@ -380,20 +380,29 @@ void SearchModel::add(const QString &hitId) {
             });
         } else if (!tid.isEmpty() && *h.localTrackerId == S("kinozal")) {
             setNote(h.id, tx(S("search.downloading_torrent")), true);
-            kinozal::resolveMagnet(tid, h.title, this, [self, h, tid, onAdded](const QString &resolvedMagnet) {
+            auto tryTorrent = [self, h, tid, onAdded](const QString &fallbackError) {
                 if (!self) return;
-                if (!resolvedMagnet.isEmpty()) {
-                    self->m_lib->api().post(S("/api/magnets"), {{S("magnet"), resolvedMagnet}}, onAdded);
-                    return;
-                }
-                kinozal::downloadTorrent(tid, self, [self, h, onAdded](const QByteArray &bytes) {
+                kinozal::downloadTorrent(tid, self, [self, h, onAdded, fallbackError](const QByteArray &bytes) {
                     if (!self) return;
-                    if (bytes.isEmpty()) { self->setNote(h.id, tx(S("search.failed_download_torrent")), false); return; }
+                    if (bytes.isEmpty()) {
+                        self->setNote(h.id, fallbackError.isEmpty() ? tx(S("search.failed_download_torrent")) : fallbackError, false);
+                        return;
+                    }
                     static const QRegularExpression bad(S("[^a-zA-Z0-9а-яА-ЯёЁ ._-]"));
                     QString name = h.release.cleanTitle.trimmed().isEmpty() ? h.title : h.release.cleanTitle;
                     name = name.replace(bad, S("_")).left(80) + S(".torrent");
                     self->m_lib->api().postTorrent(bytes, name, onAdded);
                 });
+            };
+            kinozal::resolveMagnet(tid, h.title, this, [self, onAdded, tryTorrent](const QString &resolvedMagnet) {
+                if (!self) return;
+                if (resolvedMagnet.isEmpty()) { tryTorrent({}); return; }
+                self->m_lib->api().post(S("/api/magnets"), {{S("magnet"), resolvedMagnet}},
+                    [self, onAdded, tryTorrent](const ApiResult &r) {
+                        if (!self) return;
+                        if (r.ok()) { onAdded(r); return; }
+                        tryTorrent(ApiClient::describe(r.error));
+                    });
             });
         } else {
             setNote(h.id, tx(S("search.no_link_or_torrent")), false);

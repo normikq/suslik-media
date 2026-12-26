@@ -969,10 +969,23 @@ public:
         const QString exe = Browsers::executable(type);
         const QString name = Browsers::displayName(type);
         if (exe.isEmpty()) return {false, tx(S("trackers.browser_not_found"), {{"browser", name}})};
-        if (const auto have = existingKinozal(type, baseUrl); have && have->contains(S("pass="))) {
-            PlayerLog::write(S("[trackers] loginKinozal() found valid existing cookies in profile"));
+        auto passOf = [](const QString &cookieHeader) -> QString {
+            for (const auto &[k, v] : Kinozal::parseCookieMap(cookieHeader))
+                if (k == S("pass")) return v;
+            return {};
+        };
+        QString revokedPass;
+        if (const auto have = existingKinozal(type, baseUrl); have && !passOf(*have).isEmpty()) {
+            const BrowserType prevType = BrowserBridge::preferredType();
             BrowserBridge::setPreferredType(type);
-            return {true, *have};
+            const auto chk = checkKinozal(baseUrl, Kinozal::parseCookieMap(*have));
+            if (chk.ok) {
+                PlayerLog::write(S("[trackers] loginKinozal() verified existing cookies in profile"));
+                return {true, chk.cookie.isEmpty() ? *have : chk.cookie};
+            }
+            BrowserBridge::setPreferredType(prevType);
+            revokedPass = passOf(*have);
+            PlayerLog::write(S("[trackers] loginKinozal() existing cookies rejected by server, opening login page"));
         }
         stopInternal();
         sleepMs(300);
@@ -1021,7 +1034,8 @@ public:
             const auto r = cdp.send(S("Storage.getCookies"), {});
             if (!r) continue;
             const auto header = Kinozal::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
-            if (header && header->contains(S("pass="))) {
+            const QString newPass = header ? passOf(*header) : QString();
+            if (header && !newPass.isEmpty() && newPass != revokedPass) {
                 PlayerLog::write(S("[trackers] visible %1 Kinozal login successful (cookie %2 chars)").arg(name).arg(header->size()));
                 status(tx(S("trackers.browser_login_success")));
                 BrowserBridge::setPreferredType(type);
