@@ -545,10 +545,15 @@ void LibraryPage::open(qint64 id) {
             chooseVersion(preferredId);
             return;
         }
-        QVariantList ids;
-        for (const auto &v : vs) ids << v.m.id;
-        emit versionsRequested(vs.first().baseTitle, ids);
-        return;
+        // Фильм ранее не открывался — открываем карточку фильма (в ней есть выбор версии), а не сразу окно версий.
+        qint64 targetId = id;
+        const LibraryItem *curItem = m_lib->item(targetId);
+        if (!curItem || !curItem->m.ready() || !currentFile(*curItem)) {
+            for (const auto &v : vs) {
+                if (v.m.ready() && currentFile(v)) { targetId = v.m.id; break; }
+            }
+        }
+        id = targetId;
     }
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;

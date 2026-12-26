@@ -85,8 +85,8 @@ Window {
 
             Item {
                 id: pages
-                // сверху — место под свой заголовок окна (TitleBar): кнопки окна не заходят на шапку страницы
-                anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: 22; bottom: parent.bottom }
+                // сверху — место под свой заголовок окна (TitleBar): прокрутка страниц не заходит под кнопки окна
+                anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: titleBar.visible ? titleBar.height : 0; bottom: parent.bottom }
                 clip: true
                 Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
                 Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
@@ -316,6 +316,7 @@ Window {
         width: parent.width
         visible: !windowMode.fullscreen && !windowMode.mini
         shown: !player.open || !playerLoader.item || playerLoader.item.barsShown
+        plate: !player.open && win.playerPresence === 0
         // в плеере слева его кнопки «Назад» и «Поверх окон» (до 118 px)
         dragLeft: player.open ? 130 : 0
         onActivity: if (player.open && playerLoader.item) playerLoader.item.poke()

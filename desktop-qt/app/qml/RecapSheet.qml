@@ -188,12 +188,10 @@ Sheet {
                         name: "chevronDown"; size: 12; color: Theme.muted
                     }
                 }
-                onClicked: {
-                    yearMenu.fit()
-                    yearMenu.popup(width - yearMenu.implicitWidth, height + 5)
-                }
+                onClicked: yearMenu.toggleFrom(yearButton, true, 5)
                 SmMenu {
                     id: yearMenu
+                    transformOrigin: Item.TopRight
                     onClosed: if (sheet.open) sheet.forceActiveFocus()
                     Instantiator {
                         model: recap.years

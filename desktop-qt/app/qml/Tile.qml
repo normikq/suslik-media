@@ -170,7 +170,7 @@ Item {
             onClicked: (m) => {
                 // меню — там, где щёлкнули (без координат Menu открывалось в углу плитки)
                 if (m.button === Qt.RightButton) {
-                    if (tile.menu) { tile.menu.t = tile.t; tile.menu.page = tile.page; tile.menu.popup(tileMouse, m.x, m.y) }
+                    if (tile.menu) { tile.menu.t = tile.t; tile.menu.page = tile.page; tile.menu.openAt(tileMouse, m.x + 2, m.y + 2) }
                 }
                 else if (tile.t.canPlay) {
                     Theme.fromContinue = false

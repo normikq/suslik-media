@@ -153,10 +153,11 @@ Item {
                     text: Ui.tx(["library.nazvanie", "library.snachala_novye", "library.razmer", "library.izbrannoe"][lp.sortBy] || "library.vid")
                     icon: "funnel"
                     active: lp.onlyReady || viewMenu.visible
-                    onClicked: { viewMenu.fit(); viewMenu.popup(viewBtn, viewBtn.width - viewMenu.width, viewBtn.height + 4) }
+                    onClicked: viewMenu.toggleFrom(viewBtn, true, 4)
                 }
                 SmMenu {
                     id: viewMenu
+                    transformOrigin: Item.TopRight
                     SmMenuItem { tickColumn: true; tick: lp.viewMode === 0; text: Ui.tx("library.setka"); onTriggered: lp.viewMode = 0 }
                     SmMenuItem { tickColumn: true; tick: lp.viewMode === 1; text: Ui.tx("library.spisok"); onTriggered: lp.viewMode = 1 }
                     SmMenuSeparator {}

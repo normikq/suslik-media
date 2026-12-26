@@ -517,7 +517,7 @@ Sheet {
         Btn {
             id: selBtn
             width: sel.width; height: 46; hoverUp: 1
-            onClicked: menu.popup(selBtn, 0, selBtn.height + 4)
+            onClicked: menu.toggleFrom(selBtn, false, 4)
             Rectangle { anchors.fill: parent; radius: 12; color: selBtn.hovered ? "#161A26" : Theme.glassFill; border.color: selBtn.hovered ? "#323B50" : Theme.glassEdge }
             Text { x: 14; width: parent.width - 48; anchors.verticalCenter: parent.verticalCenter; text: sel.value; color: "white"; font.family: Theme.onest; font.pixelSize: 14; elide: Text.ElideRight }
             Icon { anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter } name: "chevronDown"; size: 13; color: Theme.muted }
