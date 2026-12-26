@@ -437,6 +437,8 @@ test("Activity: OAuth возвращает настройки Recap и наст�
   assert.equal(session.user.recap_opt_out, true);
   assert.equal(session.recap_enabled, Boolean(config.STATS_ENABLED));
   assert.equal(session.recap_window_open, true);
+  assert.equal(session.discord_token, "mock");
+  assert.deepEqual(session.discord_scopes, []);
   assert.equal(session.recap_share_enabled, true);
   assert.deepEqual(session.recap_share_targets, { voice: false, channel: true });
 });

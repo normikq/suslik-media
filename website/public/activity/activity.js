@@ -107,7 +107,7 @@
     translate: function (key, fallback) { return recapLocale[key] || fallback; },
     shareLink: function (year, data) {
       var hours = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 }).format(data.totalHours);
-      return D.shareLink({
+      return shareInDiscord({
         message: 'Мой киноархетип ' + year + ' — «' + data.archetype.title + '» (' + hours + ' ч). Посмотри свои итоги!',
         customId: 'recap:' + year,
         linkId: S.recapLinkId
@@ -206,15 +206,22 @@
     }
     return attempt(0);
   }
-  // Токен Discord (разрешён статус или голос): один AUTHENTICATE, потом статус и подписка на речь.
-  // Старый сервер не присылает discord_scopes — тогда токен только для статуса
+  // SHARE_LINK ждёт AUTHENTICATE даже при входе только с identify.
+  var rpcAuthentication = Promise.resolve();
+  function shareInDiscord(opts) {
+    return rpcAuthentication.then(function () { return D.shareLink(opts); });
+  }
   function authenticateRpc(token, scopes) {
     scopes = scopes || [PRESENCE_SCOPE];
-    D.authenticate(token).then(function () {
+    return D.authenticate(token).then(function () {
       if (scopes.indexOf(PRESENCE_SCOPE) >= 0) presence.ready();
       S.rpcVoice = scopes.indexOf(VOICE_SCOPE) >= 0;
       syncRoomVoice();
-    }, function () { S.rpcVoice = false; syncRoomVoice(); });
+    }, function (error) {
+      console.warn('Discord отклонил AUTHENTICATE', error.code);
+      S.rpcVoice = false;
+      syncRoomVoice();
+    });
   }
   function syncRoomVoice() {
     if (!S.roomVoice) return;
@@ -232,9 +239,9 @@
       S.token = r.token;
       S.site = r.site_url || '';
       S.me = r.user;
+      rpcAuthentication = r.discord_token ? authenticateRpc(r.discord_token, r.discord_scopes) : Promise.resolve();
+      if (!r.discord_token) { S.rpcVoice = false; syncRoomVoice(); }
       recap.setSession(r);
-      if (r.discord_token) authenticateRpc(r.discord_token, r.discord_scopes);
-      else { S.rpcVoice = false; syncRoomVoice(); }
     }).then(function () { loggingIn = null; }, function (e) { loggingIn = null; throw e; });
     return loggingIn;
   }
@@ -982,7 +989,7 @@
     var file = S.room.file, info = file && resolve(file.key);
     var film = info ? titleOf(info.it) : file && file.name;
     button.disabled = true;
-    D.shareLink({
+    shareInDiscord({
       message: film ? 'Смотрим «' + film + '» вместе. Присоединяйся!' : 'Присоединяйся к киновечеру в Suslik Media!',
       customId: customId,
       linkId: S.roomLinkId

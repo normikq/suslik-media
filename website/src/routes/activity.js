@@ -118,19 +118,17 @@ function requireOAuthCode(req, res, next) {
   next();
 }
 
-// Scope, ради которых странице нужен токен Discord (commands.authenticate)
+// Дополнительные scope для статуса Discord и событий речи.
 const DISCORD_RPC_SCOPES = ["rpc.activities.write", "rpc.voice.read"];
 
 // 1. Вход: одноразовый код из commands.authorize Discord SDK → ключ Activity.
-// Если человек разрешил rpc.activities.write (статус «Смотрит …» в профиле Discord) или rpc.voice.read (кто говорит —
-// приглушение фильма), токен Discord не отзывается, а отдаётся странице: с ним она зовёт commands.authenticate и потом
-// SET_ACTIVITY и SUBSCRIBE SPEAKING_*. Сервер его не хранит.
+// Даже с одним identify клиенту нужен OAuth-токен для AUTHENTICATE перед SHARE_LINK.
+// Сервер передаёт токен одобренной Activity и не хранит его.
 router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter, async (req, res) => {
   if (!config.DISCORD_ENABLED) return res.status(503).json({ error: "Вход через Discord не настроен на сервере." });
   const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
   if (!isOAuthCode(code)) return res.status(400).json({ error: "Discord не прислал код входа." });
-  // Токен Discord, который ещё надо отозвать при сбое: сначала обычный, потом (если разрешён статус) — presence.
-  // Отдан странице — уже не наш (outstanding = null)
+  // При сбое или отказе в доступе отзываем OAuth-токен, который ещё не передали странице.
   let outstanding = null;
   try {
     const tokenData = await exchangeOAuthCode(code, null);
@@ -138,14 +136,9 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
     const me = await fetchMe(outstanding);
     const scopes = String(tokenData.scope || "").split(/\s+/);
     const rpcScopes = DISCORD_RPC_SCOPES.filter(sc => scopes.includes(sc));
-    const presence = rpcScopes.length ? outstanding : null;
-    if (!presence) {
-      revokeOAuthToken(outstanding);
-      outstanding = null;
-    }
     const check = await checkGuildMember(me.id);
     if (!check.allowed) {
-      if (presence) revokeOAuthToken(presence);
+      revokeOAuthToken(outstanding);
       outstanding = null;
       const error =
         check.reason === "not_in_guild"
@@ -158,7 +151,6 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
     const user = findOrCreateUser(me, check.role);
     const { token, expires_in } = issueActivityToken(user.id);
     res.setHeader("Cache-Control", "no-store");
-    outstanding = null;
     res.json({
       ok: true,
       token,
@@ -166,9 +158,10 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
       site_url: siteUrl(req),
       user: { id: user.id, name: user.name, avatar: user.avatar, role: user.role, ...recapUser(user) },
       ...recapSession(validateTz(req.get("X-Suslik-Tz"))),
-
-      ...(presence ? { discord_token: presence, discord_scopes: rpcScopes } : {})
+      discord_token: outstanding,
+      discord_scopes: rpcScopes
     });
+    outstanding = null;
   } catch (err) {
     if (outstanding) revokeOAuthToken(outstanding);
     console.error("Вход из Discord Activity:", err.response?.status || "", err.message);
