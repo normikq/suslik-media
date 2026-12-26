@@ -171,6 +171,7 @@ public:
 
 signals:
     void authenticatedChanged();
+    void sessionChanged(const suslik::core::SessionInfo &session);
     void statusChanged();
     void profileChanged();
     void pairingChanged();
@@ -216,6 +217,7 @@ private:
     QList<LibraryItem> m_items;
     QList<Magnet> m_voiceOvers;
     int m_auth = -1;
+    quint64 m_sessionGeneration = 0;
     bool m_loading = false;
     QString m_status;
     int m_statusKind = 0;

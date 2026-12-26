@@ -8,6 +8,7 @@ qt_add_executable(suslik_media WIN32
   src/UrlScheme.cpp src/UrlScheme.h
   src/TitleBar.cpp src/TitleBar.h
   src/Library.cpp src/Library.h
+  src/RecapModel.cpp src/RecapModel.h
   src/LibraryPage.cpp src/LibraryPage.h
   src/ImageProvider.cpp src/ImageProvider.h src/PosterCache.h
   src/IconProvider.cpp src/IconProvider.h

@@ -239,8 +239,9 @@ void Library::applyProfile(const std::optional<UserProfile> &u) {
 // Профиль ставится ДО authenticated: смена флага закрывает экран входа.
 void Library::checkSession(std::function<void(std::optional<bool>)> done) {
     const int initialAuth = m_auth;
-    getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth](const ApiResult &r) {
-        if (m_auth != initialAuth) { done(false); return; }
+    const quint64 generation = ++m_sessionGeneration;
+    getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth, generation](const ApiResult &r) {
+        if (m_auth != initialAuth || generation != m_sessionGeneration) { done(false); return; }
         if (!r.ok() || !r.json.value(S("authenticated")).isBool()) {
             applyProfile(std::nullopt);
             setStatus(r.ok() ? tx(S("api.oshibka_servera")) : ApiClient::describe(r.error), 2);
@@ -252,6 +253,7 @@ void Library::checkSession(std::function<void(std::optional<bool>)> done) {
         if (s.discordClientId) Store::of(QStringLiteral("settings")).put(QStringLiteral("discord_client_id"), s.discordClientId->trimmed());
         applyProfile(s.authenticated ? s.user : std::nullopt);
         m_sync.setUserId(s.authenticated && s.user ? std::optional<QString>(s.user->id) : std::nullopt);
+        emit sessionChanged(s);
         setAuth(s.authenticated ? 1 : 0);
         done(s.authenticated);
     });
@@ -299,6 +301,7 @@ void Library::pollDeviceAuth() {
             m_pollTimer.stop();
             emit pairingChanged();
             setAuth(1);
+            checkSession([](std::optional<bool>) {});
             refresh();
         } else if (p.status == DevicePoll::Status::Expired) {
             m_pairing.reset();
@@ -316,6 +319,8 @@ void Library::cancelDeviceAuth() {
 }
 
 void Library::logout() {
+    ++m_sessionGeneration;
+    emit sessionChanged(SessionInfo{});
     m_api.post(S("/api/logout"), {}, [](const ApiResult &) {});
     m_api.setDeviceToken(std::nullopt);
     m_items.clear();
