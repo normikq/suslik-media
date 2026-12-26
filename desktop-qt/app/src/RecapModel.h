@@ -14,6 +14,7 @@ class Library;
 class RecapModel final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available NOTIFY sessionChanged)
+    Q_PROPERTY(bool discordAccount READ discordAccount NOTIFY sessionChanged)
     Q_PROPERTY(bool optOut READ optOut NOTIFY sessionChanged)
     Q_PROPERTY(bool recapEnabled READ recapEnabled NOTIFY sessionChanged)
     Q_PROPERTY(bool canShareChannel READ canShareChannel NOTIFY sessionChanged)
@@ -34,7 +35,8 @@ public:
     explicit RecapModel(Library &library, QObject *parent = nullptr);
     ~RecapModel() override;
 
-    bool available() const { return recapEnabled() && m_user.isDiscordAccount(); }
+    bool available() const { return recapEnabled() && discordAccount(); }
+    bool discordAccount() const { return m_user.isDiscordAccount(); }
     bool optOut() const { return m_user.recapOptOut; }
     bool recapEnabled() const { return m_recapEnabled; }
     bool canShareChannel() const { return available() && m_shareChannel; }

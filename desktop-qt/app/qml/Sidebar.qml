@@ -9,6 +9,7 @@ Rectangle {
     signal select(int tab)
     signal chooseCategory(int c)
     signal settings()
+    signal recapRequested()
     signal logout()
 
     property bool collapsed: Ui.setting("sidebar_collapsed") === "1"
@@ -105,6 +106,14 @@ Rectangle {
             anchors.bottom: parent.bottom
             width: parent.width
             spacing: 10
+            NavItem {
+                width: parent.width; expanded: side.expanded; icon: "sparkles"
+                visible: recap.available && !side.guest
+                text: Ui.tx("recap.entry")
+                note: recap.latestYear > 0 ? String(recap.latestYear) : ""
+                restingColor: Theme.lamp
+                onClicked: side.recapRequested()
+            }
             NavItem {
                 width: parent.width; expanded: side.expanded; icon: "gear"
                 text: Ui.tx("sidebar.nastroyki")

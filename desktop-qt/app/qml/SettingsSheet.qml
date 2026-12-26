@@ -6,7 +6,10 @@ Sheet {
     maxWidth: 620
     pad: 0
     onDismissed: open = false
-    onOpenChanged: if (open) { prefs.resetState(); prefs.measureStorage(); betaPicked = prefs.beta; codeField.text = prefs.betaCode }
+    onOpenChanged: {
+        if (open) { prefs.resetState(); prefs.measureStorage(); betaPicked = prefs.beta; codeField.text = prefs.betaCode }
+        else recapPrivacy.confirming = false
+    }
 
     property bool betaPicked: prefs.beta
     function scrollTo(part) { flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentHeight * part)) }
@@ -82,6 +85,90 @@ Sheet {
 
             Section { title: Ui.tx("settings.discord_rpc"); text: Ui.tx("settings.discord_rpc_opisanie") }
             Pair { a: Ui.tx("settings.vklyucheno"); b: Ui.tx("settings.vyklyucheno"); first: prefs.discordOn; onPicked: (first) => prefs.discordOn = first }
+
+            Column {
+                id: recapPrivacy
+                width: form.width
+                visible: recap.discordAccount
+                spacing: 8
+                property bool confirming: false
+                property bool waiting: false
+                property string status: ""
+                property bool failed: false
+
+                Connections {
+                    target: recap
+                    function onToastChanged() {
+                        if (!recapPrivacy.waiting || recap.toast === "") return
+                        recapPrivacy.waiting = false
+                        recapPrivacy.status = recap.toast
+                        recapPrivacy.failed = recap.toastError
+                    }
+                    function onSessionChanged() {
+                        if (recap.discordAccount) return
+                        recapPrivacy.confirming = false
+                        recapPrivacy.waiting = false
+                        recapPrivacy.status = ""
+                    }
+                }
+                Section { title: Ui.tx("recap.privacy"); text: Ui.tx("recap.collect") }
+                Pair {
+                    a: Ui.tx("settings.vklyucheno")
+                    b: Ui.tx("settings.vyklyucheno")
+                    first: !recap.optOut
+                    enabled: !recap.busyPrivacy
+                    onPicked: (collecting) => {
+                        if (collecting === !recap.optOut) return
+                        recapPrivacy.waiting = true
+                        recapPrivacy.status = ""
+                        recap.setCollecting(collecting)
+                    }
+                }
+                OutlineButton {
+                    visible: !recapPrivacy.confirming
+                    enabled_: recap.available && !recap.busyPrivacy && !recap.exporting
+                    text: Ui.tx("recap.delete")
+                    onClicked: recapPrivacy.confirming = true
+                }
+                Column {
+                    width: parent.width
+                    visible: recapPrivacy.confirming
+                    spacing: 8
+                    Text {
+                        width: parent.width
+                        text: Ui.tx("recap.confirmDelete")
+                        color: Theme.text
+                        wrapMode: Text.WordWrap
+                        font.family: Theme.onest; font.pixelSize: 14
+                    }
+                    Row {
+                        spacing: 8
+                        LampButton {
+                            text: Ui.tx("recap.confirm")
+                            enabled_: recap.available && !recap.busyPrivacy && !recap.exporting
+                            onClicked: {
+                                recapPrivacy.confirming = false
+                                recapPrivacy.waiting = true
+                                recapPrivacy.status = ""
+                                recap.deleteHistory()
+                            }
+                        }
+                        OutlineButton {
+                            text: Ui.tx("recap.cancel")
+                            onClicked: recapPrivacy.confirming = false
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width
+                    visible: text !== ""
+                    text: recapPrivacy.waiting ? Ui.tx("recap.working") : recapPrivacy.status
+                    color: recapPrivacy.failed ? Theme.bad : recapPrivacy.waiting ? Theme.muted : Theme.ok
+                    font.family: Theme.onest; font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                }
+            }
 
             Section { title: Ui.tx("settings.ozvuchki_polzovateley"); text: Ui.tx("settings.ozvuchki_polzovateley_tekst") }
             Pair { a: Ui.tx("settings.pokazyvat"); b: Ui.tx("settings.skryt"); first: prefs.customAudioOn; onPicked: (first) => prefs.customAudioOn = first }

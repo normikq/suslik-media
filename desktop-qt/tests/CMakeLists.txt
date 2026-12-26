@@ -30,6 +30,16 @@ sm_test(PartyTest)
 sm_test(TrackersTest)
 sm_test(SafetyTest)
 
+if(SM_BUILD_APP)
+  find_package(Qt6 REQUIRED COMPONENTS Gui)
+  sm_test(RecapModelTest)
+  target_include_directories(RecapModelTest PRIVATE ../app/src)
+  target_sources(RecapModelTest PRIVATE ../app/src/RecapModel.cpp ../app/src/Library.cpp
+                                        ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(RecapModelTest PRIVATE Qt6::Gui)
+  set_tests_properties(RecapModelTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
 if(WIN32 AND SM_BUILD_APP)
   find_package(Qt6 REQUIRED COMPONENTS Quick)
   sm_test(WindowGeometryTest)

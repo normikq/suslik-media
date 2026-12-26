@@ -1,6 +1,7 @@
 #include "RecapModel.h"
 #include "Library.h"
 #include "suslik/core/ApiClient.h"
+#include "suslik/core/Strings.h"
 
 #include <QBuffer>
 #include <QImageReader>
@@ -24,6 +25,7 @@
 
 namespace suslik::app {
 namespace {
+using core::tx;
 
 constexpr int imageTimeoutMs = 3500;
 constexpr int pngLimit = 2 * 1024 * 1024;
@@ -88,7 +90,7 @@ QVariantMap recapData(const QJsonObject &json) {
         const QJsonObject peer = peers.at(i).toObject();
         QVariantMap row = peer.toVariantMap();
         if (peer.value(QStringLiteral("uid")).toString().isEmpty()) {
-            row.insert(QStringLiteral("name"), RecapModel::tr("Скрытый зритель"));
+            row.insert(QStringLiteral("name"), tx(QStringLiteral("recap.privatePeer")));
             row.insert(QStringLiteral("avatar"), QString());
         } else {
             row.insert(QStringLiteral("avatar"), avatarUrl(peer.value(QStringLiteral("avatar")).toString()).toString());
@@ -191,22 +193,22 @@ QByteArray renderCard(const QVariantMap &data, const QString &name, const QImage
         photo(painter, avatar, avatarRect, 52);
     }
     text(painter, QRectF(218, 104, 550, 54), name, 40);
-    text(painter, QRectF(218, 160, 550, 40), RecapModel::tr("Мой год в кино"), 28, muted);
+    text(painter, QRectF(218, 160, 550, 40), tx(QStringLiteral("recap.cardTag")), 28, muted);
     rounded(painter, QRectF(812, 117, 180, 67), 33, gold);
     text(painter, QRectF(812, 117, 180, 67), data.value(QStringLiteral("year")).toString(),
          31, QColor("#17100b"), true, Qt::AlignHCenter);
 
-    text(painter, QRectF(88, 246, 904, 111), RecapModel::tr("Итоги года"), 85, ink, true);
+    text(painter, QRectF(88, 246, 904, 111), tx(QStringLiteral("recap.entry")), 85, ink, true);
     rounded(painter, QRectF(88, 390, 904, 296), 34, glass);
     const QVariantMap archetype = data.value(QStringLiteral("archetype")).toMap();
-    text(painter, QRectF(123, 413, 834, 47), RecapModel::tr("Твой киноархетип"), 31, gold);
+    text(painter, QRectF(123, 413, 834, 47), tx(QStringLiteral("recap.archetype")), 31, gold);
     text(painter, QRectF(123, 463, 834, 110), archetype.value(QStringLiteral("title")).toString(),
          48, ink, true, Qt::AlignLeft, true);
     text(painter, QRectF(123, 578, 834, 84), archetype.value(QStringLiteral("caption")).toString(),
          30, muted, false, Qt::AlignLeft, true);
 
-    const std::array<QString, 4> labels{RecapModel::tr("Часов за просмотром"), RecapModel::tr("Фильмы"),
-                                       RecapModel::tr("Серии"), RecapModel::tr("Дней подряд")};
+    const std::array<QString, 4> labels{tx(QStringLiteral("recap.cardHours")), tx(QStringLiteral("recap.movies")),
+                                       tx(QStringLiteral("recap.episodes")), tx(QStringLiteral("recap.streak"))};
     const std::array<QString, 4> values{data.value(QStringLiteral("totalHoursText")).toString(),
                                        number(data.value(QStringLiteral("movies")).toDouble()),
                                        number(data.value(QStringLiteral("episodes")).toDouble()),
@@ -223,9 +225,9 @@ QByteArray renderCard(const QVariantMap &data, const QString &name, const QImage
     if (!genres.isEmpty()) {
         const auto genre = genres.first().toMap();
         text(painter, QRectF(88, 1031, 904, 47),
-             RecapModel::tr("Любимый жанр · %1").arg(genre.value(QStringLiteral("key")).toString()), 34, gold);
+             tx(QStringLiteral("recap.cardGenre")).arg(genre.value(QStringLiteral("key")).toString()), 34, gold);
     }
-    text(painter, QRectF(88, 1121, 904, 64), RecapModel::tr("Тайтлы года"), 46, ink, true);
+    text(painter, QRectF(88, 1121, 904, 64), tx(QStringLiteral("recap.top")), 46, ink, true);
     const QVariantList titles = data.value(QStringLiteral("topTitles")).toList();
     for (qsizetype i = 0; i < titles.size(); ++i) {
         const qreal x = 88 + i * 308;
@@ -328,7 +330,7 @@ void RecapModel::fetchYears() {
         if (!r.ok() || !years.isArray()) {
             if (open || self->m_selectedYear == 0) {
                 self->m_loading = false;
-                self->m_error = tr("Не удалось загрузить список годов. Попробуй ещё раз.");
+                self->m_error = tx(QStringLiteral("recap.yearsError"));
                 emit self->recapChanged();
             }
             return;
@@ -387,7 +389,7 @@ void RecapModel::loadYear(int year) {
         } else if (r.code == 200 && eligible.toBool() && r.json.value(QStringLiteral("year")).toInt() == year) {
             self->m_data = recapData(r.json);
         } else {
-            self->m_error = tr("Не удалось загрузить итоги. Попробуй ещё раз.");
+            self->m_error = tx(QStringLiteral("recap.loadError"));
         }
         emit self->recapChanged();
     });
@@ -412,9 +414,9 @@ void RecapModel::setCollecting(bool collecting) {
         if (r.ok() && enabled.isBool()) {
             self->m_user.recapOptOut = enabled.toBool();
             emit self->sessionChanged();
-            self->setToast(tr("Настройка сохранена"));
+            self->setToast(tx(QStringLiteral("recap.saved")));
         } else {
-            self->setToast(tr("Не удалось сохранить настройку. Попробуй ещё раз."), true);
+            self->setToast(tx(QStringLiteral("recap.saveError")), true);
         }
         emit self->busyPrivacyChanged();
     });
@@ -431,10 +433,10 @@ void RecapModel::deleteHistory() {
         self->m_busyPrivacy = false;
         if (r.code == 204) {
             self->clearRecap();
-            self->setToast(tr("История для итогов удалена"));
+            self->setToast(tx(QStringLiteral("recap.deleted")));
             self->fetchYears();
         } else {
-            self->setToast(tr("Не удалось удалить историю. Попробуй ещё раз."), true);
+            self->setToast(tx(QStringLiteral("recap.deleteError")), true);
         }
         emit self->busyPrivacyChanged();
     });
@@ -442,7 +444,7 @@ void RecapModel::deleteHistory() {
 
 void RecapModel::savePng(const QUrl &fileUrl) {
     if (!fileUrl.isLocalFile() || fileUrl.toLocalFile().isEmpty()) {
-        setToast(tr("Выбери локальный файл для сохранения PNG."), true);
+        setToast(tx(QStringLiteral("recap.localFile")), true);
         return;
     }
     startExport(ExportTarget::File, fileUrl.toLocalFile());
@@ -450,7 +452,7 @@ void RecapModel::savePng(const QUrl &fileUrl) {
 
 void RecapModel::shareDiscord(bool toVoice) {
     if (!(toVoice ? canShareVoice() : canShareChannel())) {
-        setToast(tr("Публикация в Discord сейчас недоступна."), true);
+        setToast(tx(QStringLiteral("recap.shareUnavailable")), true);
         return;
     }
     startExport(toVoice ? ExportTarget::Voice : ExportTarget::Channel);
@@ -462,7 +464,7 @@ void RecapModel::startExport(ExportTarget target, const QString &filePath) {
     m_export = std::make_unique<Export>();
     m_export->target = target;
     m_export->filePath = filePath;
-    m_export->name = m_user.name.trimmed().isEmpty() ? tr("Зритель") : m_user.name.trimmed();
+    m_export->name = m_user.name.trimmed().isEmpty() ? tx(QStringLiteral("recap.viewer")) : m_user.name.trimmed();
     m_export->data = m_data;
     m_export->year = m_selectedYear;
     m_exporting = true;
@@ -516,22 +518,22 @@ void RecapModel::finishImages(quint64 generation) {
         if (png.size() <= pngLimit) break;
     }
     if (png.isEmpty() || png.size() > pngLimit) {
-        finishExport(tr("Не удалось подготовить PNG."), true);
+        finishExport(tx(QStringLiteral("recap.pngError")), true);
         return;
     }
     if (job->target == ExportTarget::File) {
         QSaveFile file(job->filePath);
         if (!file.open(QIODevice::WriteOnly) || file.write(png) != png.size() || !file.commit()) {
-            finishExport(tr("Не удалось сохранить PNG."), true);
+            finishExport(tx(QStringLiteral("recap.pngSaveError")), true);
         } else {
-            finishExport(tr("Карточка сохранена"));
+            finishExport(tx(QStringLiteral("recap.pngSaved")));
         }
         return;
     }
 
     const bool voice = job->target == ExportTarget::Voice;
     if (!(voice ? canShareVoice() : canShareChannel())) {
-        finishExport(tr("Публикация в Discord сейчас недоступна."), true);
+        finishExport(tx(QStringLiteral("recap.shareUnavailable")), true);
         return;
     }
     auto req = m_lib.api().request(recapPath(QStringLiteral("/api/recap/share"), job->year, voice));
@@ -541,22 +543,22 @@ void RecapModel::finishImages(quint64 generation) {
         switch (r.code) {
         case 200:
             if (r.json.value(QStringLiteral("ok")).toBool()) {
-                self->finishExport(tr("Карточка опубликована в Discord"));
+                self->finishExport(tx(QStringLiteral("recap.sent")));
                 return;
             }
             break;
         case 429:
-            self->finishExport(tr("Итогами можно делиться раз в 5 минут и до 5 раз в сутки."), true);
+            self->finishExport(tx(QStringLiteral("recap.shareLimit")), true);
             return;
         case 502:
-            self->finishExport(tr("Discord не принял карточку. Попробуй позже."), true);
+            self->finishExport(tx(QStringLiteral("recap.discordError")), true);
             return;
         case 503:
-            self->finishExport(voice ? tr("Чат голосового канала недоступен. Проверь, что ты в голосовом канале.")
-                                     : tr("Канал итогов в Discord сейчас недоступен."), true);
+            self->finishExport(voice ? tx(QStringLiteral("recap.voiceUnavailable"))
+                                     : tx(QStringLiteral("recap.channelUnavailable")), true);
             return;
         }
-        self->finishExport(tr("Не удалось отправить карточку. Попробуй ещё раз."), true);
+        self->finishExport(tx(QStringLiteral("recap.shareError")), true);
     });
 }
 

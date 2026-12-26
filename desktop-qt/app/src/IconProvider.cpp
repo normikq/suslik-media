@@ -89,6 +89,11 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         poly({0.22, 0.38, 0.5, 0.65, 0.78, 0.38}, false, false, 1.8 * k);
     } else if (name == QLatin1String("play")) {
         poly({0.18, 0.08, 0.92, 0.5, 0.18, 0.92}, true, true);
+    } else if (name == QLatin1String("sparkles")) {
+        poly({0.40, 0.10, 0.48, 0.36, 0.73, 0.44, 0.48, 0.52,
+              0.40, 0.78, 0.32, 0.52, 0.07, 0.44, 0.32, 0.36}, true, true);
+        poly({0.80, 0.52, 0.85, 0.66, 0.99, 0.71, 0.85, 0.76,
+              0.80, 0.90, 0.75, 0.76, 0.61, 0.71, 0.75, 0.66}, true, true);
     } else if (name == QLatin1String("lightning")) {
         poly({0.58, 0, 0.16, 0.54, 0.5, 0.54, 0.42, 1, 0.84, 0.44, 0.52, 0.44}, true, true);
     } else if (name == QLatin1String("link")) {

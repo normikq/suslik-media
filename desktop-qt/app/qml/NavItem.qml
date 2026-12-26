@@ -6,6 +6,7 @@ Btn {
     property string text
     property string icon
     property bool iconFilled: false
+    property color restingColor: "#CBD2E0"
     property bool active: false
     property bool expanded: true
     property string note          // мелкая строка под названием («скоро», «вы в комнате»)
@@ -16,7 +17,7 @@ Btn {
     hoverUp: 1
     scale: 1 + 0.05 * glow
     implicitHeight: 48
-    readonly property color fg: !enabled_ ? Theme.dim : active ? Theme.accentHover : hovered ? "white" : "#CBD2E0"
+    readonly property color fg: !enabled_ ? Theme.dim : active ? Theme.accentHover : hovered ? "white" : restingColor
 
     Rectangle {
         anchors.fill: parent
