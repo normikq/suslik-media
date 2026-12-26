@@ -106,8 +106,16 @@
     shareLink: function (opts) {
       var args = { message: String((opts && opts.message) || '').slice(0, 1000) };
       if (opts && opts.customId) args.custom_id = String(opts.customId).slice(0, 64);
-      if (opts && opts.linkId) args.link_id = String(opts.linkId);
-      return command('SHARE_LINK', args);
+      var share = opts && opts.linkId
+        ? command('SHARE_LINK', { ...args, link_id: String(opts.linkId) })
+        : command('SHARE_LINK', args);
+      if (opts && opts.linkId && args.custom_id) {
+        share = share.catch(function () { return command('SHARE_LINK', args); });
+      }
+      return share.catch(function (error) {
+        console.warn('Discord отклонил SHARE_LINK', error.code);
+        throw error;
+      });
     },
     /** Подписка на событие клиента (DISPATCH evt): f(data) на каждое. Нужен вход AUTHENTICATE с нужным scope. */
     subscribe: function (evt, args, f) {

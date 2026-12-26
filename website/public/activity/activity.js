@@ -948,19 +948,47 @@
       copyInvite(r.link || joinLink());
     }, function (e) { toast(errText(e), true); });
   }
+  function showInviteLink(customId) {
+    var url = 'https://discord.com/activities/' + encodeURIComponent(S.clientId) + '?custom_id=' + encodeURIComponent(customId);
+    var field = h('input', { class: 'invite-url', type: 'text', readonly: true, 'aria-label': 'Ссылка на киновечер', value: url });
+    var status = h('p', { class: 'muted', role: 'status', text: 'Вставьте ссылку в чат или ЛС Discord.' });
+    var dialog = h('dialog', { class: 'sheet invite-dialog', 'aria-labelledby': 'invite-heading' }, [
+      h('div', { class: 'sheet-head' }, [
+        h('h2', { id: 'invite-heading', text: 'Приглашение в комнату' })
+      ]),
+      status,
+      field,
+      h('div', { class: 'row' }, [
+        btn('lamp small', 'copy', 'Скопировать ссылку', function () {
+          copyText(url).then(function () {
+            status.textContent = 'Ссылка скопирована. Вставьте её в чат или ЛС Discord.';
+          }, function () {
+            field.focus();
+            field.select();
+            status.textContent = 'Скопируйте выделенную ссылку и вставьте её в чат или ЛС Discord.';
+          });
+        }),
+        btn('small', null, 'Закрыть', function () { dialog.close(); })
+      ])
+    ]);
+    dialog.addEventListener('close', function () { dialog.remove(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
   function inviteInChat(event) {
     var button = event.currentTarget;
+    var customId = 'room:' + S.room.id;
     var file = S.room.file, info = file && resolve(file.key);
     var film = info ? titleOf(info.it) : file && file.name;
     button.disabled = true;
     D.shareLink({
       message: film ? 'Смотрим «' + film + '» вместе. Присоединяйся!' : 'Присоединяйся к киновечеру в Suslik Media!',
-      customId: 'room:' + S.room.id,
+      customId: customId,
       linkId: S.roomLinkId
     }).then(function (r) {
       if (r.success) toast('Приглашение отправлено.');
     }, function () {
-      toast('Не удалось отправить карточку. Можно поделиться кодом комнаты.', true);
+      showInviteLink(customId);
     }).finally(function () { button.disabled = false; });
   }
   function copyCode() {
