@@ -41,7 +41,7 @@ function favoriteIds(owner) {
 // Для каждого устройства свои права: кнопка «Отменить/Удалить» показывается только владельцу раздачи.
 function withRemovable(data, req) {
   const fav = favoritesOf(req);
-  const mine = shelfOf(req);
+  const mine = shelfOf(req, data.magnets || []);
   const canRemove = removeChecker(req);
   const ai = aiTitle.enabled();
   const added = ai ? ownerChecker(req) : () => false;

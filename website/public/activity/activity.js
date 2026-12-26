@@ -1861,18 +1861,14 @@
 
   function toggleMine(it) {
     var next = !it.m.mine;
-    it.m.mine = next;
-    var vers = S.versions[it.m.id] || [it];
-    vers.forEach(function (v) { if (v && v.m) v.m.mine = next; });
-    S.items.forEach(function (x) { if (x.m && x.m.id === it.m.id) x.m.mine = next; });
-    render();
-    api('api/shelf', { id: it.m.id, on: next }).then(function () {
+    var versions = S.versions[S.headOf[it.m.id] || it.m.id] || [it];
+    api('api/shelf', { id: it.m.id, ids: versions.map(function (v) { return v.m.id; }), mine: next }).then(function (result) {
+      var ids = new Set((result.ids || [it.m.id]).map(String));
+      S.items.forEach(function (x) { if (ids.has(String(x.m.id))) x.m.mine = next; });
+      it.m.mine = next;
+      render();
       toast(next ? 'Добавлено в мою медиатеку' : 'Удалено из моей медиатеки');
     }).catch(function (e) {
-      it.m.mine = !next;
-      vers.forEach(function (v) { if (v && v.m) v.m.mine = !next; });
-      S.items.forEach(function (x) { if (x.m && x.m.id === it.m.id) x.m.mine = !next; });
-      render();
       toast('Не удалось обновить: ' + errText(e), true);
     });
   }

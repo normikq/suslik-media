@@ -382,6 +382,34 @@ test("shelf («Мои фильмы»): personal, starts from own torrents and fa
   assert.deepEqual([...shelfOf(req(u, devA))].sort(), ["301", "302"]);
 });
 
+test("shelf: one bookmark covers a film's releases and survives replacement of the original release", () => {
+  const { setOnShelf, setFilmsOnShelf, dropEverywhere } = require("../src/services/shelf");
+  const { withRemovable } = require("../src/services/favorites");
+  const { SHARED_USER } = require("../src/services/users");
+  const owner = "e".repeat(32);
+  const req = dev => ({ user: SHARED_USER, headers: { cookie: `sdev=${dev}` } });
+  const release = (id, name) => ({ id, name, statusCode: 4, files: [{ path: name + ".mkv" }] });
+  const hd = release(801, "Example.Movie.1982.1080p");
+  const uhd = release(802, "Example.Movie.1982.Directors.Cut.2160p");
+  const remake = release(803, "Example.Movie.2017.1080p");
+  const series = release(804, "Example.Movie.1982.S01E01.1080p");
+  const magnets = [hd, uhd, remake, series];
+  const marked = (list, dev = owner) => withRemovable({ magnets: list }, req(dev)).magnets.map(m => m.mine);
+
+  setOnShelf(owner, "801", true); // старый формат
+  assert.deepEqual(marked(magnets), [true, true, false, false]);
+  assert.deepEqual(marked(magnets, "f".repeat(32)), [false, false, false, false]);
+
+  dropEverywhere("801");
+  const replacement = release(805, "Example.Movie.1982.720p");
+  const current = [uhd, replacement, remake, series];
+  assert.deepEqual(marked(current), [true, true, false, false]);
+  assert.deepEqual(setFilmsOnShelf(owner, ["805"], false, current), ["805", "802"]);
+  assert.deepEqual(marked(current), [false, false, false, false]);
+  assert.deepEqual(setFilmsOnShelf(owner, ["802"], true, current), ["802", "805"]);
+  assert.deepEqual(marked(current), [true, true, false, false]);
+});
+
 test("shelf: whatever is added (magnet, torrent, search) lands in «Мои фильмы» of the one who added it", () => {
   const { reserveDownloadSlot } = require("../src/services/downloads");
   const { shelfOf } = require("../src/services/shelf");

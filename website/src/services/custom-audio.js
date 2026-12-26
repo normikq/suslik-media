@@ -225,6 +225,15 @@ function releaseSeason(m, ai) {
   return videoEpisode(m?.files?.[0]?.path || "")?.season ?? null;
 }
 
+function movieTitleKeys(m, ai) {
+  const videos = (m.files || []).filter(f => VIDEO_EXT.has(String(f.path || "").split(".").at(-1).toLowerCase()));
+  if (!videos.length || ai?.kind === "series" || ai?.kind === "collection" || ai?.season > 0) return [];
+  if (ai?.kind !== "movie" && (releaseSeason(m, ai) !== null || videos.some(f => videoEpisode(f.path)))) return [];
+
+  const year = ai?.year || lastYear(m.name)?.[1] || "";
+  return releaseTitleCandidates(m, ai).map(title => `movie:${year}:${title}`);
+}
+
 function isSameMovieRelease(m1, m2) {
   if (!m1 || !m2) return false;
   if (m1.id === m2.id) return true;
@@ -766,6 +775,7 @@ module.exports = {
   dropMagnet,
   trackLinks,
   isSameMovieRelease,
+  movieTitleKeys,
   mayBeLibraryFilm,
   baseName,
   _reset

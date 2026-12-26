@@ -608,7 +608,10 @@
     }
     var mineBtn = button(m.mine ? '★ ' + tr('library.in_mine') : '☆ ' + tr('library.to_mine'), function () {
       var on = !m.mine;
-      api.post('/api/shelf', { id: String(m.id), mine: on }).then(function () {
+      var versions = groupedVersions(state.items).byId[m.id] || [it];
+      api.post('/api/shelf', { id: String(m.id), ids: versions.map(function (v) { return v.m.id; }), mine: on }).then(function (result) {
+        var ids = (result.ids || [m.id]).map(String);
+        state.items.forEach(function (v) { if (ids.indexOf(String(v.m.id)) >= 0) v.m.mine = on; });
         m.mine = on;
         mineBtn.textContent = on ? '★ ' + tr('library.in_mine') : '☆ ' + tr('library.to_mine');
         toast(on ? tr('library.added_to_mine') : tr('library.removed_from_mine'));

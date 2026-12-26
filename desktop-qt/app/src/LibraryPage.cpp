@@ -589,7 +589,7 @@ void LibraryPage::openContinue(qint64 id, const QString &path) {
 }
 
 void LibraryPage::setMineGroup(qint64 id, bool on) {
-    for (const auto &v : group(id)) m_lib->setMine(v.m.id, on);
+    m_lib->setMine(id, on);
 }
 
 void LibraryPage::setFavoriteGroup(qint64 id, bool on) {

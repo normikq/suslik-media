@@ -528,9 +528,24 @@ void Library::setMine(qint64 id, bool on) {
     const LibraryItem *it = item(id);
     if (!it) return;
     const bool before = it->m.mine;
+    QJsonObject body = Shelf::body(id, on);
+    QJsonArray versions;
+    for (const auto &version : versionsOf(id, VersionGrouping::AllMovieEditions))
+        if (version.m.id != id) versions.append(QString::number(version.m.id));
+    if (!versions.isEmpty()) body.insert(S("ids"), versions);
     updateMagnet(id, [on](Magnet &m) { m.mine = on; });
-    m_api.post(S(Shelf::PATH), Shelf::body(id, on), [this, id, before](const ApiResult &r) {
-        if (r.ok()) return;
+    m_api.post(S(Shelf::PATH), body, [this, id, before, on](const ApiResult &r) {
+        if (r.ok()) {
+            QSet<qint64> ids;
+            for (const auto &value : r.json.value(S("ids")).toArray())
+                ids.insert(value.toString().toLongLong());
+            if (!ids.isEmpty()) {
+                for (auto &item : m_items)
+                    if (ids.contains(item.m.id)) item.m.mine = on;
+                bump();
+            }
+            return;
+        }
         updateMagnet(id, [before](Magnet &m) { m.mine = before; });
         emit actionFailed(ApiClient::describe(r.error));
     });

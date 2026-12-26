@@ -1066,7 +1066,7 @@ private fun PosterArtwork(
             )
         }
             val group = versions.ifEmpty { listOf(item) }
-            MineMark(group.any { it.m.mine }, Modifier.align(Alignment.TopStart).padding(8.dp)) { on -> group.map { store.setMine(it.m, on) }.firstOrNull { it != null } }
+            MineMark(group.any { it.m.mine }, Modifier.align(Alignment.TopStart).padding(8.dp)) { on -> store.setMine(m, on) }
             FavStar(group.any { it.m.favorite }, Modifier.align(Alignment.TopEnd).padding(8.dp)) { on -> group.map { store.setFavorite(it.m, on) }.firstOrNull { it != null } }
             // Dolby Vision / HDR / DTS under the star
             val tags = remember(item.m.id, versions, store.tagsVersion) { collapseTags(group.flatMap { store.tagsOf(it) }) }

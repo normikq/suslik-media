@@ -2109,14 +2109,24 @@ function psSyncShelf(s){
     b.innerHTML=(mine?PS_ICON_MINE:PS_ICON_FAV)+"<span>"+(mine?(on?"Из моей медиатеки":"В мою медиатеку"):(on?"Из избранного":"В избранное"))+"</span>";
   }
 }
+async function setLibraryBookmark(m,kind,on){
+  let ids=[String(m.id)];
+  if(kind==="mine"){
+    const group=psGroupOf(m);
+    const result=await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,ids:group.map(x=>x.id),mine:on})});
+    if(Array.isArray(result.ids)) ids=result.ids.map(String);
+  }else{
+    await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,favorite:on})});
+  }
+  const affected=new Set(ids);
+  for(const x of cachedLibrary) if(affected.has(String(x.id))) x[kind]=on;
+  m[kind]=on;
+}
 async function psToggle(s,kind){
   const m=s._magnet; if(!m) return;
   const next=!(kind==="mine"?m.mine:m.favorite);
   try{
-    if(kind==="mine") await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,mine:next})});
-    else await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:m.id,favorite:next})});
-    for(const x of cachedLibrary) if(x.id===m.id) x[kind==="mine"?"mine":"favorite"]=next;
-    m[kind==="mine"?"mine":"favorite"]=next;
+    await setLibraryBookmark(m,kind,next);
     try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
     renderLibrary(false);
   }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
@@ -2811,9 +2821,7 @@ function renderLibraryNow(animate=true) {
         e.stopPropagation(); if(b.disabled) return;
         const next=!magnet[kind]; b.disabled=true; b.classList.add("pop");
         try{
-          if(kind==="mine") await api("/api/shelf",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:magnet.id,mine:next})});
-          else await api("/api/favorites",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:magnet.id,favorite:next})});
-          for(const m of cachedLibrary) if(m.id===magnet.id) m[kind]=next;
+          await setLibraryBookmark(magnet,kind,next);
           try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
           renderLibrary(false);
         }catch(err){ b.disabled=false; b.classList.remove("pop"); b.title="Ошибка: "+(err.message||"не удалось"); }

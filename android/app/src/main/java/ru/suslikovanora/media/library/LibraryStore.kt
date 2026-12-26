@@ -162,9 +162,9 @@ class LibraryStore(context: Context) {
         magnets = magnets.map { if (it.id == id) it.copy(favorite = on) else it }
         items = items.map { if (it.m.id == id) it.copy(m = it.m.copy(favorite = on)) else it }
     }
-    private fun showMine(id: Long, on: Boolean) {
-        magnets = magnets.map { if (it.id == id) it.copy(mine = on) else it }
-        items = items.map { if (it.m.id == id) it.copy(m = it.m.copy(mine = on)) else it }
+    private fun showMine(ids: Set<Long>, on: Boolean) {
+        magnets = magnets.map { if (it.id in ids) it.copy(mine = on) else it }
+        items = items.map { if (it.m.id in ids) it.copy(m = it.m.copy(mine = on)) else it }
     }
 
     /** Favourite on/off for this device; the list updates at once, the server keeps it per device cookie. */
@@ -179,12 +179,19 @@ class LibraryStore(context: Context) {
 
     /** «Мои фильмы» on/off: only this user's list; the torrent stays in the shared library. */
     suspend fun setMine(m: Magnet, on: Boolean): String? {
-        showMine(m.id, on)
+        val body = Shelf.body(m.id, on)
+        body.put("ids", org.json.JSONArray(versionsOf(m.id).map { it.m.id }))
+        showMine(setOf(m.id), on)
         return try {
-            withContext(kotlinx.coroutines.NonCancellable) { Api.post(Shelf.PATH, Shelf.body(m.id, on)) }
-            patchSnapshot { arr -> for (i in 0 until arr.length()) arr.optJSONObject(i)?.takeIf { it.optLong("id") == m.id }?.put("mine", on) }
+            val result = withContext(kotlinx.coroutines.NonCancellable) { Api.post(Shelf.PATH, body) }
+            val ids = mutableSetOf(m.id)
+            result.optJSONArray("ids")?.let { values ->
+                for (i in 0 until values.length()) values.optString(i).toLongOrNull()?.let { ids.add(it) }
+            }
+            showMine(ids, on)
+            patchSnapshot { arr -> for (i in 0 until arr.length()) arr.optJSONObject(i)?.takeIf { it.optLong("id") in ids }?.put("mine", on) }
             null
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { showMine(m.id, m.mine); Api.describe(e) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { showMine(setOf(m.id), m.mine); Api.describe(e) }
     }
 
     private fun saveCachedProfile(u: UserProfile?) {
