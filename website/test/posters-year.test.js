@@ -19,7 +19,7 @@ const TMDB = {
   ],
   "dune": [
     { id: 3, media_type: "movie", title: "Dune", release_date: "1984-12-14", poster_path: "/dune84.jpg" },
-    { id: 4, media_type: "movie", title: "Dune", release_date: "2021-09-15", poster_path: "/dune21.jpg" }
+    { id: 4, media_type: "movie", title: "Dune", release_date: "2021-09-15", poster_path: "/dune21.jpg", vote_count: 15000 }
   ],
   "frieren beyond journey's end": [
     { id: 5, media_type: "tv", name: "Frieren", first_air_date: "2023-09-29", poster_path: "/frieren.jpg" }
@@ -29,11 +29,29 @@ const TMDB = {
   ],
   "harry potter": [
     { id: 7, media_type: "movie", title: "Harry Potter", release_date: "2001-11-16", poster_path: "/hp2001.jpg" }
+  ],
+  "zavod": [
+    { id: 9, media_type: "movie", original_language: "sl", release_date: "2018-01-01", poster_path: "/zavod-sl.jpg", vote_count: 3, popularity: 1 }
+  ],
+  "завод": [
+    { id: 10, media_type: "movie", original_language: "ru", original_title: "Завод", release_date: "2018-09-07", poster_path: "/zavod-ru.jpg", vote_count: 84, popularity: 4 },
+    { id: 11, media_type: "movie", original_language: "ru", release_date: "2019-01-01", poster_path: "/zavod-near.jpg", vote_count: 200, popularity: 10 }
+  ],
+  "брат": [
+    { id: 12, media_type: "movie", original_language: "ru", original_title: "Брат", release_date: "1997-05-17", poster_path: "/brat-ru.jpg", vote_count: 400 }
+  ],
+  "одиночка": [
+    { id: 13, media_type: "movie", original_language: "en", release_date: "2010-01-01", poster_path: "/other-language.jpg", vote_count: 150, popularity: 10 },
+    { id: 14, media_type: "movie", original_language: "ru", release_date: "2010-01-01", poster_path: "/few-votes.jpg", vote_count: 8, popularity: 8 },
+    { id: 15, media_type: "movie", original_language: "ru", release_date: "2010-01-01", poster_path: "/less-popular.jpg", vote_count: 40, popularity: 1 },
+    { id: 16, media_type: "movie", original_language: "ru", release_date: "2010-01-01", poster_path: "/popular.jpg", vote_count: 40, popularity: 5 }
   ]
 };
 const asked = [];
+const multiQueries = [];
 axios.get = async (url, { params }) => {
   asked.push(params.query);
+  if (url.endsWith("/search/multi")) multiQueries.push(params.query);
   if (url.endsWith("/search/tv") && params.query.toLowerCase() === "harry potter") {
     return { data: { results: [{ id: 8, name: "Harry Potter", first_air_date: "2026-12-25", poster_path: "/hp2026.jpg" }] } };
   }
@@ -45,8 +63,26 @@ const { searchPoster } = require("../src/services/posters");
 test("posters: «Название (год)» — результат TMDB того же года, год в запрос не уходит", async () => {
   assert.equal((await searchPoster("Shogun (2024)")).poster, "/api/poster/img/w500/new.jpg");
   assert.equal((await searchPoster("Shogun (1980)")).poster, "/api/poster/img/w500/old.jpg");
+  const before = asked.length;
   assert.equal((await searchPoster("Dune (2021)")).poster, "/api/poster/img/w500/dune21.jpg");
+  assert.deepEqual(asked.slice(before).filter(q => q !== undefined), ["Dune"]);
   assert.ok(!asked.some(q => /\(\d{4}\)/.test(q)));
+});
+
+test("posters: внутри года приоритет русского оригинала для кириллицы, затем голоса и популярность", async () => {
+  assert.equal((await searchPoster("Одиночка (2010)")).poster, "/api/poster/img/w500/popular.jpg");
+  assert.equal((await searchPoster("Одиночка (2011)")).poster, "/api/poster/img/w500/popular.jpg");
+});
+
+test("posters: обратная транслитерация при слабом совпадении или отсутствии кандидатов", async () => {
+  const before = multiQueries.length;
+  const zavod = await searchPoster("Zavod (2018)");
+  assert.equal(zavod.title_ru, "Завод");
+  assert.equal(zavod.poster, "/api/poster/img/w500/zavod-ru.jpg");
+  const brat = await searchPoster("Brat (1997)");
+  assert.equal(brat.title_ru, "Брат");
+  assert.equal(brat.poster, "/api/poster/img/w500/brat-ru.jpg");
+  assert.deepEqual(multiQueries.slice(before), ["Zavod", "Завод", "Brat", "Брат"]);
 });
 
 test("posters: год ±1 подходит, без совпадения — без постера («Айда»: другой год не берём), без года — как раньше", async () => {

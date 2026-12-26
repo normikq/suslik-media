@@ -20,9 +20,12 @@ const IMG_FILE = /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
 // Год известен — только тот же год (±1: премьера на фестивале, сериал под Новый год); фильм другого года не берётся
 // никогда («Айда!», сериал 2026, и «Opera Ayda»; «Dune (1999)» — не «Дюна» 1984). kind ("movie"|"tv") — сначала свой тип.
 const yearOfTmdb = item => Number(String((item && (item.release_date || item.first_air_date)) || "").slice(0, 4)) || 0;
+const tmdbStat = (item, key) => Number.isFinite(item[key]) && item[key] > 0 ? item[key] : 0;
+const compareTmdbStats = (a, b) => tmdbStat(b, "vote_count") - tmdbStat(a, "vote_count") ||
+  tmdbStat(b, "popularity") - tmdbStat(a, "popularity");
 
 /** Результаты поиска TMDB (у search/movie и search/tv нет media_type — передайте defaultType) → подходящие по типу и году. */
-function tmdbCandidates(results, { year = null, kind = null, defaultType = null, needPoster = false, needId = !needPoster } = {}) {
+function tmdbCandidates(results, { query = "", year = null, kind = null, defaultType = null, needPoster = false, needId = !needPoster } = {}) {
   let found = (Array.isArray(results) ? results : [])
     .map(x => (x && !x.media_type && defaultType ? { ...x, media_type: defaultType } : x))
     .filter(x => x && (!needId || x.id) && (x.media_type === "movie" || x.media_type === "tv") && (!needPoster || x.poster_path));
@@ -31,14 +34,38 @@ function tmdbCandidates(results, { year = null, kind = null, defaultType = null,
     if (same.length) found = same;
   }
   if (!year) return found;
+  const preferRussian = /\p{Script=Cyrillic}/u.test(query);
+  const rank = items => {
+    if (!items.some(x => tmdbStat(x, "vote_count") || tmdbStat(x, "popularity"))) return items;
+    return items.sort((a, b) => (
+      preferRussian ? Number(b.original_language === "ru") - Number(a.original_language === "ru") : 0
+    ) || compareTmdbStats(a, b));
+  };
   const exact = found.filter(x => yearOfTmdb(x) === year);
   const near = found.filter(x => yearOfTmdb(x) !== year && Math.abs(yearOfTmdb(x) - year) <= 1);
-  return [...exact, ...near];
+  return [...rank(exact), ...rank(near)];
 }
 
 /** Один фильм из результатов: первый подходящий по правилам tmdbCandidates или null. */
 function pickTmdb(results, opts = {}) {
   return tmdbCandidates(results, opts)[0] || null;
+}
+
+const CYRILLIC_BY_LATIN = {
+  shch: "щ", sch: "щ", yo: "ё", zh: "ж", kh: "х", ts: "ц", ch: "ч", sh: "ш",
+  yu: "ю", ya: "я", ye: "е", iy: "ий", yj: "ый",
+  a: "а", b: "б", c: "ц", d: "д", e: "е", f: "ф", g: "г", h: "х", i: "и", j: "й",
+  k: "к", l: "л", m: "м", n: "н", o: "о", p: "п", r: "р", s: "с", t: "т", u: "у",
+  v: "в", w: "в", y: "ы", z: "з"
+};
+
+function latinToCyrillic(query) {
+  if (!/[a-z]/i.test(query) || /[qx]/i.test(query) || /\p{L}/u.test(query.replace(/[a-z]/gi, ""))) return null;
+  return query.replace(/shch|sch|yo|zh|kh|ts|ch|sh|yu|ya|ye|iy|yj|[a-z]/gi, token => {
+    const mapped = CYRILLIC_BY_LATIN[token.toLowerCase()];
+    if (token === token.toUpperCase()) return mapped.toUpperCase();
+    return token[0] === token[0].toUpperCase() ? mapped[0].toUpperCase() + mapped.slice(1) : mapped;
+  });
 }
 
 // Название по-русски из переводов TMDB (сначала ru-RU, потом другие ru); у русского фильма без перевода — оригинал.
@@ -181,27 +208,28 @@ async function searchBase(rawQuery, type) {
     // названия, поэтому ищем без него и берём результат того же года (±1: премьера на фестивале, сериал под Новый год).
     // Без совпадения по году в search/multi — search/movie и search/tv с годом (multi отдаёт первые 20 по популярности,
     // нужный фильм может не попасть). Фильм другого года не берётся (pickTmdb, «Айда»): лучше без постера, чем чужой.
-    let match = null;
     let failed = 0;
     const ym = /^(.*\S)\s*\((\d{4})\)$/.exec(query);
     const year = ym ? Number(ym[2]) : null;
-    const variants = posterQueryVariants(ym ? ym[1] : query);
+    const title = (ym ? ym[1] : query).trim();
 
-    for (const q of variants) {
-      try {
-        const response = await axios.get("https://api.themoviedb.org/3/search/multi", {
-          params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
-          timeout: 5000
-        });
-        const results = response.data?.results;
-        const eligible = type && Array.isArray(results) ? results.filter(item => item?.media_type === type) : results;
-        match = pickTmdb(eligible, { year, needPoster: true });
-      } catch {
-        failed++;
+    async function findPoster(name) {
+      const variants = posterQueryVariants(name);
+      for (const q of variants) {
+        try {
+          const response = await axios.get("https://api.themoviedb.org/3/search/multi", {
+            params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
+            timeout: 5000
+          });
+          const results = response.data?.results;
+          const eligible = type && Array.isArray(results) ? results.filter(item => item?.media_type === type) : results;
+          const match = pickTmdb(eligible, { query: q, year, needPoster: true });
+          if (match) return match;
+        } catch {
+          failed++;
+        }
       }
-      if (match) break;
-    }
-    if (!match && (year || type) && variants.length) {
+      if (!year && !type) return null;
       const endpoints = type ? [["tv", "first_air_date_year"]] : [["movie", "primary_release_year"], ["tv", "first_air_date_year"]];
       for (const [endpoint, yearParam] of endpoints) {
         try {
@@ -209,11 +237,27 @@ async function searchBase(rawQuery, type) {
             params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, ...(year ? { [yearParam]: year } : {}) },
             timeout: 5000
           });
-          match = pickTmdb(response.data?.results, { year, defaultType: endpoint, needPoster: true });
+          const match = pickTmdb(response.data?.results, { query: variants[0], year, defaultType: endpoint, needPoster: true });
+          if (match) return match;
         } catch {
           failed++;
         }
-        if (match) break;
+      }
+      return null;
+    }
+
+    let match = await findPoster(title);
+    let fallbackFailed = false;
+    if (!match || (Number.isFinite(match.vote_count) && match.vote_count < 25)) {
+      const cyrillic = latinToCyrillic(title);
+      if (cyrillic) {
+        const failedBefore = failed;
+        const fallback = await findPoster(cyrillic);
+        fallbackFailed = !fallback && failed > failedBefore;
+        if (fallback) {
+          const byYear = year && match ? Number(yearOfTmdb(fallback) === year) - Number(yearOfTmdb(match) === year) : 0;
+          if (!match || (byYear || compareTmdbStats(match, fallback)) > 0) match = fallback;
+        }
       }
     }
 
@@ -264,7 +308,7 @@ async function searchBase(rawQuery, type) {
       throw err;
     }
 
-    if (!trFailed) {
+    if (!trFailed && !fallbackFailed) {
       posterLookupCache.delete(ck);
       posterLookupCache.set(ck, { at: Date.now(), body, ref });
       if (posterLookupCache.size > 3000) {

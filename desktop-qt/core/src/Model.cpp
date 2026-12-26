@@ -110,7 +110,7 @@ const RE SEASON_NOISE = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}]))"), true);
 const RE NON_WORD = rx(QStringLiteral(R"([^\p{L}\p{N}]+)"));
 
-const RE YEAR_IN_NAME = rx(QStringLiteral(R"(\b(19\d{2}|20\d{2})\b)"));
+const RE YEAR_IN_NAME = rx(QStringLiteral(R"((?<!\d)(19\d{2}|20\d{2})(?!\d))"));
 const RE YEAR_BRACKETED = rx(QStringLiteral(R"([(\[{](19\d{2}|20\d{2})[)\]}])"));
 const RE SEASON_RANGE_REGEX = rx(QStringLiteral(
     R"((?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*)"), true);
@@ -362,12 +362,22 @@ QString titleOf(const Magnet &m) {
     return cleanTitle(m.name);
 }
 
-QStringList posterQueriesOf(const Magnet &m, const QString &base) {
+QStringList posterQueriesOf(const Magnet &m, const QString &base, const Playable &playable) {
+    const auto main = mainVideo(m);
+    const QString mainName = main ? fileRawName(*main) : QString();
+    const AiTitle *ai = m.acceptedAi();
+    const auto aiQuery = ai ? ai->posterQuery() : std::nullopt;
+    std::optional<int> year;
+    if ((!ai || !ai->year) && playable.isMovie() && !isBlank(base)) {
+        year = extractYear(m.name);
+        if (!year) year = extractYear(mainName);
+    }
     QStringList out;
-    if (const AiTitle *ai = m.acceptedAi())
-        if (auto q = ai->posterQuery()) out << *q;
+    if (year) out << QStringLiteral("%1 (%2)").arg(base).arg(*year);
+    else if (aiQuery) out << *aiQuery;
     out << base;
-    if (auto main = mainVideo(m)) out << cleanTitle(fileRawName(*main));
+    if (year && aiQuery) out << *aiQuery;
+    if (main) out << cleanTitle(mainName);
     out.removeDuplicates();
     return out;
 }
@@ -805,7 +815,7 @@ LibraryItem LibraryItem::withAiTitle(const std::optional<AiTitle> &ai) const {
     out.m.aiTitle = ai;
     out.baseTitle = titleOf(out.m);
     out.playable = buildPlayable(out.m);
-    out.posterQueries = posterQueriesOf(out.m, out.baseTitle);
+    out.posterQueries = posterQueriesOf(out.m, out.baseTitle, out.playable);
     out.searchText = searchTextOf(out.m);
     return out;
 }
@@ -815,7 +825,8 @@ QList<LibraryItem> prepareItems(const QList<Magnet> &list) {
     out.reserve(list.size());
     for (const Magnet &m : list) {
         const QString base = titleOf(m);
-        out << LibraryItem{m, buildPlayable(m), base, posterQueriesOf(m, base), searchTextOf(m)};
+        const Playable playable = buildPlayable(m);
+        out << LibraryItem{m, playable, base, posterQueriesOf(m, base, playable), searchTextOf(m)};
     }
     return out;
 }

@@ -9,6 +9,23 @@ const file = (index, path, sizeMb = 1000, link = `https://host/f/${index}`) =>
   ({ index, name: path.substring(path.lastIndexOf('/') + 1), path, isFolder: false, size: sizeMb * MB, link });
 const mag = (files, extra = {}) => M.magnet(Object.assign({ id: 1, name: 'X', status: 'Готово', statusCode: 4, size: 0, downloaded: 0, files, canRemove: true }, extra));
 
+test('фильм с годом между подчёркиваниями: постер и группировка версий', () => {
+  const name = 'Zavod_2018_WEB-DL 1080p.mkv';
+  const files = [file(0, name)];
+  const items = M.prepareItems([
+    mag(files, { name }),
+    mag(files, { id: 2, name: 'Zavod (2018) BDRip' }),
+    mag(files, { id: 3, name: 'Zavod_2019_WEB-DL 1080p.mkv' }),
+    mag(files, { id: 4, name: 'Zavod' })
+  ]);
+  assert.equal(M.itemYear(items[0]), 2018);
+  assert.deepEqual(items[0].posterQueries, ['Zavod (2018)', 'Zavod']);
+  assert.deepEqual(items[3].posterQueries, ['Zavod (2018)', 'Zavod']);
+  const grouped = M.groupVersions(items);
+  assert.deepEqual(grouped.versions[1].map(item => item.m.id), [1, 2]);
+  assert.deepEqual(grouped.shown.map(item => item.m.id), [1, 3, 4]);
+});
+
 test('parseLibrary: пустой и неверный ответ', () => {
   assert.deepEqual(M.parseLibrary({}), []);
   assert.deepEqual(M.parseLibrary({ magnets: [] }), []);
@@ -254,8 +271,10 @@ test('groupVersions: принятое название ИИ объединяет
     mag([file(0, 'Cars.2.mkv', 4000)], { id: 1, name: 'Тачки 2 (2011) BDRip' }),
     mag([file(0, 'Cars2.mkv', 2000)], { id: 2, name: 'Cars.Two.2011.720p', aiTitle: ai(status) })
   ]);
-  assert.equal(build('accepted')[1].baseTitle, 'Тачки 2');
-  assert.deepEqual(M.groupVersions(build('accepted')).versions[1].map((i) => i.m.id).sort(), [1, 2]);
+  const accepted = build('accepted');
+  assert.equal(accepted[1].baseTitle, 'Тачки 2');
+  assert.deepEqual(accepted[1].posterQueries.slice(0, 2), ['Тачки 2 (2011)', 'Тачки 2']);
+  assert.deepEqual(M.groupVersions(accepted).versions[1].map((i) => i.m.id).sort(), [1, 2]);
   assert.deepEqual(M.groupVersions(build('suggested')).shown.map((i) => i.m.id), [1, 2]);
   assert.deepEqual(M.groupVersions(build('rejected')).shown.map((i) => i.m.id), [1, 2]);
 });

@@ -1794,7 +1794,7 @@ function groupLibraryVersions(list){
     const kind=kind0==="movie"?"m":"s";
     // год принятого ответа ИИ важнее года в имени раздачи: «Dune.2021» и «Dune.BDRip» — одна плитка
     const aiYear=m.aiTitle&&m.aiTitle.status==="accepted"&&m.aiTitle.year;
-    const year=aiYear?[null,String(aiYear)]:/\b(19\d{2}|20\d{2})\b/.exec(m.name||"");
+    const year=aiYear?[null,String(aiYear)]:/(?<!\d)(19\d{2}|20\d{2})(?!\d)/.exec(m.name||"");
     const poster=posterPathOf(m);
     const keys=[];
     if(poster) keys.push(kind+"|poster|"+poster);
@@ -1817,10 +1817,10 @@ function tileTitle(m){
   for(const q of getPosterQueries(m)){ const h=db[q.toLowerCase()]; if(h&&h.r) return h.r; }
   return displayTitle(m);
 }
-// Ответ о постере, сохранённый до русских названий (без r): спросить ещё раз
-function posterTitleUnknown(m){
+// Первичный запрос ещё не проверен или его ответ был сохранён без русского названия (без r).
+function primaryPosterUnknown(m){
   const q=getPosterQueries(m)[0], h=q&&posterDb()[q.toLowerCase()];
-  return !!(h&&h.u&&h.r===undefined);
+  return !!(q&&(!h||(h.u&&h.r===undefined)));
 }
 function posterPathOf(m){
   const db=posterDb();
@@ -1833,7 +1833,7 @@ async function fillPosterPaths(){
   if(fillPostersRunning||!cachedLibrary||!cachedLibrary.length) return;
   fillPostersRunning=true;
   try{
-    const todo=[...new Set(cachedLibrary.filter(m=>Number(m.statusCode)===4&&(!posterPathOf(m)||posterTitleUnknown(m))).map(m=>getPosterQueries(m)[0]).filter(Boolean))].slice(0,80);
+    const todo=[...new Set(cachedLibrary.filter(m=>Number(m.statusCode)===4&&(!posterPathOf(m)||primaryPosterUnknown(m))).map(m=>getPosterQueries(m)[0]).filter(Boolean))].slice(0,80);
     for(const q of todo){ await getPoster(q); await wait(120); }
     if(todo.length) renderLibrary(false);
   }catch{} finally{ fillPostersRunning=false; }
@@ -1848,7 +1848,7 @@ const LATEST_YEAR=new Date().getFullYear()+2;
 function extractYear(name){
   const s=String(name||"");
   const b=/[(\[{](19\d{2}|20\d{2})[)\]}]/.exec(s); if(b&&Number(b[1])<=LATEST_YEAR) return Number(b[1]);
-  for(const m of s.matchAll(/\b(19\d{2}|20\d{2})\b/g)) if(Number(m[1])<=LATEST_YEAR) return Number(m[1]);
+  for(const m of s.matchAll(/(?<!\d)(19\d{2}|20\d{2})(?!\d)/g)) if(Number(m[1])<=LATEST_YEAR) return Number(m[1]);
   return null;
 }
 function releaseYear(m){
@@ -2249,8 +2249,9 @@ function psHead(s,magnet,label,token){
     s.querySelector(".ps-coll-sub").textContent=kind+" • "+filmCountRu(films.length)+(years.length?" • "+(lo===hi?lo:lo+"–"+hi):"");
     s.querySelector(".ps-coll-note span").textContent=(kind==="Сборник"?"Найден ":"Найдена ")+kind.toLowerCase()+". Выберите фильм для просмотра.";
   }
-  const pq=(magnet&&aiPosterQuery(magnet))||base; // постер и описание — по оригиналу с годом, если ИИ его дал
-  getPoster(pq).then(u=>{
+  const queries=magnet?getPosterQueries(magnet):[base];
+  const pq=queries[0]||base;
+  getFirstPoster(queries).then(u=>{
     if(!u||token!==playSheetToken) return;
     s._poster=apiUrl(u); for(const img of s.querySelectorAll(".ps-poster img, .ps-film-art img")) img.src=s._poster;
   }).catch(()=>{});
@@ -2513,14 +2514,14 @@ function getPosterQueries(m) {
 }
 function computePosterQueries(m) {
   const base = displayTitle(m);
-  const queries = [...new Set([aiPosterQuery(m), base].filter(Boolean))];
   const main = pickMainVideo(m);
-  if (main) {
-    const mainName = String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop();
-    const mainBase = escapeTitle(mainName);
-    if (mainBase && !queries.includes(mainBase)) queries.push(mainBase);
-  }
-  return queries;
+  const mainName = main ? String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop() : "";
+  const ai = m.aiTitle;
+  const aiQuery = aiPosterQuery(m);
+  const year = base.trim() && !(ai && ai.status === "accepted" && ai.year) && playableKind(m) === "movie"
+    ? extractYear(m.name) || extractYear(mainName) : null;
+  const first = year ? base + " (" + year + ")" : aiQuery;
+  return [...new Set([first, base, aiQuery, mainName && escapeTitle(mainName)].filter(Boolean))];
 }
 function isAnimationKnown(m) {
   const db = getAnimDb();
@@ -2755,8 +2756,7 @@ function renderLibraryNow(animate=true) {
     for (const t of collapseTags(getItemTags(magnet))) { const x = document.createElement("span"); x.className = "tile-badge badge-tag " + (t.startsWith("Dolby") ? "badge-dv" : t === "HDR" ? "badge-hdr" : "badge-dts"); x.textContent = t; badges.append(x); }
     if (versions) { const vb = document.createElement("span"); vb.className = "tile-badge badge-type badge-ver"; vb.textContent = versionsWord(versions.length); badges.append(vb); }
     art.append(badges);
-    const videoFile = (magnet.files || []).find(f => /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i.test(f.path || ""));
-    const posterQueries = [...new Set([aiPosterQuery(magnet), displayTitle(magnet), videoFile ? escapeTitle(videoFile.name || videoFile.path.split("/").pop()) : ""].filter(Boolean))];
+    const posterQueries = getPosterQueries(magnet);
 
     if(old && old.tile){
       const prevImg=old.tile.querySelector(".tile-art img");
@@ -2773,10 +2773,10 @@ function renderLibraryNow(animate=true) {
       art.prepend(img);
     }
     whenVisible(tile, ()=>(async()=>{
-      let url=null;
-      for (const q of posterQueries) { url=await getPoster(q); if(url) break; }
+      const url=await getFirstPoster(posterQueries);
       const shown=tileTitle(magnet); title.textContent=shown; if(name) name.textContent=shown; // русское название TMDB пришло с постером
-      if(url && art.isConnected && !art.querySelector("img")){
+      const currentImg=art.querySelector("img");
+      if(url && art.isConnected && currentImg?.getAttribute("src")!==apiUrl(url)){
         const img=document.createElement("img"); img.alt="Постер: "+(posterQueries[0]||magnet.name); img.decoding="async";
         img.onerror=()=>{ img.remove(); art.classList.add("poster-missing"); };
         // Плитка ~170–260 px: на телефоне хватает w342 (меньше трафика и декодирования), на ПК/retina — w500.
@@ -2785,7 +2785,7 @@ function renderLibraryNow(animate=true) {
         img.src=apiUrl(url);
         try { if (img.decode) await img.decode(); else if (!img.complete) await new Promise(resolve=>{img.onload=resolve;img.onerror=resolve;}); } catch {}
         if (!img.complete || !img.naturalWidth) { img.remove(); art.classList.add("poster-missing"); return; }
-        if (art.isConnected) { art.prepend(img); requestAnimationFrame(()=>{ if(img.isConnected) img.classList.add("poster-loaded"); }); }
+        if (art.isConnected) { currentImg?.remove(); art.prepend(img); requestAnimationFrame(()=>{ if(img.isConnected) img.classList.add("poster-loaded"); }); }
       }
     })().catch(()=>{}).finally(()=>{
       if (tile.isConnected) tile.classList.remove("mosaic-pending");
@@ -2913,6 +2913,13 @@ async function getPoster(title) {
     return u;
   }).catch(()=>null);
   posterCache.set(key,task); return task;
+}
+async function getFirstPoster(queries) {
+  for (const q of queries) {
+    const url = await getPoster(q);
+    if (url) return url;
+  }
+  return null;
 }
 async function signedMirror(link,name=""){
   // Players have no session cookie, so the server signs a time-limited mirror URL for this link.

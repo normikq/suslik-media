@@ -55,6 +55,7 @@ const CASES = [
   ["Название = год (1923)", [R("1923 S02 2160p WEB-DL", eps(e => `1923.S02E${e}.2160p.mkv`, 8), { kind: "series", season: 2, base: /^1923$/ })]],
   ["Фильм, название = год (2012)", [R("2012 (2009) BDRip 1080p", ["2012.2009.BDRip.1080p.mkv"], { kind: "movie", season: null, base: /^2012$/ })]],
   ["Фильм с годом", [R("Дюна / Dune (2021) UHD BDRemux 2160p", [["Dune.2021.UHD.BDRemux.2160p.mkv", 60 * GB], ["Extras/Trailer.mkv", 200 * MB]], { kind: "movie", season: null, base: /дюна|dune/i })]],
+  ["Русский фильм транслитом", [R("Zavod_2018_WEB-DL 1080p.mkv", ["Zavod_2018_WEB-DL 1080p.mkv"], { kind: "movie", season: null, base: /завод/i })]],
   ["Фильм-сиквел с цифрой", [R("Тачки 2 / Cars 2 (2011) BDRip 1080p", ["Cars.2.2011.BDRip.1080p.mkv"], { kind: "movie", season: null, base: /тачки 2|cars 2/i })]],
   ["Фильм из двух частей-файлов", [R("Аватар / Avatar (2009) Extended DVDRip", [["Avatar.2009.Extended.CD1.avi", 700 * MB], ["Avatar.2009.Extended.CD2.avi", 700 * MB]], { kind: "movie", season: null, base: /аватар|avatar/i })]],
 
@@ -107,6 +108,7 @@ const ORIGINAL = [
   ["1923 S02", /^1923$/, 2022],
   ["2012 (2009)", /^2012$/, 2009],
   ["Дюна / Dune (2021)", /^dune$/i, 2021],
+  ["Zavod_2018_WEB-DL 1080p.mkv", /^завод$/i, 2018],
   ["Тачки 2", /^cars 2$/i, 2011],
   ["Cyberpunk Edgerunners 2", /cyberpunk.*edgerunners/i, [2022, 2025, 2026]],
   ["Cyberpunk - Edgerunners", /cyberpunk.*edgerunners/i, 2022],

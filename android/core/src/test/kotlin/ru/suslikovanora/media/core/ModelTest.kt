@@ -542,13 +542,13 @@ class ModelTest {
     fun acceptedAiTitleNamesTheTileAndItsPoster() {
         val items = prepareItems(parseLibrary(aiLibrary("accepted")))
         assertEquals("Тачки 2", items[1].baseTitle)
-        assertEquals("Тачки 2", items[1].posterQueries.first())
+        assertEquals(listOf("Тачки 2 (2011)", "Тачки 2"), items[1].posterQueries.take(2))
         val suggested = prepareItems(parseLibrary(aiLibrary("suggested")))[1]
         assertTrue(suggested.baseTitle != "Тачки 2" || suggested.m.name.contains("Тачки"))
         // «Принять» и «Отклонить» без новой загрузки медиатеки
         val accepted = suggested.withAiTitle(suggested.m.aiTitle!!.copy(status = "accepted"))
         assertEquals("Тачки 2", accepted.baseTitle)
-        assertEquals("Тачки 2", accepted.posterQueries.first())
+        assertEquals(listOf("Тачки 2 (2011)", "Тачки 2"), accepted.posterQueries.take(2))
         val rejected = accepted.withAiTitle(accepted.m.aiTitle!!.copy(status = "rejected"))
         assertEquals(cleanTitle(suggested.m.name), rejected.baseTitle)
         assertEquals(suggested.playable, rejected.playable)
@@ -597,6 +597,27 @@ class ModelTest {
         assertEquals("collection", a.kind)
         assertTrue(a.stale)
         assertNull(parseAiTitle(JSONObject("""{"base":"X","kind":"trilogy","status":"suggested"}"""))!!.kind)
+    }
+
+    @Test
+    fun movieYearBetweenUnderscoresIsUsedForPostersAndGrouping() {
+        val name = "Zavod_2018_WEB-DL 1080p.mkv"
+        val json = JSONObject("""{"magnets":[{"id":1,"name":"$name","statusCode":4,
+            "files":[{"name":"$name","path":"$name","type":"file","size":4000,"sourceLink":"https://host/1"}]}]}""")
+        val magnet = parseLibrary(json).single()
+        val items = prepareItems(listOf(
+            magnet,
+            magnet.copy(id = 2, name = "Zavod (2018) BDRip"),
+            magnet.copy(id = 3, name = "Zavod_2019_WEB-DL 1080p.mkv"),
+            magnet.copy(id = 4, name = "Zavod")
+        ))
+        assertEquals(2018, extractYear(name))
+        val queries = listOf("Zavod (2018)", "Zavod")
+        assertEquals(queries, items[0].posterQueries)
+        assertEquals(queries, items[3].posterQueries)
+        val (shown, versions) = groupVersions(items)
+        assertEquals(listOf(1L, 3L, 4L), shown.map { it.m.id })
+        assertEquals(listOf(1L, 2L), versions[1L]?.map { it.m.id })
     }
 
     @Test
