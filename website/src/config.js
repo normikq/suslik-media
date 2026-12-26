@@ -69,6 +69,13 @@ const PASSWORD_AUTH_ENABLED = process.env.PASSWORD_AUTH_ENABLED !== "false" && B
 
 // Where small runtime files live (sessions, library cache, metadata cache). Defaults to the website folder.
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : ROOT_DIR;
+const STATS_DIR = path.join(DATA_DIR, "stats");
+const STATS_ENABLED = process.env.STATS_ENABLED !== "false";
+const REWATCH_GAP_DAYS = 7;
+const STREAK_MIN_SEC = 1800;
+const DISCORD_RECAP_CHANNEL_ID = process.env.DISCORD_RECAP_CHANNEL_ID || "";
+const DISCORD_RECAP_WEBHOOK_URL = process.env.DISCORD_RECAP_WEBHOOK_URL || "";
+const AI_RECAP_DAILY_MAX = 200;
 const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 const UPDATES_DIR = process.env.UPDATES_DIR ? path.resolve(process.env.UPDATES_DIR) : path.join(DATA_DIR, "updates");
 const BETA_DIR = path.join(UPDATES_DIR, "beta");
@@ -77,7 +84,7 @@ const REPORTS_DIR = path.join(DATA_DIR, "reports");
 const POSTER_DIR = path.join(DATA_DIR, "poster-cache");
 
 // Ensure runtime directories exist
-for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, POSTER_DIR]) {
+for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, POSTER_DIR, ...(STATS_ENABLED ? [STATS_DIR] : [])]) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
 }
 
@@ -138,6 +145,13 @@ module.exports = {
   SERVER_REV,
   SESSION_MAX_AGE_MS,
   DATA_DIR,
+  STATS_DIR,
+  STATS_ENABLED,
+  REWATCH_GAP_DAYS,
+  STREAK_MIN_SEC,
+  DISCORD_RECAP_CHANNEL_ID,
+  DISCORD_RECAP_WEBHOOK_URL,
+  AI_RECAP_DAILY_MAX,
   PUBLIC_DIR,
   UPDATES_DIR,
   BETA_DIR,

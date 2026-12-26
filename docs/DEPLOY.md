@@ -146,3 +146,55 @@ cp .deploy/backup-<время>.manifest .deploy/manifest
 - Проверка ответа понимает «сайт отвечает» как любой код 2xx/3xx/401/403/404; если перезапуск не дождался остановки
   старого процесса, ответить может и старый (pm2 и `systemctl restart` обычно ждут).
 - nginx не перезагружается: правки `NGINX-MIRROR.md` и `docs/MIGRATION.md` применяются руками.
+
+## Резервное копирование статистики рекапа
+
+Сбор включён по умолчанию. Настройте `DISCORD_RECAP_CHANNEL_ID` с токеном бота
+или `DISCORD_RECAP_WEBHOOK_URL`, чтобы API мог публиковать карточки в Discord.
+
+Подставьте фактический `DATA_DIR`. Ежедневный бэкап сохраняет журнал, справочник тайтлов и кэши.
+Добавьте в crontab пользователя, у которого есть доступ к каталогу данных:
+
+```cron
+15 3 * * * /usr/local/sbin/suslik-stats-backup /srv/suslik/data
+```
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+data=$1
+mkdir -p "$data/backups"
+file="$data/backups/stats-$(date -u +%F).tar.gz"
+tmp=$(mktemp "$data/backups/.stats-XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+tar -czf "$tmp" -C "$data" stats
+tar -tzf "$tmp" >/dev/null
+mv -f -- "$tmp" "$file"
+find "$data/backups" -maxdepth 1 -type f -name 'stats-????-??-??.tar.gz' -mtime +29 -delete
+```
+
+Для январского сжатия журнала прошлого UTC-года добавьте отдельное задание в crontab
+с правом остановить и запустить службу. Остановка через systemd даёт серверу сбросить активные сессии.
+
+```cron
+30 4 3 1 * /usr/local/sbin/suslik-stats-archive /srv/suslik/data suslik-media.service
+```
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+service=$2
+file="$1/stats/events-$(( $(date -u +%Y) - 1 )).jsonl"
+[[ -f "$file" ]] || exit 0
+tmp=$(mktemp "$1/stats/.events-XXXXXX")
+trap 'rm -f -- "$tmp"; systemctl start "$service"' EXIT
+systemctl stop "$service"
+gzip -c -- "$file" > "$tmp"
+gzip -dc -- "$tmp" | cmp -s -- "$file" -
+chown --reference="$file" "$tmp"
+chmod --reference="$file" "$tmp"
+mv -f -- "$tmp" "$file.gz"
+rm -- "$file"
+```

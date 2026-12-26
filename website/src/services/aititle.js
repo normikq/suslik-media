@@ -332,7 +332,20 @@ function publicView(r) {
 /** Сохранённый результат раздачи (или null). */
 function resultFor(id) {
   const k = byId.get(String(id));
-  return k ? publicView(results.get(k)) : null;
+  return k ? statsView(id, results.get(k)) : null;
+}
+
+function statsView(id, result) {
+  const view = publicView(result);
+  if (view?.status === "accepted" && view.canonical_id) {
+    const stats = require("./stats");
+    const query = view.original || view.base;
+    stats.identify({
+      magnetId: id, cid: view.canonical_id,
+      name: query && (view.year ? `${query} (${view.year})` : query)
+    });
+  }
+  return view;
 }
 
 class AiError extends Error {
@@ -517,7 +530,7 @@ function decide(m, accept) {
     r.status = next;
     persist();
   }
-  return publicView(r);
+  return statsView(id, r);
 }
 
 function trim() {

@@ -2,6 +2,7 @@
 
 const axios = require("axios");
 const config = require("../config");
+const stats = require("./stats");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
@@ -58,6 +59,7 @@ async function buildLibrary(gen = libraryGen) {
   let cacheChanged = false;
 
   for (const m of normalized) {
+    if (stats.enabled && m.name !== `Magnet ${m.id}`) stats.identify({ magnetId: m.id, name: m.name });
     if (isReady(m) && treeCache.has(m.id)) {
       m.files = treeCache.get(m.id);
       continue;

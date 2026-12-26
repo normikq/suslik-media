@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const config = require("../config");
+const stats = require("./stats");
 const { posterQueryVariants } = require("../../poster-query");
 
 // Ответы TMDB на поиск постера кэшируются в памяти на сутки (до 3000 названий): одно и то же название не ищется повторно.
@@ -72,7 +73,7 @@ function logoLang(match) {
   const l = typeof match.original_language === "string" ? match.original_language.toLowerCase() : "";
   return /^[a-z]{2}$/.test(l) && l !== "ru" ? l : null;
 }
-async function addBannerExtras(body, match) {
+async function addBannerExtras(body, match, rawQuery) {
   const base = `https://api.themoviedb.org/3/${match.media_type}/${match.id}`;
   const orig = logoLang(match);
   const langs = ["ru", orig, "null"].filter(Boolean).join(",");
@@ -96,6 +97,7 @@ async function addBannerExtras(body, match) {
   const runtime = Number(details?.runtime) || Number(Array.isArray(details?.episode_run_time) ? details.episode_run_time[0] : 0) || 0;
   if (runtime > 0 && runtime < 1000) body.runtime = Math.round(runtime);
   if (Number(details?.number_of_seasons) > 0) body.seasons = Number(details.number_of_seasons);
+  stats.upsertTitleFromTmdb(rawQuery, details, body, match);
 }
 
 // Сезон, который смотрят (&season=N): год выхода, описание и рейтинг этого сезона вместо сведений о первом.
@@ -121,6 +123,9 @@ const heroCache = new Map(); // query|season -> { at, body }
 
 async function searchPoster(rawQuery, opts = {}) {
   const base = await searchBase(rawQuery);
+  if (base.ref && (opts.cid || opts.magnetId)) {
+    stats.upsertTitleFromTmdb(rawQuery, null, base.body, base.ref, { magnetId: opts.magnetId, cid: opts.cid });
+  }
   if (!opts.hero || !base.ref) return base.body;
   const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
   const key = season ? `${base.ck}|s${season}` : base.ck;
@@ -133,7 +138,7 @@ async function searchPoster(rawQuery, opts = {}) {
   if (heroInflight.has(key)) return heroInflight.get(key);
   const job = (async () => {
     const body = { ...base.body };
-    const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref), season ? fetchSeason(base.ref, season) : null]);
+    const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref, rawQuery), season ? fetchSeason(base.ref, season) : null]);
     applySeason(body, seasonData, season);
     heroCache.delete(key);
     heroCache.set(key, { at: Date.now(), body });
@@ -245,6 +250,8 @@ async function searchBase(rawQuery) {
       original_language: match.original_language || null,
       animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16)
     } : null;
+
+    if (ref) stats.upsertTitleFromTmdb(rawQuery, match, body, ref);
 
     // «Постера нет» после сбоя сети по части вариантов — не окончательный ответ: не запоминаем, клиент спросит снова.
     if (!match && failed) {

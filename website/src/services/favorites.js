@@ -7,6 +7,7 @@ const { deviceId } = require("../middleware/auth");
 const { removeChecker, ownerChecker, isLibraryAdmin } = require("./downloads");
 const aiTitle = require("./aititle");
 const { shelfOf } = require("./shelf");
+const stats = require("./stats");
 
 // ---- Избранное -------------------------------------------------------------------------------
 // У каждого владельца своё избранное: отмеченные раздачи показываются в библиотеке первыми.
@@ -72,6 +73,7 @@ function setFavorite(dev, id, on) {
     favorites.set(dev, set);
   }
   if (on) {
+    if (!set.has(id)) stats.onAction(dev, "favorite", "magnet:" + id);
     set.add(id);
     if (set.size > 2000) set.delete(set.values().next().value);
   } else {

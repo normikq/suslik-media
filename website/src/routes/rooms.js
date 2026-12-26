@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const { requestMeta } = require("../services/stats");
 const { requireLogin, resolveAuth } = require("../middleware/auth");
 const { roomLimiter, roomLookupLimiter } = require("../middleware/rate-limit");
 const { sseSender } = require("../utils/helpers");
@@ -36,7 +37,7 @@ router.post("/api/rooms", requireLogin, roomLimiter, (req, res) => {
   moveAccount(req.user, client_id, null);
   moveDevice(client_id, null);
 
-  const room = createRoom(req.user, file, controls, client_id);
+  const room = createRoom(req.user, file, controls, client_id, null, requestMeta(req));
   res.json({ ok: true, room: getRoomPublicData(room) });
 });
 

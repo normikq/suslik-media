@@ -5,6 +5,7 @@ const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { clientIp } = require("../utils/helpers");
 const { deviceId } = require("../middleware/auth");
+const stats = require("./stats");
 
 // Limit each client IP (or Discord user) to two unfinished magnet/torrent submissions.
 // This is process-local; use a shared store if running multiple Node workers/instances.
@@ -37,6 +38,7 @@ function recordOwner(id, dev, ip) {
   // Уже известная раздача (AllDebrid вернул тот же id на повторное добавление): владелец остаётся прежним
   if (magnetOwners.has(String(id))) return;
   magnetOwners.set(String(id), { dev, ip, at: Date.now() });
+  stats.onAction(dev, "add_magnet", "magnet:" + id);
   if (magnetOwners.size > 5000) {
     for (const k of [...magnetOwners.keys()].slice(0, magnetOwners.size - 5000)) {
       magnetOwners.delete(k);

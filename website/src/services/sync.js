@@ -1,6 +1,7 @@
 "use strict";
 
 const config = require("../config");
+const stats = require("./stats");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 
 // ---- Синхронизация просмотра по аккаунту Discord ---------------------------------------------------------------
@@ -107,7 +108,7 @@ function touch(d, key, now) {
  * Побеждает запись с более поздним `at` (время клиента, но не позже, чем сейчас на сервере). Старше срока — не принимаются.
  * Возвращает { watch, tracks } — сколько записей принято.
  */
-function apply(owner, body, now = Date.now()) {
+function apply(owner, body, now = Date.now(), meta) {
   if (!OWNER_RE.test(String(owner || ""))) return { watch: 0, tracks: 0 };
   const watch = Array.isArray(body?.watch) ? body.watch.slice(0, MAX_BATCH) : [];
   const tracks = Array.isArray(body?.tracks) ? body.tracks.slice(0, MAX_BATCH) : [];
@@ -116,23 +117,6 @@ function apply(owner, body, now = Date.now()) {
   const oldest = now - idleMs();
   let nw = 0;
   let nt = 0;
-  for (const it of watch) {
-    const key = typeof it?.key === "string" ? it.key : "";
-    const m = WATCH_KEY_RE.exec(key);
-    const pos = num(it?.pos);
-    const len = num(it?.len) ?? 0;
-    let at = num(it?.at);
-    if (!m || pos === null || at === null) continue;
-    at = Math.min(at, now);
-    if (at < oldest) continue;
-    const old = d.w.get(key);
-    if (old && old.a > at) continue;
-    const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
-    d.w.set(key, { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) });
-    touch(d, "m" + m[1], now);
-    touch(d, "*", now);
-    nw++;
-  }
   for (const it of tracks) {
     const key = typeof it?.key === "string" ? it.key : "";
     let at = num(it?.at);
@@ -158,7 +142,28 @@ function apply(owner, body, now = Date.now()) {
       c: now,
       u: now
     });
+    if (stats.canRecord(owner) && rawCid) stats.identify({ magnetId: key.slice(1), cid: rawCid });
     nt++;
+  }
+  d.ci = null;
+  for (const it of watch) {
+    const key = typeof it?.key === "string" ? it.key : "";
+    const m = WATCH_KEY_RE.exec(key);
+    const pos = num(it?.pos);
+    const len = num(it?.len) ?? 0;
+    let at = num(it?.at);
+    if (!m || pos === null || at === null) continue;
+    at = Math.min(at, now);
+    if (at < oldest) continue;
+    const old = d.w.get(key);
+    if (old && old.a > at) continue;
+    const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
+    const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
+    d.w.set(key, next);
+    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), meta);
+    touch(d, "m" + m[1], now);
+    touch(d, "*", now);
+    nw++;
   }
   trim(d.w, MAX_WATCH);
   trim(d.t, MAX_TRACKS);

@@ -480,6 +480,10 @@ function view(key, t) {
   return { ...t, movieMagnetId: Number(key.slice(0, i)), videoPath: key.slice(i + 1) };
 }
 
+function isCustomTrack(movieMagnetId, videoPath, choice) {
+  return (store.get(keyOf(movieMagnetId, videoPath)) || []).some(t => t.id === choice || t.title === choice);
+}
+
 function forMovie(movieMagnetId) {
   const prefix = `${movieMagnetId}|`;
   const out = [];
@@ -750,6 +754,7 @@ module.exports = {
   bdecode,
   torrentFiles,
   forMovie,
+  isCustomTrack,
   linkedAudioMagnets,
   parseOffset,
   addTracks,
