@@ -2217,14 +2217,14 @@ body:has(#appPanel:not(.hidden)) > main > .hero {
 }
 
 /* ===== Боковая панель: коллекции и «Сервис» (как в приложении для ПК) ===== */
-#sideRecap, #mobileRecap {
+#mobileRecap {
   border: 1px solid #ffb02e55;
   background: #ffb02e16;
   color: #ffcf82;
+  padding-inline: 9px;
+  white-space: nowrap;
 }
-#sideRecap:hover, #mobileRecap:hover { background: #ffb02e28; }
-#sideRecap { justify-content: space-between; }
-#mobileRecap { padding-inline: 9px; white-space: nowrap; }
+#mobileRecap:hover { background: #ffb02e28; }
 #recapPrivacy .recap-privacy { margin-bottom: 12px; }
 .side-collection { display: none; }
 @media (min-width: 901px) {
@@ -2254,6 +2254,13 @@ body:has(#appPanel:not(.hidden)) > main > .hero {
   .side-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .side-count { font-size: 12px; font-weight: 500; color: #8e96a8; }
   .side-cat.active .side-count { color: #fff; }
+  #sideRecap {
+    border-color: #ffb02e55 !important;
+    background: #ffb02e16 !important;
+    color: #ffcf82 !important;
+  }
+  #sideRecap:hover { background: #ffb02e28 !important; color: #ffdfaa !important; }
+  #sideRecap .recap-entry-label { flex: 1; }
   /* категории теперь выбираются в боковой панели */
   .category-chips { display: none !important; }
 }

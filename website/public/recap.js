@@ -482,6 +482,7 @@
     const activity = client === "discord";
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const entries = [];
+    const labelBindings = [];
     let session = {};
     let yearsRequest;
     let years = [];
@@ -492,6 +493,22 @@
     let lastTick;
     let pointer = null;
     let noticeTimer;
+
+    function localize(element, key, attribute) {
+      const update = () => {
+        if (attribute) element.setAttribute(attribute, t(key));
+        else element.textContent = t(key);
+      };
+      labelBindings.push(update);
+      update();
+      return element;
+    }
+
+    function refreshLabels() {
+      for (const update of labelBindings) update();
+      updateHeading();
+      updatePause();
+    }
 
     const request = (path, opts = {}) => transport(url(path), {
       ...opts, headers: { ...headers(client), ...opts.headers }
@@ -557,20 +574,16 @@
     heading.setAttribute("aria-live", "polite");
     dialog.setAttribute("aria-labelledby", heading.id);
     const yearMenu = node("details", "recap-year");
-    const summary = node("summary", "recap-button");
-    summary.setAttribute("aria-label", t("year"));
+    const summary = localize(node("summary", "recap-button"), "year", "aria-label");
     const options = node("div", "recap-year-options");
     yearMenu.append(summary, options);
     yearMenu.addEventListener("toggle", () => { lastTick = undefined; });
-    const close = button("×", () => dialog.close(), "recap-icon");
-    close.setAttribute("aria-label", t("close"));
+    const close = localize(button("×", () => dialog.close(), "recap-icon"), "close", "aria-label");
     const body = node("div", "recap-body");
     const exportBar = node("div", "recap-export");
     const footer = node("footer", "recap-navigation");
-    const prev = button("‹", () => move(-1), "recap-icon");
-    prev.setAttribute("aria-label", t("previous"));
-    const next = button("›", () => move(1), "recap-icon");
-    next.setAttribute("aria-label", t("next"));
+    const prev = localize(button("‹", () => move(-1), "recap-icon"), "previous", "aria-label");
+    const next = localize(button("›", () => move(1), "recap-icon"), "next", "aria-label");
     const pause = button(t("pause"), togglePause);
     const alert = node("div", "recap-toast");
     alert.setAttribute("role", "status");
@@ -594,8 +607,19 @@
       if (!current?.data || reduced.matches) return;
       current.paused = !current.paused;
       lastTick = undefined;
-      pause.textContent = t(current.paused ? "resume" : "pause");
-      pause.setAttribute("aria-pressed", String(current.paused));
+      updatePause();
+    }
+
+    function updatePause() {
+      const paused = Boolean(current?.paused);
+      pause.textContent = t(paused ? "resume" : "pause");
+      pause.setAttribute("aria-pressed", String(paused));
+    }
+
+    function updateHeading() {
+      heading.textContent = current?.data
+        ? `${current.data.year} · ${t(slideTitles[current.index])}`
+        : t("entry");
     }
 
     function drawProgress() {
@@ -652,13 +676,11 @@
       progress.hidden = footer.hidden = false;
       exportBar.hidden = index !== 3;
       exportBar.replaceChildren();
-      const title = slideTitles[index];
-      heading.textContent = `${data.year} · ${t(title)}`;
+      updateHeading();
       prev.disabled = index === 0;
       next.disabled = index === slideTitles.length - 1;
       pause.hidden = reduced.matches;
-      pause.textContent = t(view.paused ? "resume" : "pause");
-      pause.setAttribute("aria-pressed", String(view.paused));
+      updatePause();
       const content = node("article", "recap-slide");
       if (index === 0) renderTotals(content, data, t);
       if (index === 1) renderTaste(content, data, t);
@@ -748,7 +770,7 @@
     function addEntry(entry, label = activity ? "compact" : "entry") {
       const badge = node("span", "recap-badge");
       entry.classList.add("recap-entry");
-      entry.replaceChildren(node("span", "", t(label)), badge);
+      entry.append(localize(node("span", "recap-entry-label"), label), badge);
       entry.setAttribute("aria-haspopup", "dialog");
       entry.addEventListener("click", openStories);
       entries.push({ entry, badge });
@@ -757,15 +779,16 @@
     }
 
     function addExportButtons(view) {
+      const targets = session.recap_share_targets;
       if (!activity) exportBar.append(button(t("download"), () => exportCard(view, "download"), "recap-primary"));
-      if (!session.recap_share_enabled) return;
-      if (!activity) exportBar.append(button(t("share"), () => exportCard(view, "channel")));
-      if (activity && session.recap_share_targets?.voice) {
+      if (!activity && (targets ? targets.channel : session.recap_share_enabled)) {
+        exportBar.append(button(t("share"), () => exportCard(view, "channel")));
+      }
+      if (activity && targets?.voice) {
         exportBar.append(button(t("shareVoice"), () => exportCard(view, "voice"), "recap-primary"));
       }
-      if (activity && session.recap_share_targets?.channel) {
-        exportBar.append(button(t("shareChannel"), () => exportCard(view, "channel"),
-          session.recap_share_targets.voice ? "" : "recap-primary"));
+      if (activity && targets?.channel) {
+        exportBar.append(button(t("shareChannel"), () => exportCard(view, "channel"), targets.voice ? "" : "recap-primary"));
       }
       for (const item of exportBar.children) item.disabled = Boolean(view.exporting);
     }
@@ -802,25 +825,25 @@
     }
 
     const privacy = node("section", "recap-privacy");
-    const privacyHeading = node("h3", "", t("privacy"));
+    const privacyHeading = localize(node("h3"), "privacy");
     privacyHeading.id = "recap-privacy-heading";
     const toggleLabel = node("label", "recap-collect");
     const toggle = node("input");
     toggle.type = "checkbox";
-    toggleLabel.append(toggle, node("span", "", t("collect")));
-    const deleteButton = button(t("delete"), () => {
+    toggleLabel.append(toggle, localize(node("span"), "collect"));
+    const deleteButton = localize(button("", () => {
       confirmation.hidden = false;
       confirmDelete.focus();
-    });
+    }), "delete");
     const status = node("p", "recap-privacy-status");
     status.setAttribute("role", "status");
     const confirmation = node("div", "recap-confirm");
-    const confirmDelete = button(t("confirm"), deleteHistory, "recap-danger");
-    const cancelDelete = button(t("cancel"), () => {
+    const confirmDelete = localize(button("", deleteHistory, "recap-danger"), "confirm");
+    const cancelDelete = localize(button("", () => {
       confirmation.hidden = true;
       deleteButton.focus();
-    });
-    confirmation.append(node("p", "", t("confirmDelete")), confirmDelete, cancelDelete);
+    }), "cancel");
+    confirmation.append(localize(node("p"), "confirmDelete"), confirmDelete, cancelDelete);
     confirmation.hidden = true;
     privacy.append(privacyHeading, toggleLabel, deleteButton, confirmation, status);
     let settingsDialog;
@@ -834,16 +857,15 @@
       settingsDialog = node("dialog", "recap-dialog recap-settings-dialog");
       settingsDialog.setAttribute("aria-labelledby", privacyHeading.id);
       const settings = node("div", "recap-panel");
-      const dismiss = button("×", () => settingsDialog.close(), "recap-icon recap-settings-close");
-      dismiss.setAttribute("aria-label", t("close"));
+      const dismiss = localize(button("×", () => settingsDialog.close(), "recap-icon recap-settings-close"), "close", "aria-label");
       settings.append(dismiss);
       mountPrivacy(settings);
       settingsDialog.append(settings);
       settingsDialog.addEventListener("close", () => { confirmation.hidden = true; });
       document.body.append(settingsDialog);
       settingsEntry = button("⚙", () => settingsDialog.showModal(), "recap-settings-entry");
-      settingsEntry.setAttribute("aria-label", t("settings"));
-      settingsEntry.title = t("settings");
+      localize(settingsEntry, "settings", "aria-label");
+      localize(settingsEntry, "settings", "title");
       settingsEntry.setAttribute("aria-haspopup", "dialog");
       updatePrivacy();
       return settingsEntry;
@@ -971,7 +993,7 @@
       pause.hidden = reduced.matches;
       drawProgress();
     });
-    return { addEntry, mountPrivacy, settingsButton, setSession };
+    return { addEntry, mountPrivacy, settingsButton, setSession, refreshLabels };
   }
 
   window.SMRecap = { headers, renderRecapPng, create };

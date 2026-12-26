@@ -74,6 +74,7 @@ test("recap session flags reflect server configuration and Discord privacy prefe
   const first = (await call("/api/session", { cookie })).json;
   assert.equal(first.recap_enabled, false);
   assert.equal(first.recap_share_enabled, false);
+  assert.deepEqual(first.recap_share_targets, { channel: false, voice: false });
   assert.equal(first.user.recap_opt_out, false);
 
   await users.setRecapOptOut(user.id, true);
@@ -82,12 +83,14 @@ test("recap session flags reflect server configuration and Discord privacy prefe
   const second = (await call("/api/session", { cookie })).json;
   assert.equal(second.recap_enabled, true);
   assert.equal(second.recap_share_enabled, true);
+  assert.deepEqual(second.recap_share_targets, { channel: false, voice: true });
   assert.equal(second.user.recap_opt_out, true);
 
   config.DISCORD_BOT_TOKEN = "";
   config.DISCORD_RECAP_WEBHOOK_URL = "https://example.invalid/webhook";
   const shared = (await call("/api/session", { cookie: seedSession({}).cookie })).json;
   assert.equal(shared.recap_share_enabled, true);
+  assert.deepEqual(shared.recap_share_targets, { channel: true, voice: false });
   assert.equal(shared.user.id, "shared");
   assert.equal(Object.hasOwn(shared.user, "recap_opt_out"), false);
   const anonymous = (await call("/api/session")).json;

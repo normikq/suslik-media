@@ -20,7 +20,10 @@
   recapEntry.type = 'button';
   var recapSettings = recap.settingsButton();
   fetch('activity/ru.json').then(function (res) { return res.ok ? res.json() : {}; })
-    .then(function (data) { recapLocale = data.recap || {}; }).catch(function () {});
+    .then(function (data) {
+      recapLocale = data.recap || {};
+      recap.refreshLabels();
+    }).catch(function () {});
 
   var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме']];
   var SORTS = [['new', 'Сначала новые'], ['name', 'По названию (А–Я)'], ['year', 'По году (сначала свежие)'], ['rating', 'По рейтингу']];

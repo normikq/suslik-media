@@ -396,8 +396,8 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=43">
-<link rel="stylesheet" href="recap.css?v=1">
+<link rel="stylesheet" href="redesign.css?v=44">
+<link rel="stylesheet" href="recap.css?v=2">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
   html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 34px; height: 34px; margin: -17px 0 0 -17px; z-index: 50;
@@ -511,7 +511,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
         <button type="button" class="side-cat secondary" data-cat="cartoon"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><circle cx="6" cy="5.5" r="2.5"/><circle cx="18" cy="5.5" r="2.5"/><path d="M9 12h.01M15 12h.01M9 16c1.5 1.5 4.5 1.5 6 0"/></svg></span><span class="side-name">Мультфильмы</span><span class="side-count">0</span></button>
         <button type="button" class="side-cat secondary" data-cat="other"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 11.5h.01M15 11.5h.01M9 15.5c1.5 1.2 4.5 1.2 6 0"/></svg></span><span class="side-name">Другое</span><span class="side-count">0</span></button>
         <div class="side-caption">Сервис</div>
-        <button type="button" id="sideRecap" class="side-cat secondary side-service" hidden></button>
+        <button type="button" id="sideRecap" class="side-cat secondary side-service" hidden><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></svg></span></button>
         <button type="button" id="sideAppsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true">⇩</span><span class="side-name">Приложения</span></button>
         <button type="button" id="sideSessionsTab" class="side-cat secondary side-service"><span class="side-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="side-name">Сессии</span></button>
       </nav>
@@ -733,7 +733,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
 <script src="searchcore.js"></script>
-<script src="recap.js?v=1"></script>
+<script src="recap.js?v=2"></script>
 <script>
 
 const $ = id => document.getElementById(id);
@@ -744,6 +744,7 @@ const recap = SMRecap.create({ client: "web", url: apiUrl, translate: (key, fall
 recap.addEntry($("sideRecap"));
 recap.addEntry($("mobileRecap"), "compact");
 recap.mountPrivacy($("recapPrivacy"));
+window.addEventListener("i18nready", recap.refreshLabels);
 async function api(path, options={}) {
   const syncHeaders = /^\/api\/sync(?:[/?]|$)/.test(path) ? SMRecap.headers("web") : {};
   const response = await fetch(apiUrl(path), { credentials:"same-origin", ...options, headers:{"Content-Type":"application/json", ...syncHeaders, ...(options.headers||{})} });

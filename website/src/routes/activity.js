@@ -16,7 +16,7 @@ const { exchangeOAuthCode, fetchMe, revokeOAuthToken, checkGuildMember, inviteMe
 const { findOrCreateUser } = require("../services/users");
 const { issueActivityToken, revokeActivityToken } = require("../services/activity");
 const { basePath, sseSender } = require("../utils/helpers");
-const { recapSession, recapUser, recapSharing } = require("../utils/recap-session");
+const { recapSession, recapUser } = require("../utils/recap-session");
 const rooms = require("../services/rooms");
 const pcSearch = require("../services/pc-search");
 const { getVoiceDuck, setVoiceDuck } = require("../services/voice-duck");
@@ -159,7 +159,7 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
       site_url: siteUrl(req),
       user: { id: user.id, name: user.name, avatar: user.avatar, role: user.role, ...recapUser(user) },
       ...recapSession(),
-      recap_share_targets: recapSharing(),
+
       ...(presence ? { discord_token: presence, discord_scopes: rpcScopes } : {})
     });
   } catch (err) {

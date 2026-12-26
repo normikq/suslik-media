@@ -2,6 +2,13 @@
   display: none !important;
 }
 
+.recap-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 .recap-dialog, .recap-privacy {
   --recap-bg: #060911;
   --recap-glass: #182032;
