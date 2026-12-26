@@ -216,6 +216,7 @@ private:
     static Poster cachedPoster(const QString &stored);
     void recordPoster(const QString &key, Poster poster);
     void lookupPoster(const QString &query);
+    void downloadImage(const QString &path, const QString &file, int attempt);
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
 

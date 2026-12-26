@@ -109,9 +109,10 @@ Item {
                 // логотип фильма (прозрачная картинка), как у стриминговых сервисов; без него — название
                 Item {
                     width: parent.width
-                    height: b.e && b.e.logo ? 76 : titleText.height + 8
+                    height: titleLogo.visible ? 76 : titleText.height + 8
                     Image {
-                        visible: !!(b.e && b.e.logo)
+                        id: titleLogo
+                        visible: status === Image.Ready
                         y: 8; height: 68
                         width: Math.min(360, parent.width)
                         source: b.e && b.e.logo ? "image://suslik" + b.e.logo : ""
@@ -123,7 +124,7 @@ Item {
                     }
                     Text {
                         id: titleText
-                        visible: !(b.e && b.e.logo)
+                        visible: !titleLogo.visible
                         y: 8
                         width: parent.width
                         text: b.e ? b.e.title : ""
@@ -157,7 +158,7 @@ Item {
                     }
                 }
                 Text {
-                    visible: !!(b.e && b.e.overview) && (!b.compact || (!b.e.logo && titleText.lineCount === 1))
+                    visible: !!(b.e && b.e.overview) && (!b.compact || (!titleLogo.visible && titleText.lineCount === 1))
                     topPadding: 12
                     width: parent.width
                     text: b.e ? b.e.overview : ""

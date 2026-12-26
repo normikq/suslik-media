@@ -35,13 +35,16 @@ constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aitit
 
 QString S(const char *s) { return QString::fromUtf8(s); }
 
-// При кратком сбое шлюза или подвисшем соединении повторяем чтение сессии и медиатеки.
+bool isTransient(const ApiResult &r) {
+    return r.code == 502 || r.code == 503 || r.code == 504 ||
+           r.error.kind == ApiError::Kind::Timeout || r.error.kind == ApiError::Kind::Network;
+}
+
+// При кратком сбое шлюза или подвисшем соединении повторяем запрос.
 void getWithRetry(ApiClient &api, const QString &path, const std::optional<QString> &etag,
                   ApiClient::Callback cb, int attempt = 0) {
     api.getIfChanged(path, etag, [&api, path, etag, cb = std::move(cb), attempt](const ApiResult &r) {
-        const bool transient = r.code == 502 || r.code == 503 || r.code == 504 ||
-                               r.error.kind == ApiError::Kind::Timeout || r.error.kind == ApiError::Kind::Network;
-        if (attempt < 2 && transient) {
+        if (attempt < 2 && isTransient(r)) {
             QTimer::singleShot(attempt == 0 ? 600 : 2000, &api, [&api, path, etag, cb, attempt] {
                 getWithRetry(api, path, etag, cb, attempt + 1);
             });
@@ -824,8 +827,8 @@ QString Library::posterPath(const QStringList &queries) {
 void Library::lookupPoster(const QString &query) {
     const QString key = query.toLower();
     m_posterAsked.insert(key);
-    m_api.get(S("/api/poster?q=") + formEncode(query), [this, key](const ApiResult &r) {
-        if (!r.ok()) { m_posterAsked.remove(key); return; } // сбой сети спросится ещё раз
+    getWithRetry(m_api, S("/api/poster?q=") + formEncode(query), std::nullopt, [this, key](const ApiResult &r) {
+        if (!r.ok()) { m_posterAsked.remove(key); return; }
         const QString p = r.json.value(S("poster")).toString();
         const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
         recordAnimation(key, r.json);
@@ -849,8 +852,18 @@ void Library::image(const QString &path, std::function<void(const QByteArray &)>
     // временный постер подборки может качаться, когда тот же постер понадобился медиатеке: тогда — на диск
     if (persist) m_imagePersist.insert(path);
     if (waiters.size() > 1) return; // уже качается
+    downloadImage(path, file, 0);
+}
+
+void Library::downloadImage(const QString &path, const QString &file, int attempt) {
     // временная картинка (подборка ИИ) — только в память: папка постеров медиатеки не растёт от каждого подбора
-    m_api.bytes(path, [this, path, file](const ApiResult &r) {
+    m_api.bytes(path, [this, path, file, attempt](const ApiResult &r) {
+        if (attempt < 2 && isTransient(r)) {
+            QTimer::singleShot(attempt == 0 ? 600 : 2000, this, [this, path, file, attempt] {
+                downloadImage(path, file, attempt + 1);
+            });
+            return;
+        }
         const bool keep = m_imagePersist.remove(path);
         if (keep && r.ok() && !r.bytes.isEmpty()) {
             QFile out(file);
@@ -984,7 +997,7 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
             h.rating = j.value(S("rating")).toDouble();
-            if (!h.backdrop.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || h.rating > 0) {
+            if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || h.rating > 0) {
                 m_heroes.insert(key, h);
                 return h;
             }
@@ -1007,7 +1020,7 @@ QString Library::backdropFor(qint64 magnetId) {
 void Library::requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index) {
     if (index >= queries.size()) return;
     const QString q = queries[index];
-    m_api.get(S("/api/poster?hero=1&q=") + formEncode(q) + (season > 0 ? S("&season=%1").arg(season) : QString()),
+    getWithRetry(m_api, S("/api/poster?hero=1&q=") + formEncode(q) + (season > 0 ? S("&season=%1").arg(season) : QString()), std::nullopt,
               [this, queries, q, season, series, key, index](const ApiResult &r) {
                   if (!r.ok() || (series && r.json.value(S("type")).toString() != S("tv"))) {
                       requestHero(queries, season, series, key, index + 1);
@@ -1025,10 +1038,11 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
                   h.year = r.json.value(S("year")).toVariant().toString();
                   h.rating = r.json.value(S("rating")).toDouble();
                   h.title = r.json.value(S("title")).toString();
-                  if (h.backdrop.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.rating <= 0) {
+                  if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.rating <= 0) {
                       requestHero(queries, season, series, key, index + 1);
                       return;
                   }
+                  if (!r.json.value(S("title_ru")).toString().trimmed().isEmpty()) recordTitle(q.toLower(), r.json);
                   m_heroes.insert(key, h);
                   const QJsonObject saved{{S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("overview"), h.overview},
                                           {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating}};

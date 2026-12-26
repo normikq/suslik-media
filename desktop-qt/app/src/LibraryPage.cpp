@@ -332,9 +332,6 @@ void LibraryPage::rebuild() {
     const int pageSize = m_viewMode == 0 ? m_columns * PAGE_ROWS : PAGE_ROWS * 4;
     m_pageCount = std::max(1, (m_total + pageSize - 1) / pageSize);
     m_page = std::clamp(m_page, 0, m_pageCount - 1);
-    m_tiles.clear();
-    for (int i = m_page * pageSize; i < std::min<int>(m_total, (m_page + 1) * pageSize); ++i)
-        m_tiles << tileOf(shown[i], m_versionsOf.value(shown[i].m.id));
     m_pageNumbers.clear();
     QList<int> nums;
     for (int n = 0; n < m_pageCount; ++n)
@@ -347,7 +344,15 @@ void LibraryPage::rebuild() {
     // «Продолжить просмотр»: только на «Главной», без поиска и категории
     m_continue.clear();
     if (!m_mine && q.isEmpty() && m_category == 0) {
-        struct E { QVariantMap map; qint64 at; QString groupKey; };
+        struct E {
+            QVariantMap map;
+            qint64 at;
+            QString groupKey;
+            const LibraryItem *item;
+            MFile target;
+            int heroSeason;
+            bool collection;
+        };
         std::vector<E> entries;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         const QSet<qint64> recent = m_lib->watchedSince(now - 60LL * 24 * 3600 * 1000);
@@ -390,21 +395,8 @@ void LibraryPage::rebuild() {
             e[S("path")] = target.path;
             e[S("label")] = label;
             e[S("fraction")] = fraction;
-            const QStringList queries = continueItemPosterQueries(item, target);
-            e[S("poster")] = m_lib->posterPath(queries);
             const auto season = watchedSeason(item, target.path);
-            const int heroSeason = season ? season->season : 0;
-            const auto hero = m_lib->heroFor(item, heroSeason, coll ? &target : nullptr);
-            e[S("backdrop")] = hero ? hero->backdrop : QString();
-            e[S("logo")] = hero ? hero->logo : QString();
-            e[S("overview")] = hero ? hero->overview : QString();
-            e[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
-            e[S("title")] = coll ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, target)) : m_lib->titleOf(item);
             QStringList chips;
-            if (hero && !hero->year.isEmpty()) chips << hero->year;
-            else if (!coll) {
-                if (const auto year = releaseYear(item)) chips << QString::number(*year);
-            }
             chips << m_lib->typeLabel(item);
             const auto films = collectionFilms(item);
             if (!films.isEmpty()) chips << filmCountRu(int(films.size()));
@@ -437,17 +429,38 @@ void LibraryPage::rebuild() {
             const auto vs = m_lib->versionsOf(item.m.id);
             const qint64 rootId = vs.isEmpty() ? item.m.id : vs.first().m.id;
             const QString groupKey = coll ? (QString::number(rootId) + QLatin1Char('|') + target.path) : QString::number(rootId);
-            entries.push_back({e, w.at, groupKey});
+            entries.push_back({std::move(e), w.at, groupKey, &item, std::move(target), season ? season->season : 0, coll});
         }
         std::stable_sort(entries.begin(), entries.end(), [](const E &a, const E &b) { return a.at > b.at; });
         QSet<QString> seenGroups;
-        for (const auto &entry : entries) {
+        for (auto &entry : entries) {
             if (seenGroups.contains(entry.groupKey)) continue;
             seenGroups.insert(entry.groupKey);
-            m_continue << entry.map;
+            const auto &item = *entry.item;
+            const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
+            auto &e = entry.map;
+            e[S("poster")] = m_lib->posterPath(continueItemPosterQueries(item, entry.target));
+            e[S("backdrop")] = hero ? hero->backdrop : QString();
+            e[S("logo")] = hero ? hero->logo : QString();
+            e[S("overview")] = hero ? hero->overview : QString();
+            e[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
+            e[S("title")] = entry.collection
+                ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, entry.target))
+                : m_lib->titleOf(item);
+            auto chips = e.value(S("chips")).toStringList();
+            if (hero && !hero->year.isEmpty()) chips.prepend(hero->year);
+            else if (!entry.collection) {
+                if (const auto year = releaseYear(item)) chips.prepend(QString::number(*year));
+            }
+            e[S("chips")] = chips;
+            m_continue << std::move(e);
             if (m_continue.size() >= 4) break;
         }
     }
+    // Баннеры первого экрана получают очередь сетевых запросов раньше плиток.
+    m_tiles.clear();
+    for (int i = m_page * pageSize; i < std::min<int>(m_total, (m_page + 1) * pageSize); ++i)
+        m_tiles << tileOf(shown[i], m_versionsOf.value(shown[i].m.id));
     emit resultChanged();
 }
 
