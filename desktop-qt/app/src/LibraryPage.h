@@ -108,8 +108,6 @@ private:
     QHash<qint64, std::pair<int, int>> m_season; // id → (сезон, серия), выбранные в меню
 };
 
-/// «2014» из названия раздачи или файлов (как на плитке старой версии; без года — «2024»).
-QString itemYear(const LibraryItem &item);
 /// Строки характеристик плитки: «1080p • H265 • 23.98 fps» и «12 Мбит/с • 8,4 ГБ».
 std::pair<QString, QString> itemSpecs(
     const LibraryItem &item,

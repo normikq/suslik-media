@@ -453,11 +453,10 @@ void Library::cleanUp() {
         for (const QString &k : store.keys())
             if (!keepIt(k)) store.put(k, std::nullopt);
     };
-    auto path = [](const std::optional<QString> &v) { return v ? after(*v, QLatin1Char('|')) : QString(); };
     QSet<QString> keptPaths;
     QStringList gonePaths;
     for (const QString &k : m_posterIndex.keys()) {
-        const QString p = path(m_posterIndex.get(k));
+        const QString p = cachedPoster(m_posterIndex.get(k).value_or(QString())).path;
         if (p.isEmpty()) continue;
         if (keep.keepsPoster(k)) keptPaths.insert(p);
         else gonePaths << p;
@@ -756,37 +755,69 @@ void Library::recordAnimation(const QString &key, const QJsonObject &j) {
     if (m_genres.value(key) != genre) { m_genres.insert(key, genre); bump(); }
 }
 
-void Library::notePoster(const QString &key, const QString &path) {
-    if (m_posterPaths.value(key) != path) { m_posterPaths.insert(key, path); m_versionsBuilt = false; bump(); }
+Library::Poster Library::cachedPoster(const QString &stored) {
+    const QString data = after(stored, QLatin1Char('|'));
+    if (!data.contains(QLatin1Char('|'))) return {data, std::nullopt};
+    return {before(data, QLatin1Char('|')), after(data, QLatin1Char('|'))};
+}
+
+void Library::recordPoster(const QString &key, Poster poster) {
+    const Poster previous = m_posters.value(key);
+    if (poster.path.isEmpty() && !previous.path.isEmpty()) {
+        poster.path = previous.path;
+        poster.year = previous.year.value_or(QString());
+    }
+    m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + poster.path
+                          + QLatin1Char('|') + poster.year.value_or(QString()));
+    if (!poster.path.isEmpty()) m_posters.insert(key, poster);
+    if (previous.path != poster.path) m_versionsBuilt = false;
+    if (previous.path != poster.path || previous.year != poster.year || poster.path.isEmpty()) bump();
 }
 
 std::optional<QString> Library::posterPathOf(const LibraryItem &item) const {
     for (const QString &q : item.posterQueries) {
-        const auto it = m_posterPaths.constFind(q.toLower());
-        if (it != m_posterPaths.cend()) return *it;
+        const auto it = m_posters.constFind(q.toLower());
+        if (it != m_posters.cend()) return it->path;
     }
     return std::nullopt;
 }
 
+QString Library::yearOf(const LibraryItem &item) const {
+    if (!isCollection(item.playable, &item.m)) {
+        for (const QString &q : item.posterQueries) {
+            const auto poster = m_posters.constFind(q.toLower());
+            if (poster == m_posters.cend()) continue;
+            if (poster->year && !poster->year->isEmpty()) return *poster->year;
+            break;
+        }
+    }
+    const auto year = releaseYear(item);
+    return year ? QString::number(*year) : QString();
+}
+
 QString Library::posterPath(const QStringList &queries) {
-    bool pending = false;
     for (const QString &q : queries) {
         const QString key = q.toLower();
-        if (const auto it = m_posterPaths.constFind(key); it != m_posterPaths.cend()) return *it;
+        if (const auto it = m_posters.constFind(key); it != m_posters.cend()) {
+            if (!it->year && !m_posterAsked.contains(key)) lookupPoster(q);
+            return it->path;
+        }
         const auto stored = m_posterIndex.get(key);
         if (stored) {
             const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
-            const QString path = after(*stored, QLatin1Char('|'));
-            if (now() - at < (path.isEmpty() ? 3 : 30) * DAY) {
-                if (!path.isEmpty()) { m_posterPaths.insert(key, path); return path; }
+            const Poster poster = cachedPoster(*stored);
+            if (now() - at < (poster.path.isEmpty() ? 3 : 30) * DAY) {
+                if (!poster.path.isEmpty()) {
+                    m_posters.insert(key, poster);
+                    if (!poster.year && !m_posterAsked.contains(key)) lookupPoster(q);
+                    return poster.path;
+                }
                 continue; // у этого запроса постера нет: следующий
             }
         }
         if (!m_posterAsked.contains(key)) lookupPoster(q);
-        pending = true;
         break; // ответа ждём по порядку: следующий запрос — только если у этого постера нет
     }
-    Q_UNUSED(pending);
     return {};
 }
 
@@ -799,9 +830,7 @@ void Library::lookupPoster(const QString &query) {
         const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
         recordAnimation(key, r.json);
         recordTitle(key, r.json);
-        m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + path);
-        if (!path.isEmpty()) notePoster(key, path);
-        else bump(); // следующий запрос плитки
+        recordPoster(key, {path, r.json.value(S("year")).toVariant().toString()});
     });
 }
 
@@ -860,8 +889,11 @@ void Library::classifyAnimation(bool cacheOnly) {
                 genreKnown = true;
             }
             if (const auto p = m_posterIndex.get(key)) {
-                const QString path = after(*p, QLatin1Char('|'));
-                if (path.startsWith(QLatin1String("/api/poster/img/"))) { m_posterPaths.insert(key, path); posterKnown = true; }
+                const Poster poster = cachedPoster(*p);
+                if (poster.path.startsWith(QLatin1String("/api/poster/img/"))) {
+                    m_posters.insert(key, poster);
+                    posterKnown = true;
+                }
             }
         }
         if ((!genreKnown || !posterKnown || !titleFresh) && !item.posterQueries.isEmpty()) todo << item.posterQueries.first();
@@ -891,7 +923,8 @@ void Library::classifyAnimation(bool cacheOnly) {
                 // а не после каждого
                 ++m_quiet;
                 const QString p = r.json.value(S("poster")).toString();
-                if (p.startsWith(QLatin1String("/api/poster/img/"))) notePoster(key, p);
+                if (p.startsWith(QLatin1String("/api/poster/img/")))
+                    recordPoster(key, {p, r.json.value(S("year")).toVariant().toString()});
                 recordAnimation(key, r.json);
                 recordTitle(key, r.json);
                 --m_quiet;

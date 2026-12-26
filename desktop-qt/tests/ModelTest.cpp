@@ -431,6 +431,19 @@ private slots:
         QVERIFY(!parseAiTitle(&b)->kind);
     }
 
+    void numbersInTitlesArePreservedForPosterSearch() {
+        const QString movie = S("Blade.Runner.2049.2017.2160p.mkv");
+        const QString series = S("Blade.Runner.2099");
+        QCOMPARE(cleanTitle(movie), S("Blade Runner 2049"));
+        QCOMPARE(extractYear(movie).value_or(0), 2017);
+        QCOMPARE(cleanTitle(series), S("Blade Runner 2099"));
+        QVERIFY(!extractYear(series));
+        QCOMPARE(cleanTitle(S("2012 (2009)")), S("2012"));
+        QVERIFY(!extractYear(S("2012.mkv")));
+        const auto item = prepareItems({magnet(1, movie, S("Ready"), 4, 0, 0, {aiFile(0, movie, 4000)})}).first();
+        QCOMPARE(item.posterQueries.first(), S("Blade Runner 2049 (2017)"));
+    }
+
     void movieYearBetweenUnderscoresIsUsedForPostersAndGrouping() {
         const QString name = S("Zavod_2018_WEB-DL 1080p.mkv");
         const auto release = magnet(1, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)});

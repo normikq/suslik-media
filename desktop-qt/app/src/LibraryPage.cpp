@@ -64,17 +64,6 @@ QString seasonChip(const Season &s) {
 }
 } // namespace
 
-QString itemYear(const LibraryItem &item) {
-    static const QRegularExpression re(S("\\b(19\\d{2}|20\\d{2})\\b"));
-    auto m = re.match(item.m.name);
-    if (m.hasMatch()) return m.captured(0);
-    for (const MFile &f : item.m.files) {
-        m = re.match(f.name);
-        if (m.hasMatch()) return m.captured(0);
-    }
-    return S("2024");
-}
-
 std::pair<QString, QString> itemSpecs(
     const LibraryItem &item,
     const std::optional<QString> &media,
@@ -219,8 +208,10 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     QVariantMap t;
     t[S("id")] = m.id;
     t[S("title")] = m_lib->titleOf(item);
-    t[S("subtitle")] = itemYear(item) + S(" • ") + m_lib->typeLabel(item);
     t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries);
+    const QString year = m_lib->yearOf(item);
+    const QString type = m_lib->typeLabel(item);
+    t[S("subtitle")] = year.isEmpty() ? type : year + S(" • ") + type;
     t[S("ready")] = m.ready();
     t[S("downloading")] = m.downloading();
     t[S("progress")] = m.progress();

@@ -1,6 +1,5 @@
 #include "PlayModel.h"
 #include "Library.h"
-#include "LibraryPage.h"
 
 #include "suslik/core/ApiClient.h"
 #include "suslik/core/MarkersDetector.h"
@@ -210,7 +209,10 @@ QStringList PlayModel::chips() const {
     QStringList out;
     const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     if (hero && !hero->year.isEmpty()) out << hero->year;
-    else if (it) out << itemYear(*it);
+    else if (it) {
+        const QString year = m_lib->yearOf(*it);
+        if (!year.isEmpty()) out << year;
+    }
     if (it) out << m_lib->typeLabel(*it);
     if (const auto w = watch(); w && w->len > 0) out << durationText(w->len);
     return out;

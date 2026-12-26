@@ -128,6 +128,7 @@ public:
     QString posterPath(const QStringList &queries);
     /// Путь постера, по которому одинаковые фильмы с разными названиями сводятся в одну плитку.
     std::optional<QString> posterPathOf(const LibraryItem &item) const;
+    QString yearOf(const LibraryItem &item) const;
     /// Картинка сервера: с диска или скачать (и положить на диск, если persist). Пусто — нет.
     void image(const QString &path, std::function<void(const QByteArray &)> cb, bool persist = true);
 
@@ -208,7 +209,12 @@ private:
     void recordTitle(const QString &key, const QJsonObject &j);
     void recordAnimation(const QString &key, const QJsonObject &j);
     void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index);
-    void notePoster(const QString &key, const QString &path);
+    struct Poster {
+        QString path;
+        std::optional<QString> year; // nullopt у записей старого кеша
+    };
+    static Poster cachedPoster(const QString &stored);
+    void recordPoster(const QString &key, Poster poster);
     void lookupPoster(const QString &query);
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
@@ -235,7 +241,7 @@ private:
     qint64 m_bumpAt = 0; // когда страницы пересчитывались в последний раз
 
     QHash<QString, PosterGenre> m_genres;
-    QHash<QString, QString> m_posterPaths;      // запрос → путь картинки
+    QHash<QString, Poster> m_posters;
     QHash<QString, QString> m_ruTitles;         // запрос → русское название TMDB
     QHash<qint64, QStringList> m_serverTags;    // id → отметки сервера
     QSet<QString> m_posterAsked;                // запрос уже ушёл (или ответ известен в этом запуске)

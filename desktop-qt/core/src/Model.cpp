@@ -101,10 +101,10 @@ const RE EXTRAS = rx(QStringLiteral(
     R"((?:^|/)(?:extras?|bonus|featurettes?|behind[ ._-]?the[ ._-]?scenes|trailers?|доп[^/]*|бонус[^/]*|допы)(?:/|$))"), true);
 const RE BLURAY_DIR = rx(QStringLiteral(R"((?:^|/)(?:BDMV|STREAM|VIDEO_TS)(?:/|$))"), true);
 
-const RE EXT = rx(QStringLiteral(R"(\.[a-z0-9]{2,5}$)"), true);
+const RE EXT = rx(QStringLiteral(R"(\.(?!\d{4}$)[a-z0-9]{2,5}$)"), true);
 const RE TAGS = rx(QStringLiteral(
     R"(\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$)"), true);
-const RE YEAR_TAIL = rx(QStringLiteral(R"(\b(19|20)\d{2}\b.*$)"));
+const RE YEAR_TOKEN = rx(QStringLiteral(R"((?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?![\p{L}\p{N}]))"));
 
 const RE SEASON_NOISE = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}]))"), true);
@@ -123,6 +123,21 @@ const RE AUDIO_EXT = rx(QStringLiteral(R"(\.(mka|ac3|eac3|dts|aac|flac|mp3|m4a|o
 constexpr int MAX_FILM_QUERIES = 6;
 
 int latestYear() { return QDate::currentDate().year() + 2; }
+
+QRegularExpressionMatch releaseYearMatch(const QString &name) {
+    auto bracketed = YEAR_BRACKETED.globalMatch(name);
+    while (bracketed.hasNext()) {
+        const auto match = bracketed.next();
+        if (match.captured(1).toInt() <= latestYear()) return match;
+    }
+    auto tokens = YEAR_TOKEN.globalMatch(name);
+    while (tokens.hasNext()) {
+        const auto match = tokens.next();
+        if (match.captured(1).toInt() <= latestYear() && !name.left(match.capturedStart()).trimmed().isEmpty())
+            return match;
+    }
+    return {};
+}
 
 /// Естественный порядок: «Episode 2» раньше «Episode 10» (как localeCompare с numeric: true).
 int naturalCompare(const QString &a, const QString &b) {
@@ -762,7 +777,8 @@ Playable applyAiTitle(const Playable &p, const Magnet &m) {
 QString cleanTitle(const QString &value) {
     QString s = replaced(replaced(ifBlank(value, QStringLiteral("Untitled")), EXT, QString()), DOTS, QStringLiteral(" "));
     s = replaced(s, TAGS, QString());
-    s = replaced(replaced(replaced(s, YEAR_TAIL, QStringLiteral(" ")), BRACKETS, QStringLiteral(" ")), SPACES, QStringLiteral(" ")).trimmed();
+    if (const auto year = releaseYearMatch(s); year.hasMatch()) s.truncate(year.capturedStart());
+    s = replaced(replaced(s, BRACKETS, QStringLiteral(" ")), SPACES, QStringLiteral(" ")).trimmed();
     return ifBlank(s, replaced(value, DOTS, QStringLiteral(" ")).trimmed());
 }
 
@@ -909,16 +925,12 @@ QString seriesLine(const Playable &p) {
 }
 
 std::optional<int> extractYear(const QString &name) {
-    if (const auto m = YEAR_BRACKETED.match(name); m.hasMatch())
-        if (const int y = m.captured(1).toInt(); y <= latestYear()) return y;
-    auto it = YEAR_IN_NAME.globalMatch(name);
-    while (it.hasNext())
-        if (const int y = it.next().captured(1).toInt(); y <= latestYear()) return y;
+    if (const auto match = releaseYearMatch(name); match.hasMatch()) return match.captured(1).toInt();
     return std::nullopt;
 }
 
 std::optional<int> releaseYear(const LibraryItem &item) {
-    if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->year) return ai->year;
+    if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->year && *ai->year <= latestYear()) return ai->year;
     if (auto y = extractYear(item.m.name)) return y;
     if (auto y = extractYear(item.baseTitle)) return y;
     for (const MFile &f : item.m.files)

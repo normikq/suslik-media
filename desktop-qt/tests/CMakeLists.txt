@@ -38,6 +38,11 @@ if(SM_BUILD_APP)
                                         ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
   target_link_libraries(RecapModelTest PRIVATE Qt6::Gui)
   set_tests_properties(RecapModelTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  sm_test(LibraryPosterTest)
+  target_include_directories(LibraryPosterTest PRIVATE ../app/src)
+  target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(LibraryPosterTest PRIVATE Qt6::Gui)
 endif()
 
 if(WIN32 AND SM_BUILD_APP)
