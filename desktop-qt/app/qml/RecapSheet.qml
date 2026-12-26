@@ -5,8 +5,30 @@ import QtCore
 
 Sheet {
     id: sheet
-    maxWidth: 950
-    pad: 24
+    maxWidth: 920
+    pad: 22
+    readonly property color gold: "#ffcb79"
+    readonly property color violet: "#c798ff"
+    cardBackground: Canvas {
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            ctx.roundedRect(1, 1, width - 2, height - 2, 21, 21)
+            ctx.clip()
+            ctx.fillStyle = "#161827"
+            ctx.fillRect(0, 0, width, height)
+            for (const [x, y, color] of [[.11,.15,"#3bff9b34"], [.88,.2,"#389946ff"],
+                                        [.1,.9,"#33983bff"], [.91,.86,"#364866ff"]]) {
+                const g = ctx.createRadialGradient(width*x, height*y, 0, width*x, height*y, width*.29)
+                g.addColorStop(0, color)
+                g.addColorStop(1, "transparent")
+                ctx.fillStyle = g
+                ctx.fillRect(0, 0, width, height)
+            }
+        }
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+    }
     z: 12
     property int slide: 0
     property real progress: 0
@@ -20,6 +42,8 @@ Sheet {
                                      Ui.tx("recap.togetherTitle"), Ui.tx("recap.archetype")]
     readonly property var slides: [totalsSlide, tasteSlide, togetherSlide, topSlide]
     readonly property var monthNames: Ui.tx("recap.monthNames").split("|")
+
+    readonly property var fullMonths: Ui.tx("recap.fullMonths").split("|")
 
     function move(step) {
         const next = slide + step
@@ -72,7 +96,7 @@ Sheet {
         from: 0
         to: 1
         duration: 9000
-        paused: !sheet.playing
+        paused: running && !sheet.playing
         onFinished: if (sheet.slide < sheet.slides.length - 1) sheet.move(1)
     }
 
@@ -93,21 +117,25 @@ Sheet {
         Row {
             id: segments
             width: parent.width
-            spacing: 5
+            spacing: 8
             Repeater {
                 model: sheet.slides.length
                 delegate: Rectangle {
                     id: track
                     required property int index
                     width: (segments.width - (sheet.slides.length - 1) * segments.spacing) / sheet.slides.length
-                    height: 4
-                    radius: 2
+                    height: 7
+                    radius: 4
                     color: Theme.line2
                     Rectangle {
-                        width: parent.width * (track.index < sheet.slide ? 1 : track.index === sheet.slide ? sheet.progress : 0)
+                        width: parent.width * (track.index < sheet.slide || (Theme.simple && track.index === sheet.slide) ? 1 : track.index === sheet.slide ? sheet.progress : 0)
                         height: parent.height
-                        radius: 2
-                        color: Theme.lamp
+                        radius: 4
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: "#ff983e" }
+                            GradientStop { position: 1; color: sheet.gold }
+                        }
                     }
                 }
             }
@@ -116,7 +144,10 @@ Sheet {
         Column {
             anchors { left: parent.left; right: toolbar.left; rightMargin: 14; top: segments.bottom; topMargin: 15 }
             spacing: 5
-            Caption { text: Ui.tx("recap.entry"); color: Theme.lamp }
+            Badge {
+                text: Ui.tx("recap.entry")
+                symbol: "sparkles"
+            }
             Heading {
                 width: parent.width
                 text: sheet.ready ? sheet.headings[sheet.slide] : ""
@@ -134,7 +165,7 @@ Sheet {
             Btn {
                 id: yearButton
                 width: yearLabel.implicitWidth + 26
-                height: 38
+                height: 32
                 enabled_: recap.years.length > 0
                 opacity: enabled_ ? 1 : 0.55
                 Accessible.name: Ui.tx("recap.year")
@@ -189,21 +220,16 @@ Sheet {
     Item {
         id: panel
         width: parent.width
-        height: Math.max(168, Math.min(455, sheet.height - 48 - sheet.pad * 2 - 94 - navigation.height))
+        height: Math.max(168, Math.min(422, sheet.height - 48 - sheet.pad * 2 - 94 - navigation.height))
         Rectangle {
             anchors.fill: parent
             radius: 18
-            color: Theme.night
-            border.color: Theme.glassEdge
-            gradient: Gradient {
-                GradientStop { position: 0; color: "#222334" }
-                GradientStop { position: 1; color: Theme.night }
-            }
+            color: "#0dffffff"
         }
         Flickable {
             id: viewport
             anchors.fill: parent
-            anchors.margins: 12
+            anchors.margins: 14
             contentHeight: slideBody.height
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
@@ -213,8 +239,8 @@ Sheet {
 
             Loader {
                 id: slideBody
-                x: 24
-                width: viewport.width - 48
+                x: 8
+                width: viewport.width - 16
                 sourceComponent: viewport.visible ? sheet.slides[sheet.slide] : null
             }
         }
@@ -239,8 +265,8 @@ Sheet {
         TapHandler {
             enabled: sheet.ready
             onTapped: (point) => {
-                if (point.position.x <= 34) sheet.move(-1)
-                else if (point.position.x >= panel.width - 34) sheet.move(1)
+                if (point.position.x <= 20) sheet.move(-1)
+                else if (point.position.x >= panel.width - 20) sheet.move(1)
             }
         }
 
@@ -268,27 +294,41 @@ Sheet {
     Item {
         id: navigation
         width: parent.width
-        height: 54
+        height: 58
         Row {
             anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
             spacing: 8
             OutlineButton {
-                width: 52
-                text: "‹"
+                width: 38
+                Icon { anchors.centerIn: parent; name: "chevronLeft"; size: 14 }
                 Accessible.name: Ui.tx("recap.previous")
                 enabled_: sheet.ready && sheet.slide > 0
                 onClicked: sheet.move(-1)
             }
             OutlineButton {
-                width: 144
+                width: 128
                 visible: !Theme.simple
-                text: sheet.paused ? Ui.tx("recap.resume") : Ui.tx("recap.pause")
+                Accessible.name: pauseLabel.text
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 7
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: sheet.paused ? "play" : "pause"
+                        size: 16
+                    }
+                    Caption {
+                        id: pauseLabel
+                        color: Theme.text
+                        text: sheet.paused ? Ui.tx("recap.resume") : Ui.tx("recap.pause")
+                    }
+                }
                 enabled_: sheet.ready && sheet.progress < 1
                 onClicked: sheet.paused = !sheet.paused
             }
             OutlineButton {
-                width: 52
-                text: "›"
+                width: 38
+                Icon { anchors.centerIn: parent; name: "chevronRight"; size: 14 }
                 Accessible.name: Ui.tx("recap.next")
                 enabled_: sheet.ready && sheet.slide < sheet.slides.length - 1
                 onClicked: sheet.move(1)
@@ -299,7 +339,7 @@ Sheet {
     Component {
         id: totalsSlide
         Column {
-            spacing: 14
+            spacing: 18
             topPadding: 8
             bottomPadding: 12
 
@@ -322,7 +362,8 @@ Sheet {
                         value: String(modelData.value ?? 0)
                         label: modelData.label
                         detail: modelData.detail || ""
-                        colorAccent: index === 0 ? Theme.lamp : Theme.text
+                        iconName: ["clock", "film", "screen", "fire"][index]
+                        warm: index === 0 || (index === 3 && Number(modelData.value) > 0)
                     }
                 }
             }
@@ -339,7 +380,7 @@ Sheet {
                 title: Ui.tx("recap.platforms")
                 rows: sheet.story.devices || []
                 labelPrefix: "device"
-                columns: 2
+                columns: Math.min(3, Math.max(1, rows.length))
             }
         }
     }
@@ -347,7 +388,7 @@ Sheet {
     Component {
         id: tasteSlide
         Column {
-            spacing: 14
+            spacing: 18
             topPadding: 8
             bottomPadding: 12
 
@@ -419,7 +460,8 @@ Sheet {
                         width: (parent.width - 30) / 4
                         value: String(modelData.value ?? 0)
                         label: modelData.label
-                        colorAccent: index === 0 ? Theme.lamp : Theme.text
+                        iconName: ["people", "subs", "dice", "list"][index]
+                        warm: index === 0
                     }
                 }
             }
@@ -431,7 +473,7 @@ Sheet {
                     required property var modelData
                     property bool hiddenPeer: !modelData.uid
                     width: parent.width
-                    height: 50
+                    height: 54
                     radius: 10
                     color: Theme.glassFill
                     Avatar {
@@ -481,7 +523,12 @@ Sheet {
             Heading {
                 width: parent.width
                 text: parent.archetype.title || ""
-                color: Theme.lamp
+                color: sheet.gold
+                Icon {
+                    x: parent.paintedWidth + 8
+                    visible: x + width <= parent.width
+                    name: "sparkles"; size: 26; color: sheet.gold
+                }
                 font.pixelSize: 26
             }
             Caption { width: parent.width; visible: text !== ""; text: parent.archetype.caption || "" }
@@ -504,10 +551,9 @@ Sheet {
 
                         Rectangle {
                             id: art
-                            x: 8; y: 8
-                            width: 90; height: 136; radius: 8
+                            x: 1; y: 1
+                            width: parent.width - 2; height: 94; radius: 11
                             color: titleCard.index === 0 ? "#483721" : "#302b48"
-                            Heading { anchors.centerIn: parent; text: String(titleCard.index + 1); color: Theme.lamp; font.pixelSize: 27 }
                             RoundedImage {
                                 id: poster
                                 anchors.fill: parent
@@ -517,39 +563,39 @@ Sheet {
                                         ? "image://suslik/tmp:api/poster/img/w342/" + titleCard.modelData.posterPath : ""
                             }
                             Rectangle {
-                                visible: titleCard.modelData.posterPath && poster.status === Image.Ready
-                                x: 4; y: 4
+                                x: 9; y: 9
                                 width: 23; height: 23; radius: 7
-                                color: Theme.lamp
+                                color: [sheet.gold, sheet.violet, "#ee9959"][titleCard.index]
                                 Caption { anchors.centerIn: parent; text: String(titleCard.index + 1); color: Theme.lampInk }
                             }
                         }
                         Column {
-                            anchors { left: art.right; leftMargin: 10; right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
-                            spacing: 6
+                            anchors { left: parent.left; leftMargin: 10; right: parent.right; rightMargin: 8; top: art.bottom; topMargin: 6 }
+                            spacing: 2
                             Caption {
                                 width: parent.width
                                 text: titleCard.modelData.title || ""
                                 color: Theme.text
                                 font.weight: Font.DemiBold
-                                maximumLineCount: 3
+                                maximumLineCount: 1
                                 elide: Text.ElideRight
                             }
                             Caption { visible: text !== ""; text: titleCard.modelData.year ? String(titleCard.modelData.year) : "" }
-                            Row {
-                                spacing: 8
-                                Badge {
-                                    visible: Number(titleCard.modelData.rewatchCount) > 0
-                                    text: "×" + titleCard.modelData.rewatchCount
-                                    Accessible.name: Ui.tx("recap.rewatch")
-                                }
-                                Rectangle {
-                                    visible: Number(titleCard.modelData.isFavoriteYear) > 0
-                                    width: 26; height: 24; radius: 7
-                                    color: "#3d3021"
-                                    Accessible.name: Ui.tx("recap.favorite")
-                                    Icon { anchors.centerIn: parent; name: "star"; size: 14; filled: true; color: Theme.lamp }
-                                }
+                        }
+                        Row {
+                            anchors { right: parent.right; bottom: parent.bottom; margins: 5 }
+                            spacing: 4
+                            Badge {
+                                visible: Number(titleCard.modelData.rewatchCount) > 0
+                                text: "×" + titleCard.modelData.rewatchCount
+                                Accessible.name: Ui.tx("recap.rewatch")
+                            }
+                            Rectangle {
+                                visible: Number(titleCard.modelData.isFavoriteYear) > 0
+                                width: 26; height: 24; radius: 7
+                                color: "#3d3021"
+                                Accessible.name: Ui.tx("recap.favorite")
+                                Icon { anchors.centerIn: parent; name: "star"; size: 14; filled: true; color: Theme.lamp }
                             }
                         }
                     }
@@ -609,26 +655,56 @@ Sheet {
     component Badge: Rectangle {
         id: badge
         property alias text: label.text
-        implicitWidth: label.implicitWidth + 14
+        property string symbol
+        implicitWidth: label.implicitWidth + (symbol ? 34 : 14)
         implicitHeight: 24
-        radius: 7
-        color: "#3d3021"
-        Caption { id: label; anchors.centerIn: parent; color: Theme.lamp }
+        radius: 12
+        border.color: "#40ffc16d"
+        color: "#30ffaf4e"
+        Row {
+            anchors.centerIn: parent
+            spacing: 5
+            Icon { visible: !!badge.symbol; name: badge.symbol; color: sheet.gold; size: 15 }
+            Caption { id: label; color: sheet.gold; font.pixelSize: 13 }
+        }
     }
     component Metric: Rectangle {
         id: metric
         property string value
         property string label
         property string detail
-        property color colorAccent: Theme.text
+        property string iconName
+        property bool warm
         height: 94
-        color: Theme.glassFill
-        border.color: Theme.glassEdge
-        radius: 12
+        color: warm ? "#20ffac53" : "#10ffffff"
+        border.color: warm ? "#48ffbb74" : "#28ffffff"
+        radius: 14
+        Icon {
+            anchors { top: parent.top; right: parent.right; margins: 14 }
+            visible: !streakBadge.visible
+            name: metric.iconName
+            size: 23
+            color: metric.warm ? sheet.gold : sheet.violet
+        }
+        Badge {
+            id: streakBadge
+            visible: metric.iconName === "fire" && metric.warm
+            anchors { top: parent.top; right: parent.right; margins: 13 }
+            symbol: "fire"
+            text: Ui.tx("recap.streakBadge")
+        }
         Column {
-            anchors { fill: parent; margins: 10 }
-            spacing: 4
-            Heading { width: parent.width; text: metric.value; color: metric.colorAccent; font.pixelSize: 22 }
+            anchors { fill: parent; margins: 13 }
+            spacing: 3
+            Heading {
+                width: parent.width - (streakBadge.visible ? streakBadge.width + 4 : 27)
+                text: metric.value
+                color: metric.warm ? sheet.gold : Theme.text
+                font.pixelSize: 25
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 12
+                wrapMode: Text.NoWrap
+            }
             Caption { width: parent.width; text: metric.label }
             Caption { width: parent.width; visible: text !== ""; text: metric.detail; font.pixelSize: 12 }
         }
@@ -640,6 +716,7 @@ Sheet {
         property var values: []
         property var labels: []
         property int axisStep: 1
+        readonly property bool monthly: axisStep === 1
         readonly property real peak: Math.max(0, ...values)
         spacing: 7
         Row {
@@ -648,40 +725,76 @@ Sheet {
             Heading { anchors.verticalCenter: parent.verticalCenter; text: chart.title }
             Badge { visible: chart.badge !== ""; text: chart.badge }
         }
-        Row {
-            id: columns
+        Item {
+            id: plot
             width: parent.width
-            spacing: 4
+            height: chart.monthly ? 147 : 78
+            readonly property real step: width / Math.max(1, chart.values.length)
+            readonly property real axisY: height - 22
+            Repeater {
+                model: chart.monthly ? 5 : 0
+                Rectangle {
+                    required property int index
+                    y: plot.axisY - index * 27
+                    width: plot.width; height: 1; color: "#1affffff"
+                }
+            }
             Repeater {
                 model: chart.values
                 delegate: Item {
                     id: bin
                     required property int index
                     required property var modelData
-                    width: (columns.width - Math.max(0, chart.values.length - 1) * columns.spacing) / Math.max(1, chart.values.length)
-                    height: 90
+                    readonly property bool hot: chart.peak > 0 && (chart.monthly ? index === chart.values.indexOf(chart.peak) : modelData >= chart.peak * .65)
+                    x: index * plot.step
+                    width: plot.step
+                    height: plot.height
+                    HoverHandler { id: hover }
+                    Controls.ToolTip.visible: hover.hovered
+                    Controls.ToolTip.text: (chart.monthly ? sheet.fullMonths[index] : chart.labels[index] + ":00")
+                                           + " · " + Ui.tx("recap.hoursValue", { n: (modelData / 3600).toLocaleString(Qt.locale("ru"), "f", 1) })
+                    Rectangle {
+                        visible: chart.monthly && bin.index > 0
+                        y: plot.axisY - 108
+                        width: 1; height: 108; color: "#14ffffff"
+                    }
                     Caption {
-                        id: axis
                         anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
                         text: chart.labels[bin.index] || ""
                         visible: bin.index % chart.axisStep === 0
                         font.pixelSize: 11
                     }
                     Rectangle {
-                        anchors { bottom: axis.top; bottomMargin: 4 }
-                        width: parent.width
-                        height: 68
-                        radius: 4
-                        color: Theme.glassFill
-                        Rectangle {
-                            anchors.bottom: parent.bottom
-                            width: parent.width
-                            height: chart.peak > 0 ? parent.height * Number(bin.modelData) / chart.peak : 0
-                            radius: 4
-                            color: Number(bin.modelData) === chart.peak ? Theme.lamp : Theme.accent
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: plot.axisY - height
+                        width: chart.monthly ? Math.min(35, parent.width * .55) : parent.width - 4
+                        height: chart.peak > 0 ? (chart.monthly ? 96 : 56) * bin.modelData / chart.peak : 0
+                        radius: chart.monthly ? 8 : 4
+                        border.color: "#55ffffff"
+                        Repeater {
+                            model: 4
+                            Rectangle {
+                                required property int index
+                                anchors.fill: parent
+                                anchors.margins: -(index + 1) * 2
+                                visible: parent.height > 4
+                                radius: parent.radius + index * 2
+                                color: bin.hot ? "#ffac40" : "#b47bff"
+                                opacity: .048 - index * .01
+                            }
+                        }
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: bin.hot ? "#ffd477" : "#ce99ff" }
+                            GradientStop { position: 1; color: bin.hot ? "#f39239" : "#7441e0" }
                         }
                     }
                 }
+            }
+            Badge {
+                visible: chart.monthly && chart.peak > 0
+                readonly property int peakIndex: chart.values.indexOf(chart.peak)
+                x: Math.max(0, Math.min(plot.width - width, (peakIndex + .5) * plot.step - width / 2))
+                text: Ui.tx("recap.peak") + " · " + (sheet.fullMonths[peakIndex] || "")
             }
         }
     }
@@ -697,18 +810,28 @@ Sheet {
         Grid {
             width: parent.width
             columns: shares.columns
-            spacing: 8
+            columnSpacing: 22
+            rowSpacing: 6
             Repeater {
                 model: shares.rows
                 delegate: Column {
                     id: share
                     required property var modelData
-                    width: (shares.width - 8 * (shares.columns - 1)) / shares.columns
+                    width: (shares.width - 22 * (shares.columns - 1)) / shares.columns
                     spacing: 3
                     Row {
                         width: parent.width
+                        Icon {
+                            id: deviceIcon
+                            visible: shares.labelPrefix === "device"
+                            width: 21; size: 16
+                            fillMode: Image.PreserveAspectFit
+                            color: sheet.violet
+                            name: share.modelData.key === "web" ? "window"
+                                  : share.modelData.key === "discord" ? "people" : "screen"
+                        }
                         Caption {
-                            width: parent.width - pct.implicitWidth
+                            width: parent.width - pct.implicitWidth - (deviceIcon.visible ? 21 : 0)
                             text: shares.labelPrefix === "" ? share.modelData.key
                                   : Ui.tx("recap." + shares.labelPrefix + "." + share.modelData.key)
                             wrapMode: Text.NoWrap
@@ -718,12 +841,17 @@ Sheet {
                     }
                     Rectangle {
                         width: parent.width
-                        height: 4
-                        radius: 2
+                        height: shares.columns > 1 ? 8 : 5
+                        radius: 4
                         color: Theme.line2
                         Rectangle {
                             width: parent.width * Math.min(1, Math.max(0, share.modelData.share || 0))
-                            height: parent.height; radius: 2; color: Theme.accent
+                            height: parent.height; radius: 4
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: "#7644e9" }
+                                GradientStop { position: 1; color: sheet.violet }
+                            }
                         }
                     }
                 }

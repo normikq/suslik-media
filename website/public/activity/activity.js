@@ -14,6 +14,7 @@
     client: 'discord',
     url: function (path) { return path.slice(1); },
     transport: activityFetch,
+    icon: icon,
     translate: function (key, fallback) { return recapLocale[key] || fallback; }
   });
 
@@ -59,6 +60,8 @@
 
   // ---- значки: белые линии, как в приложениях ----
   var ICONS = {
+    clock: '<circle cx="12" cy="12" r="9.5"/><path d="M12 6v6l4 2"/>',
+    fire: '<path d="M12 2c1 6-4 6-3 11-2-1-2-3-2-4-7 10 5 17 10 10 4-6-2-13-5-17z"/>',
     recap: '<path d="M4 20h16M6 16v-4m6 4V5m6 11V9"/>',
     settings: '<path d="M10 3h4l.6 2.4 2 .9 2.2-1.1 2 3.5-1.7 1.7v2.2l1.7 1.7-2 3.5-2.2-1.1-2 .9L14 20h-4l-.6-2.4-2-.9-2.2 1.1-2-3.5 1.7-1.7v-2.2L3.2 8.7l2-3.5 2.2 1.1 2-.9L10 3z"/><circle cx="12" cy="11.5" r="3"/>',
     play: '<path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>',

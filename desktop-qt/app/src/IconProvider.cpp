@@ -138,6 +138,25 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         arc(w * 0.46, w * 0.48, w * 0.50, w * 0.50, 240, 100, 1.6 * k);
     } else if (name == QLatin1String("home")) {
         poly({0.5, 0.06, 0.96, 0.48, 0.84, 0.48, 0.84, 0.94, 0.62, 0.94, 0.62, 0.62, 0.38, 0.62, 0.38, 0.94, 0.16, 0.94, 0.16, 0.48, 0.04, 0.48}, true, true);
+    } else if (name == QLatin1String("pause")) {
+        d.circle(w / 2, h / 2, w * 0.44, false, 1.6 * k);
+        for (double x : {0.40, 0.60}) d.line(w * x, h * 0.34, w * x, h * 0.66, 1.8 * k);
+    } else if (name == QLatin1String("window")) {
+        rrect(w * 0.06, h * 0.12, w * 0.88, h * 0.76, w * 0.10, 1.6 * k);
+        d.line(w * 0.06, h * 0.35, w * 0.94, h * 0.35, 1.5 * k);
+    } else if (name == QLatin1String("fire")) {
+        QPainterPath flame;
+        flame.moveTo(12, 2);
+        flame.cubicTo(13, 8, 8, 8, 9, 13);
+        flame.quadTo(7, 12, 7, 9);
+        flame.cubicTo(0, 19, 12, 26, 17, 19);
+        flame.cubicTo(21, 13, 15, 5, 12, 2);
+        d.stroke(QTransform::fromScale(w / 24, h / 24).map(flame), 1.8 * k);
+    } else if (name == QLatin1String("clock")) {
+        const double cx = w / 2, cy = h / 2;
+        d.circle(cx, cy, w * 0.44, false, 1.7 * k);
+        d.line(cx, cy, cx, w * 0.22, 1.7 * k);
+        d.line(cx, cy, w * 0.70, w * 0.62, 1.7 * k);
     } else if (name == QLatin1String("film")) {
         rrect(w * 0.1, w * 0.06, w * 0.8, w * 0.88, w * 0.14, 1.5 * k);
         d.cap = Qt::FlatCap;

@@ -33,6 +33,8 @@
     movies: "Фильмы",
     episodes: "Серии",
     streak: "Дней подряд",
+    streakBadge: "Стрик!",
+    peak: "Пик",
     months: "Просмотр по месяцам",
     platforms: "Устройства",
     taste: "Вкус и ритм",
@@ -214,51 +216,76 @@
     return list;
   }
 
-  function chart(values, labels, t) {
+  function chart(values, labels, t, activity) {
     const peak = Math.max(0, ...values);
     const plot = node("div", "recap-chart");
     const bars = node("ul", "recap-bars");
+    const monthly = values.length === 12;
+    if (activity && monthly && peak > 0) {
+      const index = values.indexOf(peak);
+      const month = new Date(Date.UTC(2020, index, 1)).toLocaleString("ru", { month: "long", timeZone: "UTC" });
+      const badge = node("span", "recap-badge", `${t("peak")} · ${month}`);
+      badge.style.left = `clamp(48px, ${(index + .5) / 12 * 100}%, 100% - 48px)`;
+      plot.append(badge);
+    }
     for (const [i, value] of values.entries()) {
-      const bar = node("li", value && value === peak ? "recap-peak" : "");
+      const hot = activity && !monthly ? value >= peak * .65 : value === peak;
+      const bar = node("li", value && hot ? "recap-peak" : "");
       bar.title = `${labels[i]} · ${smallDecimal.format(value / 3600)} ${t("hour")}`;
       bar.setAttribute("aria-label", bar.title);
       const fill = node("span");
       fill.setAttribute("aria-hidden", "true");
-      fill.style.height = `${peak ? value / peak * 100 : 0}%`;
+      fill.style.height = `${peak ? value / peak * (activity && monthly ? 88 : 100) : 0}%`;
       bar.append(fill);
       bars.append(bar);
     }
     const axis = node("div", "recap-axis");
     axis.setAttribute("aria-hidden", "true");
-    const ticks = values.length === 24 ? ["00", "06", "12", "18", "23"] : labels;
+    const ticks = monthly ? labels : activity
+      ? labels.map((label, i) => i % 3 ? "" : label.slice(0, 2))
+      : ["00", "06", "12", "18", "23"];
     axis.append(...ticks.map(label => node("span", "", label)));
     plot.append(bars, axis);
     return plot;
   }
 
-  function renderTotals(body, data, t) {
+  function renderTotals(body, data, t, activity) {
     const hero = node("div", "recap-hero");
     hero.append(node("span", "recap-kicker", t("watched")),
       node("strong", "recap-big", `${hours(data.totalHours)} ${t("hour")}`),
       node("span", "recap-muted", `≈ ${smallDecimal.format(data.totalDays)} ${t("days")}`));
-    body.append(hero, metrics(metric(number.format(data.movies), t("movies")),
-      metric(number.format(data.episodes), t("episodes")), metric(number.format(data.streak), t("streak"))),
-      group(t("months"), chart(data.months, months, t)));
+    const cards = metrics(metric(number.format(data.movies), t("movies")),
+      metric(number.format(data.episodes), t("episodes")), metric(number.format(data.streak), t("streak")));
+    if (activity) cards.prepend(hero);
+    else body.append(hero);
+    body.append(cards, group(t("months"), chart(data.months, months, t, activity)));
     if (data.devices?.length) body.append(group(t("platforms"), shares(data.devices, devices, t)));
   }
 
-  function renderTaste(body, data, t) {
-    const rhythm = group(t("rhythm"), chart(data.hours, data.hours.map((_, i) => `${String(i).padStart(2, "0")}:00`), t));
+  function renderTaste(body, data, t, activity) {
+    const rhythm = group(t("rhythm"), chart(data.hours, data.hours.map((_, i) => `${String(i).padStart(2, "0")}:00`), t, activity));
     if (data.dayBadge) rhythm.prepend(node("span", "recap-badge", data.dayBadge));
-    body.append(rhythm, group(t("genres"), data.genres.length ? shares(data.genres, null, t)
-      : node("p", "recap-muted", t("noGenres"))));
+    const genres = group(t("genres"), data.genres.length ? shares(data.genres, null, t)
+      : node("p", "recap-muted", t("noGenres")));
+    body.append(rhythm);
+    if (activity) {
+      const left = node("div");
+      const right = node("div");
+      left.append(genres);
+      if (data.quality.length) left.append(group(t("quality"), shares(data.quality, quality, t)));
+      if (data.audio.length) right.append(group(t("audio"), shares(data.audio, audio, t)));
+      right.append(group(t("subtitles"), shares([{ key: "", share: data.subtitleShare }], null, t)));
+      body.append(left, right);
+      return;
+    }
+    body.append(genres);
     const preferences = node("div", "recap-preferences");
     if (data.quality.length) preferences.append(group(t("quality"), shares(data.quality, quality, t)));
     if (data.audio.length) preferences.append(group(t("audio"), shares(data.audio, audio, t)));
     body.append(preferences, metric(percentage.format(data.subtitleShare), t("subtitles")));
   }
 
-  function renderTogether(body, data, t) {
+  function renderTogether(body, data, t, activity) {
     const { togetherSec, rouletteHits, pollMatches, hostedRooms } = data;
     if (!(togetherSec || rouletteHits || pollMatches || hostedRooms)) {
       const solo = node("div", "recap-hero recap-solo");
@@ -269,7 +296,10 @@
     const hero = node("div", "recap-hero");
     hero.append(node("span", "recap-kicker", t("together")),
       node("strong", "recap-big", `${hours(data.displayTogetherHours)} ${t("hour")}`));
-    body.append(hero);
+    if (activity) {
+      body.append(metrics(hero, metric(number.format(hostedRooms), t("rooms")),
+        metric(number.format(rouletteHits), t("roulette")), metric(number.format(pollMatches), t("polls"))));
+    } else body.append(hero);
     if (data.peers.length) {
       const peers = node("ul", "recap-peers");
       for (const peer of data.peers) {
@@ -286,11 +316,11 @@
       }
       body.append(group(t("peers"), peers));
     }
-    body.append(metrics(metric(number.format(rouletteHits), t("roulette")),
+    if (!activity) body.append(metrics(metric(number.format(rouletteHits), t("roulette")),
       metric(number.format(pollMatches), t("polls")), metric(number.format(hostedRooms), t("rooms"))));
   }
 
-  function renderFinal(body, data, t, request, signal) {
+  function renderFinal(body, data, t, request, signal, activity) {
     const hero = node("div", "recap-hero");
     hero.append(node("h3", "recap-archetype", data.archetype.title), node("p", "recap-muted", data.archetype.caption));
     body.append(hero);
@@ -298,12 +328,15 @@
     const titles = node("ol", "recap-titles");
     for (const [i, title] of data.topTitles.entries()) {
       const item = node("li");
-      const art = node("div", "recap-poster", String(i + 1));
+      const art = node("div", "recap-poster", activity ? "" : String(i + 1));
+      if (activity) art.append(node("b", "", String(i + 1)));
       art.setAttribute("aria-hidden", "true");
       loadPoster(title.posterPath, request, signal).then(img => {
-        if (img && art.isConnected) art.replaceChildren(img);
+        if (!img || !art.isConnected) return;
+        if (activity) art.append(img);
+        else art.replaceChildren(img);
       });
-      const details = node("div", "recap-title-meta", `${hours(title.watchedSec / 3600)} ${t("hour")}`);
+      const details = node("div", "recap-title-meta", activity && title.year ? String(title.year) : `${hours(title.watchedSec / 3600)} ${t("hour")}`);
       if (title.rewatchCount) {
         const badge = node("span", "recap-badge", `×${title.rewatchCount}`);
         badge.title = t("rewatch");
@@ -485,7 +518,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  function create({ client, url = webUrl, transport = fetch, translate }) {
+  function create({ client, url = webUrl, transport = fetch, translate, icon }) {
     const t = key => translate?.(key, strings[key]) || strings[key];
     const activity = client === "discord";
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -597,7 +630,12 @@
     alert.setAttribute("role", "status");
     alert.hidden = true;
     footer.append(prev, pause, next);
-    top.append(heading, yearMenu, close);
+    const kicker = node("span", "recap-badge");
+    if (activity) {
+      const titles = node("div", "recap-headings");
+      titles.append(localize(kicker, "entry"), heading);
+      top.append(titles, yearMenu, close);
+    } else top.append(heading, yearMenu, close);
     header.append(progress, top);
     panel.append(header, body, exportBar, footer, alert);
     dialog.append(panel);
@@ -626,7 +664,7 @@
 
     function updateHeading() {
       heading.textContent = current?.data
-        ? `${current.data.year} · ${t(slideTitles[current.index])}`
+        ? activity ? t(slideTitles[current.index]) : `${current.data.year} · ${t(slideTitles[current.index])}`
         : t("entry");
     }
 
@@ -652,7 +690,7 @@
     }
 
     function yearPicker(year) {
-      yearMenu.hidden = years.length < 2;
+      yearMenu.hidden = years.length < 2 && !(activity && year != null);
       summary.textContent = year == null ? "" : `${year} ▾`;
       options.replaceChildren(...years.map(choice => {
         const item = button(String(choice), () => {
@@ -667,6 +705,7 @@
 
     function message(key, retry) {
       progress.hidden = footer.hidden = exportBar.hidden = true;
+      kicker.hidden = true;
       heading.textContent = t("entry");
       const status = node("p", "recap-empty", t(key));
       status.setAttribute("role", "status");
@@ -689,13 +728,29 @@
       next.disabled = index === slideTitles.length - 1;
       pause.hidden = reduced.matches;
       updatePause();
+      kicker.hidden = false;
       const content = node("article", "recap-slide");
-      if (index === 0) renderTotals(content, data, t);
-      if (index === 1) renderTaste(content, data, t);
-      if (index === 2) renderTogether(content, data, t);
+      if (activity && index < 2) content.classList.add("recap-" + slideTitles[index]);
+      if (index === 0) renderTotals(content, data, t, activity);
+      if (index === 1) renderTaste(content, data, t, activity);
+      if (index === 2) renderTogether(content, data, t, activity);
       if (index === 3) {
-        renderFinal(content, data, t, request, view.slide.signal);
+        renderFinal(content, data, t, request, view.slide.signal, activity);
         addExportButtons(view);
+      }
+      if (activity && icon) {
+        const icons = index === 0 ? ["clock", "film", "tv", "fire"] : ["users", "chat", "dice", "vote"];
+        content.querySelectorAll(".recap-metrics > div").forEach((card, i) => card.append(icon(icons[i])));
+        if (index === 0 && data.streak > 0) {
+          const streak = content.querySelector(".recap-metric:last-child");
+          const badge = node("small", "recap-badge", t("streakBadge"));
+          badge.prepend(streak.querySelector(".ico"));
+          streak.append(badge);
+        }
+        content.querySelectorAll(".recap-totals .recap-shares li span").forEach((label, i) => {
+          const key = data.devices[i].key;
+          label.prepend(icon(key === "web" ? "globe" : key === "discord" ? "users" : "tv"));
+        });
       }
       body.replaceChildren(content);
       body.scrollTop = 0;
