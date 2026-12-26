@@ -346,7 +346,7 @@ Window {
         shown: !player.open || !playerLoader.item || playerLoader.item.barsShown
         plate: !player.open && win.playerPresence === 0
         // в плеере слева его кнопки «Назад» и «Поверх окон» (до 118 px)
-        dragLeft: player.open ? 130 : 0
+        dragLeft: player.open ? 130 : shell.visible ? sidebar.width : 0
         onActivity: if (player.open && playerLoader.item) playerLoader.item.poke()
     }
     // Вне Windows окно без системной рамки: размер меняют края окна

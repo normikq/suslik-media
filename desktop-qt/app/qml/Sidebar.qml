@@ -14,7 +14,7 @@ Item {
     signal logout()
 
     property bool collapsed: Ui.setting("sidebar_collapsed") === "1"
-    readonly property int expandedWidth: 224
+    readonly property int expandedWidth: 230
     readonly property int collapsedWidth: 76
     property real expansion: collapsed ? 0 : 1
     Behavior on expansion { NumberAnimation { duration: Theme.simple ? 0 : 150; easing.type: Easing.InOutCubic } }
@@ -23,15 +23,16 @@ Item {
     clip: true
 
     component SideLink: NavItem {
+        height: 40 - 4 * side.expansion
+        iconInset: 17 - 5 * side.expansion
         labelOpacity: side.labelOpacity
         expandedWidth: width + side.expandedWidth - side.width
     }
 
     Rectangle {
-        anchors { fill: parent; leftMargin: 6; rightMargin: 6; bottomMargin: -10 }
-        radius: 11
-        color: "#14141D"
-        border.color: "#262633"
+        anchors.fill: parent
+        color: "#101218"
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: "#242630" }
     }
 
     /// Где пункт раздела в окне (туда летит постер); null — не виден.
@@ -50,15 +51,16 @@ Item {
     readonly property bool inMine: tab === 1
 
     Item {
-        anchors { fill: parent; topMargin: 12; bottomMargin: 8 }
+        anchors.fill: parent
 
         Item {
             id: brand
-            width: parent.width; height: 54
+            width: parent.width; height: 92 - 21 * side.expansion
             Item {
                 id: mark
-                x: 15; width: 44; height: 44
-                anchors.verticalCenter: parent.verticalCenter
+                x: (side.collapsedWidth - width) / 2 - 3 * side.expansion
+                y: 10 + 6 * side.expansion
+                width: 40; height: 40
                 Image { anchors.fill: parent; source: "qrc:/res/icons/brand-mark.png"; sourceSize: Qt.size(92, 92); smooth: true; mipmap: true }
             }
             Text {
@@ -69,21 +71,39 @@ Item {
                 color: Theme.text
                 font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 15
             }
+            Btn {
+                id: fold
+                anchors { right: parent.right; rightMargin: 16 - 8 * side.expansion }
+                y: 52 - 37 * side.expansion
+                width: 44; height: 34 + 8 * side.expansion
+                hoverUp: 1
+                Accessible.role: Accessible.Button
+                Accessible.name: side.collapsed ? "Развернуть панель" : "Свернуть панель"
+                Accessible.onPressAction: clicked()
+                Icon {
+                    anchors.centerIn: parent
+                    name: "chevronLeft"; size: 13
+                    rotation: 180 * (1 - side.expansion)
+                    color: fold.hovered ? "white" : Theme.muted
+                }
+                onClicked: { side.collapsed = !side.collapsed; Ui.setSetting("sidebar_collapsed", side.collapsed ? "1" : "") }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#242630" }
         }
 
         Flickable {
             id: navScroll
-            anchors { top: brand.bottom; topMargin: 7; bottom: bottomBox.top; bottomMargin: 8 }
+            anchors { top: brand.bottom; topMargin: 4; bottom: bottomBox.top; bottomMargin: 8 }
             width: parent.width
             contentHeight: nav.height + 16
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             Column {
                 id: nav
-                x: 16
+                x: 12
                 y: 8
-                width: navScroll.width - 32
-                spacing: 4
+                width: navScroll.width - 24
+                spacing: 8 - side.expansion
                 SideLink {
                     id: homeItem
                     width: parent.width; icon: "home"
@@ -93,22 +113,21 @@ Item {
                 }
                 SideLink {
                     id: mineItem
-                    width: parent.width; icon: "bookmark"; iconFilled: true
+                    width: parent.width; icon: "bookmark"
                     text: Ui.tx("sidebar.moya_mediateka"); active: side.inMine; glowing: side.glowTab === 1
                     enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inMine) side.chooseCategory(0); side.select(1) }
                 }
                 SideLink {
-                    width: parent.width; icon: "people"; iconFilled: true
+                    width: parent.width; icon: "people"
                     text: Ui.tx("party.smotret_vmeste"); active: side.tab === 4
                     note: party.inRoom ? Ui.tx("sidebar.v_komnate_n", { n: Math.max(1, party.memberCount) }) : ""
                     onClicked: side.select(4)
                 }
                 Item {
                     width: parent.width
-                    height: 14 + 16 * side.expansion
+                    height: 12 + 14 * side.expansion
                     Text {
-                        id: torrentsLabel
                         x: 10
                         anchors.verticalCenter: parent.verticalCenter
                         opacity: side.labelOpacity
@@ -118,17 +137,6 @@ Item {
                         font.family: Theme.onest
                         font.pixelSize: 10
                         font.letterSpacing: 0.8
-                    }
-                    Rectangle {
-                        anchors {
-                            left: parent.left
-                            leftMargin: 10 + (torrentsLabel.width + 9) * Math.min(1, 2 * side.expansion)
-                            right: parent.right
-                            rightMargin: 10
-                            verticalCenter: parent.verticalCenter
-                        }
-                        height: 1
-                        color: "#23232F"
                     }
                 }
                 SideLink {
@@ -155,43 +163,25 @@ Item {
             id: bottomBox
             anchors.bottom: parent.bottom
             width: parent.width
-            spacing: 9
+            spacing: 8 - side.expansion
             SideLink {
-                x: 18; width: parent.width - 36; height: implicitHeight + 13 * side.expansion; icon: "sparkles"
+                x: 12; width: parent.width - 24; icon: "sparkles"
                 visible: recap.available && !side.guest
                 text: Ui.tx("recap.entry")
-                note: recap.latestYear > 0 ? recap.latestYear + " · " + Ui.tx("recap.open") : Ui.tx("recap.open")
-                featured: true
                 onClicked: side.recapRequested()
             }
             SideLink {
-                x: 16; width: parent.width - 32; icon: "gear"; iconFilled: true
+                x: 12; width: parent.width - 24; icon: "gear"
                 text: Ui.tx("sidebar.nastroyki")
                 onClicked: side.settings()
             }
             UpdateButton { x: 18 } // только когда на сервере есть новее
-            Rectangle { x: 7; width: parent.width - 14; height: 1; color: "#23232F" }
+            Rectangle { width: parent.width; height: 1; color: "#23232F" }
             ProfileCard {
-                x: 16; width: parent.width - 32
-                expandedWidth: side.expandedWidth - 32
+                x: 12; width: parent.width - 24
                 expansion: side.expansion
                 labelOpacity: side.labelOpacity
                 onLogout: side.logout()
-            }
-            // свернуть / развернуть: стрелка показывает, куда уедет панель
-            Btn {
-                id: fold
-                x: 16; width: parent.width - 32; height: 38
-                hoverUp: 1
-                Rectangle { anchors.fill: parent; radius: 12; color: fold.hovered ? "#0FFFFFFF" : "transparent" }
-                Icon {
-                    anchors.centerIn: parent
-                    size: 12
-                    name: "chevronLeft"
-                    rotation: 180 * (1 - side.expansion)
-                    color: fold.hovered ? "white" : Theme.muted
-                }
-                onClicked: { side.collapsed = !side.collapsed; Ui.setSetting("sidebar_collapsed", side.collapsed ? "1" : "") }
             }
         }
     }
