@@ -74,6 +74,21 @@ public:
     /// Окно браузера со страницей входа; cookie забираются, как только появится bb_session (до 3 мин).
     void loginAndCapture(BrowserType t, const QString &baseUrl, QObject *ctx, std::function<void(QString status)> onStatus,
                          std::function<void(bool ok, QString cookieOrError)> cb);
+
+    /// Поиск на Kinozal (browse.php); JSON таблицы или пусто. error — вход или Cloudflare.
+    void searchKinozalHtml(const QString &baseUrl, const QString &query, const core::CookieList &cookies, QObject *ctx,
+                           std::function<void(std::optional<QString> json, QString error)> cb);
+    /// Инфо-хеш раздачи Kinozal (get_srv_details.php + details.php); пусто — не вышло.
+    void resolveKinozalHash(const QString &baseUrl, const QString &topicId, const core::CookieList &cookies, QObject *ctx,
+                            std::function<void(QString infoHash)> cb);
+    /// Вошли ли на Kinozal (имя пользователя); обновлённые cookie — в updatedCookie.
+    void checkKinozalConnection(const QString &baseUrl, const core::CookieList &cookies, QObject *ctx,
+                                std::function<void(bool ok, QString message, QString updatedCookie)> cb);
+    /// Сессия Kinozal, уже сохранённая в профиле этого браузера.
+    void existingKinozalCookies(BrowserType t, const QString &baseUrl, QObject *ctx, std::function<void(std::optional<QString>)> cb);
+    /// Окно браузера со страницей входа Kinozal; cookie забираются, как только появится pass (до 3 мин).
+    void loginKinozalAndCapture(BrowserType t, const QString &baseUrl, QObject *ctx, std::function<void(QString status)> onStatus,
+                                std::function<void(bool ok, QString cookieOrError)> cb);
     /// Закрыть фоновый браузер, когда он больше не нужен (окно «Трекеры» закрыто или вышли из вкладки «Поиск раздач»).
     void stopAsync();
     /// Выход из программы: браузер закрывается сразу.

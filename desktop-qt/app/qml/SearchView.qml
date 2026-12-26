@@ -209,11 +209,12 @@ Item {
 
                 // ответы трекеров
                 Flow {
-                    visible: !s.aiMode && (s.providers.length > 0 || s.ruSearching)
+                    visible: !s.aiMode && (s.providers.length > 0 || s.ruSearching || s.kzSearching)
                     width: parent.width
                     topPadding: 12
                     spacing: 6
                     Pill { visible: s.ruSearching; text: Ui.tx("search.rutracker_searching"); fg: Theme.muted; bg: "#161A24"; edge: Theme.line }
+                    Pill { visible: s.kzSearching; text: Ui.tx("search.kinozal_searching"); fg: Theme.muted; bg: "#161A24"; edge: Theme.line }
                     Repeater {
                         model: s.providers
                         delegate: Pill {

@@ -39,17 +39,20 @@ const QList<TrackerSourceInfo> &TrackerSettings::sources() {
         {S("tpb"), S("The Pirate Bay"), S("trackers.desc_tpb"), S("trackers.badge_tpb"), false},
         {S("nyaa"), S("Nyaa"), S("trackers.desc_nyaa"), S("trackers.badge_nyaa"), false},
         {S("rutracker"), S("RuTracker (ПК)"), S("trackers.desc_rutracker"), S("trackers.badge_rutracker"), true},
+        {S("kinozal"), S("Kinozal (ПК)"), S("trackers.desc_kinozal"), S("trackers.badge_kinozal"), true},
     };
     return list;
 }
 
 bool TrackerSettings::isEnabled(const QString &id) {
     if (id == S("rutracker")) return RuTracker::enabled();
+    if (id == S("kinozal")) return Kinozal::enabled();
     return get(S("tracker.%1.enabled").arg(id)) != S("false");
 }
 
 void TrackerSettings::setEnabled(const QString &id, bool on) {
     if (id == S("rutracker")) RuTracker::setEnabled(on);
+    else if (id == S("kinozal")) Kinozal::setEnabled(on);
     else store().put(S("tracker.%1.enabled").arg(id), on ? S("true") : S("false"));
 }
 
@@ -61,6 +64,7 @@ void TrackerSettings::setOnlyRussian() {
     setEnabled(S("rutor"), true);
     setEnabled(S("nnmclub"), true);
     setEnabled(S("rutracker"), true);
+    setEnabled(S("kinozal"), true);
     setEnabled(S("tpb"), false);
     setEnabled(S("nyaa"), false);
 }
@@ -72,16 +76,17 @@ bool TrackerSettings::isProviderEnabled(const QString &providerName) {
     if (p.contains(S("tpb")) || p.contains(S("pirate"))) return isEnabled(S("tpb"));
     if (p.contains(S("nyaa"))) return isEnabled(S("nyaa"));
     if (p.contains(S("rutracker"))) return isEnabled(S("rutracker"));
+    if (p.contains(S("kinozal"))) return isEnabled(S("kinozal"));
     return true;
 }
 
 bool TrackerSettings::isSourceEnabledForHit(const QString &source) {
     const QString s = source.toLower();
     const bool rutor = s.contains(S("rutor")), nnm = s.contains(S("nnm")), tpb = s.contains(S("tpb")) || s.contains(S("pirate")),
-               nyaa = s.contains(S("nyaa")), rt = s.contains(S("rutracker"));
-    if (rutor || nnm || tpb || nyaa || rt)
+               nyaa = s.contains(S("nyaa")), rt = s.contains(S("rutracker")), kz = s.contains(S("kinozal"));
+    if (rutor || nnm || tpb || nyaa || rt || kz)
         return (rutor && isEnabled(S("rutor"))) || (nnm && isEnabled(S("nnmclub"))) || (tpb && isEnabled(S("tpb"))) ||
-               (nyaa && isEnabled(S("nyaa"))) || (rt && isEnabled(S("rutracker")));
+               (nyaa && isEnabled(S("nyaa"))) || (rt && isEnabled(S("rutracker"))) || (kz && isEnabled(S("kinozal")));
     return true;
 }
 
@@ -364,6 +369,243 @@ std::optional<QString> RuTracker::yearOf(const QString &q) {
 QString RuTracker::withoutYear(const QString &q) {
     static const QRegularExpression year(S(R"(\b(19\d{2}|20\d{2})\b)")), ws(S(R"(\s+)"));
     return QString(q).replace(year, QString()).replace(ws, S(" ")).trimmed();
+}
+
+// ---- Kinozal: настройки ----
+
+QString Kinozal::url() {
+    QString u = get(S("kinozal.url")).trimmed();
+    while (u.endsWith(QLatin1Char('/'))) u.chop(1);
+    return u.trimmed().isEmpty() ? defaultUrl() : u;
+}
+void Kinozal::setUrl(const QString &u) {
+    QString v = u.trimmed();
+    while (v.endsWith(QLatin1Char('/'))) v.chop(1);
+    store().put(S("kinozal.url"), v);
+}
+bool Kinozal::enabled() { return get(S("kinozal.enabled")) == S("true"); }
+void Kinozal::setEnabled(bool on) { store().put(S("kinozal.enabled"), on ? S("true") : S("false")); }
+QString Kinozal::cookie() { return get(S("kinozal.cookie")); }
+void Kinozal::setCookie(const QString &c) { store().put(S("kinozal.cookie"), c.trimmed()); }
+QString Kinozal::cookieSource() { return get(S("kinozal.cookie_source")); }
+void Kinozal::setCookieSource(const QString &type) { store().put(S("kinozal.cookie_source"), type); }
+
+// ---- Kinozal: разбор ----
+
+QString Kinozal::validateUrl(const QString &urlStr, QString *error) {
+    QString trimmed = urlStr.trimmed();
+    while (trimmed.endsWith(QLatin1Char('/'))) trimmed.chop(1);
+    const QUrl u(trimmed);
+    if (u.scheme() != S("https")) {
+        if (error) *error = tx(S("trackers.only_https"));
+        return {};
+    }
+    const QString host = u.host().toLower();
+    const bool ok = host == S("kinozal.tv") || host.endsWith(S(".kinozal.tv")) || host == S("kinozal.me") ||
+                    host.endsWith(S(".kinozal.me")) || host == S("kinozal.guru") || host.endsWith(S(".kinozal.guru"));
+    if (!ok) {
+        if (error) *error = tx(S("trackers.allowed_mirrors"));
+        return {};
+    }
+    return trimmed;
+}
+
+QString Kinozal::downloadBaseUrl(const QString &baseUrl) {
+    return S("https://dl.") + cookieDomain(baseUrl);
+}
+
+QString Kinozal::normalizeCookie(const QString &raw) {
+    static const QRegularExpression control(S(R"([\x00-\x1F\x7F])"));
+    QString s = QString(raw).remove(control).trimmed();
+    if (s.startsWith(S("Cookie:"), Qt::CaseInsensitive)) s = s.mid(7).trimmed();
+    return s;
+}
+
+CookieList Kinozal::parseCookieMap(const QString &raw) {
+    CookieList out;
+    auto put = [&out](const QString &k, const QString &v) {
+        for (auto &p : out)
+            if (p.first == k) { p.second = v; return; }
+        out.append({k, v});
+    };
+    for (const auto &part : normalizeCookie(raw).split(QLatin1Char(';'))) {
+        const QString p = part.trimmed();
+        const qsizetype eq = p.indexOf(QLatin1Char('='));
+        if (eq > 0) {
+            const QString k = p.left(eq).trimmed(), v = p.mid(eq + 1).trimmed();
+            if (!k.isEmpty() && !v.isEmpty()) put(k, v);
+        }
+    }
+    return out;
+}
+
+QString Kinozal::cookieDomain(const QString &baseUrl) {
+    QString host = QUrl(baseUrl).host();
+    if (host.isEmpty()) host = S("kinozal.tv");
+    if (host.startsWith(S("www."))) host = host.mid(4);
+    const auto parts = host.split(QLatin1Char('.'));
+    return parts.size() >= 2 ? parts[parts.size() - 2] + QLatin1Char('.') + parts.last() : host;
+}
+
+qint64 Kinozal::parseSize(const QString &text) {
+    static const auto rx = ci(S(R"((\d[\d.,]*)\s*(ТБ|ГБ|МБ|КБ|[KMGT]i?B|B))"));
+    const QString cleaned = QString(text).replace(QChar(0x00A0), QLatin1Char(' '));
+    const auto m = rx.match(cleaned);
+    if (!m.hasMatch()) return 0;
+    bool ok = false;
+    const double n = QString(m.captured(1)).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+    if (!ok || n < 0) return 0;
+    QString unit = m.captured(2).toUpper();
+    unit.replace(S("КБ"), S("KB")).replace(S("МБ"), S("MB")).replace(S("ГБ"), S("GB")).replace(S("ТБ"), S("TB"));
+    double mult = 1.0;
+    if (unit == S("KB") || unit == S("KIB")) mult = 1024.0;
+    else if (unit == S("MB") || unit == S("MIB")) mult = 1024.0 * 1024.0;
+    else if (unit == S("GB") || unit == S("GIB")) mult = 1024.0 * 1024.0 * 1024.0;
+    else if (unit == S("TB") || unit == S("TIB")) mult = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    return qint64(n * mult + 0.5);
+}
+
+namespace {
+SearchHit kzHit(const QString &topicId, const QString &title, qint64 size, int seeds, int leeches, const QString &date) {
+    SearchHit h = SearchHit::make(S("kz_") + topicId, title, size, seeds, leeches, true, RuTracker::kindOf({}, title), S("Kinozal"), date);
+    h.topicId = topicId;
+    h.localTrackerId = S("kinozal");
+    return h;
+}
+} // namespace
+
+QList<SearchHit> Kinozal::parseHtml(const QString &html) {
+    static const auto rowRx = ci(S(R"rx(<tr\b[^>]*>([\s\S]*?)</tr>)rx"));
+    static const auto markerRx = ci(S(R"rx(class=['"](?:[^'"]*\b)?(?:bt|nam|sl_s)\b)rx"));
+    static const auto linkRx = ci(S(R"rx(<a\b[^>]*href=['"]\/?details\.php\?id=(\d+)[^'"]*['"][^>]*>([\s\S]*?)</a>)rx"));
+    static const auto tdRx = ci(S(R"rx(<td\b[^>]*>([\s\S]*?)</td>)rx"));
+    static const auto seedRx = ci(S(R"rx(class=['"][^'"]*\bsl_s\b[^'"]*['"][^>]*>\s*(\d+))rx"));
+    static const auto leechRx = ci(S(R"rx(class=['"][^'"]*\bsl_p\b[^'"]*['"][^>]*>\s*(\d+))rx"));
+    static const auto dateRx = QRegularExpression(S(R"(\b(\d{2}\.\d{2}\.\d{4})\b)"));
+    static const QRegularExpression nonDigit(S(R"(\D)"));
+
+    QList<SearchHit> out;
+    auto rows = rowRx.globalMatch(html);
+    while (rows.hasNext()) {
+        const QString r = rows.next().captured(1);
+        if (!markerRx.match(r).hasMatch()) continue;
+        const auto lm = linkRx.match(r);
+        if (!lm.hasMatch()) continue;
+        const QString topicId = lm.captured(1);
+        const QString title = RuTracker::unescapeHtml(stripTags(lm.captured(2))).simplified();
+        if (title.isEmpty() || ReleaseParser::isNonVideo(title)) continue;
+
+        QStringList cells;
+        auto tds = tdRx.globalMatch(r);
+        while (tds.hasNext()) cells << RuTracker::unescapeHtml(stripTags(tds.next().captured(1))).simplified();
+
+        const QString rowText = cells.join(QLatin1Char(' '));
+        qint64 size = cells.size() > 3 ? parseSize(cells[3]) : 0;
+        if (size <= 0) size = parseSize(rowText);
+
+        const auto sm = seedRx.match(r), lcm = leechRx.match(r);
+        const int seeds = sm.hasMatch() ? sm.captured(1).toInt()
+                                        : (cells.size() > 4 ? QString(cells[4]).remove(nonDigit).toInt() : 0);
+        const int leeches = lcm.hasMatch() ? lcm.captured(1).toInt()
+                                           : (cells.size() > 5 ? QString(cells[5]).remove(nonDigit).toInt() : 0);
+
+        const auto dm = dateRx.match(rowText);
+        const QString date = dm.hasMatch() ? dm.captured(1) : QString();
+
+        out << kzHit(topicId, title, size, seeds, leeches, date);
+    }
+    return out;
+}
+
+QList<SearchHit> Kinozal::parseJsonResults(const QString &jsonStr) {
+    static const QRegularExpression digits(S(R"(^\d+$)"));
+    static const QRegularExpression dateRx(S(R"(\b(\d{2}\.\d{2}\.\d{4})\b)"));
+    QList<SearchHit> out;
+    const auto doc = QJsonDocument::fromJson(jsonStr.toUtf8());
+    for (const auto &v : doc.array()) {
+        const QJsonObject o = v.toObject();
+        const QString topicId = json::str(o, S("topicId")).trimmed();
+        if (topicId.isEmpty() || !digits.match(topicId).hasMatch()) continue;
+        const QString title = json::str(o, S("title")).simplified();
+        if (title.isEmpty() || ReleaseParser::isNonVideo(title)) continue;
+        qint64 size = json::optLong(o, S("sizeBytes"));
+        if (size <= 0) size = parseSize(json::str(o, S("sizeText")));
+        const QString rawDate = json::str(o, S("date")).trimmed();
+        const auto dm = dateRx.match(rawDate);
+        const QString date = dm.hasMatch() ? dm.captured(1) : rawDate.left(20);
+        out << kzHit(topicId, title, size, int(json::optLong(o, S("seeds"))), int(json::optLong(o, S("leeches"))), date);
+    }
+    return out;
+}
+
+QString Kinozal::extractInfoHash(const QString &html) {
+    static const auto rx1 = ci(S(R"(Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b)"));
+    static const auto rx2 = ci(S(R"(<li\b[^>]*>[^<]{0,40}:\s*([0-9a-f]{40})\s*</li>)"));
+    static const auto rx3 = ci(S(R"(btih:([0-9a-f]{40}))"));
+    for (const auto *rx : {&rx1, &rx2, &rx3})
+        if (const auto m = rx->match(html); m.hasMatch()) return m.captured(1).toLower();
+    return {};
+}
+
+QString Kinozal::buildMagnet(const QString &infoHash, const QString &title) {
+    static const QRegularExpression hex40(S("^[0-9a-fA-F]{40}$"));
+    const QString h = infoHash.trimmed().toLower();
+    if (!hex40.match(h).hasMatch()) return {};
+    const QString dn = QString::fromLatin1(QUrl::toPercentEncoding(title.left(120), "*", "~")).replace(S("%20"), S("+"));
+    return S("magnet:?xt=urn:btih:") + h + S("&dn=") + dn;
+}
+
+std::optional<QString> Kinozal::formatTrackerCookies(const QJsonArray &cookies, const QString &baseUrl) {
+    QString domain = QUrl(baseUrl).host();
+    if (domain.isEmpty()) domain = S("kinozal.tv");
+    if (domain.startsWith(S("www."))) domain = domain.mid(4);
+    const QString pattern = domain.contains(S("kinozal")) ? S("kinozal") : domain;
+    CookieList map;
+    for (const auto &v : cookies) {
+        const QJsonObject c = v.toObject();
+        const QString d = json::str(c, S("domain")), name = json::str(c, S("name")), value = json::str(c, S("value"));
+        if (d.contains(pattern, Qt::CaseInsensitive) && !name.trimmed().isEmpty() && !value.trimmed().isEmpty()) {
+            bool replaced = false;
+            for (auto &p : map)
+                if (p.first == name) { p.second = value; replaced = true; }
+            if (!replaced) map.append({name, value});
+        }
+    }
+    bool hasPass = false;
+    for (const auto &p : map) hasPass = hasPass || p.first == S("pass");
+    if (!hasPass) return std::nullopt;
+    return RuTracker::cookieHeader(map);
+}
+
+std::optional<QString> Kinozal::extractFirefoxCookies(const QByteArray &bytes, const QString &domainKeyword, QString *error) {
+    const QString text = QString::fromLatin1(bytes);
+    if (!text.contains(domainKeyword, Qt::CaseInsensitive)) {
+        if (error) *error = S("В этом профиле Firefox не найдено кук для %1").arg(domainKeyword);
+        return std::nullopt;
+    }
+    // В moz_cookies SQLite колонки (name, value, host, path) идут подряд без разделителей:
+    // «uid123456.kinozal.tv/», «pass<hash>.kinozal.tv/». Привязка к домену отсекает чужие сайты с такими же именами кук.
+    const QString host = S(R"(\.?(?:(?:www|dl)\.)?)") + QRegularExpression::escape(domainKeyword) + S(R"(\.[a-z]{2,6}/)");
+    const auto lastMatch = [&](const QString &pattern) -> QString {
+        const QRegularExpression rx(pattern, QRegularExpression::CaseInsensitiveOption);
+        QString val;
+        auto it = rx.globalMatch(text);
+        while (it.hasNext()) val = it.next().captured(1);
+        return val;
+    };
+    const QString uidVal = lastMatch(S(R"((?<![a-zA-Z0-9_])uid([0-9]{1,15}))") + host);
+    const QString passVal = lastMatch(S(R"((?<![a-zA-Z0-9_])pass([0-9a-zA-Z\-_]{10,80}?))") + host);
+    const QString cfVal = lastMatch(S(R"((?<![a-zA-Z0-9_])cf_clearance([0-9a-zA-Z._\-]{40,800}?))") + host);
+
+    CookieList cookies;
+    if (!uidVal.isEmpty()) cookies.append({S("uid"), uidVal});
+    if (!passVal.isEmpty()) cookies.append({S("pass"), passVal});
+    if (!cfVal.isEmpty()) cookies.append({S("cf_clearance"), cfVal});
+    if (passVal.isEmpty()) {
+        if (error) *error = S("В профиле найден домен %1, но cookie pass отсутствует").arg(domainKeyword);
+        return std::nullopt;
+    }
+    return RuTracker::cookieHeader(cookies);
 }
 
 // ---- windows-1251 ----

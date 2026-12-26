@@ -801,6 +801,246 @@ public:
         return {false, tx(S("trackers.browser_timeout"))};
     }
 
+    // ---- Kinozal ----
+
+    SearchOut searchKinozal(const QString &baseUrl, const QString &query, const CookieList &cookies) {
+        QElapsedTimer clock; clock.start();
+        const auto over = [&] { return clock.elapsed() > 25000 || aborting || m_stopRequested; };
+        QString err;
+        const int port = ensureRunning(&err);
+        if (!port) return {std::nullopt, {}};
+        Tab tab(this, port);
+        if (!tab.ok) return {std::nullopt, {}};
+        setCookies(tab, baseUrl, cookies, false);
+
+        const QString target = trimSlash(baseUrl) + S("/browse.php?s=") + QString::fromLatin1(Cp1251::urlEncode(query)) +
+                               S("&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
+        tab.cdp.send(S("Page.navigate"), {{S("url"), target}});
+
+        static const QString js = S(R"js((() => {
+  if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
+  if (document.readyState !== 'complete' && !document.querySelector('table.t_peer, tr.bg')) return '';
+  const rows = document.querySelectorAll('table.t_peer tr.bg, table.t_peer tr.first, tr.bg');
+  if (rows && rows.length > 0) {
+    const items = [];
+    for (const r of rows) {
+      const link = r.querySelector('a[href*="details.php?id="]');
+      if (!link) continue;
+      const href = link.getAttribute('href') || '';
+      const m = href.match(/details\.php\?id=(\d+)/);
+      const topicId = m ? m[1] : '';
+      if (!topicId) continue;
+      const title = link.textContent.trim();
+      if (!title) continue;
+      const cells = [...r.querySelectorAll('td')].map(td => td.textContent.trim());
+      const seedEl = r.querySelector('.sl_s');
+      const leechEl = r.querySelector('.sl_p');
+      const seeds = seedEl ? (parseInt(seedEl.textContent.replace(/\D/g, ''), 10) || 0) : (parseInt((cells[4] || '').replace(/\D/g, ''), 10) || 0);
+      const leeches = leechEl ? (parseInt(leechEl.textContent.replace(/\D/g, ''), 10) || 0) : (parseInt((cells[5] || '').replace(/\D/g, ''), 10) || 0);
+      const sizeText = cells[3] || cells.find(c => /\d[\d.,]*\s*(?:ТБ|ГБ|МБ|КБ|[KMGT]B)/i.test(c)) || '';
+      const date = cells.find(c => /\b\d{2}\.\d{2}\.\d{4}\b/.test(c)) || '';
+      items.push({ topicId, title, sizeText, seeds, leeches, date });
+    }
+    return JSON.stringify(items);
+  }
+  const body = document.body ? document.body.innerText : '';
+  if (document.querySelector('input[name="password"]') && !document.querySelector('a[href*="userdetails.php"], a[href*="logout"]')) return '__LOGIN__';
+  if (body.includes('Нет активных раздач') || body.includes('Ничего не найдено') || document.querySelector('table.t_peer, form[action*="browse.php"]')) return '[]';
+  return '';
+})())js");
+        QString last;
+        for (int attempt = 0; attempt < 28 && !over(); ++attempt) {
+            sleepMs(400);
+            const QString v = evalString(tab.cdp, js);
+            if (v == S("__LOGIN__")) return {std::nullopt, S("куки не приняты — обновите вход Kinozal в «Трекеры»")};
+            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return {v, {}};
+            if (!v.isEmpty()) last = v;
+        }
+        if (last == S("__CF__")) return {std::nullopt, S("Cloudflare не пропустил проверку — повторите поиск позже")};
+        return {std::nullopt, {}};
+    }
+
+    QString resolveKinozalHash(const QString &baseUrl, const QString &topicId, const CookieList &cookies) {
+        QString err;
+        const int port = ensureRunning(&err);
+        if (!port) return {};
+        Tab tab(this, port);
+        if (!tab.ok) return {};
+        setCookies(tab, baseUrl, cookies, false);
+        tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/details.php?id=") + topicId}});
+        for (int i = 0; i < 16 && !aborting; ++i) {
+            sleepMs(400);
+            const auto r = tab.cdp.send(S("Runtime.evaluate"), {{S("expression"), S("document.readyState === 'complete'")}, {S("returnByValue"), true}});
+            if (r && r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toBool()) break;
+        }
+        const QString js = S(R"js(new Promise((resolve) => {
+  const pick = (html) => {
+    const s = String(html || '');
+    const m = /Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b/i.exec(s)
+      || /<li\b[^>]*>[^<]{0,40}:\s*([0-9a-f]{40})\s*<\/li>/i.exec(s)
+      || /btih:([0-9a-f]{40})/i.exec(s);
+    return m ? m[1].toLowerCase() : '';
+  };
+  fetch('/get_srv_details.php?id=%1&action=2', { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(r => r.text())
+    .then(t => resolve(pick(t) || pick(document.documentElement.innerHTML)))
+    .catch(() => resolve(pick(document.documentElement.innerHTML)));
+}))js").arg(topicId);
+        const auto r = tab.cdp.send(S("Runtime.evaluate"), {{S("expression"), js}, {S("awaitPromise"), true}, {S("returnByValue"), true}}, 12000);
+        return r ? r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toString().trimmed().toLower() : QString();
+    }
+
+    CheckOut checkKinozal(const QString &baseUrl, const CookieList &cookies) {
+        QString err;
+        const int port = ensureRunning(&err);
+        if (!port) return {false, err.isEmpty() ? S("Ошибка проверки подключения") : err, {}};
+        Tab tab(this, port);
+        if (!tab.ok) return {false, S("Не удалось подключиться к браузеру"), {}};
+        setCookies(tab, baseUrl, cookies, true);
+        QString uid;
+        for (const auto &[k, v] : cookies)
+            if (k == S("uid")) { uid = v; break; }
+        tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/my.php")}});
+        const QString js = S(R"js((() => {
+  if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
+  if (document.readyState !== 'complete') return '';
+  if (document.querySelector('input[name="password"], form[action*="takelogin"]')) return '__LOGIN__';
+  const uid = %1;
+  if (uid) {
+    const selfLink = document.querySelector('a[href*="userdetails.php?id=' + uid + '"]');
+    if (selfLink && selfLink.innerText.trim()) return 'USER:' + selfLink.innerText.trim();
+  }
+  const menuLink = document.querySelector('.menu a[href*="userdetails.php"], .mn_wrap a[href*="userdetails.php"], #main .menu a[href*="userdetails.php"]');
+  if (menuLink && menuLink.innerText.trim()) return 'USER:' + menuLink.innerText.trim();
+  if (document.querySelector('a[href*="logout"], a[href*="exit.php"]')) {
+    const anyUser = document.querySelector('a[href*="userdetails.php"]');
+    return 'USER:' + (anyUser && anyUser.innerText.trim() ? anyUser.innerText.trim() : 'Kinozal');
+  }
+  return '__LOGIN__';
+})())js").arg(jsQuote(uid));
+        for (int i = 0; i < 28 && !aborting && !m_stopRequested; ++i) {
+            sleepMs(500);
+            const QString v = evalString(tab.cdp, js);
+            if (v.startsWith(S("USER:"))) {
+                QString updated;
+                if (const auto r = tab.cdp.send(S("Storage.getCookies"), {}))
+                    updated = Kinozal::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl).value_or(QString());
+                return {true, v.mid(5).trimmed(), updated};
+            }
+            if (v == S("__LOGIN__")) return {false, S("Сессия не принята (обновите вход Kinozal в %1)").arg(BrowserBridge::activeBrowserName()), {}};
+        }
+        return {false, S("Не удалось проверить авторизацию (таймаут ответа)"), {}};
+    }
+
+    std::optional<QString> existingKinozal(BrowserType type, const QString &baseUrl) {
+        const QString exe = Browsers::executable(type);
+        if (exe.isEmpty()) return std::nullopt;
+        const QString prof = BrowserBridge::profileDir(type);
+        const QFileInfo db(prof + S("/Default/Network/Cookies"));
+        if (!db.exists() || db.size() == 0) return std::nullopt;
+
+        if (alive() && BrowserBridge::preferredType() == type) {
+            Cdp cdp;
+            if (openBrowserSession(cdp, m_port))
+                if (const auto r = cdp.send(S("Storage.getCookies"), {}))
+                    return Kinozal::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
+            return std::nullopt;
+        }
+        Proc tmp;
+        const int port = freePort();
+        QStringList args = browserArgs(port, prof);
+        args << S("about:blank");
+        if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
+        std::optional<QString> res;
+        for (int i = 0; i < 25 && !aborting && !m_stopRequested; ++i) {
+            sleepMs(150);
+            Cdp cdp;
+            if (!openBrowserSession(cdp, port)) continue;
+            if (const auto r = cdp.send(S("Storage.getCookies"), {}))
+                res = Kinozal::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
+            break;
+        }
+        tmp.kill();
+        return res;
+    }
+
+    std::pair<bool, QString> loginKinozal(BrowserType type, const QString &baseUrl, const std::function<void(QString)> &status) {
+        PlayerLog::write(S("[trackers] loginKinozal() started for %1, baseUrl=%2").arg(Browsers::displayName(type)).arg(baseUrl));
+        const QString exe = Browsers::executable(type);
+        const QString name = Browsers::displayName(type);
+        if (exe.isEmpty()) return {false, tx(S("trackers.browser_not_found"), {{"browser", name}})};
+        if (const auto have = existingKinozal(type, baseUrl); have && have->contains(S("pass="))) {
+            PlayerLog::write(S("[trackers] loginKinozal() found valid existing cookies in profile"));
+            BrowserBridge::setPreferredType(type);
+            return {true, *have};
+        }
+        stopInternal();
+        sleepMs(300);
+
+        Proc proc;
+        const int port = freePort();
+        QStringList args = browserArgs(port, BrowserBridge::profileDir(type), true);
+        args << trimSlash(baseUrl) + S("/login.php");
+        PlayerLog::write(S("[trackers] launching visible %1 for Kinozal on port %2").arg(name).arg(port));
+        status(tx(S("trackers.browser_opening"), {{"browser", name}}));
+        if (!launch(proc, exe, args, Launch::Visible)) {
+            PlayerLog::write(S("[trackers] launch visible %1 failed").arg(name));
+            return {false, tx(S("trackers.browser_connect_failed"), {{"browser", name}})};
+        }
+#ifdef Q_OS_WIN
+        s_activeVisiblePid = DWORD(proc.pid);
+#endif
+        Cdp cdp;
+        bool connected = false;
+        for (int i = 0; i < 30 && !connected && !aborting; ++i) { sleepMs(200); connected = openBrowserSession(cdp, port); }
+        if (!connected) {
+#ifdef Q_OS_WIN
+            s_activeVisiblePid = 0;
+#endif
+            proc.kill();
+            return {false, tx(S("trackers.browser_connect_failed"), {{"browser", name}})};
+        }
+        status(tx(S("trackers.browser_login_prompt"), {{"browser", name}}));
+        int consecutiveClosed = 0;
+        for (int i = 0; i < 360 && !aborting; ++i) {
+            sleepMs(500);
+            const bool running = proc.running();
+            const bool wsConnected = (cdp.ws.state() == QAbstractSocket::ConnectedState);
+            if (!running && !wsConnected) {
+                ++consecutiveClosed;
+                if (consecutiveClosed >= 2) {
+#ifdef Q_OS_WIN
+                    s_activeVisiblePid = 0;
+#endif
+                    proc.kill();
+                    return {false, tx(S("trackers.browser_window_closed"))};
+                }
+            } else {
+                consecutiveClosed = 0;
+            }
+            const auto r = cdp.send(S("Storage.getCookies"), {});
+            if (!r) continue;
+            const auto header = Kinozal::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
+            if (header && header->contains(S("pass="))) {
+                PlayerLog::write(S("[trackers] visible %1 Kinozal login successful (cookie %2 chars)").arg(name).arg(header->size()));
+                status(tx(S("trackers.browser_login_success")));
+                BrowserBridge::setPreferredType(type);
+                cdp.send(S("Browser.close"), {}, 1500);
+                proc.waitExit(1500);
+#ifdef Q_OS_WIN
+                s_activeVisiblePid = 0;
+#endif
+                proc.kill();
+                return {true, *header};
+            }
+        }
+#ifdef Q_OS_WIN
+        s_activeVisiblePid = 0;
+#endif
+        proc.kill();
+        return {false, tx(S("trackers.browser_timeout"))};
+    }
+
 private:
     // ---- HTTP и CDP ----
 
@@ -1169,6 +1409,45 @@ void BrowserBridge::loginAndCapture(BrowserType t, const QString &baseUrl, QObje
                                     std::function<void(bool, QString)> cb) {
     post([w = m_worker, t, baseUrl, ctx = QPointer<QObject>(ctx), onStatus = std::move(onStatus), cb = std::move(cb)] {
         const auto r = w->login(t, baseUrl, [ctx, onStatus](const QString &s) { deliver(ctx, [onStatus, s] { onStatus(s); }); });
+        deliver(ctx, [cb, r] { cb(r.first, r.second); });
+    });
+}
+
+void BrowserBridge::searchKinozalHtml(const QString &baseUrl, const QString &query, const CookieList &cookies, QObject *ctx,
+                                      std::function<void(std::optional<QString>, QString)> cb) {
+    post([w = m_worker, baseUrl, query, cookies, ctx = QPointer<QObject>(ctx), cb = std::move(cb)] {
+        const auto r = w->searchKinozal(baseUrl, query, cookies);
+        deliver(ctx, [cb, r] { cb(r.json, r.error); });
+    });
+}
+
+void BrowserBridge::resolveKinozalHash(const QString &baseUrl, const QString &topicId, const CookieList &cookies, QObject *ctx,
+                                       std::function<void(QString)> cb) {
+    post([w = m_worker, baseUrl, topicId, cookies, ctx = QPointer<QObject>(ctx), cb = std::move(cb)] {
+        const QString h = w->resolveKinozalHash(baseUrl, topicId, cookies);
+        deliver(ctx, [cb, h] { cb(h); });
+    });
+}
+
+void BrowserBridge::checkKinozalConnection(const QString &baseUrl, const CookieList &cookies, QObject *ctx,
+                                           std::function<void(bool, QString, QString)> cb) {
+    post([w = m_worker, baseUrl, cookies, ctx = QPointer<QObject>(ctx), cb = std::move(cb)] {
+        const auto r = w->checkKinozal(baseUrl, cookies);
+        deliver(ctx, [cb, r] { cb(r.ok, r.message, r.cookie); });
+    });
+}
+
+void BrowserBridge::existingKinozalCookies(BrowserType t, const QString &baseUrl, QObject *ctx, std::function<void(std::optional<QString>)> cb) {
+    post([w = m_worker, t, baseUrl, ctx = QPointer<QObject>(ctx), cb = std::move(cb)] {
+        const auto r = w->existingKinozal(t, baseUrl);
+        deliver(ctx, [cb, r] { cb(r); });
+    });
+}
+
+void BrowserBridge::loginKinozalAndCapture(BrowserType t, const QString &baseUrl, QObject *ctx, std::function<void(QString)> onStatus,
+                                           std::function<void(bool, QString)> cb) {
+    post([w = m_worker, t, baseUrl, ctx = QPointer<QObject>(ctx), onStatus = std::move(onStatus), cb = std::move(cb)] {
+        const auto r = w->loginKinozal(t, baseUrl, [ctx, onStatus](const QString &s) { deliver(ctx, [onStatus, s] { onStatus(s); }); });
         deliver(ctx, [cb, r] { cb(r.first, r.second); });
     });
 }

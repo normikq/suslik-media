@@ -20,6 +20,7 @@ qt_add_executable(suslik_media WIN32
   src/Updater.cpp src/Updater.h
   src/SearchModel.cpp src/SearchModel.h
   src/trackers/BrowserBridge.cpp src/trackers/BrowserBridge.h
+  src/trackers/KinozalClient.cpp src/trackers/KinozalClient.h
   src/trackers/RuTrackerClient.cpp src/trackers/RuTrackerClient.h
   src/trackers/TrackerSettingsModel.cpp src/trackers/TrackerSettingsModel.h
   src/party/Party.cpp src/party/Party.h

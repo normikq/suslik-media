@@ -22,6 +22,7 @@ private slots:
     void settingsDefaults() {
         QVERIFY(TrackerSettings::isEnabled(S("rutor")));        // по умолчанию включены
         QVERIFY(!TrackerSettings::isEnabled(S("rutracker")));   // RuTracker с ПК — нет
+        QVERIFY(!TrackerSettings::isEnabled(S("kinozal")));     // Kinozal с ПК — нет
         TrackerSettings::setEnabled(S("tpb"), false);
         QVERIFY(!TrackerSettings::isProviderEnabled(S("The Pirate Bay")));
         QVERIFY(TrackerSettings::isProviderEnabled(S("Something new")));
@@ -29,10 +30,11 @@ private slots:
         QVERIFY(!TrackerSettings::isSourceEnabledForHit(S("TPB")));
         TrackerSettings::setOnlyRussian();
         QVERIFY(RuTracker::enabled());
+        QVERIFY(Kinozal::enabled());
         QVERIFY(!TrackerSettings::isEnabled(S("nyaa")));
-        QCOMPARE(TrackerSettings::enabledCount(), 3);
+        QCOMPARE(TrackerSettings::enabledCount(), 4);
         TrackerSettings::setAll(true);
-        QCOMPARE(TrackerSettings::enabledCount(), 5);
+        QCOMPARE(TrackerSettings::enabledCount(), 6);
         QCOMPARE(Store::of(S("local_trackers")).get(S("tracker.nyaa.enabled")).value_or(QString()), S("true"));
     }
 
@@ -140,6 +142,82 @@ private slots:
         QCOMPARE(RuTracker::yearOf(S("Дюна 2021")).value_or(QString()), S("2021"));
         QCOMPARE(RuTracker::withoutYear(S("Дюна 2021 часть")), S("Дюна часть"));
         QVERIFY(!RuTracker::yearOf(S("Дюна")));
+    }
+
+    void kinozalUrlAndCookie() {
+        QCOMPARE(Kinozal::url(), S("https://kinozal.tv"));
+        Kinozal::setUrl(S(" https://kinozal.me/ "));
+        QCOMPARE(Kinozal::url(), S("https://kinozal.me"));
+        QString err;
+        QCOMPARE(Kinozal::validateUrl(S("https://kinozal.tv/"), &err), S("https://kinozal.tv"));
+        QCOMPARE(Kinozal::validateUrl(S("https://kinozal.guru"), &err), S("https://kinozal.guru"));
+        QVERIFY(Kinozal::validateUrl(S("http://kinozal.tv"), &err).isEmpty());
+        QVERIFY(Kinozal::validateUrl(S("https://evil.com"), &err).isEmpty());
+        QCOMPARE(Kinozal::downloadBaseUrl(S("https://kinozal.me")), S("https://dl.kinozal.me"));
+        QCOMPARE(Kinozal::normalizeCookie(S("Cookie: uid=12; pass=abc\r\n")), S("uid=12; pass=abc"));
+        const auto map = Kinozal::parseCookieMap(S("uid=12; pass=abc; uid=34"));
+        QCOMPARE(RuTracker::cookieHeader(map), S("uid=34; pass=abc"));
+        QVERIFY(!Kinozal::isReady());
+        Kinozal::setEnabled(true);
+        Kinozal::setCookie(S("uid=1; pass=xyz"));
+        QVERIFY(Kinozal::isReady());
+    }
+
+    void kinozalParsesPageAndJson() {
+        const QString html = S(
+            "<table class=\"t_peer\">"
+            "<tr class=\"bg\"><td class=\"bt\">x</td>"
+            "<td class=\"nam\"><a href=\"/details.php?id=2051234\">Дюна / Dune / 2021 / ДБ / BDRip (1080p)</a></td>"
+            "<td class=\"s\">12</td><td class=\"s\">8.50 ГБ</td>"
+            "<td class=\"sl_s\">54</td><td class=\"sl_p\">6</td><td class=\"s\">15.10.2025</td></tr>"
+            "<tr class=\"bg\"><td class=\"bt\">x</td>"
+            "<td class=\"nam\"><a href=\"/details.php?id=2051235\">Cyberpunk 2077 [PC] (2020) RePack by FitGirl</a></td>"
+            "<td class=\"s\">1</td><td class=\"s\">4.2 ГБ</td>"
+            "<td class=\"sl_s\">10</td><td class=\"sl_p\">1</td><td class=\"s\">16.10.2025</td></tr>"
+            "</table>");
+        const auto hits = Kinozal::parseHtml(html);
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits[0].id, S("kz_2051234"));
+        QCOMPARE(hits[0].source, S("Kinozal"));
+        QCOMPARE(hits[0].topicId.value_or(QString()), S("2051234"));
+        QCOMPARE(hits[0].localTrackerId.value_or(QString()), S("kinozal"));
+        QCOMPARE(hits[0].seeders, 54);
+        QCOMPARE(hits[0].leechers, 6);
+        QCOMPARE(hits[0].date, S("15.10.2025"));
+        QVERIFY(hits[0].size > 8LL * 1024 * 1024 * 1024);
+
+        const QString j = S(R"([{"topicId":"99","title":"Шрек / Shrek (2001) Мультфильм 1080p","sizeText":"4,5 ГБ","seeds":12,"leeches":2,"date":"01.02.2024"}])");
+        const auto jhits = Kinozal::parseJsonResults(j);
+        QCOMPARE(jhits.size(), 1);
+        QCOMPARE(jhits[0].id, S("kz_99"));
+        QCOMPARE(jhits[0].kind, S("cartoon"));
+        QVERIFY(jhits[0].size > 4LL * 1024 * 1024 * 1024);
+    }
+
+    void kinozalHashAndCookies() {
+        const QString hash = S("0123456789abcdef0123456789abcdef01234567");
+        QCOMPARE(Kinozal::extractInfoHash(S("<li>Инфо хеш: ") + hash.toUpper() + S("</li>")), hash);
+        QVERIFY(Kinozal::buildMagnet(hash, S("Дюна")).startsWith(S("magnet:?xt=urn:btih:") + hash + S("&dn=")));
+        QVERIFY(Kinozal::buildMagnet(S("bad"), S("x")).isEmpty());
+
+        const QJsonArray arr{
+            QJsonObject{{S("domain"), S(".kinozal.tv")}, {S("name"), S("uid")}, {S("value"), S("42")}},
+            QJsonObject{{S("domain"), S(".kinozal.tv")}, {S("name"), S("pass")}, {S("value"), S("secretpass123")}},
+            QJsonObject{{S("domain"), S(".google.com")}, {S("name"), S("NID")}, {S("value"), S("n")}}};
+        QCOMPARE(Kinozal::formatTrackerCookies(arr, S("https://kinozal.tv")).value_or(QString()), S("uid=42; pass=secretpass123"));
+        QVERIFY(!Kinozal::formatTrackerCookies(QJsonArray{arr[0]}, S("https://kinozal.tv")));
+
+        QByteArray db("SQLite format 3\0\0junk", 22);
+        // Другой сайт с теми же именами кук (uid/pass) не должен перехватываться
+        db += QByteArray("\x01") + "uid" + "11111" + ".other-site.com/";
+        db += QByteArray("\x01") + "pass" + "WRONG_OTHER_SITE_PASS_VALUE" + ".other-site.com/";
+        // Строки moz_cookies для kinozal.tv (в SQLite name, value, host, path идут подряд)
+        db += QByteArray("\x01") + "uid" + "98765" + ".kinozal.tv/";
+        db += QByteArray("\x01") + "pass" + "AbCdEfGhIjKlMnOpQrSt" + ".kinozal.tv/";
+        // Более свежая запись в WAL должна победить старую
+        db += QByteArray("\x01") + "pass" + "FreshWalPass12345678" + ".kinozal.tv/";
+        QString err;
+        QCOMPARE(Kinozal::extractFirefoxCookies(db, S("kinozal"), &err).value_or(QString()), S("uid=98765; pass=FreshWalPass12345678"));
     }
 };
 
