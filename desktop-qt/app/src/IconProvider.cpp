@@ -101,6 +101,13 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         const double rw = w * 0.46, rh = h * 0.32;
         rrect(w * 0.10, (h - rh) / 2, rw, rh, rh / 2, 1.6 * k, t);
         rrect(w * 0.44, (h - rh) / 2, rw, rh, rh / 2, 1.6 * k, t);
+    } else if (name == QLatin1String("copy")) {
+        poly({0.64, 0.10, 0.12, 0.10, 0.12, 0.64}, false, false, 1.4 * k);
+        rrect(w * 0.33, h * 0.32, w * 0.56, h * 0.59, w * 0.09, 1.4 * k);
+    } else if (name == QLatin1String("logout")) {
+        poly({0.52, 0.18, 0.18, 0.18, 0.18, 0.82, 0.52, 0.82}, false, false, 1.6 * k);
+        d.line(w * 0.39, h * 0.5, w * 0.87, h * 0.5, 1.6 * k);
+        poly({0.67, 0.30, 0.87, 0.50, 0.67, 0.70}, false, false, 1.6 * k);
     } else if (name == QLatin1String("close")) {
         const double p = w * 0.22;
         d.line(p, p, w - p, h - p, 1.8 * k); d.line(w - p, p, p, h - p, 1.8 * k);
@@ -125,13 +132,44 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         if (filled) d.fill(p); else d.stroke(p, 1.6 * k);
     } else if (name == QLatin1String("gear")) { // восемь зубцов и кольцо
         const double r = std::min(w, h) / 2, cx = w / 2, cy = h / 2;
+        if (filled) {
+            QPainterPath gear;
+            gear.addEllipse(QPointF(cx, cy), r * 0.75, r * 0.75);
+            for (int i = 0; i < 8; ++i) {
+                QPainterPath tooth;
+                tooth.addRoundedRect(QRectF(-r * 0.17, -r, r * 0.34, r * 0.38), k * 0.5, k * 0.5);
+                QTransform t;
+                t.translate(cx, cy);
+                t.rotate(i * 45);
+                gear = gear.united(t.map(tooth));
+            }
+            QPainterPath hole;
+            hole.addEllipse(QPointF(cx, cy), r * 0.32, r * 0.32);
+            d.fill(gear.subtracted(hole));
+            return;
+        }
         for (int i = 0; i < 8; ++i) {
             const double a = i * PI / 4;
             d.line(cx + std::cos(a) * r * 0.62, cy + std::sin(a) * r * 0.62, cx + std::cos(a) * r * 0.95, cy + std::sin(a) * r * 0.95, r * 0.28);
         }
         d.circle(cx, cy, r * 0.62, false, r * 0.22);
-        if (filled) d.circle(cx, cy, r * 0.16, true);
     } else if (name == QLatin1String("people")) {
+        if (filled) {
+            d.circle(w * 0.34, h * 0.30, w * 0.17, true);
+            d.circle(w * 0.72, h * 0.32, w * 0.14, true);
+            QPainterPath front = path();
+            front.moveTo(w * 0.02, h * 0.88);
+            front.cubicTo(w * 0.02, h * 0.43, w * 0.66, h * 0.43, w * 0.66, h * 0.88);
+            front.closeSubpath();
+            d.fill(front);
+            QPainterPath back = path();
+            back.moveTo(w * 0.61, h * 0.57);
+            back.cubicTo(w * 0.79, h * 0.46, w * 0.98, h * 0.62, w * 0.98, h * 0.88);
+            back.lineTo(w * 0.74, h * 0.88);
+            back.quadTo(w * 0.73, h * 0.68, w * 0.61, h * 0.57);
+            d.fill(back);
+            return;
+        }
         d.circle(w * 0.36, w * 0.34, w * 0.17, false, 1.6 * k);
         arc(w * 0.06, w * 0.52, w * 0.60, w * 0.60, 200, 140, 1.6 * k);
         d.circle(w * 0.70, w * 0.30, w * 0.14, false, 1.6 * k);

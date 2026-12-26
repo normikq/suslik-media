@@ -1,7 +1,7 @@
 import QtQuick
 
 // Навигация и профиль. Категории находятся над сеткой медиатеки.
-Rectangle {
+Item {
     id: side
     // 0 — главная, 1 — моя медиатека, 2 — поиск раздач, 3 — magnet / торрент, 4 — совместный просмотр
     property int tab: 0
@@ -13,13 +13,25 @@ Rectangle {
     signal logout()
 
     property bool collapsed: Ui.setting("sidebar_collapsed") === "1"
-    readonly property bool expanded: !collapsed
-    width: collapsed ? 76 : 248
-    Behavior on width { NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
-    color: Theme.glassSide
+    readonly property int expandedWidth: 224
+    readonly property int collapsedWidth: 76
+    property real expansion: collapsed ? 0 : 1
+    Behavior on expansion { NumberAnimation { duration: Theme.simple ? 0 : 150; easing.type: Easing.InOutCubic } }
+    readonly property real labelOpacity: Math.max(0, Math.min(1, (expansion - 0.58) / 0.36))
+    width: collapsedWidth + (expandedWidth - collapsedWidth) * expansion
     clip: true
 
-    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: "#14FFFFFF" }
+    component SideLink: NavItem {
+        labelOpacity: side.labelOpacity
+        expandedWidth: width + side.expandedWidth - side.width
+    }
+
+    Rectangle {
+        anchors { fill: parent; leftMargin: 6; rightMargin: 6; bottomMargin: -10 }
+        radius: 11
+        color: "#14141D"
+        border.color: "#262633"
+    }
 
     /// Где пункт раздела в окне (туда летит постер); null — не виден.
     function navRect(t) {
@@ -37,66 +49,96 @@ Rectangle {
     readonly property bool inMine: tab === 1
 
     Item {
-        anchors { fill: parent; leftMargin: 14; rightMargin: 14; topMargin: 18; bottomMargin: 18 }
+        anchors { fill: parent; topMargin: 12; bottomMargin: 8 }
 
         Item {
             id: brand
-            width: parent.width; height: 52
+            width: parent.width; height: 54
             Item {
                 id: mark
-                x: 1; width: 46; height: 46
+                x: 15; width: 44; height: 44
                 anchors.verticalCenter: parent.verticalCenter
                 Image { anchors.fill: parent; source: "qrc:/res/icons/brand-mark.png"; sourceSize: Qt.size(92, 92); smooth: true; mipmap: true }
             }
             Text {
-                anchors { left: mark.right; leftMargin: 10; verticalCenter: mark.verticalCenter }
-                visible: side.expanded
+                anchors { left: mark.right; leftMargin: 6; verticalCenter: mark.verticalCenter }
+                opacity: side.labelOpacity
+                visible: opacity > 0
                 text: "Suslik Media"
                 color: Theme.text
-                font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 17
+                font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 15
             }
         }
 
         Flickable {
             id: navScroll
-            anchors { top: brand.bottom; topMargin: 22; bottom: bottomBox.top; bottomMargin: 8 }
+            anchors { top: brand.bottom; topMargin: 7; bottom: bottomBox.top; bottomMargin: 8 }
             width: parent.width
-            contentHeight: nav.height
+            contentHeight: nav.height + 16
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             Column {
                 id: nav
-                width: parent.width
+                x: 16
+                y: 8
+                width: navScroll.width - 32
                 spacing: 4
-                NavItem {
+                SideLink {
                     id: homeItem
-                    width: parent.width; expanded: side.expanded; icon: "home"
+                    width: parent.width; icon: "home"
                     text: Ui.tx("sidebar.glavnaya"); active: side.inLibrary; glowing: side.glowTab === 0
                     enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inLibrary) side.chooseCategory(0); side.select(0) }
                 }
-                NavItem {
+                SideLink {
                     id: mineItem
-                    width: parent.width; expanded: side.expanded; icon: "bookmark"; iconFilled: true
+                    width: parent.width; icon: "bookmark"; iconFilled: true
                     text: Ui.tx("sidebar.moya_mediateka"); active: side.inMine; glowing: side.glowTab === 1
                     enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inMine) side.chooseCategory(0); side.select(1) }
                 }
-                NavItem {
-                    width: parent.width; expanded: side.expanded; icon: "search"
-                    text: Ui.tx("search.poisk_razdach"); active: side.tab === 2
-                    onClicked: side.select(2)
-                }
-                NavItem {
-                    width: parent.width; expanded: side.expanded; icon: "link"
-                    text: Ui.tx("search.magnet_torrent"); active: side.tab === 3
-                    onClicked: side.select(3)
-                }
-                NavItem {
-                    width: parent.width; expanded: side.expanded; icon: "people"
+                SideLink {
+                    width: parent.width; icon: "people"; iconFilled: true
                     text: Ui.tx("party.smotret_vmeste"); active: side.tab === 4
                     note: party.inRoom ? Ui.tx("sidebar.v_komnate_n", { n: Math.max(1, party.memberCount) }) : ""
                     onClicked: side.select(4)
+                }
+                Item {
+                    width: parent.width
+                    height: 14 + 16 * side.expansion
+                    Text {
+                        id: torrentsLabel
+                        x: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        opacity: side.labelOpacity
+                        visible: opacity > 0
+                        text: Ui.tx("sidebar.torrents")
+                        color: Theme.dim
+                        font.family: Theme.onest
+                        font.pixelSize: 10
+                        font.letterSpacing: 0.8
+                    }
+                    Rectangle {
+                        anchors {
+                            left: parent.left
+                            leftMargin: 10 + (torrentsLabel.width + 9) * Math.min(1, 2 * side.expansion)
+                            right: parent.right
+                            rightMargin: 10
+                            verticalCenter: parent.verticalCenter
+                        }
+                        height: 1
+                        color: "#23232F"
+                    }
+                }
+                SideLink {
+                    width: parent.width; icon: "search"
+                    text: Ui.tx("search.poisk_razdach"); active: side.tab === 2
+                    onClicked: side.select(2)
+                }
+                SideLink {
+                    width: parent.width; icon: "link"
+                    text: Ui.tx("search.magnet_torrent"); active: side.tab === 3
+                    onClicked: side.select(3)
                 }
             }
         }
@@ -105,29 +147,42 @@ Rectangle {
             id: bottomBox
             anchors.bottom: parent.bottom
             width: parent.width
-            spacing: 10
-            NavItem {
-                width: parent.width; expanded: side.expanded; icon: "sparkles"
+            spacing: 9
+            SideLink {
+                x: 18; width: parent.width - 36; height: implicitHeight + 13 * side.expansion; icon: "sparkles"
                 visible: recap.available && !side.guest
                 text: Ui.tx("recap.entry")
-                note: recap.latestYear > 0 ? String(recap.latestYear) : ""
-                restingColor: Theme.lamp
+                note: recap.latestYear > 0 ? recap.latestYear + " · " + Ui.tx("recap.open") : Ui.tx("recap.open")
+                featured: true
                 onClicked: side.recapRequested()
             }
-            NavItem {
-                width: parent.width; expanded: side.expanded; icon: "gear"
+            SideLink {
+                x: 16; width: parent.width - 32; icon: "gear"; iconFilled: true
                 text: Ui.tx("sidebar.nastroyki")
                 onClicked: side.settings()
             }
-            UpdateButton { } // только когда на сервере есть новее
-            ProfileCard { width: parent.width; expanded: side.expanded; onLogout: side.logout() }
+            UpdateButton { x: 18 } // только когда на сервере есть новее
+            Rectangle { x: 7; width: parent.width - 14; height: 1; color: "#23232F" }
+            ProfileCard {
+                x: 16; width: parent.width - 32
+                expandedWidth: side.expandedWidth - 32
+                expansion: side.expansion
+                labelOpacity: side.labelOpacity
+                onLogout: side.logout()
+            }
             // свернуть / развернуть: стрелка показывает, куда уедет панель
             Btn {
                 id: fold
-                width: parent.width; height: 32
+                x: 16; width: parent.width - 32; height: 38
                 hoverUp: 1
                 Rectangle { anchors.fill: parent; radius: 12; color: fold.hovered ? "#0FFFFFFF" : "transparent" }
-                Icon { anchors.centerIn: parent; size: 14; name: side.collapsed ? "chevronRight" : "chevronLeft"; color: fold.hovered ? "white" : Theme.muted }
+                Icon {
+                    anchors.centerIn: parent
+                    size: 12
+                    name: "chevronLeft"
+                    rotation: 180 * (1 - side.expansion)
+                    color: fold.hovered ? "white" : Theme.muted
+                }
                 onClicked: { side.collapsed = !side.collapsed; Ui.setSetting("sidebar_collapsed", side.collapsed ? "1" : "") }
             }
         }

@@ -30,6 +30,7 @@ class Party : public QObject, public core::PartyLink {
     Q_PROPERTY(bool hostOnly READ hostOnly NOTIFY changed)
     Q_PROPERTY(QString fileKey READ fileKey NOTIFY changed)
     Q_PROPERTY(QString fileTitle READ fileTitle NOTIFY changed)
+    Q_PROPERTY(QString playbackStatus READ playbackStatus NOTIFY changed)
     Q_PROPERTY(bool playing READ playing NOTIFY changed)
     Q_PROPERTY(bool waiting READ waiting NOTIFY changed)
     Q_PROPERTY(QVariantList members READ members NOTIFY changed)
@@ -75,8 +76,8 @@ public:
     Q_INVOKABLE void leave();
     /// Где комната сейчас, мс (по якорю сервера и откалиброванным часам).
     Q_INVOKABLE qint64 roomMs() const { return targetMs(); }
-    /// Строка состояния фильма для страницы комнаты: «Идёт · 12:34», «Ждём · у кого: …».
-    Q_INVOKABLE QString stateLine() const;
+    QString playbackStatus() const;
+    Q_INVOKABLE QString playbackTime() const;
     /// Кто ведущий, для подсказок плеера: имя или «Создатель комнаты».
     QString hostWho() const;
 
