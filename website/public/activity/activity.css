@@ -64,15 +64,19 @@ button { font: inherit; color: inherit; }
 .code-pill { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: var(--glass-fill); border: 1px solid var(--glass-edge); cursor: pointer; white-space: nowrap; }
 .code-pill b { font-family: var(--display); letter-spacing: 0.08em; }
 .code-pill small { color: var(--muted); }
-.top .recap-entry {
-  padding: 6px 9px;
-  border: 1px solid #ffb02e55;
-  border-radius: 10px;
-  background: #ffb02e16;
-  color: #ffcf82;
-  white-space: nowrap;
+.top-room-actions { display: flex; align-items: center; gap: 6px; }
+.activity-page .top .recap-entry { background: var(--electric-soft); color: #ccbaff; }
+.activity-page .top .recap-entry:hover { background: var(--lamp); color: var(--lamp-ink); }
+.activity-page .top .recap-settings-entry {
+  flex: none; min-height: 32px; width: 34px; padding: 6px;
+  background: var(--glass-fill); border: 1px solid var(--glass-edge); color: var(--text);
 }
-.top .recap-settings-entry { flex: none; padding-inline: 8px; }
+.activity-page .top .recap-settings-entry:hover { background: var(--glass-hover); border-color: var(--glass-edge-hover); }
+.activity-page .top :is(.recap-entry, .recap-settings-entry):focus-visible { outline-color: var(--lamp); }
+@media (max-width: 380px) {
+  .top-room-actions { gap: 4px; }
+  .top .recap-entry .ico { display: none; }
+}
 
 .page { padding: 22px 3% 40px; max-width: 1180px; margin: 0 auto; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; align-items: start; }
@@ -372,3 +376,44 @@ button { font: inherit; color: inherit; }
   .person .tag { padding: 2px 4px; }
 }
 .chip[disabled] { opacity: 0.5; pointer-events: none; }
+
+/* Итоги года используют поверхности, акценты и гарнитуры пульта комнаты. */
+.activity-page :is(.recap-dialog, .recap-privacy) {
+  --recap-bg: var(--booth);
+  --recap-glass: var(--sheet);
+  --recap-accent: var(--lamp);
+  --recap-accent-ink: var(--lamp-ink);
+  --recap-accent-soft: var(--lamp-soft);
+  --recap-badge-text: #ccbaff;
+  --recap-chart: #8d78c8;
+  --recap-text: var(--text);
+  --recap-muted: var(--muted);
+  --recap-edge: var(--glass-edge);
+  --recap-control: var(--glass-fill);
+  --recap-control-hover: var(--glass-edge-hover);
+}
+.activity-page .recap-dialog { border-radius: 20px; background: var(--recap-bg); }
+.activity-page .recap-dialog::backdrop { background: #0d0e14bf; backdrop-filter: blur(7px); }
+.activity-page .recap-panel { background: var(--recap-bg); }
+.activity-page :is(.recap-hero, .recap-group, .recap-metric, .recap-privacy) {
+  background: var(--recap-glass);
+}
+.activity-page .recap-hero {
+  background: linear-gradient(115deg, var(--recap-accent-soft), transparent 78%), var(--recap-glass);
+}
+.activity-page .recap-dialog :is(.recap-heading, .recap-big, .recap-archetype, .recap-solo h3, .recap-metric strong),
+.activity-page .recap-privacy h3 {
+  font-family: var(--display);
+  font-weight: 700;
+  letter-spacing: -.035em;
+}
+.activity-page .recap-dialog .recap-archetype { font-size: clamp(22px, 5vw, 36px); }
+.activity-page .recap-dialog .recap-heading { min-width: 0; font-size: clamp(13px, 3.1vw, 17px); }
+.activity-page .recap-dialog .recap-heading:focus { outline: none; }
+.activity-page .recap-dialog .recap-group h3, .activity-page .recap-dialog .recap-button { font-family: var(--ui); }
+.activity-page .recap-avatar { background: var(--lamp-soft); }
+.activity-page .recap-poster { background: linear-gradient(137deg, #33294c, var(--film) 72%); color: var(--lamp); }
+.activity-page .recap-settings-dialog .recap-panel { padding: 0; background: var(--sheet); }
+.activity-page .recap-settings-dialog .recap-settings-close { position: absolute; top: 12px; right: 12px; z-index: 1; }
+.activity-page .recap-settings-dialog .recap-privacy { border: 0; padding: 18px; backdrop-filter: none; }
+.activity-page .recap-privacy h3 { padding-right: 36px; margin-bottom: 16px; }

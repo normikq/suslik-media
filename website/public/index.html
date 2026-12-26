@@ -397,7 +397,7 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
 <link rel="stylesheet" href="redesign.css?v=44">
-<link rel="stylesheet" href="recap.css?v=2">
+<link rel="stylesheet" href="recap.css?v=3">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
   html.auth-pending::after { content: ""; position: fixed; left: 50%; top: 45%; width: 34px; height: 34px; margin: -17px 0 0 -17px; z-index: 50;
@@ -733,7 +733,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
   <div class="foot" data-i18n="footer.disclaimer">Используйте только контент и ссылки, к которым у вас есть разрешённый доступ.</div>
 </main>
 <script src="searchcore.js"></script>
-<script src="recap.js?v=2"></script>
+<script src="recap.js?v=3"></script>
 <script>
 
 const $ = id => document.getElementById(id);

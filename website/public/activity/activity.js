@@ -16,9 +16,7 @@
     transport: activityFetch,
     translate: function (key, fallback) { return recapLocale[key] || fallback; }
   });
-  var recapEntry = recap.addEntry(document.createElement('button'));
-  recapEntry.type = 'button';
-  var recapSettings = recap.settingsButton();
+
   fetch('activity/ru.json').then(function (res) { return res.ok ? res.json() : {}; })
     .then(function (data) {
       recapLocale = data.recap || {};
@@ -61,6 +59,8 @@
 
   // ---- значки: белые линии, как в приложениях ----
   var ICONS = {
+    recap: '<path d="M4 20h16M6 16v-4m6 4V5m6 11V9"/>',
+    settings: '<path d="M10 3h4l.6 2.4 2 .9 2.2-1.1 2 3.5-1.7 1.7v2.2l1.7 1.7-2 3.5-2.2-1.1-2 .9L14 20h-4l-.6-2.4-2-.9-2.2 1.1-2-3.5 1.7-1.7v-2.2L3.2 8.7l2-3.5 2.2 1.1 2-.9L10 3z"/><circle cx="12" cy="11.5" r="3"/>',
     play: '<path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>',
     pause: '<rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
     next: '<path d="M5 5v14l10-7z" fill="currentColor" stroke="none"/><path d="M18.5 5v14"/>',
@@ -97,6 +97,10 @@
     s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
     return s;
   }
+
+  var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]));
+  var recapSettings = recap.settingsButton();
+  recapSettings.replaceChildren(icon('settings'));
 
   /** Элемент: h('div', { class, text, on: { click } }, [дети]). Текст — только через textContent. */
   function h(tag, attrs, kids) {
@@ -901,10 +905,12 @@
       h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Suslik Media' })]),
       h('div', { class: 'grow' }),
       tabs(),
-      recapEntry,
-      recapSettings,
-      h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
-        [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
+      h('div', { class: 'top-room-actions' }, [
+        recapEntry,
+        recapSettings,
+        h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
+          [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
+      ])
     ]);
     var page = h('div', { class: 'page' });
     if (S.tab === 'library') page.appendChild(viewLibrary());

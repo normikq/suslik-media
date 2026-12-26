@@ -348,19 +348,27 @@
     ctx.fillText(chars.join(""), x, y, width);
   }
 
-  function cardArt(canvas, data, name, avatar, posters, t) {
+  function cardArt(canvas, data, name, avatar, posters, t, client) {
+    const activity = client === "discord";
+    const background = activity ? "#0d0e14" : "#060911";
+    const panel = activity ? "#181922" : "#182032";
+    const accent = activity ? "#b69cff" : "#ffb02e";
+    const muted = activity ? "#aaaabc" : "#b8c5dc";
+    const posterTint = activity ? "#33294c" : "#2c4070";
+    const topLight = activity ? "#b69cff37" : "#a864223f";
+    const sideLight = activity ? "#6e4aa64a" : "#2563eb42";
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("Canvas 2D");
-    ctx.fillStyle = "#060911";
+    ctx.fillStyle = background;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    for (const [x, y, radius, color] of [[890, 180, 680, "#a864223f"], [80, 1460, 1050, "#2563eb42"]]) {
+    for (const [x, y, radius, color] of [[890, 180, 680, topLight], [80, 1460, 1050, sideLight]]) {
       const light = ctx.createRadialGradient(x, y, 0, x, y, radius);
       light.addColorStop(0, color);
-      light.addColorStop(1, "#06091100");
+      light.addColorStop(1, background + "00");
       ctx.fillStyle = light;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    ctx.fillStyle = "#182032";
+    ctx.fillStyle = panel;
     rounded(ctx, 64, 64, 952, 1792, 44);
     ctx.globalAlpha = 0.62;
     ctx.fill();
@@ -371,36 +379,36 @@
     ctx.save();
     rounded(ctx, 112, 116, 100, 100, 50);
     ctx.clip();
-    ctx.fillStyle = "#ffb02e";
+    ctx.fillStyle = accent;
     ctx.fillRect(112, 116, 100, 100);
     if (avatar) cover(ctx, avatar, 112, 116, 100, 100);
     else {
       ctx.textAlign = "center";
-      line(ctx, initials(name), 162, 183, 44, 80, "#060911");
+      line(ctx, initials(name), 162, 183, 44, 80, background);
     }
     ctx.restore();
     line(ctx, name, 240, 178, 42, 500);
     ctx.textAlign = "right";
-    line(ctx, data.year, 968, 178, 48, 180, "#ffb02e");
+    line(ctx, data.year, 968, 178, 48, 180, accent);
     ctx.textAlign = "left";
     ctx.fillStyle = "#ffffff29";
     ctx.fillRect(112, 255, 856, 2);
-    line(ctx, t("entry"), 112, 339, 33, 856, "#ffb02e");
+    line(ctx, t("entry"), 112, 339, 33, 856, accent);
     line(ctx, data.archetype.title, 112, 446, 78, 856);
-    line(ctx, t("archetype"), 112, 497, 29, 856, "#b8c5dc", 500);
+    line(ctx, t("archetype"), 112, 497, 29, 856, muted, 500);
     const figures = [[hours(data.totalHours) + " " + t("hour"), t("watched")], [number.format(data.movies), t("movies")],
       [number.format(data.episodes), t("episodes")], [hours(data.displayTogetherHours) + " " + t("hour"), t("together")]];
     for (const [i, [value, label]] of figures.entries()) {
       const x = 112 + i % 2 * 440, y = 565 + Math.floor(i / 2) * 146;
-      ctx.fillStyle = "#0609119c";
+      ctx.fillStyle = background + "9c";
       rounded(ctx, x, y, 416, 122, 24);
       ctx.fill();
       line(ctx, value, x + 24, y + 56, 48, 368);
-      line(ctx, label, x + 24, y + 96, 27, 368, "#b8c5dc", 500);
+      line(ctx, label, x + 24, y + 96, 27, 368, muted, 500);
     }
     if (data.genres.length) {
-      line(ctx, t("genres"), 112, 922, 27, 856, "#b8c5dc", 500);
-      line(ctx, data.genres[0].key, 112, 983, 52, 856, "#ffb02e");
+      line(ctx, t("genres"), 112, 922, 27, 856, muted, 500);
+      line(ctx, data.genres[0].key, 112, 983, 52, 856, accent);
     }
     if (data.topTitles.length) line(ctx, t("top"), 112, 1104, 38, 856);
     for (const [i, title] of data.topTitles.entries()) {
@@ -409,28 +417,28 @@
       rounded(ctx, x, 1146, 272, 408, 22);
       ctx.clip();
       const grad = ctx.createLinearGradient(x, 1146, x + 272, 1554);
-      grad.addColorStop(0, "#2c4070");
-      grad.addColorStop(1, "#182032");
+      grad.addColorStop(0, posterTint);
+      grad.addColorStop(1, panel);
       ctx.fillStyle = grad;
       ctx.fillRect(x, 1146, 272, 408);
       if (posters[i]) {
         ctx.imageSmoothingEnabled = posters[i].tagName !== "CANVAS";
         cover(ctx, posters[i], x, 1146, 272, 408);
       }
-      ctx.fillStyle = "#060911d9";
+      ctx.fillStyle = background + "d9";
       rounded(ctx, x + 14, 1160, 58, 46, 14);
       ctx.fill();
-      line(ctx, i + 1, x + 32, 1194, 28, 35, "#ffb02e");
+      line(ctx, i + 1, x + 32, 1194, 28, 35, accent);
       ctx.restore();
       line(ctx, title.title, x, 1612, 28, 272);
-      line(ctx, `${hours(title.watchedSec / 3600)} ${t("hour")}`, x, 1656, 25, 272, "#b8c5dc");
+      line(ctx, `${hours(title.watchedSec / 3600)} ${t("hour")}`, x, 1656, 25, 272, muted);
     }
-    ctx.fillStyle = "#ffb02e";
+    ctx.fillStyle = accent;
     ctx.fillRect(112, 1745, 48, 6);
     line(ctx, "Suslik Media", 112, 1803, 35, 856);
   }
 
-  async function renderRecapPng(data, user, { request = fetch, t = defaultText } = {}) {
+  async function renderRecapPng(data, user, { request = fetch, t = defaultText, client = "web" } = {}) {
     const [avatar, ...posters] = await Promise.all([
       loadImage(avatarUrl(user?.avatar), true),
       ...data.topTitles.map(title => loadPoster(title.posterPath, request))
@@ -440,7 +448,7 @@
     async function encode(safeAvatar, safePosters) {
       canvas.width = 1080;
       canvas.height = 1920;
-      cardArt(canvas, data, name, safeAvatar, safePosters, t);
+      cardArt(canvas, data, name, safeAvatar, safePosters, t, client);
       return new Promise(resolve => canvas.toBlob(resolve, "image/png"));
     }
     let blob;
@@ -801,7 +809,7 @@
       try {
         if (!view.png) {
           notify(t("drawing"), false, true);
-          view.png = await renderRecapPng(view.data, session.user, { request, t });
+          view.png = await renderRecapPng(view.data, session.user, { request, t, client });
         }
         if (current !== view || !dialog.open) return;
         if (mode === "download") {
