@@ -2,7 +2,7 @@
  * Suslik Media в Discord Activity — пульт комнаты голосового канала (docs/DISCORD-ACTIVITY.md).
  * Видео здесь не играет: раздачи тяжёлые (MKV, DTS), их играют приложения. Здесь — что смотрим, кто ведущий,
  * медиатека («Включить в комнате», «Предложить», категории, карточка фильма), голосование и «Рулетка», «Посоветовать фильм» (ИИ),
- * «Следующая серия», «Открыть в приложении», «Позвать в чат» и статус «Смотрит …» в профиле Discord.
+ * «Следующая серия», «Открыть в приложении», «Пригласить в чат» и статус «Смотрит …» в профиле Discord.
  * Медиатека разбирается тем же model.js, что у ТВ (копия tizen/js/model.js; тест сверяет копии).
  */
 (function () {
@@ -41,8 +41,7 @@
     mineLib: { cat: 'all', sort: 'new' },
     mineQuery: '',
     // «Посоветовать фильм»: POST /api/search/ai-discovery (Gemini + TMDB, docs/AI-DISCOVERY.md)
-    ai: { q: '', asked: '', busy: 0, items: null, err: '' },
-    inviteFallback: false
+    ai: { q: '', asked: '', busy: 0, items: null, err: '' }
   };
   try {
     var savedLib = JSON.parse(localStorage.getItem('sm.act.lib') || '{}') || {};
@@ -940,22 +939,6 @@
     if (ok) return Promise.resolve();
     try { return navigator.clipboard.writeText(text); } catch (e) { return Promise.reject(e); }
   }
-  // «Позвать в чат»: бот сервера пишет в чат голосового канала; бота нет — ссылку копируем сами (сразу по нажатию,
-  // пока Discord разрешает копирование, поэтому после первого «бота нет» сервер больше не спрашиваем)
-  function joinLink() { return S.site ? S.site + '/join/' + encodeURIComponent(S.room.id) : ''; }
-  function copyInvite(link) {
-    if (!link) { toast('Сервер не знает свой адрес: позовите кодом ' + prettyCode(S.room.id) + '.', true); return; }
-    copyText(link).then(function () { toast('Ссылка скопирована! Отправьте её в чат канала.'); },
-      function () { toast('Отправьте в чат канала: ' + link); });
-  }
-  function invite() {
-    if (S.inviteFallback) { copyInvite(joinLink()); return; }
-    api('api/activity/rooms/' + S.room.id + '/invite', {}).then(function (r) {
-      if (r.sent) { toast('Приглашение отправлено в чат канала!'); return; }
-      if (r.reason === 'no_bot') S.inviteFallback = true;
-      copyInvite(r.link || joinLink());
-    }, function (e) { toast(errText(e), true); });
-  }
   function showInviteLink(customId) {
     var url = 'https://discord.com/activities/' + encodeURIComponent(S.clientId) + '?custom_id=' + encodeURIComponent(customId);
     var field = h('input', { class: 'invite-url', type: 'text', readonly: true, 'aria-label': 'Ссылка на киновечер', value: url });
@@ -1017,9 +1000,6 @@
       h('div', { class: 'top-room-actions' }, [
         recapEntry,
         recapSettings,
-        h('button', { class: 'btn small room-share', type: 'button', title: 'Пригласить в чат',
-          'aria-label': 'Пригласить в чат', on: { click: inviteInChat } },
-        [icon('chat'), h('span', { class: 'room-share-label', text: 'Пригласить в чат' })]),
         h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
           [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
       ])
@@ -1164,7 +1144,7 @@
         btn('small', 'copy', null, copyCode, { title: 'Скопировать код', 'aria-label': 'Скопировать код' })]),
       h('div', { class: 'small muted', text: 'Для входа с ТВ, ПК или телефона' }),
       h('div', { class: 'row', style: 'margin-top:12px' }, [
-        btn('small', 'chat', 'Позвать в чат', invite, { title: 'Отправить в чат голосового канала код и ссылку на комнату' })]),
+        btn('small', 'chat', 'Пригласить в чат', inviteInChat)]),
       viewPeople()
     ]);
     var sound = viewDuck();
