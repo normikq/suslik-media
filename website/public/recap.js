@@ -61,6 +61,9 @@
     share: "Поделиться в Discord",
     shareVoice: "В чат голосового канала",
     shareChannel: "В канал итогов",
+    shareLink: "Отправить карточку в чат / ЛС",
+    shareLinkError: "Не удалось отправить карточку через Discord. Можно скачать PNG и прикрепить его в чате.",
+    outsideSeason: "Итоги года сейчас недоступны.",
     drawing: "Рисуем карточку…",
     sending: "Отправляем…",
     downloaded: "Карточка готова к скачиванию",
@@ -518,7 +521,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  function create({ client, url = webUrl, transport = fetch, translate, icon }) {
+  function create({ client, url = webUrl, transport = fetch, translate, icon, shareLink }) {
     const t = key => translate?.(key, strings[key]) || strings[key];
     const activity = client === "discord";
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -586,6 +589,7 @@
         if (yearsRequest === pending) {
           years = data.years;
           updateEntries();
+          if (current?.year != null && dialog.open) yearPicker(current.year);
         }
         return data.years;
       }, error => {
@@ -786,7 +790,7 @@
     async function showYear(year) {
       resetView();
       notify("");
-      const view = { controller: new AbortController(), index: 0, elapsed: 0, paused: false };
+      const view = { controller: new AbortController(), year, index: 0, elapsed: 0, paused: false };
       current = view;
       yearPicker(year);
       message(year == null ? "empty" : "loading");
@@ -824,11 +828,15 @@
       }
     }
 
-    function openStories() {
-      if (!available() || dialog.open) return;
+    function openStories(year) {
+      if (!account() || dialog.open || (!available() && year == null)) return;
       previousFocus = document.activeElement;
       notify("");
-      void loadLatest();
+      if (!available()) {
+        yearMenu.hidden = true;
+        message(session.recap_enabled === false ? "unavailable" : "outsideSeason");
+      } else if (year == null) void loadLatest();
+      else void showYear(year);
       dialog.showModal();
       heading.focus();
       cancelAnimationFrame(frame);
@@ -840,7 +848,7 @@
       entry.classList.add("recap-entry");
       entry.append(localize(node("span", "recap-entry-label"), label), badge);
       entry.setAttribute("aria-haspopup", "dialog");
-      entry.addEventListener("click", openStories);
+      entry.addEventListener("click", () => openStories());
       entries.push({ entry, badge });
       updateEntries();
       return entry;
@@ -848,15 +856,21 @@
 
     function addExportButtons(view) {
       const targets = session.recap_share_targets;
-      if (!activity) exportBar.append(button(t("download"), () => exportCard(view, "download"), "recap-primary"));
+      if (shareLink) {
+        exportBar.append(button(t("shareLink"), () => exportCard(view, "link"), "recap-primary"));
+      }
+      if (!activity || shareLink) {
+        exportBar.append(button(t("download"), () => exportCard(view, "download"), shareLink ? "" : "recap-primary"));
+      }
       if (!activity && (targets ? targets.channel : session.recap_share_enabled)) {
         exportBar.append(button(t("share"), () => exportCard(view, "channel")));
       }
       if (activity && targets?.voice) {
-        exportBar.append(button(t("shareVoice"), () => exportCard(view, "voice"), "recap-primary"));
+        exportBar.append(button(t("shareVoice"), () => exportCard(view, "voice"), shareLink ? "" : "recap-primary"));
       }
       if (activity && targets?.channel) {
-        exportBar.append(button(t("shareChannel"), () => exportCard(view, "channel"), targets.voice ? "" : "recap-primary"));
+        exportBar.append(button(t("shareChannel"), () => exportCard(view, "channel"),
+          shareLink || targets.voice ? "" : "recap-primary"));
       }
       for (const item of exportBar.children) item.disabled = Boolean(view.exporting);
     }
@@ -867,6 +881,11 @@
       for (const item of exportBar.children) item.disabled = true;
       let sending = false;
       try {
+        if (mode === "link") {
+          const result = await shareLink(view.data.year, view.data);
+          if (result?.success && current === view && dialog.open) notify(t("sent"));
+          return;
+        }
         if (!view.png) {
           notify(t("drawing"), false, true);
           view.png = await renderRecapPng(view.data, session.user, { request, t, client });
@@ -885,7 +904,8 @@
       } catch (error) {
         if (current !== view || !dialog.open) return;
         const shareErrors = { 429: "shareLimit", 502: "discordError", 503: mode === "voice" ? "voiceUnavailable" : "shareUnavailable" };
-        notify(t(sending ? shareErrors[error.status] || "shareError" : "pngError"), true);
+        const key = mode === "link" ? "shareLinkError" : sending ? shareErrors[error.status] || "shareError" : "pngError";
+        notify(t(key), true);
       } finally {
         view.exporting = false;
         if (current === view) for (const item of exportBar.children) item.disabled = false;
@@ -1064,7 +1084,7 @@
       pause.hidden = reduced.matches;
       drawProgress();
     });
-    return { addEntry, mountPrivacy, settingsButton, setSession, refreshLabels };
+    return { addEntry, mountPrivacy, settingsButton, setSession, refreshLabels, open: openStories };
   }
 
   window.SMRecap = { headers, renderRecapPng, create };

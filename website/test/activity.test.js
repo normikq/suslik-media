@@ -8,6 +8,8 @@ const path = require("path");
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-activity-test-"));
 process.env.DISCORD_CLIENT_ID = "123456";
 process.env.DISCORD_CLIENT_SECRET = "test-secret";
+process.env.DISCORD_RECAP_LINK_ID = "";
+process.env.DISCORD_ROOM_LINK_ID = " ";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -15,10 +17,96 @@ const assert = require("node:assert/strict");
 const { findOrCreateUser } = require("../src/services/users");
 const rooms = require("../src/services/rooms");
 const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../src/services/activity");
+const { parseCustomId } = require("../public/activity/activity");
 
 const alice = findOrCreateUser({ id: "1001", username: "alice", global_name: "Алиса", avatar: null }, "allow");
 const bob = findOrCreateUser({ id: "1002", username: "bob", global_name: "Боб", avatar: null }, "allow");
 const carol = findOrCreateUser({ id: "1003", username: "carol", global_name: "Кэрол", avatar: null }, "allow");
+
+test("Discord custom_id: год, код комнаты и строгая проверка формата", () => {
+  assert.deepEqual(parseCustomId("recap:2026"), { type: "recap", year: 2026 });
+  assert.deepEqual(parseCustomId("room:ABC123"), { type: "room", roomId: "ABC123" });
+  const longestCode = "A_0-".repeat(8);
+  assert.deepEqual(parseCustomId("room:" + longestCode), { type: "room", roomId: longestCode });
+  for (const value of [
+    "", null, undefined, 2026, "recap:", "recap:26", "recap:20260", "recap:2026\n",
+    " room:ABC123", "room:A1", "room:ABC/123", "room:ABC123\n", "room:" + longestCode + "A", "other:ABC123"
+  ]) {
+    assert.equal(parseCustomId(value), null, JSON.stringify(value));
+  }
+});
+
+test("GET /api/activity/config публикует настроенные link_id и null для пустых", async t => {
+  const config = require("../src/config");
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/api/activity/config`;
+  const getConfig = async () => {
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const settings = { ok: true, client_id: "123456", enabled: true };
+  assert.deepEqual(await getConfig(), { ...settings, recap_link_id: null, room_link_id: null });
+  config.DISCORD_RECAP_LINK_ID = "0-123456";
+  config.DISCORD_ROOM_LINK_ID = "0-654321";
+  t.after(() => { config.DISCORD_RECAP_LINK_ID = config.DISCORD_ROOM_LINK_ID = null; });
+  assert.deepEqual(await getConfig(), { ...settings, recap_link_id: "0-123456", room_link_id: "0-654321" });
+});
+
+test("Activity: приглашённый открывает пульт и поток комнаты без голосового канала", async t => {
+  const config = require("../src/config");
+  const axios = require("axios");
+  const { createApp } = require("../src/app");
+  const saved = { DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN, DISCORD_GUILD_ID: config.DISCORD_GUILD_ID };
+  Object.assign(config, { DISCORD_BOT_TOKEN: "mock-bot", DISCORD_GUILD_ID: "123456789" });
+  t.after(() => Object.assign(config, saved));
+  const guest = findOrCreateUser({ id: "123456789123456789", username: "guest" }, "allow");
+  t.mock.method(axios, "get", async url => {
+    assert.ok(url.endsWith("/voice-states/" + guest.discord_id));
+    throw Object.assign(new Error("Unknown Voice State"), { response: { status: 404 } });
+  });
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const room = rooms.getOrCreateChannelRoom("123456789000000001", alice);
+  t.after(() => rooms.closeRoom(room.id, alice));
+  const activityApi = `http://127.0.0.1:${server.address().port}/api/activity`;
+  const url = `${activityApi}/rooms/${room.id}`;
+  const { token } = issueActivityToken(guest.id);
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const context = `${activityApi}/voice-context?channel_id=123456789000000002`;
+  const voice = await fetch(context, { headers });
+  assert.equal(voice.status, 200);
+  assert.deepEqual(await voice.json(), { in_voice: false });
+  assert.equal((await fetch(url + "?invite=1")).status, 401);
+  assert.equal((await fetch(url, { headers })).status, 403);
+  const invited = await fetch(url + "?invite=1", { headers });
+  assert.equal(invited.status, 200);
+  const data = await invited.json();
+  assert.equal(data.room.id, room.id);
+  assert.equal(data.channel_id, room.channel_id);
+  assert.ok(room.watchers.has(guest.id));
+  const stream = await fetch(url + "/events?invite=1", { headers, signal: AbortSignal.timeout(5000) });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get("content-type"), /text\/event-stream/);
+  const reader = stream.body.getReader();
+  try {
+    const { value } = await reader.read();
+    assert.match(new TextDecoder().decode(value), /"event":"init"/);
+  } finally {
+    await reader.cancel();
+  }
+  const speaking = await fetch(url + "/speaking", {
+    method: "POST", headers, body: JSON.stringify({ user_id: guest.discord_id, speaking: true })
+  });
+  assert.equal(speaking.status, 403);
+  assert.equal(rooms.closeRoom(room.id, alice).ok, true);
+  assert.equal((await fetch(url + "?invite=1", { headers })).status, 404);
+  assert.equal((await fetch(url + "/events?invite=1", { headers })).status, 404);
+});
 
 test("model.js у Activity — та же копия, что у ТВ", () => {
   const a = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "model.js"), "utf8");

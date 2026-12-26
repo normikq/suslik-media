@@ -65,6 +65,10 @@ button { font: inherit; color: inherit; }
 .code-pill b { font-family: var(--display); letter-spacing: 0.08em; }
 .code-pill small { color: var(--muted); }
 .top-room-actions { display: flex; align-items: center; gap: 6px; }
+.top .room-share { flex: none; white-space: nowrap; }
+@media (max-width: 1000px) {
+  .room-share-label { display: none; }
+}
 .activity-page .top .recap-entry { background: var(--electric-soft); color: #ccbaff; }
 .activity-page .top .recap-entry:hover { background: var(--lamp); color: var(--lamp-ink); }
 .activity-page .top .recap-settings-entry {
@@ -144,6 +148,7 @@ button { font: inherit; color: inherit; }
 .btn:hover { background: var(--glass-hover); border-color: var(--glass-edge-hover); }
 .btn:active { transform: scale(0.97); }
 .btn[disabled] { opacity: 0.45; pointer-events: none; }
+.btn[hidden] { display: none; }
 .btn.lamp { background: var(--lamp); border-color: transparent; color: var(--lamp-ink);  }
 .btn.lamp:hover { background: #c7b3ff; }
 .btn.lamp .ico { color: var(--lamp-ink); }
