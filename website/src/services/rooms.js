@@ -990,6 +990,7 @@ function getOrCreateChannelRoom(channelId, user) {
 }
 
 function activityPublicData(room) {
+  const player = room.members.get(room.host_client_id);
   const poll = room.poll;
   let tally = null;
   let votes = null;
@@ -1002,6 +1003,7 @@ function activityPublicData(room) {
     }
   }
   return {
+    host_duration_ms: player && player.timeline_key === player.variant_key ? player.duration_ms || null : null,
     watchers: Array.from(room.watchers.values()).map(({ id, name, avatar }) => ({ id, name, avatar })),
     candidates: room.candidates.map(c => ({ ...c })),
     poll: poll ? { ends_at: poll.ends_at, tally, votes, all_voted: allVoted(room) } : null,

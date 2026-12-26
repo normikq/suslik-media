@@ -28,6 +28,7 @@ const files = [
   "poster-query.js",
   path.join("public", "redesign.js"),
   path.join("public", "home.js"),
+  path.join("public", "recap.js"),
   path.join("public", "activity", "activity.js"),
   path.join("public", "activity", "discord.js"),
   path.join("public", "activity", "join.js")
@@ -51,12 +52,16 @@ for (const file of files) {
   checkJavaScript(file, fs.readFileSync(path.join(root, file), "utf8"));
 }
 
-for (const file of [path.join("public", "index.html")]) {
+for (const file of [path.join("public", "index.html"), path.join("public", "activity", "index.html")]) {
   const html = fs.readFileSync(path.join(root, file), "utf8");
   const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
   if (!/<html[^>]*lang=["']ru["']/i.test(html)) {
     failed = true;
     console.error(`ОШИБКА: ${file} не объявляет русский язык (lang="ru").`);
+  }
+  if (/<[a-z][^<>]*\son[a-z]+\s*=/i.test(html)) {
+    failed = true;
+    console.error(`ОШИБКА: ${file} содержит inline-обработчик, запрещённый CSP.`);
   }
   let inlineCount = 0;
   for (let i = 0; i < scripts.length; i += 1) {

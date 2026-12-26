@@ -26,11 +26,17 @@ const TMDB = {
   ],
   "2012": [
     { id: 6, media_type: "movie", title: "2012", release_date: "2009-11-10", poster_path: "/2012.jpg" }
+  ],
+  "harry potter": [
+    { id: 7, media_type: "movie", title: "Harry Potter", release_date: "2001-11-16", poster_path: "/hp2001.jpg" }
   ]
 };
 const asked = [];
 axios.get = async (url, { params }) => {
   asked.push(params.query);
+  if (url.endsWith("/search/tv") && params.query.toLowerCase() === "harry potter") {
+    return { data: { results: [{ id: 8, name: "Harry Potter", first_air_date: "2026-12-25", poster_path: "/hp2026.jpg" }] } };
+  }
   return { data: { results: TMDB[String(params.query).toLowerCase()] || [] } };
 };
 
@@ -52,4 +58,16 @@ test("posters: год ±1 подходит, без совпадения — бе
   assert.equal((await searchPoster("Dune")).poster, "/api/poster/img/w500/dune84.jpg");
   // название-год без скобок — не год
   assert.equal((await searchPoster("2012 (2009)")).poster, "/api/poster/img/w500/2012.jpg");
+});
+
+test("posters: запрос сериала не использует результат фильма с тем же названием", async () => {
+  const film = await searchPoster("Harry Potter");
+  assert.equal(film.poster, "/api/poster/img/w500/hp2001.jpg");
+  for (const q of ["Harry Potter", "Harry Potter (2026)"]) {
+    const show = await searchPoster(q, { type: "tv", hero: true });
+    assert.equal(show.type, "tv");
+    assert.equal(show.year, "2026");
+    assert.equal(show.poster, "/api/poster/img/w500/hp2026.jpg");
+  }
+  assert.equal((await searchPoster("Harry Potter (2001)", { type: "tv" })).poster, null);
 });
