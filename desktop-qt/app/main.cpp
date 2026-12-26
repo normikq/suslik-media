@@ -3,6 +3,7 @@
 #include "src/Library.h"
 #include "src/RecapModel.h"
 #include "src/LibraryPage.h"
+#include "src/DownloadsModel.h"
 #include "src/PlayModel.h"
 #include "src/AddModel.h"
 #include "src/AudioAttach.h"
@@ -172,6 +173,7 @@ int main(int argc, char *argv[]) {
     QObject::connect(&sync, &core::CloudSync::changed, &library, [&library](int) { library.bumpWatch(); });
 
     qmlRegisterType<app::LibraryPage>("Suslik.Native", 1, 0, "LibraryPage");
+    qmlRegisterType<app::DownloadsModel>("Suslik.Native", 1, 0, "DownloadsModel");
     qmlRegisterType<app::PlayModel>("Suslik.Native", 1, 0, "PlayModel");
     qmlRegisterType<app::AddModel>("Suslik.Native", 1, 0, "AddModel");
     qmlRegisterType<app::AudioAttachModel>("Suslik.Native", 1, 0, "AudioAttachModel");

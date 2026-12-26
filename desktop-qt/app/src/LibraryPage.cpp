@@ -301,13 +301,13 @@ QList<LibraryItem> LibraryPage::group(qint64 id) const {
 void LibraryPage::rebuild() {
     if (!m_lib) return;
     const QList<LibraryItem> &all = m_lib->items();
-    // поиск, «только готовые», категория
+    // Загрузки показаны в отдельном разделе, медиатека содержит готовые раздачи.
     const QString q = m_query.trimmed();
     QList<LibraryItem> list;
     for (const auto &i : all) {
         if (m_mine && !i.m.mine) continue;
         if (!q.isEmpty() && !matchesLibrarySearch(i, m_lib->titleOf(i), q)) continue; // «дюна» → «Dune.2021», «завод» → «Zavod_2018»
-        if (m_onlyReady && !i.m.ready()) continue;
+        if (!i.m.ready()) continue;
         if (m_category != 0 && int(m_lib->category(i)) != m_category) continue;
         list << i;
     }

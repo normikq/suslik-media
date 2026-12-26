@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import Suslik.Native
 
 // Окно приложения (Main.kt): вход или боковая панель и страницы; страницы остаются живыми — возврат мгновенный.
 Window {
@@ -30,6 +31,11 @@ Window {
 
     // Когда приложение свёрнуто > 30 секунд: выгрузка страниц процесса в ОС
     readonly property bool isMinimized: win.visibility === Window.Minimized
+    DownloadsModel {
+        id: downloadQueue
+        library: lib
+        active: win.tab === 5 && !win.isMinimized
+    }
     onIsMinimizedChanged: {
         if (isMinimized) minimizeTimer.restart(); else minimizeTimer.stop()
     }
@@ -76,6 +82,7 @@ Window {
                 id: sidebar
                 height: parent.height
                 tab: win.tab
+                downloadCount: downloadQueue.count
                 onSelect: (t) => win.select(t)
                 onChooseCategory: (c) => { if (win.tab === 1) minePage.category = c; else libraryPage.category = c }
                 onSettings: settingsSheet.open = true
@@ -90,9 +97,30 @@ Window {
                 clip: true
                 Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
                 Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
-                Page { index: 2; SearchView { id: searchPage; anchors.fill: parent; active: win.tab === 2; onPlayRequested: (id, p) => dialogs.play_(id, p) } }
+                Page {
+                    index: 2
+                    SearchView {
+                        id: searchPage; anchors.fill: parent; active: win.tab === 2
+                        onPlayRequested: (id, p) => dialogs.play_(id, p)
+                        onAlternativeAdded: win.select(5)
+                        onDownloadAccepted: (id, name) => downloadQueue.track(id, name)
+                        onDownloadStatusReceived: (id, status) => downloadQueue.observe(id, status)
+                    }
+                }
                 Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => dialogs.play_(id, path) } }
                 Page { index: 3; AddView { id: addPage; anchors.fill: parent; active: win.tab === 3; onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) } } }
+                Page {
+                    index: 5
+                    DownloadsView {
+                        anchors.fill: parent
+                        downloads: downloadQueue
+                        onAlternativeRequested: (id, title, year) => {
+                            win.select(2)
+                            searchPage.findAlternative(id, title, year)
+                        }
+                        onError: message => dialogs.say(message)
+                    }
+                }
             }
         }
     }
@@ -133,7 +161,7 @@ Window {
     FavFlight { id: flight; anchors.fill: parent; sidebar: sidebar }
     // гость комнаты «Вместе»: медиатека закрыта (Sidebar), остаётся страница комнаты; фильм ведущего открывается сам
     readonly property bool partyGuest: party.guest
-    onPartyGuestChanged: if (partyGuest && (tab === 0 || tab === 1)) select(4)
+    onPartyGuestChanged: if (partyGuest && (tab === 0 || tab === 1 || tab === 5)) select(4)
     PartyFollow { anchors.fill: parent }
     // Вошли по ссылке из Discord Activity: страница комнаты; ведущему — сразу фильм комнаты (гостю его откроет PartyFollow)
     // При холодном запуске медиатека ещё грузится: ключ ждёт её в pendingRoomKey и открывается по versionChanged
@@ -371,6 +399,7 @@ Window {
             }
             else if (a[0] === "mine") win.select(1)
             else if (a[0] === "search") { win.select(2); searchPage.search(a.slice(1).join(":")) }
+            else if (a[0] === "downloads") win.select(5)
             else if (a[0] === "discover") { win.select(2); searchPage.openAi(a.slice(1).join(":")) }
             else if (a[0] === "together") { win.select(4); if (a[1] === "create") party.create(); else if (a[1]) party.join(a[1]) }
             else if (a[0] === "trackers") { win.select(2); searchPage.openTrackers(Number(a[1] || 0)) }

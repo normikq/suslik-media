@@ -18,7 +18,6 @@ class LibraryPage : public QObject {
     Q_PROPERTY(int sortBy READ sortBy WRITE setSortBy NOTIFY settingsChanged)
     /// 0 — сетка, 1 — список.
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY settingsChanged)
-    Q_PROPERTY(bool onlyReady READ onlyReady WRITE setOnlyReady NOTIFY settingsChanged)
     /// Сколько постеров в ряд помещается (считает QML по ширине).
     Q_PROPERTY(int columns READ columns WRITE setColumns NOTIFY settingsChanged)
     Q_PROPERTY(int page READ page WRITE setPage NOTIFY resultChanged)
@@ -46,8 +45,6 @@ public:
     void setSortBy(int v) { if (m_sortBy != v) { m_sortBy = v; m_page = 0; changed(); } }
     int viewMode() const { return m_viewMode; }
     void setViewMode(int v) { if (m_viewMode != v) { m_viewMode = v; changed(); } }
-    bool onlyReady() const { return m_onlyReady; }
-    void setOnlyReady(bool v) { if (m_onlyReady != v) { m_onlyReady = v; m_page = 0; changed(); } }
     int columns() const { return m_columns; }
     void setColumns(int v) { v = std::max(1, v); if (m_columns != v) { m_columns = v; changed(); } }
     int page() const { return m_page; }
@@ -99,7 +96,6 @@ private:
     bool m_mine = false;
     QString m_query;
     int m_category = 0, m_sortBy = 0, m_viewMode = 0, m_columns = 6, m_page = 0;
-    bool m_onlyReady = false;
     int m_pageCount = 1, m_total = 0;
     bool m_emptyMine = false;
     bool m_queued = false;

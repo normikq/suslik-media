@@ -105,7 +105,11 @@ public:
     QVariantList presets() const;
 
     Q_INVOKABLE void run(const QString &query);
-    Q_INVOKABLE void add(const QString &hitId);
+    Q_INVOKABLE void runAlternative(const QString &query);
+    Q_INVOKABLE void add(const QString &hitId, qint64 alternativeFor = 0);
+    Q_SIGNAL void alternativeAdded(qint64 originalId);
+    Q_SIGNAL void downloadAccepted(qint64 id, const QString &name);
+    Q_SIGNAL void downloadStatusReceived(qint64 id, const QVariantMap &status);
     /// Подбор по настроению. fresh — не из памяти сервера и другие фильмы («Кинорулетка», «Ещё варианты»).
     Q_INVOKABLE void runAi(const QString &query, bool fresh = false);
 

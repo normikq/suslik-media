@@ -12,6 +12,9 @@ let libraryLastGoodAt = 0;
 let libraryLastGoodGen = -1;
 let libraryFresh = null; // { at, data } — the last AllDebrid answer, reused for a few seconds
 let libraryGen = 0;
+const STATUS_CACHE_MS = 4000;
+let statusRequest;
+let statusSnapshot;
 
 // Bumped on every change: an AllDebrid answer asked for before a change is not kept as fresh (it would hide a torrent
 // that was just added for the next 20 s), and a library load after the change does not wait for that old answer.
@@ -19,12 +22,14 @@ function libraryChanged() {
   libraryGen++;
   libraryFresh = null;
   libraryInflight = null;
+  statusRequest = null;
+  statusSnapshot = null;
 }
 
 // Connect downloads slot listener to library invalidation
 setLibraryChangedHook(libraryChanged);
 
-async function buildLibrary(gen = libraryGen) {
+async function fetchMagnetStatuses() {
   const statusResponse = await axios.post(
     `${config.ALLDEBRID_API_BASE}/v4.1/magnet/status`,
     new URLSearchParams(),
@@ -39,7 +44,32 @@ async function buildLibrary(gen = libraryGen) {
     err.userMessage = err.message;
     throw err;
   }
-  const rawMagnets = statusResponse.data?.data?.magnets;
+  return statusResponse.data?.data?.magnets;
+}
+
+function getMagnetStatuses(fresh = false) {
+  if (!fresh && statusSnapshot && Date.now() - statusSnapshot.at < STATUS_CACHE_MS) {
+    return Promise.resolve(statusSnapshot.magnets);
+  }
+  if (statusRequest) return statusRequest;
+  const request = fetchMagnetStatuses().then(raw => {
+    if (!raw || typeof raw !== "object") return null;
+    const magnets = Array.isArray(raw) ? raw : [raw];
+    if (statusRequest === request) {
+      statusSnapshot = { at: Date.now(), magnets };
+      const states = new Map(magnets.filter(m => m?.id != null).map(m => [String(m.id), Number(m.statusCode ?? 0)]));
+      cleanupFinishedDownloads(states);
+    }
+    return magnets;
+  }).finally(() => {
+    if (statusRequest === request) statusRequest = null;
+  });
+  statusRequest = request;
+  return request;
+}
+
+async function buildLibrary(gen = libraryGen) {
+  const rawMagnets = await getMagnetStatuses(true);
   const listKnown = !!rawMagnets && typeof rawMagnets === "object"; // поля нет — это не «облако пусто»
   const magnets = Array.isArray(rawMagnets) ? rawMagnets : (rawMagnets && typeof rawMagnets === "object" ? [rawMagnets] : []);
   const normalized = magnets
@@ -83,12 +113,7 @@ async function buildLibrary(gen = libraryGen) {
   }
   if (cacheChanged) persistTreeCache();
 
-  // The «two downloads per IP» slots of torrents that finished, failed or are gone (the app that added them may have
-  // stopped asking for their status long ago: closed, or the PC gives up after ~30 minutes).
-  // Not from an answer asked for before a change: a torrent added meanwhile is missing from it.
-  const states = new Map(normalized.map(m => [String(m.id), m.statusCode]));
   if (listKnown && gen === libraryGen) {
-    cleanupFinishedDownloads(states);
     // Автоочистка (не чаще раза в час) — в фоне: ответ библиотеки её не ждёт, следующий уже без удалённых
     require("./cleanup").maybeSweep(normalized, libraryChanged).catch(err => console.warn("[cleanup]", err.message));
   }
@@ -142,5 +167,6 @@ async function getLibrary() {
 module.exports = {
   libraryChanged,
   buildLibrary,
-  getLibrary
+  getLibrary,
+  getMagnetStatuses
 };

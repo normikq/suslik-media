@@ -152,7 +152,7 @@ Item {
                     y: 6
                     text: Ui.tx(["library.nazvanie", "library.snachala_novye", "library.razmer", "library.izbrannoe"][lp.sortBy] || "library.vid")
                     icon: "funnel"
-                    active: lp.onlyReady || viewMenu.visible
+                    active: viewMenu.visible
                     onClicked: viewMenu.toggleFrom(viewBtn, true, 4)
                 }
                 SmMenu {
@@ -165,8 +165,6 @@ Item {
                     SmMenuItem { tickColumn: true; tick: lp.sortBy === 1; text: Ui.tx("library.snachala_novye"); onTriggered: lp.sortBy = 1 }
                     SmMenuItem { tickColumn: true; tick: lp.sortBy === 2; text: Ui.tx("library.razmer"); onTriggered: lp.sortBy = 2 }
                     SmMenuItem { tickColumn: true; tick: lp.sortBy === 3; text: Ui.tx("library.izbrannoe"); onTriggered: lp.sortBy = 3 }
-                    SmMenuSeparator {}
-                    SmMenuItem { tickColumn: true; tick: lp.onlyReady; text: Ui.tx("library.tolko_gotovye"); onTriggered: lp.onlyReady = !lp.onlyReady }
                 }
             }
 

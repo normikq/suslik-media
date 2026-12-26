@@ -181,6 +181,17 @@ void SearchModel::refilter(bool resetPage) {
     emit changed();
 }
 
+void SearchModel::runAlternative(const QString &query) {
+    ++m_gen;
+    m_busy = false;
+    m_hits.clear();
+    m_shown.clear();
+    m_criteria = {};
+    m_criteria.onlySeeded = true;
+    m_criteria.sort = SearchSort::SEEDS_DESC;
+    run(query);
+}
+
 void SearchModel::run(const QString &rawQuery) {
     const QString rawQ = rawQuery.trimmed();
     if (!m_lib) return; // медиатека ещё не привязана (свойство QML)
@@ -350,7 +361,7 @@ void SearchModel::onMagnetRemoved(qint64 id) {
     if (dirty) emit changed();
 }
 
-void SearchModel::add(const QString &hitId) {
+void SearchModel::add(const QString &hitId, qint64 alternativeFor) {
     const SearchHit *found = nullptr;
     for (const auto &h : m_hits)
         if (h.id == hitId) { found = &h; break; }
@@ -358,10 +369,22 @@ void SearchModel::add(const QString &hitId) {
     const SearchHit h = *found;
     setNote(h.id, tx(S("search.dobavlyayu")), true);
     QPointer<SearchModel> self(this);
-    auto onAdded = [self, id = h.id](const ApiResult &r) {
+    auto onAdded = [self, id = h.id, title = h.title, alternativeFor](const ApiResult &r) {
         if (!self) return;
         if (!r.ok()) { self->setNote(id, ApiClient::describe(r.error), false); return; }
-        self->follow(id, r.json.value(S("id")).toInteger(), r.json.value(S("ready")).toBool());
+        const auto magnetId = r.json.value(S("id")).toInteger();
+        if (magnetId <= 0) { self->setNote(id, tx(S("downloads.unavailable")), false); return; }
+        if (alternativeFor > 0 && magnetId == alternativeFor) {
+            self->setNote(id, tx(S("downloads.same_release")), false);
+            return;
+        }
+        const bool ready = r.json.value(S("ready")).toBool();
+        if (!ready) {
+            const auto name = r.json.value(S("name")).toString().trimmed();
+            emit self->downloadAccepted(magnetId, name.isEmpty() ? title : name);
+        }
+        self->follow(id, magnetId, ready);
+        if (alternativeFor > 0) emit self->alternativeAdded(alternativeFor);
     };
     if (h.localTrackerId) {
         const QString magnet = h.magnet.value_or(QString()).trimmed();
@@ -450,6 +473,7 @@ void SearchModel::follow(const QString &hitId, qint64 id, bool readyNow, int rou
                 return;
             }
             const QJsonObject &st = r.json;
+            emit self->downloadStatusReceived(id, st.toVariantMap());
             const qint64 total = st.value(S("size")).toInteger(), got = st.value(S("downloaded")).toInteger();
             const int code = st.value(S("statusCode")).toInt();
             if (code == 4 || st.value(S("ready")).toBool()) { self->ready(hitId, id, tx(S("add.gotovo_fayly_v_biblioteke"))); return; }

@@ -6,13 +6,89 @@ const crypto = require("crypto");
 const axios = require("axios");
 const config = require("../config");
 const { apiLimiter } = require("../middleware/rate-limit");
-const { requireLogin } = require("../middleware/auth");
-const { adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
-const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin } = require("../services/downloads");
+const { requireLogin, deviceId } = require("../middleware/auth");
+const { adAuth, adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
+const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy } = require("../services/downloads");
 const { deleteMagnet } = require("../services/cleanup");
-const { getLibrary, libraryChanged } = require("../services/library");
+const { getLibrary, libraryChanged, getMagnetStatuses } = require("../services/library");
 
 const router = express.Router();
+const downloadOperations = new Set();
+const statusCodeOf = magnet => Number.isInteger(Number(magnet?.statusCode)) && magnet?.statusCode != null
+  ? Number(magnet.statusCode) : null;
+const metric = value => value == null || !Number.isSafeInteger(Number(value)) || Number(value) < 0 ? null : Number(value);
+
+router.get("/api/downloads", requireLogin, apiLimiter, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const ids = new Set(ownedBy(deviceId(req, null)));
+  if (!ids.size) return res.json({ downloads: [] });
+  try {
+    const magnets = await getMagnetStatuses();
+    if (!magnets) return res.status(502).json({ error: "Облачное хранилище не вернуло список раздач." });
+    const downloads = [];
+    for (const m of magnets) {
+      if (!ids.has(String(m?.id))) continue;
+      const statusCode = statusCodeOf(m);
+      if (statusCode === null || statusCode === 4) continue;
+      downloads.push({
+        id: Number(m.id), name: m.filename || m.name || `Magnet ${m.id}`,
+        statusCode, status: m.status || "", size: metric(m.size), downloaded: metric(m.downloaded),
+        downloadSpeed: metric(m.downloadSpeed), seeders: metric(m.seeders)
+      });
+    }
+    return res.json({ downloads: downloads.sort((a, b) => b.id - a.id) });
+  } catch {
+    return res.status(502).json({ error: "Не удалось обновить состояние загрузок." });
+  }
+});
+
+router.post("/api/downloads/:id/:action", requireLogin, apiLimiter, async (req, res) => {
+  const id = Number(req.params.id);
+  const action = req.params.action;
+  if (!Number.isSafeInteger(id) || id <= 0 || !["retry", "cancel"].includes(action)) {
+    return res.status(400).json({ error: "Некорректное действие с загрузкой." });
+  }
+  if (!isOwner(id, req)) return res.status(403).json({ error: "Это действие доступно владельцу загрузки." });
+  if (downloadOperations.has(id)) return res.status(409).json({ error: "Действие с этой загрузкой уже выполняется." });
+  downloadOperations.add(id);
+  let slot;
+  try {
+    const magnets = await getMagnetStatuses(true);
+    if (!magnets) return res.status(502).json({ error: "Облачное хранилище не вернуло список раздач." });
+    const magnet = magnets.find(m => Number(m?.id) === id);
+    if (!magnet) return res.status(404).json({ error: "Загрузка уже исчезла из облачного хранилища." });
+    const statusCode = statusCodeOf(magnet);
+    if (statusCode === null || statusCode === 4) {
+      return res.status(409).json({ error: "Загрузка уже завершена или её состояние неизвестно." });
+    }
+    if (action === "cancel") {
+      await deleteMagnet(id);
+      libraryChanged();
+      return res.json({ ok: true, id });
+    }
+    if (statusCode < 5) return res.status(409).json({ error: "Облачное хранилище уже обрабатывает эту раздачу." });
+    releaseTrackedDownload(id);
+    slot = reserveDownloadSlot(req, res);
+    if (!slot) return;
+    const response = await axios.post(
+      `${config.ALLDEBRID_API_BASE}/v4/magnet/restart`,
+      new URLSearchParams({ id: String(id) }),
+      { headers: { ...adAuth(), "Content-Type": "application/x-www-form-urlencoded" }, timeout: 15000, validateStatus: () => true }
+    );
+    if (response.status < 200 || response.status >= 300 || response.data?.status !== "success") {
+      const error = response.data?.error;
+      return res.status(error?.code === "MAGNET_PROCESSING" ? 409 : 502)
+        .json({ error: error?.message || "Не удалось повторить поиск сидов." });
+    }
+    slot.attach(id, false, { restarting: true });
+    return res.json({ ok: true, id });
+  } catch (err) {
+    return res.status(502).json({ error: err.message || "Не удалось выполнить действие с загрузкой." });
+  } finally {
+    slot?.release();
+    downloadOperations.delete(id);
+  }
+});
 
 // Magnet support: submit a magnet, check its status, then retrieve available files.
 router.post("/api/magnets", requireLogin, apiLimiter, async (req, res) => {

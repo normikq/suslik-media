@@ -3,8 +3,9 @@ import QtQuick
 // Навигация и профиль. Категории находятся над сеткой медиатеки.
 Item {
     id: side
-    // 0 — главная, 1 — моя медиатека, 2 — поиск раздач, 3 — magnet / торрент, 4 — совместный просмотр
+    // 0 — главная, 1 — моя медиатека, 2 — поиск раздач, 3 — magnet / торрент, 4 — вместе, 5 — мои загрузки
     property int tab: 0
+    property int downloadCount: 0
     property var glowTab: -1          // сюда только что прилетел постер
     signal select(int tab)
     signal chooseCategory(int c)
@@ -139,6 +140,13 @@ Item {
                     width: parent.width; icon: "link"
                     text: Ui.tx("search.magnet_torrent"); active: side.tab === 3
                     onClicked: side.select(3)
+                }
+                SideLink {
+                    width: parent.width; icon: "download"
+                    text: Ui.tx("downloads.title"); active: side.tab === 5
+                    badgeCount: side.downloadCount
+                    enabled_: !side.guest; note: side.lockNote
+                    onClicked: side.select(5)
                 }
             }
         }

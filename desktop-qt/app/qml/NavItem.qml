@@ -11,6 +11,7 @@ Btn {
     property real labelOpacity: 1
     property real expandedWidth: width
     property string note          // мелкая строка под названием («скоро», «вы в комнате»)
+    property int badgeCount: 0
     property bool glowing: false  // постер только что прилетел сюда
     property real glow: glowing ? 1 : 0
     Behavior on glow { NumberAnimation { duration: 260 } }
@@ -80,14 +81,14 @@ Btn {
         id: labels
         x: n.featured ? 43 : 39
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.max(0, parent.width - x - 8)
+        width: Math.max(0, parent.width - x - 8 - (badge.visible ? badge.width + 5 : 0))
         height: labelText.height
         opacity: n.labelOpacity
         visible: opacity > 0
         clip: true
         Column {
             id: labelText
-            width: Math.max(0, n.expandedWidth - labels.x - 8)
+            width: Math.max(0, n.expandedWidth - labels.x - 8 - (badge.visible ? badge.width + 5 : 0))
             Text {
                 width: parent.width
                 text: n.text
@@ -105,6 +106,22 @@ Btn {
                 font.family: Theme.onest; font.pixelSize: 11
                 elide: Text.ElideRight
             }
+        }
+    }
+    Rectangle {
+        id: badge
+        anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+        visible: n.badgeCount > 0 && n.labelOpacity > 0
+        opacity: n.labelOpacity
+        width: Math.max(22, number.implicitWidth + 10)
+        height: 20; radius: 6
+        color: n.active ? "#41365F" : Theme.glassFill
+        Text {
+            id: number
+            anchors.centerIn: parent
+            text: n.badgeCount
+            color: n.fg
+            font.family: Theme.onest; font.pixelSize: 11; font.weight: Font.DemiBold
         }
     }
 }

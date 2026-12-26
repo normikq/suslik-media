@@ -72,6 +72,10 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         const double r = w * 0.32, cx = w * 0.42, cy = h * 0.42;
         d.circle(cx, cy, r, false, 1.8 * k);
         d.line(cx + r * 0.7071, cy + r * 0.7071, w * 0.88, h * 0.88, 1.8 * k);
+    } else if (name == QLatin1String("download")) {
+        poly({0.18, 0.62, 0.18, 0.85, 0.82, 0.85, 0.82, 0.62}, false, false, 1.7 * k);
+        d.line(w * 0.5, h * 0.14, w * 0.5, h * 0.62, 1.7 * k);
+        poly({0.33, 0.45, 0.5, 0.62, 0.67, 0.45}, false, false, 1.7 * k);
     } else if (name == QLatin1String("refresh")) {
         const double r = w * 0.35, cx = w / 2, cy = h / 2;
         QPainterPath p = path(); Pen2D::arc(p, cx, cy, r, 20 * PI / 180, 270 * PI / 180); d.stroke(p, 1.7 * k);
