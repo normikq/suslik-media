@@ -162,9 +162,9 @@ QVariantList SearchModel::rows() const {
             {S("kind"), kindText},
             {S("source"), h.source + (h.localTrackerId && !h.source.contains(pc) ? pc : QString())},
             {S("date"), h.date},
-            {S("note"), note != m_notes.constEnd() ? note->first : QString()},
-            {S("noteOk"), note != m_notes.constEnd() ? note->second : true},
-            {S("canAdd"), note == m_notes.constEnd() || !note->second},
+            {S("note"), note != m_notes.constEnd() ? note->text : QString()},
+            {S("noteOk"), note != m_notes.constEnd() ? note->ok : true},
+            {S("canAdd"), note == m_notes.constEnd() || !note->ok},
         };
     }
     return out;
@@ -280,9 +280,31 @@ void SearchModel::publish(bool ruPending, const std::optional<std::pair<QList<Se
     refilter(false);
 }
 
-void SearchModel::setNote(const QString &id, const QString &text, bool ok) {
-    m_notes[id] = {text, ok};
+void SearchModel::setNote(const QString &id, const QString &text, bool ok, qint64 magnetId, bool inLibrary) {
+    const bool seen = inLibrary && magnetId > 0 && m_lib && m_lib->item(magnetId) != nullptr;
+    m_notes[id] = HitNote{text, ok, magnetId, inLibrary, seen};
     emit changed();
+}
+
+void SearchModel::syncNotesWithLibrary() {
+    if (!m_lib || m_notes.isEmpty()) return;
+    bool dirty = false;
+    for (auto it = m_notes.begin(); it != m_notes.end();) {
+        if (it->inLibrary && it->magnetId > 0) {
+            if (m_lib->item(it->magnetId) != nullptr) {
+                it->seenInLibrary = true;
+                ++it;
+            } else if (it->seenInLibrary) {
+                it = m_notes.erase(it);
+                dirty = true;
+            } else {
+                ++it;
+            }
+        } else {
+            ++it;
+        }
+    }
+    if (dirty) emit changed();
 }
 
 void SearchModel::add(const QString &hitId) {
@@ -323,10 +345,10 @@ void SearchModel::add(const QString &hitId) {
 
 void SearchModel::ready(const QString &hitId, qint64 id, const QString &note) {
     QPointer<SearchModel> self(this);
-    rejectIfNoVideo(*m_lib, id, [self, hitId, note](std::optional<QString> rejected) {
+    rejectIfNoVideo(*m_lib, id, [self, hitId, id, note](std::optional<QString> rejected) {
         if (!self) return;
         if (rejected) self->setNote(hitId, *rejected, false);
-        else self->setNote(hitId, note, true);
+        else self->setNote(hitId, note, true, id, true);
         self->m_lib->refresh();
     });
 }
@@ -334,11 +356,11 @@ void SearchModel::ready(const QString &hitId, qint64 id, const QString &note) {
 void SearchModel::follow(const QString &hitId, qint64 id, bool readyNow, int round, qint64 started) {
     if (round == 0) {
         if (readyNow) { ready(hitId, id, tx(S("add.gotovo_uzhe_v_biblioteke"))); return; }
-        setNote(hitId, tx(S("add.dobavleno_alldebrid_kachaet")), true);
+        setNote(hitId, tx(S("add.dobavleno_alldebrid_kachaet")), true, id, false);
         started = nowMs();
     }
     // ~12 минут: дальше не спрашиваем, но и «качает…» навсегда не оставляем
-    if (round >= 60) { setNote(hitId, tx(S("add.dolgo_kachaet")), true); return; }
+    if (round >= 60) { setNote(hitId, tx(S("add.dolgo_kachaet")), true, id, true); return; }
     QPointer<SearchModel> self(this);
     QTimer::singleShot(nowMs() - started < 60000 ? 4000 : 15000, this, [self, hitId, id, round, started] {
         if (!self) return;
@@ -349,9 +371,9 @@ void SearchModel::follow(const QString &hitId, qint64 id, bool readyNow, int rou
             const qint64 total = st.value(S("size")).toInteger(), got = st.value(S("downloaded")).toInteger();
             const int code = st.value(S("statusCode")).toInt();
             if (code == 4 || st.value(S("ready")).toBool()) { self->ready(hitId, id, tx(S("add.gotovo_fayly_v_biblioteke"))); return; }
-            if (code >= 5) { self->setNote(hitId, tx(S("add.oshibka_p"), {{"p", st.value(S("status")).toString()}}), false); return; }
+            if (code >= 5) { self->setNote(hitId, tx(S("add.oshibka_p"), {{"p", st.value(S("status")).toString()}}), false, id, false); return; }
             const QString s = st.value(S("status")).toString();
-            self->setNote(hitId, (s.trimmed().isEmpty() ? tx(S("add.obrabotka")) : s) + (total > 0 ? S(" · %1%").arg(got * 100 / total) : QString()), true);
+            self->setNote(hitId, (s.trimmed().isEmpty() ? tx(S("add.obrabotka")) : s) + (total > 0 ? S(" · %1%").arg(got * 100 / total) : QString()), true, id, false);
             self->follow(hitId, id, false, round + 1, started);
         });
     });
@@ -363,8 +385,11 @@ void SearchModel::setLibrary(Library *l) {
     if (m_lib == l) return;
     if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
     m_lib = l;
-    // раздача докачалась или удалена — «Смотреть» и «Найти раздачу» пересчитываются
-    if (m_lib) connect(m_lib, &Library::versionChanged, this, [this] { if (!m_aiRaw.isEmpty() && !m_aiBusy) rematch(false); });
+    // раздача докачалась или удалена — отметки поиска и «Смотреть» / «Найти раздачу» пересчитываются
+    if (m_lib) connect(m_lib, &Library::versionChanged, this, [this] {
+        syncNotesWithLibrary();
+        if (!m_aiRaw.isEmpty() && !m_aiBusy) rematch(false);
+    });
 }
 
 QString SearchModel::normTitle(const QString &s) {

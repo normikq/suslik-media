@@ -280,6 +280,7 @@
       // любая раздача фильма -> первая в группе (её плитка на экране): список предложений считает фильмы, а не раздачи
       S.headOf = {};
       Object.keys(g.versions).forEach(function (head) { g.versions[head].forEach(function (v) { S.headOf[v.m.id] = Number(head); }); });
+      syncSearchNotes();
       classifyLibrary();
     });
   }
@@ -1344,7 +1345,30 @@
     return SC.filter(all, { query: F.asked, kind: f.kind, preset: f.preset, resolution: f.resolution || null,
       onlySeeded: f.onlySeeded, onlyRu: f.onlyRu, refine: f.refine, sort: f.sort });
   }
-  function note(uid, text, bad) { S.find.notes[uid] = { text: text, bad: !!bad }; render(); }
+  function note(uid, text, bad, opts) {
+    var o = opts || {};
+    var mid = o.magnetId || 0;
+    var inLib = !!o.inLibrary;
+    S.find.notes[uid] = {
+      text: text,
+      bad: !!bad,
+      done: !!o.done,
+      magnetId: mid,
+      inLibrary: inLib,
+      seenInLibrary: !!(inLib && mid && S.byId[mid])
+    };
+    render();
+  }
+  function syncSearchNotes() {
+    var notes = S.find && S.find.notes;
+    if (!notes) return;
+    Object.keys(notes).forEach(function (uid) {
+      var n = notes[uid];
+      if (!n || !n.inLibrary || !n.magnetId) return;
+      if (S.byId[n.magnetId]) n.seenInLibrary = true;
+      else if (n.seenInLibrary) delete notes[uid];
+    });
+  }
   function addHit(hit, how) {
     note(hit.uid, 'Добавляю…');
     var p;
@@ -1387,9 +1411,9 @@
   }
   function useAdded(uid, id, how) {
     var it = S.byId[id];
-    if (!it) { note(uid, 'Добавлено. В медиатеке появится, когда сервер её обработает.'); return; }
+    if (!it) { note(uid, 'Добавлено. В медиатеке появится, когда сервер её обработает.', false, { done: true, magnetId: id, inLibrary: true }); return; }
     var entries = entriesOf(it);
-    note(uid, 'Готово: в медиатеке.');
+    note(uid, 'Готово: в медиатеке.', false, { done: true, magnetId: id, inLibrary: true });
     if (entries.length === 1) {
       if (how === 'play' && isHost()) putEntry(it, entries[0]); else suggest(it, entries[0]);
     } else {
@@ -1460,7 +1484,7 @@
     })).concat([btn('small', 'fwd', null, function () { go(F.page + 1); }, { disabled: F.page >= pages - 1, title: 'Дальше' })]));
   }
   function hitCard(r, host) {
-    var n = S.find.notes[r.uid], busy = n && !n.bad && n.text !== 'Готово: в медиатеке.';
+    var n = S.find.notes[r.uid], busy = n && !n.bad && !n.done;
     var clean = r.release.cleanTitle || r.title;
     var badges = SC.badges(r.release).map(function (b) { return h('span', { class: 'rb ' + b.tone, text: b.text }); });
     var meta = [

@@ -610,9 +610,9 @@ public:
     const forum = forumEl ? forumEl.textContent.trim() : '';
     const sizeEl = r.querySelector('td.tor-size');
     const sizeBytes = sizeEl ? (parseInt(sizeEl.getAttribute('data-ts_text') || '0', 10) || 0) : 0;
-    const seedEl = r.querySelector('td.seedmed');
+    const seedEl = r.querySelector('.seedmed');
     const seeds = seedEl ? (parseInt(seedEl.textContent.replace(/\D/g, ''), 10) || 0) : 0;
-    const leechEl = r.querySelector('td.leechmed');
+    const leechEl = r.querySelector('.leechmed');
     const leeches = leechEl ? (parseInt(leechEl.textContent.replace(/\D/g, ''), 10) || 0) : 0;
     const magnetEl = r.querySelector('a[href^="magnet:"]');
     const magnet = magnetEl ? magnetEl.getAttribute('href') : '';

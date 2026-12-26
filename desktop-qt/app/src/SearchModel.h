@@ -137,10 +137,19 @@ signals:
     void aiChanged();
 
 private:
+    struct HitNote {
+        QString text;
+        bool ok = true;
+        qint64 magnetId = 0;        ///< id раздачи в AllDebrid / медиатеке
+        bool inLibrary = false;     ///< true после завершения добавления («Готово — …»)
+        bool seenInLibrary = false; ///< true, как только раздача появилась в m_lib
+    };
+
     int safePage() const { return std::clamp(m_page, 1, totalPages()); }
     void refilter(bool resetPage);
     void publish(bool ruPending, const std::optional<std::pair<QList<core::SearchHit>, QString>> &ru);
-    void setNote(const QString &id, const QString &text, bool ok);
+    void setNote(const QString &id, const QString &text, bool ok, qint64 magnetId = 0, bool inLibrary = false);
+    void syncNotesWithLibrary();
     void follow(const QString &hitId, qint64 id, bool readyNow, int round = 0, qint64 started = 0);
     void ready(const QString &hitId, qint64 id, const QString &note);
     /// force — новый ответ сервера; без него (медиатека изменилась) карточки пересоздаются, только если что-то поменялось.
@@ -155,7 +164,7 @@ private:
     QString m_serverError;
     bool m_hasRu = false;
     qint64 m_t0 = 0;
-    QHash<QString, std::pair<QString, bool>> m_notes;
+    QHash<QString, HitNote> m_notes;
     bool m_busy = false, m_ruSearching = false;
     QString m_status;
     bool m_statusOk = true;

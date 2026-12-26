@@ -155,6 +155,7 @@
       // Раздачи только с озвучками (.mka) играют внутри фильма — плиткой их не показываем
       state.items = model.prepareItems(model.parseLibrary(json).filter(function (m) { return !model.isVoiceOverOnly(m); }));
       state.loadedAt = Date.now();
+      if (tabs.search && tabs.search.syncLibrary) tabs.search.syncLibrary();
       posters.fill(state.items, function () { if (state.tab === 'home' || state.tab === 'mine') refreshTab(); });
       refreshTags(0);
       return state.items;

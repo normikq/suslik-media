@@ -86,6 +86,7 @@ private slots:
         QCOMPARE(h.id, S("rt_123"));
         QCOMPARE(h.title, S("Дюна / Dune (2021) BDRip 1080p & Дубляж"));
         QCOMPARE(h.size, 8589934592LL);
+        QCOMPARE(h.seeders, 42);
         QCOMPARE(h.leechers, 7);
         QCOMPARE(h.kind, S("movie"));
         QCOMPARE(h.source, S("RuTracker"));
