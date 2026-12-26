@@ -413,7 +413,7 @@
     }
     function pendingMeta() { return cq.length + cActive; }
 
-    // Карточка фильма: описание по-русски, жанры и длительность (?hero=1 — ещё два запроса к TMDB, поэтому только по открытию)
+    // Карточка фильма: запрос один на наведение и открытие, результат остаётся в кеше.
     var det = dict();
     function details(it) {
       var key = itemKey(it);
@@ -695,6 +695,8 @@
     S.stream = null; // запланированное переподключение сверяет S.stream со своим потоком и не запустится
     stopPolling();
     S.room = null;
+    S.sheet = null;
+    cancelSheetLoad();
     S.closed = true;
     S.tab = 'now';
     render();
@@ -885,8 +887,13 @@
     else page.appendChild(viewNow());
     var focusId = document.activeElement && document.activeElement.id, focusSearch = focusId === 'q' || focusId === 'mine-q' || focusId === 'aiq';
     var caret = focusSearch ? document.activeElement.selectionStart : 0;
+    var oldSheet = app.querySelector('.sheet');
     app.replaceChildren(top, page);
-    if (S.sheet) app.appendChild(viewSheet());
+    if (S.sheet) {
+      var overlay = viewSheet();
+      app.appendChild(overlay);
+      if (oldSheet) overlay.querySelector('.sheet').scrollTop = oldSheet.scrollTop;
+    }
     if (focusSearch) { var q = document.getElementById(focusId); if (q) { q.focus(); q.setSelectionRange(caret, caret); } }
     presence.update();
     if (reel && reel.phase === 'spin' && !spinning) {
@@ -1016,13 +1023,16 @@
       viewPeople()
     ]);
     var sound = viewDuck();
+    var toggleSound = btn('small', 'sound', 'Звук', function () {
+      S.soundOpen = !S.soundOpen;
+      toggleSound.setAttribute('aria-expanded', String(S.soundOpen));
+      sound.hidden = !S.soundOpen;
+    }, { 'aria-expanded': String(!!S.soundOpen) });
+    if (sound) sound.hidden = !S.soundOpen;
     var sidebar = h('div', {}, [
       side,
-      sound ? h('div', { class: 'row shortcuts' }, [
-        btn('small', 'sound', 'Звук', function () { S.soundOpen = !S.soundOpen; render(); },
-          { 'aria-expanded': String(!!S.soundOpen) })
-      ]) : null,
-      S.soundOpen ? sound : null
+      sound ? h('div', { class: 'row shortcuts' }, [toggleSound]) : null,
+      sound
     ]);
     var choices = (r.candidates || []).map(function (candidate) {
       var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
@@ -1033,11 +1043,10 @@
       ]);
     });
     function showPoll() { S.tab = 'poll'; render(); }
-    return h('div', {}, [
-      h('div', { class: 'grid2' }, [card, sidebar]),
-      h('div', { class: 'h next-up', text: 'Что смотрим дальше?' }),
-      choices.length ? h('div', { class: 'choices' }, choices) : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); })
-    ]);
+    card.appendChild(h('div', { class: 'h next-up', text: 'Что смотрим дальше?' }));
+    card.appendChild(choices.length ? h('div', { class: 'choices' }, choices)
+      : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); }));
+    return h('div', { class: 'grid2' }, [card, sidebar]);
   }
 
   function viewPeople() {
@@ -1403,8 +1412,17 @@
     posterInto(poster, it);
     var p = it.playable, entries = isHost() && isMovie(it) ? entriesOf(it) : [];
     var sub = p.kind === 'series' ? model.seriesLine(p) : (yearOf(it) || '');
+    var warmTimer;
+    function warm() {
+      clearTimeout(warmTimer);
+      warmTimer = setTimeout(function () { posters.details((S.versions[it.m.id] || [it])[0]); }, 180);
+    }
+    function stopWarm() { clearTimeout(warmTimer); }
     return h('div', { class: 'tile' }, [
-      h('button', { class: 'tile-open', type: 'button', on: { click: function () { openSheet(it); } } }, [
+      h('button', { class: 'tile-open', type: 'button', on: {
+        mouseenter: warm, mouseleave: stopWarm, focus: warm, blur: stopWarm,
+        click: function () { stopWarm(); openSheet(it); }
+      } }, [
         poster, h('div', { class: 'tname', text: name }), sub ? h('div', { class: 'tsub', text: String(sub) }) : null
       ]),
       btn('mark-mine', 'bookmark', null, function () { toggleMine(it); }, {
@@ -1643,19 +1661,40 @@
     return h('div', {}, kids);
   }
 
+  // Пока нет описания, оставляем текущий экран (или предыдущую версию) на месте.
+  var pendingSheet = null;
+  function cancelSheetLoad() {
+    if (!pendingSheet) return;
+    clearTimeout(pendingSheet.timeout);
+    pendingSheet = null;
+    app.removeAttribute('aria-busy');
+  }
+  app.addEventListener('click', cancelSheetLoad, true);
+  app.addEventListener('input', cancelSheetLoad, true);
+
   function openSheet(it, opts) {
     var versions = S.versions[it.m.id] || [it];
-    S.sheet = { versions: versions, v: 0, season: null, det: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine), roll: Date.now() };
-    loadSheetDetails(S.sheet);
+    loadSheetDetails({ versions: versions, v: 0, season: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine) });
   }
 
   function loadSheetDetails(sh) {
-    var version = sh.v;
-    sh.det = null;
-    posters.details(sh.versions[version]).then(function (d) {
-      if (S.sheet === sh && sh.v === version) { sh.det = d || {}; render(); }
-    });
-    render();
+    cancelSheetLoad();
+    var previous = S.sheet, tab = S.tab;
+    function show(d) {
+      if (pendingSheet !== sh) return;
+      cancelSheetLoad();
+      if (!S.room || S.tab !== tab || S.sheet !== previous) return;
+      sh.det = d || {};
+      S.sheet = sh;
+      var current = app.querySelector('.scrim');
+      if (current) current.replaceWith(viewSheet());
+      else app.appendChild(viewSheet());
+    }
+    pendingSheet = sh;
+    app.setAttribute('aria-busy', 'true');
+    // Если источник недоступен, не блокируем выбор серии и запуск фильма.
+    sh.timeout = setTimeout(function () { show(null); }, 5000);
+    posters.details(sh.versions[sh.v]).then(show, function () { show(null); });
   }
 
   function runtimeText(min, series) {
@@ -1714,7 +1753,7 @@
         original && normTitle(original) !== normTitle(name) ? h('div', { class: 'small muted', text: original }) : null,
         h('div', { class: 'facts' }, facts),
         genres.length ? h('div', { class: 'small muted', text: genres.join(', ') }) : null,
-        h('p', { class: 'overview' + (d.overview ? '' : ' muted'), text: d.overview || (sh.det === null ? 'Загружаем описание…' : 'Описания нет.') }),
+        h('p', { class: 'overview' + (d.overview ? '' : ' muted'), text: d.overview || 'Описания нет.' }),
         h('div', { class: 'row' }, [
           one && host && oneKey !== curKey ? btn('lamp', 'play', 'Включить в комнате', function () { putEntry(it, one); }) : null,
           one && !busy && !oneIn ? btn('', 'vote', 'Предложить', function () { suggest(it, one); }) : null,
@@ -1729,7 +1768,7 @@
       kids.push(h('div', { class: 'chips' }, sh.versions.map(function (v, i) {
         var line = model.versionLine(v) || model.formatBytes(v.m.size);
         return h('button', { class: 'chip' + (i === sh.v ? ' on' : ''), type: 'button', title: v.m.name,
-          on: { click: function () { if (sh.v !== i) { sh.v = i; sh.season = null; loadSheetDetails(sh); } } } }, [line + ' · ' + model.formatBytes(v.m.size)]);
+          on: { click: function () { if (sh.v !== i) loadSheetDetails(Object.assign({}, sh, { v: i, season: null })); } } }, [line + ' · ' + model.formatBytes(v.m.size)]);
       })));
     }
     kids.push(h('div', { class: 'h', style: 'margin-top:6px', text: series ? 'Серии' : 'Файл' }));
@@ -2107,6 +2146,10 @@
   D.onClose(function () { if (S.stream) S.stream.abort(); logout(); });
   window.addEventListener('pagehide', function (e) { if (!e.persisted) logout(); });
 
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && S.sheet) { S.sheet = null; render(); } });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    cancelSheetLoad();
+    if (S.sheet) { S.sheet = null; render(); }
+  });
   boot();
 })();
