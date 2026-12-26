@@ -48,11 +48,12 @@ Item {
         border.color: Theme.line
         clip: true
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
+        // Внутренний запас 10 px внутри clip-области Flickable: кнопки при наведении (scale 1.03) не обрезаются об края
         Flickable {
             id: flick
-            x: 24; y: 24
-            width: parent.width - 48; height: parent.height - 48
-            contentHeight: body.height
+            x: 14; y: 14
+            width: parent.width - 28; height: parent.height - 28
+            contentHeight: body.height + 20
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             WheelHandler {
@@ -64,7 +65,8 @@ Item {
             }
             Column {
                 id: body
-                width: flick.width
+                x: 10; y: 10
+                width: flick.width - 20
 
                 // заголовок и крестик
                 Item {
