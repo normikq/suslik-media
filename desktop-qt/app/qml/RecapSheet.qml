@@ -210,6 +210,7 @@ Sheet {
                 }
             }
             CloseCircle {
+                iconSize: 16
                 anchors.verticalCenter: parent.verticalCenter
                 Accessible.name: Ui.tx("recap.close")
                 onClicked: sheet.open = false
@@ -300,7 +301,7 @@ Sheet {
             spacing: 8
             OutlineButton {
                 width: 38
-                Icon { anchors.centerIn: parent; name: "chevronLeft"; size: 14 }
+                Icon { anchors.centerIn: parent; name: "chevronLeft"; size: 18 }
                 Accessible.name: Ui.tx("recap.previous")
                 enabled_: sheet.ready && sheet.slide > 0
                 onClicked: sheet.move(-1)
@@ -328,7 +329,7 @@ Sheet {
             }
             OutlineButton {
                 width: 38
-                Icon { anchors.centerIn: parent; name: "chevronRight"; size: 14 }
+                Icon { anchors.centerIn: parent; name: "chevronRight"; size: 18 }
                 Accessible.name: Ui.tx("recap.next")
                 enabled_: sheet.ready && sheet.slide < sheet.slides.length - 1
                 onClicked: sheet.move(1)

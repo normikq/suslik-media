@@ -629,6 +629,11 @@
     const alert = node("div", "recap-toast");
     alert.setAttribute("role", "status");
     alert.hidden = true;
+    if (activity && icon) {
+      close.replaceChildren(icon("close"));
+      prev.replaceChildren(icon("back"));
+      next.replaceChildren(icon("fwd"));
+    }
     footer.append(prev, pause, next);
     const kicker = node("span", "recap-badge");
     if (activity) {
@@ -921,6 +926,7 @@
       settingsDialog.setAttribute("aria-labelledby", privacyHeading.id);
       const settings = node("div", "recap-panel");
       const dismiss = localize(button("×", () => settingsDialog.close(), "recap-icon recap-settings-close"), "close", "aria-label");
+      if (activity && icon) dismiss.replaceChildren(icon("close"));
       settings.append(dismiss);
       mountPrivacy(settings);
       settingsDialog.append(settings);

@@ -9,21 +9,6 @@
   'use strict';
   var D = window.SMDiscord, model = window.SM.model, SC = window.SM.searchcore;
   var app = document.getElementById('app');
-  var recapLocale = {};
-  var recap = SMRecap.create({
-    client: 'discord',
-    url: function (path) { return path.slice(1); },
-    transport: activityFetch,
-    icon: icon,
-    translate: function (key, fallback) { return recapLocale[key] || fallback; }
-  });
-
-  fetch('activity/ru.json').then(function (res) { return res.ok ? res.json() : {}; })
-    .then(function (data) {
-      recapLocale = data.recap || {};
-      recap.refreshLabels();
-    }).catch(function () {});
-
   var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме']];
   var SORTS = [['new', 'Сначала новые'], ['name', 'По названию (А–Я)'], ['year', 'По году (сначала свежие)'], ['rating', 'По рейтингу']];
 
@@ -100,6 +85,21 @@
     s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
     return s;
   }
+
+  var recapLocale = {};
+  var recap = SMRecap.create({
+    client: 'discord',
+    url: function (path) { return path.slice(1); },
+    transport: activityFetch,
+    icon: icon,
+    translate: function (key, fallback) { return recapLocale[key] || fallback; }
+  });
+
+  fetch('activity/ru.json').then(function (res) { return res.ok ? res.json() : {}; })
+    .then(function (data) {
+      recapLocale = data.recap || {};
+      recap.refreshLabels();
+    }).catch(function () {});
 
   var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]));
   var recapSettings = recap.settingsButton();
