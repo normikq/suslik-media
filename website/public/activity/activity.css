@@ -116,8 +116,7 @@ button { font: inherit; color: inherit; }
 .person:first-child .avatar { background-color: #534280; color: white; }
 .person:nth-child(2n) .avatar { background-color: #804057; color: white; }
 .person:nth-child(3n) .avatar { background-color: #255953; color: white; }
-.next-up { margin: 18px 0 12px; justify-content: space-between; }
-.next-up .h { margin: 0; }
+.next-up { margin: 18px 0 12px; }
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
 .choices .cand { text-align: left; cursor: pointer; background: #181922; }
 .choices .cand:hover { border-color: var(--glass-edge-hover); }

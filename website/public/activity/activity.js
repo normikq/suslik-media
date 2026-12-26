@@ -989,14 +989,11 @@
         ])
       ])]));
     }
-    var sound = viewDuck();
-    var main = [card, h('div', { class: 'row shortcuts' }, [
-      f ? btn('small', 'search', 'Поиск', function () { goSearch('library'); }) : null,
-      btn('small', 'globe', 'Найти раздачу', function () { goSearch('trackers'); }),
-      f ? btn('small', 'sparkles', 'Советы ИИ', function () { goSearch('ai'); }) : null,
-      sound ? btn('small', 'sound', 'Звук', function () { S.soundOpen = !S.soundOpen; render(); }, { 'aria-expanded': String(!!S.soundOpen) }) : null
-    ])];
-    if (S.soundOpen) main.push(sound);
+    var main = [card];
+    if (f) main.push(h('div', { class: 'row shortcuts' }, [
+      btn('small', 'search', 'Поиск', function () { goSearch('library'); }),
+      btn('small', 'sparkles', 'Советы ИИ', function () { goSearch('ai'); })
+    ]));
     if (r.poll || r.spin) {
       main.push(h('div', { class: 'panel' }, [h('div', { class: 'row' }, [
         icon(r.spin ? 'dice' : 'vote'), h('b', { text: r.spin ? 'Крутится рулетка' : 'Идёт голосование' }),
@@ -1018,6 +1015,15 @@
         btn('small', 'chat', 'Позвать в чат', invite, { title: 'Отправить в чат голосового канала код и ссылку на комнату' })]),
       viewPeople()
     ]);
+    var sound = viewDuck();
+    var sidebar = h('div', {}, [
+      side,
+      sound ? h('div', { class: 'row shortcuts' }, [
+        btn('small', 'sound', 'Звук', function () { S.soundOpen = !S.soundOpen; render(); },
+          { 'aria-expanded': String(!!S.soundOpen) })
+      ]) : null,
+      S.soundOpen ? sound : null
+    ]);
     var choices = (r.candidates || []).map(function (candidate) {
       var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
       if (entry) posterInto(mini, entry.it, true);
@@ -1028,9 +1034,8 @@
     });
     function showPoll() { S.tab = 'poll'; render(); }
     return h('div', {}, [
-      h('div', { class: 'grid2' }, [card, side]),
-      h('div', { class: 'row next-up' }, [h('div', { class: 'h', text: 'Что смотрим дальше?' }),
-        btn('small', 'vote', 'Голосование', showPoll)]),
+      h('div', { class: 'grid2' }, [card, sidebar]),
+      h('div', { class: 'h next-up', text: 'Что смотрим дальше?' }),
       choices.length ? h('div', { class: 'choices' }, choices) : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); })
     ]);
   }
