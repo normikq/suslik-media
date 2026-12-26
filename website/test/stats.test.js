@@ -257,6 +257,40 @@ test("часовые слоты, Новый год, gzip и битые стро�
   assert.equal(stats.requestMeta({ get: key => ({ "User-Agent": "Android BRAVIA" })[key] }).dev, "android-tv");
 });
 
+test("IANA-алиасы нормализуются, сохраняются в журнале и учитываются в часах просмотра", async () => {
+  const invalid = stats.counters.stats_invalid_tz_count;
+  for (const zone of ["Europe/Kyiv", "Europe/Kiev", "Asia/Kolkata", "Asia/Calcutta", "Etc/UTC"]) {
+    const expected = new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+    assert.equal(stats.validateTz(zone), expected);
+    assert.equal(stats.validateTz(zone), expected);
+  }
+  assert.equal(stats.validateTz(undefined), null);
+  assert.equal(stats.validateTz(""), null);
+
+  const uid = "u_901";
+  const year = 2032;
+  const ts = Date.UTC(year, 1, 1, 20);
+  const key = "901|alias.mkv";
+  const meta = stats.requestMeta({ get: name => ({ "X-Suslik-Tz": "Etc/GMT-3" })[name] });
+  assert.equal(meta.tz, "Etc/GMT-3");
+  for (const elapsed of [0, 60_000]) {
+    sync.apply(uid, { watch: [{ key, pos: elapsed + 1000, len: 2_400_000, at: ts + elapsed }] }, ts + elapsed, meta);
+  }
+  stats.expireSessions(ts + 960_000);
+  await stats.flushJournal();
+  assert.equal(events(year).find(event => event.uid === uid)?.tz, "Etc/GMT-3");
+  const recapData = await recap.getRecap(uid, year);
+  assert.equal(recapData.hours[23], 60);
+  assert.equal(recapData.hours[20], 0);
+  assert.equal(stats.counters.stats_invalid_tz_count, invalid);
+
+  const invalidZones = ["Invalid/Zone", "Invalid/Zone", "Russian Standard Time", "+03:00", "\u221203:00", [], "A".repeat(65)];
+  for (const zone of invalidZones) {
+    assert.equal(stats.validateTz(zone), null);
+  }
+  assert.equal(stats.counters.stats_invalid_tz_count, invalid + invalidZones.length);
+});
+
 test("итоги учитывают локальную отсечку 16 декабря для событий и слотов", () => {
   const before = Date.UTC(2027, 11, 15, 20, 30);
   const after = before + 3600_000;

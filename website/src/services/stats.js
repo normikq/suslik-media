@@ -16,6 +16,8 @@ const DAY = 86_400_000;
 const CURRENT_VERSION = 1;
 const MIGRATE_EVENT = { 1: event => event };
 const TIME_ZONES = new Set([...Intl.supportedValuesOf("timeZone"), "UTC"]);
+const TZ_CACHE_LIMIT = 512;
+const tzCache = new Map();
 const DEVICES = new Set(["desktop-qt", "android", "android-tv", "tizen", "web", "discord"]);
 const ACTIONS = new Set(["add_magnet", "favorite", "custom_audio", "ai_discovery", "recap_share"]);
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
@@ -63,11 +65,30 @@ function canRecord(uid) {
   return enabled && isOwner(uid) && getUser(uid)?.recap_opt_out !== true;
 }
 
+function normalizeTz(value) {
+  if (typeof value !== "string" || !value || value.length > 64) return null;
+  if (TIME_ZONES.has(value)) return value;
+
+  const cached = tzCache.get(value);
+  if (cached !== undefined) return cached;
+
+  let resolved = null;
+  try {
+    const zone = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
+    // Intl can also return numeric offsets. Stats uses named zones.
+    if (zone && !/^[+-]/.test(zone)) resolved = zone;
+  } catch {
+    // Intl rejects unknown zone names.
+  }
+  if (tzCache.size < TZ_CACHE_LIMIT) tzCache.set(value, resolved);
+  return resolved;
+}
+
 function validateTz(value) {
   if (value == null || value === "") return null;
-  if (typeof value === "string" && value.length <= 64 && TIME_ZONES.has(value)) return value;
-  counters.stats_invalid_tz_count++;
-  return null;
+  const tz = normalizeTz(value);
+  if (tz === null) counters.stats_invalid_tz_count++;
+  return tz;
 }
 
 function deviceOf(req) {
@@ -282,7 +303,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   Object.assign(session, trackMeta(tracks, fileKey, magnetId), {
     prevAtMs: next.a, endTs: next.a, receivedAt: next.c ?? Date.now(),
     durSec: durSec ?? session.durSec, dev: DEVICES.has(meta.dev) ? meta.dev : null,
-    tz: TIME_ZONES.has(meta.tz) ? meta.tz : null
+    tz: normalizeTz(meta.tz)
   });
 }
 
@@ -482,7 +503,7 @@ async function* readEvents(name) {
         const migrated = migrate && migrate(event);
         if (!migrated || !validEvent(migrated)) throw new Error("invalid event");
         if (migrated.type === "watch" || Object.hasOwn(migrated, "tz")) {
-          migrated.tz = TIME_ZONES.has(migrated.tz) ? migrated.tz : null;
+          migrated.tz = normalizeTz(migrated.tz);
         }
         yield migrated;
       } catch {

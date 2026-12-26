@@ -10,7 +10,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const caches = new Map();
 const inflight = new Map();
 const sum = (items, select) => items.reduce((total, item) => total + select(item), 0);
