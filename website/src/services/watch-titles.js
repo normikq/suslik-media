@@ -99,14 +99,16 @@ function posterIdentity(query, opts) {
     const names = [primary && basename(primary.path), magnet.name, accepted?.base, accepted?.original].filter(Boolean);
     const expectedYear = releaseYear(null, accepted?.year) || names.map(name => releaseYear(name)).find(Boolean);
     const queryYear = releaseYear(query);
-    const withoutReleaseYear = name => rawTid(name.replace(/[\[(]((?:19|20)\d{2})[\])]|\.((?:19|20)\d{2})(?=\.)/g,
-      (match, bracketed, dotted) => Number(bracketed || dotted) === expectedYear ? " " : match), true);
+    const withoutReleaseYear = name => rawTid(name.trim().replace(/[\[(]((?:19|20)\d{2})[\])]|[.\s]+((?:19|20)\d{2})(?=[.\s]|$)/g,
+      (match, bracketed, separated) => Number(bracketed || separated) === expectedYear ? " " : match), true);
+    // Keep the full release name and the two titles around a spaced slash.
+    const titleKeys = new Set(names.flatMap(name => [name, ...name.split(/\s+\/\s+/)]).map(withoutReleaseYear).filter(Boolean));
     const queryTitle = withoutReleaseYear(query);
-    if (!names.some(name => rawTid(name, true) === precise || withoutReleaseYear(name) === queryTitle)
+    if ((!titleKeys.has(queryTitle) && !names.some(name => rawTid(name, true) === precise))
       || (queryYear && (!expectedYear || Math.abs(expectedYear - queryYear) > 1))) return { skipRaw: true };
     return {
       magnetId: magnet.id, cid: accepted?.canonical_id, expectedYear, expectedKind: releaseKind(magnet, accepted),
-      titleKeys: new Set(names.map(withoutReleaseYear)), skipRaw: true
+      titleKeys, skipRaw: true
     };
   }
   const key = rawTid(query);

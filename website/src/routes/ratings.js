@@ -29,10 +29,10 @@ router.get("/api/ratings/me", requireLogin, requireDiscord, apiLimiter, async (r
   const { limit, offset } = page(req.query, 48);
   const filtered = yearFilter(req, find(items, q), item => item.updatedAt || item.createdAt);
   if (!filtered) return badRequest(res);
-  const scores = filtered.selected ? filtered.items.map(item => item.score) : [...personal.values()].map(item => item.s);
-  const average = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) * 10 / scores.length) / 10 : null;
+  const count = filtered.items.length;
+  const average = count ? Math.round(filtered.items.reduce((sum, item) => sum + item.score, 0) * 10 / count) / 10 : null;
   res.set("Cache-Control", "private, no-store").json({
-    ...await located(filtered.items, limit, offset), years: filtered.years, count: scores.length, average
+    ...await located(filtered.items, limit, offset), years: filtered.years, count, average
   });
 });
 

@@ -13,7 +13,7 @@ process.env.PASSWORD_AUTH_ENABLED = "true";
 const { createApp } = require("../src/app");
 const ratings = require("../src/services/ratings");
 const history = require("../src/services/history");
-const { linkAlias } = require("../src/services/titles");
+const { linkAlias, snapshot } = require("../src/services/titles");
 const { findOrCreateUser, setRatingsPrivate, createDevicePairing, authorizeDevicePairing, pollDevicePairing } = require("../src/services/users");
 
 function tokenFor(uid) {
@@ -84,6 +84,8 @@ test("watch lists calculate available years and rating totals before pagination"
   const boundary = Date.UTC(2025, 11, 31, 23);
   const earlier = Date.UTC(2025, 0, 1);
   const later = Date.UTC(2026, 1, 1);
+  snapshot(old, { name: "Shared title: first film" });
+  snapshot(recent, { name: "Shared title: second film" });
   ratings.set(user.id, old, 3, earlier);
   ratings.set(user.id, series, 5, boundary);
   ratings.set(user.id, recent, 9, later);
@@ -100,6 +102,12 @@ test("watch lists calculate available years and rating totals before pagination"
   assert.deepEqual(scores.years, [2026, 2025]);
   assert.deepEqual([scores.count, scores.average, scores.total, scores.hasMore], [2, 7, 2, true]);
   assert.equal(scores.items[0].tid, recent);
+  for (const [year, count, average] of [["", 2, 6], ["&year=2026", 1, 9]]) {
+    const filtered = await (await request("/api/ratings/me?q=shared+title&limit=1" + year)).json();
+    assert.deepEqual([filtered.count, filtered.average, filtered.total, filtered.items.length], [count, average, count, 1]);
+  }
+  const empty = await (await request("/api/ratings/me?q=no+matches")).json();
+  assert.deepEqual([empty.count, empty.average, empty.total], [0, null, 0]);
   const watched = await (await request("/api/history?year=2026&limit=1")).json();
   assert.deepEqual(watched.years, [2026, 2025]);
   assert.equal(watched.total, 1);

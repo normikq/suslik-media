@@ -27,6 +27,12 @@ const TMDB = {
   "2012": [
     { id: 6, media_type: "movie", title: "2012", release_date: "2009-11-10", poster_path: "/2012.jpg" }
   ],
+  "interstellar": [
+    { id: 17, media_type: "movie", title: "Interstellar", original_title: "Interstellar", release_date: "2014-11-05", poster_path: "/interstellar.jpg" }
+  ],
+  "интерстеллар / interstellar": [
+    { id: 17, media_type: "movie", title: "Интерстеллар", original_title: "Interstellar", release_date: "2014-11-05", poster_path: "/interstellar.jpg" }
+  ],
   "harry potter": [
     { id: 7, media_type: "movie", title: "Harry Potter", release_date: "2001-11-16", poster_path: "/hp2001.jpg" }
   ],
@@ -92,6 +98,24 @@ test("poster lookup binds only a verified release and preserves existing title i
   await searchPoster("Dune (1984)", { magnetId: 421, type: "movie" });
   assert.equal(titles.resolveTid("magnet:421"), "magnet:421");
   assert.equal(titles.resolveTid("cid:" + cid), "tmdb:movie:2002");
+});
+
+test("poster lookup binds unlabelled releases with a space-separated year or bilingual title", async t => {
+  const releases = new Map([
+    [422, { name: "Interstellar 2014 1080p", files: [{ path: "Interstellar 2014 1080p.mkv" }] }],
+    [423, { name: "Интерстеллар / Interstellar", files: [{ path: "video.mkv" }] }],
+    [424, { name: "Интерстеллар / Interstellar 2014 1080p", files: [{ path: "video.mkv" }] }]
+  ]);
+  t.mock.method(require("../src/services/library"), "watchMagnet", id => ({ id, ...releases.get(id) }));
+  for (const [id, query] of [
+    [422, "Interstellar (2014)"],
+    [423, "Интерстеллар / Interstellar"],
+    [424, "Interstellar (2014)"]
+  ]) {
+    const body = await searchPoster(query, { magnetId: id, type: "movie" });
+    assert.equal(body.tid, "tmdb:movie:17");
+    assert.equal(titles.resolveTid("magnet:" + id), body.tid);
+  }
 });
 
 test("posters: «Название (год)» — результат TMDB того же года, год в запрос не уходит", async () => {

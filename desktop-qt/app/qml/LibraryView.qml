@@ -202,12 +202,12 @@ Item {
 
             // Правая сводка для «Моих оценок»
             Text {
-                readonly property bool shown: v.mineTab === 2 && ratingsModel.discordAccount && ratingsSection.summaryCount > 0
+                readonly property bool shown: v.mineTab === 2 && ratingsModel.discordAccount && ratingsModel.count > 0
                 opacity: shown ? 1 : 0
                 visible: opacity > 0
                 Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 200 } }
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter; verticalCenterOffset: -3 }
-                text: Ui.tx("mine_tabs.summary", { count: ratingsSection.summaryCount, avg: ratingsSection.summaryAverage.toFixed(1) })
+                text: Ui.tx("mine_tabs.summary", { count: ratingsModel.count, avg: Number(ratingsModel.average).toFixed(1) })
                 color: Theme.muted
                 font.family: Theme.onest
                 font.pixelSize: 13

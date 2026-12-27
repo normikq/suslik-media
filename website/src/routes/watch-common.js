@@ -54,7 +54,7 @@ function yearFilter(req, items, timestamp) {
     if (year) years.add(year);
     return !selected || year === selected;
   });
-  return { items: matches, years: [...years].sort((a, b) => b - a), selected };
+  return { items: matches, years: [...years].sort((a, b) => b - a) };
 }
 
 async function located(items, limit, offset) {
