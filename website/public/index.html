@@ -2255,7 +2255,7 @@ function psFillTitle(s){
 }
 const psInfoCache=new Map();
 // Шапка: постер, название, год, тип, длительность, рейтинг, описание; у сборника на ПК — своя (подпись и список фильмов)
-function psHead(s,magnet,label,token){
+function psHead(s,magnet,label,token,metadata=null){
   const base=magnet?displayTitle(magnet):label;
   const title=magnet?tileTitle(magnet):label;
   s.querySelector(".ps-title").textContent=title; s.querySelector(".ps-coll-title").textContent=title;
@@ -2263,13 +2263,15 @@ function psHead(s,magnet,label,token){
   chips.replaceChildren(); over.textContent="";
   s._poster=null; for(const img of s.querySelectorAll(".ps-poster img")) img.removeAttribute("src");
   const chip=(t,c)=>{const e=document.createElement("span");e.className=c||"ps-chip";e.textContent=t;if(!t)e.classList.add("hidden");chips.append(e);return e;};
-  const yearChip=chip(magnet?String(releaseYear(magnet)||""):"");
+  const savedYear=metadata?.year ? String(metadata.year) : "";
+  const yearChip=chip(savedYear||(magnet?String(releaseYear(magnet)||""):""));
   let type=""; try{ type=magnet?getItemSpecs(magnet).type:""; }catch{}
   chip(type);
   const films=s.dataset.kind==="collection"?s._pl.seasons.flatMap(x=>x.items):[];
   if(films.length) chip(filmCountRu(films.length),"ps-chip ps-chip-films");
   s._durChip=chip("");
-  const rating=chip("","ps-rating");
+  const savedRating=Number(metadata?.tmdbRating)||0;
+  const rating=chip(savedRating?"TMDB ★ "+savedRating.toFixed(1):"","ps-rating");
   if(films.length){
     const kind=collectionTypeLabel(films.length,magnet.name||"");
     const years=films.map(e=>extractYear(e.file.name||String(e.file.path||"").split("/").pop())).filter(Boolean);
@@ -2277,22 +2279,38 @@ function psHead(s,magnet,label,token){
     s.querySelector(".ps-coll-sub").textContent=kind+" • "+filmCountRu(films.length)+(years.length?" • "+(lo===hi?lo:lo+"–"+hi):"");
     s.querySelector(".ps-coll-note span").textContent=(kind==="Сборник"?"Найден ":"Найдена ")+kind.toLowerCase()+". Выберите фильм для просмотра.";
   }
-  const queries=magnet?getPosterQueries(magnet):[base];
-  const pq=queries[0]||base;
-  getFirstPoster(queries).then(u=>{
+  const setPoster=u=>{
     if(!u||token!==playSheetToken) return;
     s._poster=apiUrl(u); for(const img of s.querySelectorAll(".ps-poster img, .ps-film-art img")) img.src=s._poster;
-  }).catch(()=>{});
-  const infoKey=s.dataset.kind+"|"+pq.toLowerCase();
-  if(!psInfoCache.has(infoKey)) psInfoCache.set(infoKey,api("/api/poster?hero=1&q="+encodeURIComponent(pq)+(s.dataset.kind==="series"?"&type=tv":"")).then(info=>{
-    if(info && typeof info.animation === "boolean") recordAnimation(base, info.animation);
+  };
+  const savedPoster=metadata?.poster?.startsWith("/api/poster/img/") ? metadata.poster : null;
+  if(savedPoster) setPoster(savedPoster);
+  const titleQuery=savedYear&&!base.endsWith("("+savedYear+")") ? base+" ("+savedYear+")" : base;
+  const queries=magnet?getPosterQueries(magnet):[titleQuery];
+  const pq=queries[0]||titleQuery;
+  if(!metadata) getFirstPoster(queries).then(setPoster).catch(()=>{});
+  const params=new URLSearchParams({hero:"1",q:pq});
+  if(s.dataset.kind==="series") params.set("type","tv");
+  else if(metadata?.kind==="movie") params.set("type","movie");
+  const exactTid=/^tmdb:(?:movie|tv):[1-9]\d{0,15}$/.test(metadata?.tid||"") ? metadata.tid : null;
+  if(exactTid) params.set("tid",exactTid);
+  const infoKey=JSON.stringify([s.dataset.kind,params.get("type"),pq.toLowerCase(),exactTid]);
+  if(!psInfoCache.has(infoKey)) psInfoCache.set(infoKey,api("/api/poster?"+params).then(info=>{
+    if(magnet&&typeof info?.animation==="boolean") recordAnimation(base,info.animation);
     return info;
-  }).catch(()=>null));
+  }).catch(()=>{psInfoCache.delete(infoKey);return null;}));
   psInfoCache.get(infoKey).then(info=>{
     if(!info||token!==playSheetToken) return;
+    if(exactTid){
+      if(info.tid!==exactTid) return;
+    }else{
+      if(savedYear&&String(info.year)!==savedYear) return;
+      if(metadata&&!savedYear&&savedPoster&&savedPoster.split("/").pop()!==info.poster?.split("/").pop()) return;
+    }
+    if(metadata&&!savedPoster&&info.poster?.startsWith("/api/poster/img/")) setPoster(info.poster);
     if(info.overview) over.textContent=info.overview;
-    if(info.year){yearChip.textContent=info.year;yearChip.classList.remove("hidden");}
-    if(info.rating){rating.textContent="★ "+Number(info.rating).toFixed(1);rating.classList.remove("hidden");}
+    if(!savedYear&&info.year){yearChip.textContent=info.year;yearChip.classList.remove("hidden");}
+    if(!savedRating&&info.rating){rating.textContent=(metadata?"TMDB ":"")+"★ "+Number(info.rating).toFixed(1);rating.classList.remove("hidden");}
   });
 }
 // Сериал: «Сезон» и «Серия»; сборник: на ПК список фильмов, на телефоне поле «Фильм», как в Android
@@ -2300,7 +2318,7 @@ function psBuildPicker(s,magnet,pl){
   const box=s.querySelector(".ps-pick"), films=s.querySelector(".ps-films");
   box.replaceChildren(); films.replaceChildren(); s._selects=null;
   const kind=s.dataset.kind;
-  if(kind!=="series"&&kind!=="collection"){box.classList.add("hidden");return;}
+  if(!pl||(kind!=="series"&&kind!=="collection")){box.classList.add("hidden");return;}
   const mk=(title)=>{const l=document.createElement("label");l.className="ps-field";const t=document.createElement("span");t.textContent=title;const sel=document.createElement("select");sel.setAttribute("aria-label",title);l.append(t,sel);box.append(l);return sel;};
   const opt=(sel,value,text)=>{const o=document.createElement("option");o.value=String(value);o.textContent=text;sel.append(o);};
   const pick=file=>psPick(s,magnet,pl,file);
@@ -2491,16 +2509,16 @@ async function openMineItem(item){
   const s=ensurePlaySheet(), token=++playSheetToken;
   ++psFileToken;
   s._magnet=null; s._file=null; s._pl=null; s._ratingItem=null;
-  s.dataset.kind="movie";
+  s.dataset.kind=item.kind==="tv"?"series":"movie";
   s.classList.add("open"); document.body.style.overflow="hidden";
-  psHead(s,null,item.title,token);
+  psHead(s,null,item.title,token,item);
   psBuildPicker(s,null,null);
   psSyncShelf(s); psSyncAi(s); psWatchInfo(s);
   s.querySelector(".ps-status").textContent="";
   fillWatch(s,null,tr("mine_tabs.find"));
   const find=s.querySelector(".ps-find");
   find.hidden=false; find.onclick=()=>{ s.querySelector(".ps-close").click(); searchMineItem(item.title); };
-  mineTabs.sheet(s.querySelector(".ps-ratings"),item,()=>{},()=>playSheetToken===token);
+  mineTabs.sheet(s.querySelector(".ps-ratings"),{...item,tmdbRating:null},()=>{},()=>playSheetToken===token);
 }
 function makeSelect(label){const s=document.createElement("select");s.setAttribute("aria-label",label);return s;}
 function setupTilePlayback(magnet,tile,art,info){

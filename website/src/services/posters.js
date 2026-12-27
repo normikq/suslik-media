@@ -194,10 +194,56 @@ function applySeason(body, data, season) {
   body.season = season;
 }
 
+function posterBody(match, ruTitle) {
+  const file = match?.poster_path ? String(match.poster_path).replace(/^\//, "") : "";
+  const backdropFile = match && match.backdrop_path ? String(match.backdrop_path).replace(/^\//, "") : "";
+  return {
+    poster: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `/api/poster/img/w500/${file}` : null,
+    poster_url: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `https://image.tmdb.org/t/p/w500/${file}` : null,
+    title: ruTitle || match?.title || match?.name || null,
+    // только русское название (или null): подпись плитки, когда пользователь не принял название от ИИ
+    title_ru: ruTitle || null,
+    type: match ? match.media_type : null,
+    animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16), // 16 = Animation в TMDB
+    // Для баннера «Продолжить просмотр» на ПК: широкая картинка, описание, год и рейтинг (у старых клиентов поля игнорируются)
+    backdrop: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(backdropFile) ? `/api/poster/img/w1280/${backdropFile}` : null,
+    overview: match && typeof match.overview === "string" && match.overview.trim() ? match.overview.trim().slice(0, 600) : null,
+    year: match ? String(match.release_date || match.first_air_date || "").slice(0, 4) || null : null,
+    rating: match && Number(match.vote_average) > 0 ? Math.round(Number(match.vote_average) * 10) / 10 : null,
+    // Для категорий и карточки фильма в Discord Activity: оригинальное название, язык оригинала (аниме — ja), жанры
+    original: match ? String(match.original_title || match.original_name || "").trim().slice(0, 200) || null : null,
+    lang: match && typeof match.original_language === "string" ? match.original_language.slice(0, 8) : null,
+    genres: match ? genresOf(match.genre_ids) : []
+  };
+}
+
+function heroByTid(tid) {
+  const match = typeof tid === "string" && /^tmdb:(movie|tv):([1-9]\d{0,15})$/.exec(tid);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) {
+    throw Object.assign(new Error("Некорректный идентификатор TMDB."), { status: 400 });
+  }
+  if (!config.TMDB_API_KEY) {
+    throw Object.assign(new Error("На сервере не задан TMDB_API_KEY."), { status: 503 });
+  }
+  const [, type, id] = match;
+  return cachedHero(`id:${tid}`, async () => {
+    const { data } = await axios.get(`https://api.themoviedb.org/3/${type}/${id}`, {
+      params: { api_key: config.TMDB_API_KEY, language: "ru-RU" }, timeout: 5000
+    });
+    if (Number(data?.id) !== Number(id)) {
+      throw Object.assign(new Error("Не удалось получить карточку TMDB."), { status: 502 });
+    }
+    const localized = data.title || data.name || "";
+    const genreIds = Array.isArray(data.genres) ? data.genres.map(genre => genre.id) : [];
+    const details = { ...data, media_type: type, genre_ids: genreIds };
+    return { ...posterBody(details, localized), tid };
+  });
+}
+
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
-
 async function searchPoster(rawQuery, opts = {}) {
+  if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   let base;
   try {
@@ -215,17 +261,24 @@ async function searchPoster(rawQuery, opts = {}) {
   if (!opts.hero || !base.ref) return result(base.body);
   const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
   const key = season ? `${base.ck}|s${season}` : base.ck;
+  return result(await cachedHero(key, async () => {
+    const body = { ...base.body };
+    const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref, rawQuery), season ? fetchSeason(base.ref, season) : null]);
+    applySeason(body, seasonData, season);
+    return body;
+  }));
+}
+
+async function cachedHero(key, load) {
   const hit = heroCache.get(key);
   if (hit && Date.now() - hit.at < POSTER_HIT_TTL_MS) {
     heroCache.delete(key);
     heroCache.set(key, hit);
-    return result(hit.body);
+    return hit.body;
   }
-  if (heroInflight.has(key)) return result(await heroInflight.get(key));
+  if (heroInflight.has(key)) return heroInflight.get(key);
   const job = (async () => {
-    const body = { ...base.body };
-    const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref, rawQuery), season ? fetchSeason(base.ref, season) : null]);
-    applySeason(body, seasonData, season);
+    const body = await load();
     heroCache.delete(key);
     heroCache.set(key, { at: Date.now(), body });
     if (heroCache.size > 300) heroCache.delete(heroCache.keys().next().value);
@@ -233,7 +286,7 @@ async function searchPoster(rawQuery, opts = {}) {
     return body;
   })().finally(() => heroInflight.delete(key));
   heroInflight.set(key, job);
-  return result(await job);
+  return job;
 }
 
 async function searchBase(rawQuery, type) {
@@ -339,26 +392,7 @@ async function searchBase(rawQuery, type) {
       ruTitle = russianTitle(tr, match);
     }
 
-    const file = match ? String(match.poster_path).replace(/^\//, "") : "";
-    const backdropFile = match && match.backdrop_path ? String(match.backdrop_path).replace(/^\//, "") : "";
-    const body = {
-      poster: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `/api/poster/img/w500/${file}` : null,
-      poster_url: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(file) ? `https://image.tmdb.org/t/p/w500/${file}` : null,
-      title: ruTitle || match?.title || match?.name || null,
-      // только русское название (или null): подпись плитки, когда пользователь не принял название от ИИ
-      title_ru: ruTitle || null,
-      type: match ? match.media_type : null,
-      animation: !!match && Array.isArray(match.genre_ids) && match.genre_ids.includes(16), // 16 = Animation в TMDB
-      // Для баннера «Продолжить просмотр» на ПК: широкая картинка, описание, год и рейтинг (у старых клиентов поля игнорируются)
-      backdrop: /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(backdropFile) ? `/api/poster/img/w1280/${backdropFile}` : null,
-      overview: match && typeof match.overview === "string" && match.overview.trim() ? match.overview.trim().slice(0, 600) : null,
-      year: match ? String(match.release_date || match.first_air_date || "").slice(0, 4) || null : null,
-      rating: match && Number(match.vote_average) > 0 ? Math.round(Number(match.vote_average) * 10) / 10 : null,
-      // Для категорий и карточки фильма в Discord Activity: оригинальное название, язык оригинала (аниме — ja), жанры
-      original: match ? String(match.original_title || match.original_name || "").trim().slice(0, 200) || null : null,
-      lang: match && typeof match.original_language === "string" ? match.original_language.slice(0, 8) : null,
-      genres: match ? genresOf(match.genre_ids) : []
-    };
+    const body = posterBody(match, ruTitle);
 
     const ref = match && match.id ? {
       id: match.id,

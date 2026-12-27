@@ -225,6 +225,10 @@ std::optional<WatchInfo> PlayModel::watch() const {
 }
 
 QStringList PlayModel::chips() const {
+    if (standalone()) {
+        const QString year = m_standalone.value(S("year")).toString();
+        return year.isEmpty() ? QStringList{} : QStringList{year};
+    }
     const LibraryItem *it = item();
     QStringList out;
     const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;

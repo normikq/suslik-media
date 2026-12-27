@@ -47,9 +47,19 @@ const TMDB = {
     { id: 16, media_type: "movie", original_language: "ru", release_date: "2010-01-01", poster_path: "/popular.jpg", vote_count: 40, popularity: 5 }
   ]
 };
+const HERO_DETAILS = {
+  "/3/movie/2002": { id: 2002, title: "Обитель зла", release_date: "2002-03-15", overview: "Первый фильм.", poster_path: "/resident-2002.jpg", vote_average: 6.7 },
+  "/3/tv/2002": { id: 2002, name: "Обитель зла", first_air_date: "2022-07-14", overview: "Сериал.", poster_path: "/resident-tv.jpg" }
+};
+const detailPaths = [];
 const asked = [];
 const multiQueries = [];
 axios.get = async (url, { params }) => {
+  const detailPath = new URL(url).pathname;
+  if (HERO_DETAILS[detailPath]) {
+    detailPaths.push(detailPath);
+    return { data: HERO_DETAILS[detailPath] };
+  }
   asked.push(params.query);
   if (url.endsWith("/search/multi")) multiQueries.push(params.query);
   if (url.endsWith("/search/tv") && params.query.toLowerCase() === "harry potter") {
@@ -141,4 +151,27 @@ test("posters: запрос сериала не использует резул�
     assert.equal(show.poster, "/api/poster/img/w500/hp2026.jpg");
   }
   assert.equal((await searchPoster("Harry Potter (2001)", { type: "tv" })).poster, null);
+});
+
+test("poster hero resolves a canonical movie or series directly, without title search", async () => {
+  const count = multiQueries.length;
+  const movie = await searchPoster("Обитель зла (2026)", { hero: true, tid: "tmdb:movie:2002" });
+  assert.equal(movie.tid, "tmdb:movie:2002");
+  assert.equal(movie.year, "2002");
+  assert.equal(movie.poster, "/api/poster/img/w500/resident-2002.jpg");
+  assert.equal(movie.overview, "Первый фильм.");
+  assert.equal((await searchPoster("", { hero: true, tid: movie.tid })).rating, 6.7);
+
+  const series = await searchPoster("", { hero: true, tid: "tmdb:tv:2002" });
+  assert.equal(series.year, "2022");
+  assert.equal(series.type, "tv");
+  assert.equal(series.overview, "Сериал.");
+  assert.equal(multiQueries.length, count);
+  assert.deepEqual(detailPaths, ["/3/movie/2002", "/3/tv/2002"]);
+});
+
+test("poster hero rejects non-TMDB and malformed identity values", async () => {
+  for (const tid of ["magnet:2002", "tmdb:movie:2002/anything", "tmdb:tv:9007199254740992", ["tmdb:tv:2002"]]) {
+    await assert.rejects(searchPoster("Обитель зла", { hero: true, tid }), err => err.status === 400);
+  }
 });
