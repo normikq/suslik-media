@@ -54,7 +54,11 @@ if ($NativeDebug -and !(Test-Path -LiteralPath "$QtDir\bin\Qt6Cored.dll")) { thr
 
 # Use separate Ninja caches for each checkout, Qt kit and compiler language.
 # The dependency prefix must match cl.exe during configuration and compilation.
-$key = [Text.Encoding]::UTF8.GetBytes("$source|$QtDir|msvc-includes-v2|$env:VSLANG")
+# Force UTF-8 console output so localized MSVC /showIncludes matches Ninja's UTF-8 rules.ninja.
+if (Test-Path -LiteralPath "$env:SystemRoot\System32\chcp.com") {
+    & "$env:SystemRoot\System32\chcp.com" 65001 >$null 2>&1
+}
+$key = [Text.Encoding]::UTF8.GetBytes("$source|$QtDir|msvc-includes-v3|$env:VSLANG")
 $id = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($key)).Replace('-','').Substring(0,12)
 $build = Join-Path $env:LOCALAPPDATA "SuslikBuild\$id\$config"
 Import-MsvcEnvironment
