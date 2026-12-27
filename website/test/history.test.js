@@ -57,6 +57,15 @@ test("history cleans provisional titles from new releases and saved metadata", (
   assert.equal(legacy.year, 2018);
   assert.equal(titles.titles.items["magnet:110"].title, releaseName);
   assert.equal(metadata("tmdb:movie:111").title, "Blade Runner 2049");
+
+  assert.equal(titles.releaseYear("Blade Runner 2099"), null);
+  assert.equal(titles.releaseYear("Blade Runner 2099 (2026)"), 2026);
+  assert.equal(titles.releaseYear("Blade Runner 2049 (2017)"), 2017);
+  assert.equal(titles.fallbackTitle("Blade Runner 2099"), "Blade Runner 2099");
+  assert.equal(titles.fallbackTitle("Blade Runner 2099 (2026)"), "Blade Runner 2099");
+  assert.equal(titles.fallbackTitle("Blade.Runner.2099.S01E02.1080p.mkv"), "Blade Runner 2099");
+  assert.equal(titles.rawTid("Blade Runner 2099"), titles.rawTid("Blade Runner 2099 (2026)"));
+  assert.notEqual(titles.rawTid("Blade Runner 2099"), titles.rawTid("Blade Runner"));
 });
 
 test("a resumed seek waits for two minutes and mirrored release progress counts once", () => {

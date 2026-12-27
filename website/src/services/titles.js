@@ -46,15 +46,21 @@ function storeTitle(tid, item) {
   itemCount = trim(titles.items, itemCount, MAX_TITLES, key => !titles.items[key].updatedAt);
 }
 
+const maxReleaseYear = () => new Date().getUTCFullYear() + 2;
+
 function cleanReleaseTitle(query, keepYear = false) {
   const variant = posterQueryVariants(query)[1] || query;
   const words = variant.normalize("NFKC").replace(/\.(?:mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i, "")
     .replace(/[._]+/g, " ");
   // Match the cleanup used by escapeTitle() before the web client requests a poster.
   let title = words
-    .replace(/\b(?:2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h[ .]?26[45]|x26[45]|aac|dts|ddp?5?[ .]?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$/i, "")
+    .replace(/\b(?:S\d{1,2}\s*E\d{1,3}|\d{1,2}x\d{1,3}|2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h[ .]?26[45]|x26[45]|aac|dts|ddp?5?[ .]?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$/i, "")
     .replace(/[\[\](){}]/g, " ");
-  if (!keepYear) title = title.replace(/^(.+?\S)\s+\b(?:19|20)\d{2}\b.*$/, "$1");
+  if (!keepYear) {
+    const maxYear = maxReleaseYear();
+    const yearMatch = [...title.matchAll(/(?<=\S)\s+\b((?:19|20)\d{2})\b/g)].find(m => Number(m[1]) <= maxYear);
+    if (yearMatch) title = title.slice(0, yearMatch.index);
+  }
   title = title.replace(/[\s-]+$/, "").trim();
   return (title || words).replace(/\s+/g, " ").trim();
 }
@@ -214,11 +220,14 @@ function kindOf(tid) {
 
 function releaseYear(name, year) {
   if (Number(year)) return Number(year);
+  const maxYear = maxReleaseYear();
+  const valid = match => Number(match[1]) <= maxYear;
   const text = String(name || "").trim();
-  const bracketed = [...text.matchAll(/[\[(]((?:19|20)\d{2})[\])]/g)].at(-1);
+  const bracketed = [...text.matchAll(/[\[(]((?:19|20)\d{2})[\])]/g)].filter(valid).at(-1);
   if (bracketed) return Number(bracketed[1]);
-  // A number at the start of the title can be the name itself (2012, 1917).
-  const candidates = [...text.matchAll(/(?<=[ ._-])((?:19|20)\d{2})(?!\d)/g)];
+  // A number at the start of the title can be the name itself (2012, 1917),
+  // and future numbers (Blade Runner 2049/2099) are part of the title, not release years.
+  const candidates = [...text.matchAll(/(?<=[ ._-])((?:19|20)\d{2})(?!\d)/g)].filter(valid);
   return Number(candidates.at(-1)?.[1]) || null;
 }
 
