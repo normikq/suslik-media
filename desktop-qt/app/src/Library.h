@@ -129,8 +129,6 @@ public:
     QString posterPath(const QStringList &queries);
     void lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,
                           std::function<void(const QString &)> done);
-    void refreshRatingsSummary();
-    const QJsonObject &ratingsSummary() const { return m_ratingsSummary; }
     /// Путь постера, по которому одинаковые фильмы с разными названиями сводятся в одну плитку.
     std::optional<QString> posterPathOf(const LibraryItem &item) const;
     QString yearOf(const LibraryItem &item) const;
@@ -225,9 +223,6 @@ private:
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
 
-    QJsonObject m_ratingsSummary;
-    std::optional<QString> m_ratingsEtag;
-    quint64 m_ratingsGeneration = 0;
     ApiClient &m_api;
     CloudSync &m_sync;
     Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex, &m_episodes, &m_watch, &m_hidden;

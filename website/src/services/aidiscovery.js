@@ -152,7 +152,8 @@ function parseItems(parsed, now = Date.now()) {
 function userTaste(owner) {
   const watched = history.all(owner).filter(item => item.completed || item.watchedSec > 0)
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
-  const votes = [...ratings.all(owner)].filter(([, vote]) => vote.s >= 8 || vote.s <= 4)
+  const allVotes = ratings.all(owner);
+  const votes = [...allVotes].filter(([, vote]) => vote.s >= 8 || vote.s <= 4)
     .sort((a, b) => b[1].ua - a[1].ua || a[0].localeCompare(b[0]));
   const label = tid => {
     const item = titles.items[resolveTid(tid)];
@@ -163,12 +164,15 @@ function userTaste(owner) {
     liked: votes.filter(([, vote]) => vote.s >= 8).map(([tid]) => label(tid)).filter(Boolean).slice(0, 20),
     disliked: votes.filter(([, vote]) => vote.s <= 4).map(([tid]) => label(tid)).filter(Boolean).slice(0, 20),
     watched: watched.map(item => label(item.tid)).filter(Boolean).slice(0, 40),
-    tids: watched.map(item => item.tid).sort()
+    tids: [...new Set([...watched.map(item => item.tid), ...allVotes.keys()])].sort()
   };
 }
 
 function unwatched(items, owner) {
-  const seen = new Set(history.all(owner).filter(item => item.completed || item.watchedSec > 0).map(item => resolveTid(item.tid)));
+  const seen = new Set([
+    ...history.all(owner).filter(item => item.completed || item.watchedSec > 0).map(item => item.tid),
+    ...ratings.all(owner).keys()
+  ].map(resolveTid));
   return items.filter(item => {
     const tid = item.tid || rawTid(item.original);
     if (tid && seen.has(resolveTid(tid))) return false;
@@ -274,8 +278,9 @@ async function discoverItems(rawQuery, owner, now, { fresh = false, lookup = pos
   // «:)» и «??» — после нормализации пусто: модели нечего подбирать, а в кэше был бы общий ключ ""
   if (normalized.length < 2) throw new AiError("empty", "Опишите, что хочется посмотреть.");
   const taste = userTaste(owner);
-  const tasteHash = createHash("sha256").update(JSON.stringify(taste)).digest("hex");
-  const key = JSON.stringify([owner, tasteHash, normalized]);
+  const key = taste.tids.length
+    ? JSON.stringify([owner, createHash("sha256").update(JSON.stringify(taste)).digest("hex"), normalized])
+    : JSON.stringify([normalized]);
   if (!fresh) {
     const hit = cache.get(key);
     if (hit && now - hit.at < CACHE_MS) return { items: unwatched(hit.items, owner), cached: true };

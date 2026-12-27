@@ -9,7 +9,13 @@ Rectangle {
     border.color: Theme.sheetEdge
     property var entry: ratingsModel.prompt
 
-    CloseCircle { anchors.right: parent.right; onClicked: ratingsModel.dismiss() }
+    onEntryChanged: if (visible && entry.tid) expiry.restart()
+    onVisibleChanged: {
+        if (visible && entry.tid) expiry.restart()
+        else expiry.stop()
+    }
+    Timer { id: expiry; interval: 20000; onTriggered: ratingsModel.dismiss(false) }
+    CloseCircle { anchors.right: parent.right; onClicked: ratingsModel.dismiss(true) }
     Column {
         id: inner
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }

@@ -9,13 +9,13 @@
   }
 
   window.SMMine = function create(options) {
-    const { api, url, t, open, search, login, notify } = options;
+    const { api, url, t, open, search, login, notify, watchChanged } = options;
     const tabs = document.getElementById("mineTabs");
     const panel = document.getElementById("minePanel");
     const privacy = document.getElementById("ratingsPrivacy");
     const library = document.getElementById("libraryTab");
     let user = null, active = false, mode = "favorites", revision = 0, loaded = false;
-    let pendingPlayback = null, prompt = null, checking = false;
+    let pendingPlayback = null, prompt = null, promptTimer, playbackCheck = null;
     const state = {
       history: { filter: "all", q: "", offset: 0 },
       ratings: { sort: "score_desc", q: "", offset: 0 }
@@ -50,8 +50,8 @@
       user = next;
       if (changed) {
         pendingPlayback = null;
-        prompt?.remove();
-        prompt = null;
+        playbackCheck = null;
+        closePrompt(prompt);
         if (active && mode !== "favorites") mount();
       }
       privacy.replaceChildren();
@@ -142,11 +142,34 @@
         timer = setTimeout(() => { if (input.isConnected) reload(); }, 280);
       });
       tools.append(input);
-      if (history) tools.append(button(t("clear"), async () => {
-        if (!window.confirm(t("confirm_clear"))) return;
-        try { await write("/api/history", "DELETE"); model.offset = 0; reload(); }
-        catch (error) { notify(error.message, true); }
-      }));
+      if (history) {
+        const clear = button(t("clear"), () => {
+          clear.hidden = true;
+          confirmation.hidden = false;
+          accept.focus();
+        });
+        const confirmation = node("div", "mine-actions mine-confirm");
+        confirmation.hidden = true;
+        const cancel = button(t("cancel"), () => {
+          confirmation.hidden = true;
+          clear.hidden = false;
+          clear.focus();
+        });
+        const accept = button(t("confirm_clear"), async () => {
+          accept.disabled = cancel.disabled = true;
+          try {
+            await write("/api/history", "DELETE");
+            confirmation.hidden = true;
+            clear.hidden = false;
+            clear.focus();
+            model.offset = 0;
+            reload();
+          } catch (error) { notify(error.message, true); }
+          finally { accept.disabled = cancel.disabled = false; }
+        });
+        confirmation.append(accept, cancel);
+        tools.append(clear, confirmation);
+      }
       panel.append(tools, stats, list, footer);
       reload();
     }
@@ -282,6 +305,7 @@
             block.inert = true;
             try {
               await write(route, method, body);
+              if (method === "POST" && body.completed === false) watchChanged?.();
               if (live()) sheet(container, item, onState, live);
               if (active && mode !== "favorites") mount();
             } catch (error) { block.inert = false; notify(error.message, true); }
@@ -303,32 +327,44 @@
     }
 
     function beginPlayback(item) {
-      if (personal() && item?.tid) pendingPlayback = { ...item, started: Date.now() };
+      if (personal() && item?.tid) {
+        playbackCheck = null;
+        pendingPlayback = { ...item, started: Date.now() };
+      }
     }
-    async function checkPlayback() {
-      const item = pendingPlayback;
-      if (!item || checking || document.hidden || !personal()) return;
-      checking = true;
+    function closePrompt(toast) {
+      if (!toast || toast !== prompt) return;
+      clearTimeout(promptTimer);
+      toast.remove();
+      prompt = null;
+    }
+    function onReturn() {
+      if (!pendingPlayback || document.hidden || !personal()) return;
+      const check = { item: pendingPlayback, retries: 3 };
+      playbackCheck = check;
+      checkPlayback(check);
+    }
+    async function checkPlayback(check) {
+      const { item } = check;
+      const activeCheck = () => playbackCheck === check && pendingPlayback === item && !document.hidden;
+      if (!activeCheck()) return;
       try {
         const data = await api(detailRoute(item.tid));
-        const watched = data.watched;
-        if (pendingPlayback !== item) return;
+        const watched = item.e == null ? data.watched : data.watched?.episodes?.[`S${item.s ?? 1}E${item.e}`];
+        if (!activeCheck()) return;
         if (watched?.lastWatchedAt < item.started - 1000 || !(watched?.progress > 0.9)) {
-          if ((item.retries ||= 0) < 3) {
-            item.retries++;
-            setTimeout(() => { if (pendingPlayback === item) checkPlayback(); }, 1200);
-          }
+          if (check.retries-- > 0) setTimeout(() => checkPlayback(check), 1200);
           return;
         }
         pendingPlayback = null;
         if (data.myRating != null) return;
         const claim = await write(path("ratings", data.tid, "/prompt-seen"), "POST", { dismissed: false });
-        if (!claim.ok) return;
-        prompt?.remove();
+        if (!claim.ok || playbackCheck !== check) return;
+        closePrompt(prompt);
         const toast = node("aside", "mine-rate-toast");
         toast.setAttribute("role", "status");
         const dismiss = button("×", async () => {
-          toast.remove();
+          closePrompt(toast);
           try { await write(path("ratings", data.tid, "/prompt-seen"), "POST", { dismissed: true }); }
           catch (error) { notify(error.message, true); }
         });
@@ -338,19 +374,19 @@
           toast.inert = true;
           try {
             await write(path("ratings", data.tid), "PUT", { score, title: item.title });
-            toast.remove();
+            closePrompt(toast);
             if (active && mode !== "favorites") mount();
           }
           catch (error) { toast.inert = false; notify(error.message, true); }
         }));
         document.body.append(toast);
         prompt = toast;
+        promptTimer = setTimeout(() => closePrompt(toast), 20_000);
       } catch { /* Retry when the browser next regains focus. */ }
-      finally { checking = false; }
     }
-    window.addEventListener("focus", checkPlayback);
-    document.addEventListener("visibilitychange", checkPlayback);
-    window.addEventListener("suslik-player-closed", checkPlayback);
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("suslik-player-closed", onReturn);
 
     return { setActive, setSession, sheet, beginPlayback };
   };

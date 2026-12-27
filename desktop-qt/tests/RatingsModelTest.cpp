@@ -32,7 +32,7 @@ private slots:
         QTRY_COMPARE(model.detail().value(u"tid"_s).toString(), tid);
         model.requestPrompt(tid, u"Title"_s);
         QTRY_COMPARE(model.prompt().value(u"tid"_s).toString(), tid);
-        model.dismiss();
+        model.dismiss(true);
         QTRY_VERIFY(server.requests.size() >= 4);
         QCOMPARE(QJsonDocument::fromJson(server.requests[3].body).object().value(u"dismissed"_s).toBool(), true);
         model.rate(tid, 8, u"Title"_s);
@@ -43,6 +43,13 @@ private slots:
         QTRY_VERIFY(model.privateRatings());
         model.removeRating(tid);
         QTRY_VERIFY(model.detail().value(u"myRating"_s).isNull());
+        model.requestPrompt(tid, u"Title"_s);
+        QTRY_COMPARE(model.prompt().value(u"tid"_s).toString(), tid);
+        const auto requestsBeforeExpiry = server.requests.size();
+        model.dismiss(false);
+        QVERIFY(model.prompt().isEmpty());
+        QTest::qWait(50);
+        QCOMPARE(server.requests.size(), requestsBeforeExpiry);
         model.applySession({});
         QVERIFY(model.detail().isEmpty());
     }

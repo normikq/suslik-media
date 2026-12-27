@@ -5,7 +5,10 @@ Flickable {
     signal openEntry(var entry)
     signal find(string title)
     function focusSearch() { field.input.forceActiveFocus() }
-    function reload() { historyModel.load(filters[filterIndex], field.text) }
+    function reload() {
+        account = historyModel.discordAccount
+        historyModel.load(filters[filterIndex], field.text)
+    }
     property int filterIndex: 0
     readonly property var filters: ["all", "completed", "in_progress"]
     readonly property var entries: historyModel.items
@@ -36,7 +39,7 @@ Flickable {
             if (!historyModel.discordAccount) view.account = false
         }
     }
-    property bool account: historyModel.discordAccount
+    property bool account: false
 
     Timer { id: queryTimer; interval: 300; onTriggered: view.reload() }
 
@@ -46,8 +49,7 @@ Flickable {
         x: 36
         spacing: 10
 
-        Text { visible: !historyModel.discordAccount; text: Ui.tx("mine_tabs.sign_in_hint"); width: parent.width; wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.onest }
-        PillButton { visible: !historyModel.discordAccount; text: Ui.tx("mine_tabs.login"); onClicked: lib.startDeviceAuth() }
+        WatchSignIn { visible: !historyModel.discordAccount; width: parent.width }
         Flow {
             width: parent.width
             visible: historyModel.discordAccount

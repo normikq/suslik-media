@@ -184,3 +184,17 @@ test("подбор учитывает личный вкус, отбрасыва�
   ratings.set(owner, favorite, 2, NOW + 300);
   assert.equal((await ai.discover("фантастика", owner, NOW + 6000, { lookup: lookupWithTid })).cached, false);
 });
+
+test("neutral accounts share the cache and a manual rating excludes its title", async () => {
+  const ratings = require("../src/services/ratings");
+  const rated = "tmdb:movie:561";
+  const lookupWithTid = async () => ({ tid: rated });
+  replies.push(gemini([THING]), gemini([THING]));
+  assert.equal((await ai.discover("полярная станция", "u_56", NOW, { lookup: lookupWithTid })).cached, false);
+  assert.equal((await ai.discover("полярная станция", "u_57", NOW, { lookup: lookupWithTid })).cached, true);
+  ratings.set("u_58", rated, 6, NOW);
+  const personal = await ai.discover("полярная станция", "u_58", NOW, { lookup: lookupWithTid });
+  assert.equal(personal.cached, false);
+  assert.deepEqual(personal.items, []);
+  assert.equal(calls.length, 2);
+});

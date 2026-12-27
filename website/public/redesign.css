@@ -2789,7 +2789,7 @@ button.sess-btn.hidden { display: none; }
 
 /* Моя медиатека */
 .mine-tabs { display:flex; flex-wrap:wrap; gap:.5rem; margin:0 0 1rem; }
-.mine-tabs[hidden], #minePanel[hidden], .ps-find[hidden], .ps-watch[hidden],
+.mine-tabs[hidden], .mine-tools > button[hidden], .mine-confirm[hidden], #minePanel[hidden], .ps-find[hidden], .ps-watch[hidden],
 .mine-detail > :is(.library-search-top,.library-controls,#continueHero,#libraryResults,#libraryPager) { display:none !important; }
 .mine-tools, .mine-actions, .mine-pagination { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem; }
 .mine-tools input { flex:1 1 11rem; max-width:32rem; }

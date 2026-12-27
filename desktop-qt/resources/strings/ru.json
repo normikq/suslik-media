@@ -1023,6 +1023,7 @@
   "mine_tabs.history": "История",
   "mine_tabs.ratings": "Мои оценки",
   "mine_tabs.login": "Войти через Discord",
+  "mine_tabs.browser_error": "Не удалось открыть браузер. Откройте ссылку вручную и введите код.",
   "mine_tabs.sign_in_hint": "История просмотра и личные оценки доступны после входа через Discord.",
   "mine_tabs.privacy": "Скрывать мои оценки в списке голосов и комнатах",
   "mine_tabs.filter": "Фильтр истории",

@@ -6,6 +6,8 @@ const { getUser } = require("./users");
 const { TID_RE, resolveTid, onAliasLinked } = require("./titles");
 const { OWNER_RE, get: watchedItem, prompted } = require("./history");
 
+const MAX_USERS = 2000;
+const MAX_RATINGS_PER_USER = 5000;
 const byTid = new Map();
 const byUser = new Map();
 const listeners = new Set();
@@ -28,6 +30,27 @@ function index(tid, uid, value) {
   }
 }
 
+function boundRatings(uid) {
+  const personal = byUser.get(uid);
+  if (!personal || personal.size <= MAX_RATINGS_PER_USER) return [];
+  const sorted = [...personal].sort((a, b) => a[1].ua - b[1].ua || a[0].localeCompare(b[0]));
+  const evicted = [];
+  for (const [tid] of sorted.slice(0, personal.size - MAX_RATINGS_PER_USER)) {
+    index(tid, uid, null);
+    evicted.push(tid);
+  }
+  return evicted;
+}
+
+function boundUsers() {
+  const evicted = [];
+  while (byUser.size > MAX_USERS) {
+    const [uid, votes] = byUser.entries().next().value;
+    for (const tid of votes.keys()) { index(tid, uid, null); evicted.push([tid, uid]); }
+  }
+  return evicted;
+}
+
 const loaded = readJsonFile(config.RATINGS_FILE);
 if (loaded?.v === 1) {
   for (const [source, voters] of Object.entries(loaded.items || {})) {
@@ -45,6 +68,20 @@ const save = makeJsonWriter(config.RATINGS_FILE, () => ({
   v: 1,
   items: Object.fromEntries([...byTid].map(([tid, voters]) => [tid, Object.fromEntries(voters)]))
 }));
+
+let trimmed = false;
+if (byUser.size > MAX_USERS) {
+  const recent = [...byUser].map(([uid, votes]) => [uid, [...votes.values()].reduce((latest, vote) => Math.max(latest, vote.ua || 0), 0)]);
+  recent.sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
+  for (const [uid] of recent) {
+    const votes = byUser.get(uid);
+    byUser.delete(uid);
+    byUser.set(uid, votes);
+  }
+  trimmed = boundUsers().length > 0;
+}
+for (const uid of byUser.keys()) if (boundRatings(uid).length) trimmed = true;
+if (trimmed) save();
 
 function onChange(fn) {
   listeners.add(fn);
@@ -68,7 +105,14 @@ function set(uid, tid, score, now = Date.now()) {
   tid = resolveTid(tid);
   const old = get(uid, tid);
   index(tid, uid, { s: score, ca: old?.ca ?? now, ua: now });
+  const personal = byUser.get(uid);
+  byUser.delete(uid);
+  byUser.set(uid, personal);
+  const evictedRatings = boundRatings(uid);
+  const evictedUsers = boundUsers();
   save();
+  for (const evicted of evictedRatings) changed(evicted, uid);
+  for (const [evicted, owner] of evictedUsers) changed(evicted, owner);
   changed(tid, uid);
   return get(uid, tid);
 }

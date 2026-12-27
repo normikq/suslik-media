@@ -30,6 +30,8 @@ class PlayModel : public QObject {
     Q_PROPERTY(QVariantList films READ films NOTIFY changed)
     Q_PROPERTY(int filmIndex READ filmIndex WRITE setFilmIndex NOTIFY changed)
     Q_PROPERTY(QStringList seasons READ seasons NOTIFY changed)
+    Q_PROPERTY(int seasonNumber READ seasonNumber NOTIFY changed)
+    Q_PROPERTY(int episodeNumber READ episodeNumber NOTIFY changed)
     Q_PROPERTY(int seasonIndex READ seasonIndex WRITE setSeasonIndex NOTIFY changed)
     Q_PROPERTY(QString seasonValue READ seasonValue NOTIFY changed)
     Q_PROPERTY(QStringList episodes READ episodes NOTIFY changed)
@@ -72,8 +74,8 @@ public:
     QStringList seasons() const;
     int seasonIndex() const;
     Q_INVOKABLE void chooseQuality(qint64 id);
-    Q_INVOKABLE int seasonNumber() const;
-    Q_INVOKABLE int episodeNumber() const;
+    int seasonNumber() const;
+    int episodeNumber() const;
     void setSeasonIndex(int i);
     QString seasonValue() const;
     QStringList episodes() const;

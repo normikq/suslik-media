@@ -135,3 +135,51 @@ test("same-named remakes in a collection stay independent even when the ordinary
   send(uid, "901|" + second, 150_000, now + 100, "m:reactor_collection");
   assert.deepEqual(history.all(uid).map(item => item.tid), [titles.rawTid(first, true), titles.rawTid(second, true)]);
 });
+
+test("unmarking drops a manual-only title and syncs zero for watched versions", () => {
+  const uid = "u_60";
+  const manual = "tmdb:movie:600";
+  history.markWatched(uid, manual, { completed: true }, now);
+  assert.equal(history.markWatched(uid, manual, { completed: false }, now + 1), null);
+  assert.equal(history.get(uid, manual), null);
+
+  const first = "601|Azimuth.mkv";
+  const other = "602|Azimuth.4k.mkv";
+  const cid = "m:azimuth";
+  const tid = "cid:" + cid;
+  send(uid, first, 120_000, now, cid);
+  send(uid, first, 2_900_000, now + 1_300_000, cid);
+  send(uid, first, 5_700_000, now + 2_650_000, cid);
+  send(uid, other, 5_700_000, now + 2_650_500, cid);
+  assert.equal(history.get(uid, tid)?.completed, true);
+  const at = now + 2_651_000;
+  const item = history.markWatched(uid, tid, { completed: false }, at);
+  assert.equal(item.completed, false);
+  assert.equal(item.posMs, 0);
+  assert.equal(item.progress, 0);
+  assert.ok(item.watchedSec > 0);
+  assert.deepEqual(sync.changesSince(uid, at, at).watch.map(({ key, pos }) => [key, pos]), [[first, 0], [other, 0]]);
+  send(uid, first, 5_700_000, at, cid);
+  assert.equal(sync.getProgress(uid, first).pos, 0);
+});
+
+test("unmarking one manually marked episode leaves other episodes intact", () => {
+  const uid = "u_61";
+  const tid = "tmdb:tv:610";
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 1 }, now);
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 2 }, now + 1);
+  const item = history.markWatched(uid, tid, { completed: false, s: 1, e: 2 }, now + 2);
+  assert.equal(item.e, 1);
+  assert.equal(item.episodes.S1E2, undefined);
+  assert.equal(item.episodes.S1E1.completed, true);
+});
+
+test("old deletion tombstones expire with the sync acceptance window", () => {
+  const uid = "u_62";
+  const key = "621|Zenith.mkv";
+  send(uid, key, 120_000, now);
+  history.remove(uid, "magnet:621", now + 1);
+  history.sweep(now + config.SYNC_IDLE_DAYS * 86_400_000 + 2);
+  history.onWatchProgress(uid, key, null, { p: 120_000, l: len, a: now }, { tid: "magnet:621" });
+  assert.equal(history.get(uid, "magnet:621").posMs, 120_000);
+});

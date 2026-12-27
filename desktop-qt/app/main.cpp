@@ -125,7 +125,7 @@ int main(int argc, char *argv[]) {
     app::RatingsModel ratings(api);
     QObject::connect(&library, &app::Library::sessionChanged, &history, &app::HistoryModel::applySession);
     QObject::connect(&library, &app::Library::sessionChanged, &ratings, &app::RatingsModel::applySession);
-    QObject::connect(&ratings, &app::RatingsModel::ratingsChanged, &library, &app::Library::refreshRatingsSummary);
+    QObject::connect(&ratings, &app::RatingsModel::progressReset, &sync, &core::CloudSync::kick);
     QObject::connect(&ratings, &app::RatingsModel::ratingsChanged, &history, &app::HistoryModel::refresh);
     QObject::connect(&ratings, &app::RatingsModel::historyChanged, &history, &app::HistoryModel::refresh);
     app::Ui ui(QStringLiteral(SM_VERSION), !site.isEmpty());

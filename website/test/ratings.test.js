@@ -73,3 +73,12 @@ test("alias promotions keep the latest vote across both indexes", () => {
   assert.equal(ratings.get("u_52", "magnet:47").s, 7);
   assert.deepEqual(ratings.serverRating("tmdb:movie:47"), { avg: 4, count: 2 });
 });
+
+test("the rating limit evicts the oldest vote from both indexes", () => {
+  const uid = "u_8800";
+  for (let id = 1; id <= 5001; id++) ratings.set(uid, "tmdb:movie:" + (88000 + id), 8, id);
+  assert.equal(ratings.all(uid).size, 5000);
+  assert.equal(ratings.get(uid, "tmdb:movie:88001"), null);
+  assert.equal(ratings.serverRating("tmdb:movie:88001").count, 0);
+  assert.equal(ratings.get(uid, "tmdb:movie:93001").s, 8);
+});

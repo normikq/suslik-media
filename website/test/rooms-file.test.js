@@ -154,3 +154,22 @@ test("current title and poll candidates show only participating public viewers a
   assert.equal(ratings.serverRating("tmdb:movie:741").count, 3);
   leaveWatcher();
 });
+
+test("a room shows watched status for the selected episode and still shows the series rating", () => {
+  const { findOrCreateUser } = require("../src/services/users");
+  const ratings = require("../src/services/ratings");
+  const history = require("../src/services/history");
+  const { linkAlias } = require("../src/services/titles");
+  const user = findOrCreateUser({ id: 7430, username: "Viewer" });
+  const tid = "tmdb:tv:743";
+  linkAlias("magnet:743", tid);
+  const room = rooms.createRoom(user, { key: "743|Series.S01E02.mkv", name: "Сериал" });
+  rooms.joinRoom(room.id, user, "pc_episode");
+  history.markWatched(user.id, tid, { completed: true, s: 1, e: 1 });
+  ratings.set(user.id, tid, 8);
+  assert.deepEqual(rooms.getRoomPublicData(room).watch_activity.current.viewers,
+    [{ id: user.id, name: "Viewer", watched: false, score: 8 }]);
+  const events = listen(room.id);
+  history.markWatched(user.id, tid, { completed: true, s: 1, e: 2 });
+  assert.equal(events.at(-1).data.current.viewers[0].watched, true);
+});

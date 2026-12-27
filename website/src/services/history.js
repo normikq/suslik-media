@@ -9,6 +9,11 @@ const DAY = 86_400_000;
 const { REWATCH_GAP_DAYS } = config;
 const SESSION_MS = 30 * 60_000;
 const MIN_WATCH_SEC = 120;
+const MAX_USERS = 2000;
+const MAX_ITEMS = 5000;
+const MAX_EPISODES = 2000;
+const MAX_TOMBSTONES = 20_000;
+const MAX_PROMPTS = 10_000;
 const loaded = readJsonFile(config.HISTORY_FILE);
 const users = Object.assign(Object.create(null), loaded?.v === 1 ? loaded.users : null);
 const promptRecords = Object.assign(Object.create(null), loaded?.v === 1 ? loaded.prompts : null);
@@ -25,8 +30,60 @@ function changed(uid, tid) {
   for (const fn of listeners) fn(uid, tid);
 }
 
-function bucket(uid) {
-  return users[uid] ||= { clearedAllAt: 0, deletedAt: {}, items: {} };
+function trimOldest(records, limit, time) {
+  const keys = Object.keys(records);
+  if (keys.length <= limit) return [];
+  keys.sort((a, b) => time(records[a]) - time(records[b]) || a.localeCompare(b));
+  const removed = keys.slice(0, keys.length - limit);
+  for (const key of removed) delete records[key];
+  return removed;
+}
+
+function pruneTombstones(data, now) {
+  const oldest = now - config.SYNC_IDLE_DAYS * DAY;
+  let changed = false;
+  for (const [tid, at] of Object.entries(data.deletedAt)) {
+    if (at < oldest) { delete data.deletedAt[tid]; changed = true; }
+  }
+  if (data.droppedTombstonesBefore && data.droppedTombstonesBefore < oldest) {
+    delete data.droppedTombstonesBefore;
+    changed = true;
+  }
+  return changed;
+}
+
+function boundTombstones(data) {
+  const keys = Object.keys(data.deletedAt);
+  if (keys.length <= MAX_TOMBSTONES) return false;
+  keys.sort((a, b) => data.deletedAt[a] - data.deletedAt[b] || a.localeCompare(b));
+  for (const tid of keys.slice(0, keys.length - MAX_TOMBSTONES)) {
+    data.droppedTombstonesBefore = Math.max(data.droppedTombstonesBefore || 0, data.deletedAt[tid]);
+    delete data.deletedAt[tid];
+  }
+  return true;
+}
+
+function boundUsers() {
+  const evicted = trimOldest(users, MAX_USERS, data => data.activeAt || 0);
+  for (const uid of evicted) delete promptRecords[uid];
+  if (evicted.length) {
+    const ids = new Set(evicted);
+    for (const [key, session] of sessions) if (ids.has(session.uid)) sessions.delete(key);
+  }
+  return evicted.length > 0;
+}
+
+function bucket(uid, at = Date.now()) {
+  const created = !users[uid];
+  const data = users[uid] ||= { activeAt: 0, clearedAllAt: 0, deletedAt: {}, items: {} };
+  data.activeAt = Math.max(data.activeAt || 0, at);
+  if (created) boundUsers();
+  return data;
+}
+
+function boundItems(data, item) {
+  trimOldest(data.items, MAX_ITEMS, value => value.lastWatchedAt);
+  trimOldest(item.episodes, MAX_EPISODES, value => value.lastWatchedAt);
 }
 
 function get(uid, tid) {
@@ -84,7 +141,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   identity ||= require("./watch-titles").watchIdentity(fileKey, next.cid);
   if (!identity.tid) return;
   const tid = resolveTid(identity.tid);
-  const cutoff = cutoffFor(users[uid], tid);
+  const cutoff = Math.max(cutoffFor(users[uid], tid), users[uid]?.droppedTombstonesBefore || 0);
   if (next.a <= cutoff) return;
   const { s = null, e = null } = identity;
   const kind = kindOf(tid) || identity.kind || (e == null ? "movie" : "tv");
@@ -138,13 +195,14 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   sessions.set(key, session);
   if (!session.valid && session.pending < MIN_WATCH_SEC) return;
 
-  const data = bucket(uid);
+  const data = bucket(uid, next.c ?? next.a);
   const entry = data.items[tid] ||= newItem(tid, kind, session.start);
   entry.firstWatchedAt = Math.min(entry.firstWatchedAt, session.start);
   unit = ep ? entry.episodes[ep] ||= empty(session.start) : entry;
-  const wasCompleted = entry.completed;
+  const wasCompleted = unit.completed;
   unitProgress(unit, next, session.pending, session.restart, kind);
   unit.lastFileKey = fileKey;
+  if (ep) unit.lastCid = next.cid || null;
   if (ep) {
     entry.watchedSec += session.pending;
     entry.completed = Object.values(entry.episodes).some(episode => episode.completed);
@@ -157,30 +215,93 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   if (next.a >= entry.lastWatchedAt) {
     Object.assign(entry, { kind, s, e, lastFileKey: fileKey, lastCid: next.cid || null });
   }
+  boundItems(data, entry);
   session.pending = 0;
   session.restart = false;
   session.valid = true;
   save();
-  if (entry.completed !== wasCompleted) changed(uid, tid);
+  if (unit.completed !== wasCompleted) changed(uid, tid);
+}
+
+function episodeTotals(item) {
+  const episodes = Object.values(item.episodes);
+  return {
+    completed: episodes.some(unit => unit.completed),
+    completedAt: Math.max(0, ...episodes.map(unit => unit.completedAt || 0)) || null,
+    watchCount: episodes.reduce((sum, unit) => sum + unit.watchCount, 0)
+  };
+}
+
+function resetUnit(unit, at) {
+  Object.assign(unit, { completed: false, completedAt: null, posMs: 0, progress: 0, rewatching: false, manual: true, lastWatchedAt: at });
+}
+
+function unmarkWatched(uid, tid, s, e, at) {
+  const data = users[uid];
+  const item = data?.items[tid];
+  const key = episodeKey(s, e);
+  const unit = key ? item?.episodes[key] : item;
+  if (!unit) return item || null;
+  const lastFileKey = unit.lastFileKey || (item.e === e ? item.lastFileKey : null);
+  require("./sync").resetWatch(uid, tid, lastFileKey, s, e, at);
+  for (const [sessionKey, session] of sessions) {
+    if (session.uid === uid && session.tid === tid
+      && (!key || episodeKey(session.s, session.e) === key)) sessions.delete(sessionKey);
+  }
+
+  const manualOnly = unit.watchedSec === 0 && unit.posMs === 0;
+  if (manualOnly && (!key || Object.keys(item.episodes).length === 1)) {
+    remove(uid, tid, at);
+    return null;
+  }
+  resetUnit(unit, at);
+  if (!key && item.kind === "tv") {
+    for (const [episode, previous] of Object.entries(item.episodes)) {
+      if (previous.watchedSec === 0 && previous.posMs === 0) delete item.episodes[episode];
+      else resetUnit(previous, at);
+    }
+    Object.assign(item, episodeTotals(item));
+  }
+  if (key) {
+    if (manualOnly) delete item.episodes[key];
+    Object.assign(item, episodeTotals(item));
+    if (key === episodeKey(item.s, item.e)) {
+      const current = Object.entries(item.episodes).sort((a, b) => b[1].lastWatchedAt - a[1].lastWatchedAt)[0];
+      const episode = current ? /^S(\d+)E(\d+)$/.exec(current[0]) : null;
+      const latest = current?.[1] || unit;
+      Object.assign(item, {
+        s: episode ? Number(episode[1]) : null, e: episode ? Number(episode[2]) : null,
+        posMs: latest.posMs, lenMs: latest.lenMs, progress: latest.progress,
+        rewatching: latest.rewatching, lastFileKey: latest.lastFileKey || null, lastCid: latest.lastCid || null
+      });
+    }
+  }
+  data.activeAt = at;
+  item.lastWatchedAt = at;
+  save();
+  changed(uid, tid);
+  return item;
 }
 
 function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } = {}, at = Date.now()) {
   if (!OWNER_RE.test(uid) || !TID_RE.test(tid) || typeof completed !== "boolean") return null;
   tid = resolveTid(tid);
+  if (!completed) return unmarkWatched(uid, tid, s, e, at);
   const kind = kindOf(tid) || (e == null ? "movie" : "tv");
-  const item = bucket(uid).items[tid] ||= newItem(tid, kind, at);
+  const data = bucket(uid, at);
+  const item = data.items[tid] ||= newItem(tid, kind, at);
   const key = episodeKey(s, e);
   const unit = key ? item.episodes[key] ||= empty(at) : item;
   if (completed && !unit.completed) unit.watchCount++;
   Object.assign(unit, { completed, completedAt: completed ? unit.completedAt || at : null, lastWatchedAt: at, manual: true, rewatching: false });
   if (key) {
-    Object.assign(item, { s, e, completed: Object.values(item.episodes).some(episode => episode.completed),
-      completedAt: Math.max(0, ...Object.values(item.episodes).map(episode => episode.completedAt || 0)) || null,
-      watchCount: Object.values(item.episodes).reduce((sum, episode) => sum + episode.watchCount, 0) });
+    Object.assign(item, { s, e, posMs: unit.posMs, lenMs: unit.lenMs, progress: unit.progress,
+      lastFileKey: unit.lastFileKey || null, lastCid: unit.lastCid || null, ...episodeTotals(item) });
   }
   Object.assign(item, { manual: true, lastWatchedAt: at });
   if (cid) item.lastCid = cid;
   if (magnetId && !item.lastFileKey) item.lastFileKey = magnetId + "|";
+  boundItems(data, item);
   save();
   changed(uid, tid);
   return item;
@@ -188,14 +309,17 @@ function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } 
 
 function remove(uid, tid, at = Date.now()) {
   if (!OWNER_RE.test(uid) || (tid && !TID_RE.test(tid))) return;
-  const data = bucket(uid);
+  const data = bucket(uid, at);
   if (tid) {
     tid = resolveTid(tid);
+    pruneTombstones(data, at);
     data.deletedAt[tid] = Math.max(data.deletedAt[tid] || 0, at);
+    boundTombstones(data);
     delete data.items[tid];
   } else {
     data.clearedAllAt = Math.max(data.clearedAllAt || 0, at);
     data.deletedAt = {};
+    delete data.droppedTombstonesBefore;
     data.items = {};
   }
   for (const [key, session] of sessions) if (session.uid === uid && (!tid || session.tid === tid)) sessions.delete(key);
@@ -217,14 +341,15 @@ function markPrompt(uid, tid, dismissed) {
   }
   if (dismissed || item?.kind === "tv") {
     const prompts = promptRecords[uid] ||= {};
-    prompts[tid] = { count: Math.max(item?.promptedCount || 0, record?.count || 0), dismissed };
+    prompts[tid] = { count: Math.max(item?.promptedCount || 0, record?.count || 0), dismissed, at: Date.now() };
+    trimOldest(prompts, MAX_PROMPTS, value => value.at || 0);
   }
   save();
   return true;
 }
 
 function prompted(uid) {
-  const out = { ...promptRecords[uid] };
+  const out = Object.fromEntries(Object.entries(promptRecords[uid] || {}).map(([tid, { count, dismissed }]) => [tid, { count, dismissed }]));
   for (const item of all(uid)) {
     if (item.promptedCount || item.promptDismissed) out[item.tid] = {
       count: Math.max(item.promptedCount, out[item.tid]?.count || 0),
@@ -277,6 +402,7 @@ function mergeAlias(alias, target) {
       };
     }
     delete data.items[alias];
+    if (data.items[target]) boundItems(data, data.items[target]);
     delete data.deletedAt[alias];
     changed = true;
   }
@@ -286,7 +412,8 @@ function mergeAlias(alias, target) {
     const current = prompts[target];
     prompts[target] = {
       count: Math.max(source.count, current?.count || 0),
-      dismissed: source.dismissed || Boolean(current?.dismissed)
+      dismissed: source.dismissed || Boolean(current?.dismissed),
+      at: Math.max(source.at || 0, current?.at || 0)
     };
     delete prompts[alias];
     changed = true;
@@ -310,12 +437,29 @@ for (const tid of storedIds) {
   if (TID_RE.test(tid) && resolveTid(tid) !== tid) mergeAlias(tid, resolveTid(tid));
 }
 onAliasLinked(mergeAlias);
-setInterval(() => {
-  const cutoff = Date.now() - SESSION_MS;
+function sweep(now = Date.now()) {
+  let dirty = false;
+  const cutoff = now - SESSION_MS;
   for (const [key, session] of sessions) if (session.receivedAt < cutoff) sessions.delete(key);
-}, 60_000).unref();
+  for (const data of Object.values(users)) if (pruneTombstones(data, now)) dirty = true;
+  if (dirty) save();
+}
+
+let trimmed = false;
+for (const data of Object.values(users)) {
+  data.activeAt ||= Object.values(data.items).reduce((latest, item) => Math.max(latest, item.lastWatchedAt), data.clearedAllAt || 0);
+  for (const item of Object.values(data.items)) if (trimOldest(item.episodes, MAX_EPISODES, unit => unit.lastWatchedAt).length) trimmed = true;
+  if (trimOldest(data.items, MAX_ITEMS, item => item.lastWatchedAt).length) trimmed = true;
+  if (boundTombstones(data)) trimmed = true;
+}
+for (const prompts of Object.values(promptRecords)) {
+  if (trimOldest(prompts, MAX_PROMPTS, value => value.at || 0).length) trimmed = true;
+}
+if (boundUsers() || trimmed) save();
+sweep();
+setInterval(sweep, 60_000).unref();
 
 module.exports = {
   OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, onWatchProgress,
-  markWatched, remove, markPrompt, prompted, onChange
+  markWatched, remove, markPrompt, prompted, onChange, episodeKey, sweep
 };

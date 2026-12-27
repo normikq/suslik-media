@@ -149,4 +149,4 @@ async function libraryLocations() {
   };
 }
 
-module.exports = { collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };
+module.exports = { episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };

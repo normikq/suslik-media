@@ -277,7 +277,6 @@ void Library::checkSession(std::function<void(std::optional<bool>)> done) {
         applyProfile(s.authenticated ? s.user : std::nullopt);
         m_sync.setUserId(s.authenticated && s.user ? std::optional<QString>(s.user->id) : std::nullopt);
         emit sessionChanged(s);
-        if (s.authenticated) refreshRatingsSummary();
         setAuth(s.authenticated ? 1 : 0);
         done(s.authenticated);
     });
@@ -307,7 +306,8 @@ void Library::startDeviceAuth() {
 }
 
 void Library::openPairingPage() {
-    if (m_pairing) QDesktopServices::openUrl(QUrl(m_pairing->url));
+    if (m_pairing && !QDesktopServices::openUrl(QUrl(m_pairing->url)))
+        emit loginFinished(tx(S("mine_tabs.browser_error")));
 }
 
 void Library::pollDeviceAuth() {
@@ -344,9 +344,6 @@ void Library::cancelDeviceAuth() {
 
 void Library::logout() {
     ++m_sessionGeneration;
-    ++m_ratingsGeneration;
-    m_ratingsSummary = {};
-    m_ratingsEtag.reset();
     emit sessionChanged(SessionInfo{});
     m_api.post(S("/api/logout"), {}, [](const ApiResult &) {});
     m_api.setDeviceToken(std::nullopt);
@@ -840,15 +837,6 @@ QString Library::posterPath(const QStringList &queries) {
         break; // ответа ждём по порядку: следующий запрос — только если у этого постера нет
     }
     return {};
-}
-
-void Library::refreshRatingsSummary() {
-    const auto generation = ++m_ratingsGeneration;
-    m_api.getIfChanged(S("/api/ratings/summary"), m_ratingsEtag, [this, generation](const ApiResult &result) {
-        if (generation != m_ratingsGeneration || !result.ok() || result.code == 304) return;
-        m_ratingsSummary = result.json;
-        m_ratingsEtag = result.etag;
-    });
 }
 
 void Library::lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,

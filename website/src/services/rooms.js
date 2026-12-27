@@ -6,7 +6,7 @@ const stats = require("./stats");
 const history = require("./history");
 const ratings = require("./ratings");
 const { getUser } = require("./users");
-const { roomFileTid } = require("./watch-titles");
+const { roomFileTid, episodeOf } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -205,9 +205,12 @@ function watchActivity(room) {
   function movie(file) {
     if (!file) return null;
     const tid = roomFileTid(file);
+    const episode = episodeOf(file.key.slice(file.key.indexOf("|") + 1));
     const viewers = [];
     if (tid) for (const user of visible) {
-      const completed = Boolean(history.get(user.id, tid)?.completed);
+      const item = history.get(user.id, tid);
+      const watched = item?.kind === "tv" && episode ? item.episodes[history.episodeKey(episode.season, episode.episode)] : item;
+      const completed = Boolean(watched?.completed);
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }

@@ -98,10 +98,11 @@ void RatingsModel::markWatched(const QString &tid, bool completed, const QString
     if (season >= 0) body.insert(u"s"_s, season);
     if (episode >= 0) body.insert(u"e"_s, episode);
     m_api.post(u"/api/history/"_s + encoded(tid) + u"/watched"_s, body,
-        [self = QPointer(this), session = m_session, tid](const core::ApiResult &result) {
+        [self = QPointer(this), session = m_session, tid, completed](const core::ApiResult &result) {
             if (!self || self->m_session != session) return;
             self->report(result);
             if (!result.ok()) return;
+            if (!completed) emit self->progressReset();
             if (self->m_tid == tid || self->m_detail.value(u"tid"_s).toString() == tid) self->loadTitle(tid);
             emit self->historyChanged();
         });
@@ -131,12 +132,12 @@ void RatingsModel::checkPrompt(const QString &tid, const QString &title, quint64
     });
 }
 
-void RatingsModel::dismiss() {
+void RatingsModel::dismiss(bool permanent) {
     const QString tid = m_prompt.value(u"tid"_s).toString();
     if (tid.isEmpty()) return;
     m_prompt = {};
     emit promptChanged();
-    m_api.post(rating(tid) + u"/prompt-seen"_s, {{u"dismissed"_s, true}}, [](const core::ApiResult &) {});
+    if (permanent) m_api.post(rating(tid) + u"/prompt-seen"_s, {{u"dismissed"_s, true}}, [](const core::ApiResult &) {});
 }
 
 } // namespace suslik::app

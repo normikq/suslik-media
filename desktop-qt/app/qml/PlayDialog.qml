@@ -15,7 +15,7 @@ Sheet {
     readonly property var watchedUnit: {
         const watched = ratingsModel.detail.watched
         if (!watched || m.kind !== 1) return watched
-        return watched.episodes?.["S" + m.seasonNumber() + "E" + m.episodeNumber()]
+        return watched.episodes?.["S" + m.seasonNumber + "E" + m.episodeNumber]
     }
     signal changeVersion(string title, var ids)
     maxWidth: m.kind === 2 ? 660 : 1030
@@ -472,7 +472,7 @@ Sheet {
                     PillButton {
                         visible: ratingsModel.discordAccount && !!ratingsModel.detail.tid
                         text: Ui.tx(d.watchedUnit?.completed ? "mine_tabs.unmark" : "mine_tabs.mark")
-                        onClicked: ratingsModel.markWatched(ratingsModel.detail.tid, !d.watchedUnit?.completed, m.heading, m.magnetId, m.seasonNumber(), m.episodeNumber())
+                        onClicked: ratingsModel.markWatched(ratingsModel.detail.tid, !d.watchedUnit?.completed, m.heading, m.magnetId, m.seasonNumber, m.episodeNumber)
                     }
                     PillButton {
                         visible: ratingsModel.discordAccount && !!ratingsModel.detail.myRating

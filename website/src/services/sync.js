@@ -158,7 +158,7 @@ function apply(owner, body, now = Date.now(), meta) {
     at = Math.min(at, now);
     if (at < oldest) continue;
     const old = d.w.get(key);
-    if (old && old.a > at) continue;
+    if (old && (old.a > at || (old.reset && old.a === at))) continue;
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
     d.w.set(key, next);
@@ -247,6 +247,30 @@ function lookup(owner, q = {}) {
   return { progress: getProgress(owner, key, cid), trackChoice: getTracks(owner, trackKey, cid) };
 }
 
+// Keep a newer zero position so already synced clients can replace their local
+// resume markers and older pushes cannot restore a position after unmarking.
+function resetWatch(owner, tid, fileKey, season, episode, at = Date.now()) {
+  const data = users.get(owner);
+  if (!data) return;
+  const { roomFileTid, episodeOf } = require("./watch-titles");
+  let updated = false;
+  for (const [key, value] of data.w) {
+    const sameFile = key === fileKey;
+    if (!sameFile && roomFileTid({ key, canonical_id: value.cid }) !== tid) continue;
+    if (!sameFile && episode != null) {
+      const unit = episodeOf(key.slice(key.indexOf("|") + 1));
+      if (unit?.episode !== episode || (unit.season ?? 1) !== (season ?? 1)) continue;
+    }
+    Object.assign(value, { p: 0, a: at, c: at, u: at, reset: true });
+    updated = true;
+  }
+  if (updated) {
+    bucket(owner, true, at);
+    data.ci = null;
+    persist();
+  }
+}
+
 /** Удалить всё, чем не пользовались дольше срока. Возвращает, сколько записей удалено. */
 function sweep(now = Date.now()) {
   const oldest = now - idleMs();
@@ -293,6 +317,7 @@ module.exports = {
   getTracks,
   lookup,
   sweep,
+  resetWatch,
   dropMagnet,
   OWNER_RE,
   _reset

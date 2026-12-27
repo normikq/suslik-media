@@ -396,7 +396,7 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=45">
+<link rel="stylesheet" href="redesign.css?v=46">
 <link rel="stylesheet" href="recap.css?v=3">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
@@ -737,7 +737,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
 </main>
 <script src="searchcore.js"></script>
 <script src="recap.js?v=4"></script>
-<script src="mine-tabs.js?v=1"></script>
+<script src="mine-tabs.js?v=2"></script>
 <script>
 
 const $ = id => document.getElementById(id);
@@ -758,7 +758,14 @@ async function api(path, options={}) {
 }
 const mineTabs = SMMine({
   api, url: apiUrl, t: (key, params) => tr("mine_tabs." + key, params),
-  open: openMineItem, search: searchMineItem, login: discordStartUrl, notify: showToast
+  open: openMineItem, search: searchMineItem, login: discordStartUrl, notify: showToast,
+  watchChanged: async () => {
+    if(watchTask) await watchTask;
+    watchMapAt=0;
+    await loadWatch();
+    const sheet=$("playSheet");
+    if(sheet?.classList.contains("open")) psWatchInfo(sheet);
+  }
 });
 function showApp(authenticated) { if (!authenticated) { recap.setSession({}); mineTabs.setSession(null); } document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
 // In the app (1.2+) the library is native: the hidden web copy is not loaded at all.

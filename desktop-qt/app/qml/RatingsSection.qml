@@ -5,7 +5,10 @@ Flickable {
     signal openEntry(var entry)
     signal find(string title)
     function focusSearch() { field.input.forceActiveFocus() }
-    function reload() { ratingsModel.load(sorts[sortIndex], field.text) }
+    function reload() {
+        account = ratingsModel.discordAccount
+        ratingsModel.load(sorts[sortIndex], field.text)
+    }
     property int sortIndex: 0
     readonly property var sorts: ["score_desc", "recent", "score_asc"]
     contentHeight: body.implicitHeight + 32
@@ -23,7 +26,7 @@ Flickable {
             if (!ratingsModel.discordAccount) view.account = false
         }
     }
-    property bool account: ratingsModel.discordAccount
+    property bool account: false
 
     Timer { id: queryTimer; interval: 300; onTriggered: view.reload() }
 
@@ -32,8 +35,7 @@ Flickable {
         x: 36
         width: view.width - 72
         spacing: 12
-        Text { visible: !ratingsModel.discordAccount; text: Ui.tx("mine_tabs.sign_in_hint"); width: parent.width; wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.onest }
-        PillButton { visible: !ratingsModel.discordAccount; text: Ui.tx("mine_tabs.login"); onClicked: lib.startDeviceAuth() }
+        WatchSignIn { visible: !ratingsModel.discordAccount; width: parent.width }
         Flow {
             width: parent.width
             visible: ratingsModel.discordAccount

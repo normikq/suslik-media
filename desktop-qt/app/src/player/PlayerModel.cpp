@@ -1929,7 +1929,11 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     if (len > 0 && double(t) / double(len) > 0.9 && !m_preview) {
         m_rateKey = key;
         m_rateTitle = m_req.seriesTitle.value_or(m_req.title);
-        if (m_req.collection) m_rateTitle = key.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1);
+        if (m_req.collection) {
+            const QString title = m_req.presence.value(i < 0 ? m_index : i).title;
+            const QString file = key.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1);
+            m_rateTitle = title.isEmpty() ? cleanCollectionFilmTitle(file) : title;
+        }
     }
     const bool done = len > 0 && t > len - 15000;
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
