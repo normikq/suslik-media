@@ -53,35 +53,159 @@ Item {
         onTriggered: Ui.trimMemory()
     }
 
-    Row {
-        id: mineTabs
+    property int prevMineTab: 0
+    function selectMineTab(t) {
+        if (t === mineTab) return
+        prevMineTab = mineTab
+        mineTab = t
+    }
+
+    Column {
+        id: mineHeader
         visible: v.mine
-        x: 36; y: 20
-        spacing: 8
-        Repeater {
-            model: ["favorites", "history", "ratings"]
-            PillButton {
-                required property int index
-                required property string modelData
-                text: Ui.tx("mine_tabs." + modelData)
-                active: v.mineTab === index
-                onClicked: v.mineTab = index
+        x: 36; y: 18
+        width: parent.width - 72
+        spacing: 14
+
+        Text {
+            text: Ui.tx("sidebar.moya_mediateka")
+            color: Theme.text
+            font.family: Theme.unbounded
+            font.weight: Font.Medium
+            font.pixelSize: 24
+        }
+
+        Item {
+            width: parent.width
+            height: 36
+
+            // Нижняя разделительная линия под вкладками
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 1
+                color: Theme.line
+            }
+
+            Row {
+                id: tabRow
+                anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                spacing: 26
+                Repeater {
+                    id: tabRep
+                    model: ["favorites", "history", "ratings"]
+                    Btn {
+                        id: tabBtn
+                        required property int index
+                        required property string modelData
+                        readonly property bool active: v.mineTab === index
+                        hoverUp: 1
+                        width: tabLabel.implicitWidth + 4
+                        height: parent.height
+                        onClicked: v.selectMineTab(index)
+
+                        Text {
+                            id: tabLabel
+                            anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 4 }
+                            text: Ui.tx("mine_tabs." + tabBtn.modelData)
+                            color: tabBtn.active ? Theme.text : tabBtn.hovered ? "#D6DBE4" : Theme.muted
+                            font.family: Theme.onest
+                            font.weight: tabBtn.active ? Font.Medium : Font.Normal
+                            font.pixelSize: 14
+                            Behavior on color { ColorAnimation { duration: 180 } }
+                        }
+                    }
+                }
+            }
+
+            // Плавно скользящее подчёркивание активной вкладки
+            Rectangle {
+                readonly property Item targetTab: tabRep.count > v.mineTab ? tabRep.itemAt(v.mineTab) : null
+                x: targetTab ? targetTab.x : 0
+                width: targetTab ? targetTab.width : 0
+                anchors.bottom: parent.bottom
+                height: 2
+                radius: 1
+                z: 2
+                color: Theme.accent
+                Behavior on x { NumberAnimation { duration: Theme.simple ? 0 : 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+                Behavior on width { NumberAnimation { duration: Theme.simple ? 0 : 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+            }
+
+            // Правое действие для «Истории»: Очистить историю
+            Btn {
+                id: clearHistoryBtn
+                readonly property bool shown: v.mineTab === 1 && historyModel.discordAccount
+                opacity: shown ? 1 : 0
+                visible: opacity > 0
+                enabled_: shown
+                Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 200 } }
+                anchors { right: parent.right; top: parent.top; topMargin: 2 }
+                hoverUp: 1
+                width: clearRow.implicitWidth + 8
+                height: 28
+                onClicked: historySection.toggleClearConfirm()
+                Row {
+                    id: clearRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Icon {
+                        name: "trash"; size: 14
+                        color: clearHistoryBtn.hovered ? Theme.text : Theme.muted
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: Ui.tx("mine_tabs.clear")
+                        color: clearHistoryBtn.hovered ? Theme.text : Theme.muted
+                        font.family: Theme.onest; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                }
+            }
+
+            // Правая сводка для «Моих оценок»
+            Text {
+                readonly property bool shown: v.mineTab === 2 && ratingsModel.discordAccount && ratingsSection.summaryCount > 0
+                opacity: shown ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 200 } }
+                anchors { right: parent.right; top: parent.top; topMargin: 5 }
+                text: Ui.tx("mine_tabs.summary", { count: ratingsSection.summaryCount, avg: ratingsSection.summaryAverage.toFixed(1) })
+                color: Theme.muted
+                font.family: Theme.onest
+                font.pixelSize: 13
             }
         }
     }
 
     HistorySection {
         id: historySection
-        anchors { top: mineTabs.bottom; topMargin: 14; left: parent.left; right: parent.right; bottom: parent.bottom }
-        visible: v.mine && v.mineTab === 1
+        anchors { top: mineHeader.bottom; topMargin: 18; left: parent.left; right: parent.right; bottom: parent.bottom }
+        active: v.mine && v.mineTab === 1
+        opacity: active ? 1 : 0
+        visible: opacity > 0
+        enabled: active
+        transform: Translate {
+            x: Theme.simple ? 0 : (historySection.active ? 0 : (v.mineTab > 1 ? -18 : 18))
+            Behavior on x { NumberAnimation { duration: Theme.simple ? 0 : 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+        }
+        Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 220; easing.type: Easing.OutCubic } }
         onOpenEntry: entry => v.entryRequested(entry)
         onFind: title => v.findRequested(title)
     }
 
     RatingsSection {
         id: ratingsSection
-        anchors { top: mineTabs.bottom; topMargin: 14; left: parent.left; right: parent.right; bottom: parent.bottom }
-        visible: v.mine && v.mineTab === 2
+        anchors { top: mineHeader.bottom; topMargin: 18; left: parent.left; right: parent.right; bottom: parent.bottom }
+        active: v.mine && v.mineTab === 2
+        opacity: active ? 1 : 0
+        visible: opacity > 0
+        enabled: active
+        transform: Translate {
+            x: Theme.simple ? 0 : (ratingsSection.active ? 0 : 18)
+            Behavior on x { NumberAnimation { duration: Theme.simple ? 0 : 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+        }
+        Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 220; easing.type: Easing.OutCubic } }
         onOpenEntry: entry => v.entryRequested(entry)
         onFind: title => v.findRequested(title)
     }
@@ -89,8 +213,16 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.topMargin: v.mine ? mineTabs.y + mineTabs.height : 0
-        visible: !v.mine || v.mineTab === 0
+        anchors.topMargin: v.mine ? mineHeader.y + mineHeader.height : 0
+        readonly property bool shown: !v.mine || v.mineTab === 0
+        opacity: shown ? 1 : 0
+        visible: opacity > 0
+        enabled: shown
+        transform: Translate {
+            x: Theme.simple || !v.mine ? 0 : (flick.shown ? 0 : -18)
+            Behavior on x { NumberAnimation { duration: Theme.simple ? 0 : 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+        }
+        Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 220; easing.type: Easing.OutCubic } }
         contentHeight: content.height + 28 + 40
         clip: true
         boundsBehavior: Flickable.StopAtBounds
