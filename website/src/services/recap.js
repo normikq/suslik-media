@@ -6,6 +6,7 @@ const config = require("../config");
 const stats = require("./stats");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 const { localParts, recapWindow } = require("../utils/recap-session");
+const { all: ratingsOf } = require("./ratings");
 const { getUser } = require("./users");
 
 const HOUR = 3600_000;
@@ -344,8 +345,15 @@ function cachedRecap(uid, year, tz, scans) {
 
 async function getRecap(uid, year, tz = null) {
   const recap = await cachedRecap(uid, year, tz);
+  const scores = [...ratingsOf(uid).values()].filter(rating =>
+    Number.isFinite(rating.ua) && localParts(rating.ua, tz || "UTC").year === year
+  );
   return {
     ...recap,
+    ratingsSummary: {
+      count: scores.length,
+      average: scores.length ? Math.round(scores.reduce((sum, rating) => sum + rating.s, 0) * 10 / scores.length) / 10 : null
+    },
     peers: recap.peers.map(({ uid: peerId, watchedSec }) => {
       const peer = getUser(peerId);
       return peer?.recap_opt_out

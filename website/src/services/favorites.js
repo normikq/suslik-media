@@ -8,6 +8,7 @@ const { removeChecker, ownerChecker, isLibraryAdmin } = require("./downloads");
 const aiTitle = require("./aititle");
 const { shelfOf } = require("./shelf");
 const stats = require("./stats");
+const { resolveTid } = require("./titles");
 
 // ---- Избранное -------------------------------------------------------------------------------
 // У каждого владельца своё избранное: отмеченные раздачи показываются в библиотеке первыми.
@@ -54,6 +55,7 @@ function withRemovable(data, req) {
       const suggested = aiTitle.resultFor(m.id);
       return {
         ...m,
+        tid: resolveTid(m.tid || "magnet:" + m.id),
         canRemove: canRemove(m.id, m.statusCode),
         favorite: Boolean(fav && fav.has(String(m.id))),
         mine: Boolean(mine && mine.has(String(m.id))), // в «Моих фильмах» (services/shelf.js)

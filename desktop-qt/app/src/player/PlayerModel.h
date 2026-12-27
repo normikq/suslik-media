@@ -249,6 +249,7 @@ signals:
     void flashed(const QString &text);
     /// Плеер закрылся (окно убирает экран плеера).
     void closed();
+    void ratePromptRequested(const QString &tid, const QString &title);
     /// Выбор после перемотки: внешний мир (SMTC) обновляет полосу.
     void seeked();
 
@@ -326,6 +327,7 @@ private:
     std::optional<core::CustomTrack> m_preview;
     QList<core::CustomTrack> m_variantCustom;
     QString m_poster;
+    QString m_rateKey, m_rateTitle;
     QList<Entry> m_queue;
     QHash<int, Sides> m_sidecars;
     QHash<int, QList<std::function<void(const Sides &)>>> m_sidecarWaiters;

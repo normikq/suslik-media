@@ -2,7 +2,8 @@
 
 const axios = require("axios");
 const config = require("../config");
-const stats = require("./stats");
+const { identify, resolveTid } = require("./titles");
+const { collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
@@ -91,16 +92,17 @@ async function buildLibrary(gen = libraryGen) {
   let cacheChanged = false;
 
   for (const m of normalized) {
-    if (stats.enabled && m.name !== `Magnet ${m.id}`) stats.identify({ magnetId: m.id, name: m.name });
-    if (isReady(m) && treeCache.has(m.id)) {
-      m.files = treeCache.get(m.id);
-      continue;
-    }
-    m.files = fetched.get(m.id) || [];
-    if (isReady(m) && m.files.length) {
+    const cached = isReady(m) && treeCache.get(m.id);
+    m.files = cached || fetched.get(m.id) || [];
+    if (!cached && isReady(m) && m.files.length) {
       treeCache.set(m.id, m.files);
       cacheChanged = true;
     }
+    const ai = require("./aititle").resultFor(m.id);
+    m.tid = resolveTid(identify({
+      magnetId: m.id, name: m.name === `Magnet ${m.id}` ? null : m.name,
+      kind: releaseKind(m, ai), skipRaw: collectionOf(m, ai)
+    }));
   }
 
   // Forget trees of magnets that were deleted from the account.
@@ -164,7 +166,15 @@ async function getLibrary() {
   }
 }
 
+function watchMagnet(id) {
+  id = Number(id);
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  return libraryLastGood?.magnets.find(magnet => magnet.id === id)
+    || (treeCache.has(id) ? { id, files: treeCache.get(id) } : null);
+}
+
 module.exports = {
+  watchMagnet,
   libraryChanged,
   buildLibrary,
   getLibrary,

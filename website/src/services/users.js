@@ -73,6 +73,15 @@ async function setRecapOptOut(id, enabled) {
   return true;
 }
 
+async function setRatingsPrivate(id, value) {
+  const user = usersMap.get(id);
+  if (!user || typeof value !== "boolean") return false;
+  user.ratings_private = value;
+  saveUsers();
+  await saveUsers.flushAsync();
+  return true;
+}
+
 function getUserByDiscordId(discordId) {
   const dId = String(discordId);
   for (const u of usersMap.values()) {
@@ -241,7 +250,8 @@ function pollDevicePairing(code) {
             name: user.name,
             username: user.username,
             avatar: user.avatar,
-            role: user.role
+            role: user.role,
+            ratings_private: user.ratings_private === true
           }
         : null
     };
@@ -324,6 +334,7 @@ module.exports = {
   SHARED_USER,
   getUser,
   setRecapOptOut,
+  setRatingsPrivate,
   getUserByDiscordId,
   findOrCreateUser,
   touchUser,

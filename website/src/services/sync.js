@@ -2,6 +2,8 @@
 
 const config = require("../config");
 const stats = require("./stats");
+const history = require("./history");
+const { watchIdentity } = require("./watch-titles");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 
 // ---- Синхронизация просмотра по аккаунту Discord ---------------------------------------------------------------
@@ -160,7 +162,9 @@ function apply(owner, body, now = Date.now(), meta) {
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
     d.w.set(key, next);
-    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), meta);
+    const identity = watchIdentity(key, next.cid);
+    history.onWatchProgress(owner, key, old, next, identity);
+    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid });
     touch(d, "m" + m[1], now);
     touch(d, "*", now);
     nw++;

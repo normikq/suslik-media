@@ -289,6 +289,7 @@ PlayerModel::~PlayerModel() {
 
 void PlayerModel::start(PlayModel *from) {
     if (!from || !m_lib) return;
+    if (m_closing) finishClose();
     m_req = from->request();
     m_preview.reset();
     m_poster = from->poster();
@@ -296,6 +297,7 @@ void PlayerModel::start(PlayModel *from) {
 }
 
 void PlayerModel::startPreview(const QString &video, const QString &audio, qint64 offsetMs, const QString &title) {
+    if (m_closing) finishClose();
     PlayRequest r;
     r.url = video;
     r.title = title;
@@ -325,6 +327,8 @@ void PlayerModel::begin() {
     // новый фильм, пока прежний ещё улетает: прежний сеанс сначала закрывается до конца
     if (m_closing) finishClose();
     Reserve::proxy(m_lib ? &m_lib->api() : nullptr);
+    m_rateKey.clear();
+    m_rateTitle.clear();
     m_engine->handle(); // ядро mpv — до первого кадра: вывод в окне берёт его готовым
     m_open = true;
     m_closing = false;
@@ -923,6 +927,21 @@ void PlayerModel::finishClose() {
     emit stateChanged();
     emit statusChanged();
     emit closed();
+    if (!m_rateKey.isEmpty() && m_lib && m_lib->sync().userId()) {
+        const QString title = m_rateTitle;
+        const QString tid = m_req.tid;
+        const bool sameMember = !m_req.collection || m_rateKey == m_req.watchKeys.value(m_req.startIndex);
+        if (!tid.isEmpty() && sameMember) {
+            emit ratePromptRequested(tid, title);
+        } else {
+            const QString query = m_req.collection ? m_rateKey.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1)
+                : m_req.posterQueries.value(0, title);
+            m_lib->lookupWatchTitle(m_req.magnetId, query, m_req.series, m_req.collection,
+                [self = QPointer(this), generation = m_gen, title](const QString &resolved) {
+                    if (self && self->m_gen == generation && !resolved.isEmpty()) emit self->ratePromptRequested(resolved, title);
+                });
+        }
+    }
     PlayerLog::write(S("player closed"));
 }
 
@@ -1907,6 +1926,11 @@ QString PlayerModel::watchKey(int i) const {
 void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     const QString key = watchKey(i);
     if (key.isEmpty() || !m_lib || t < 5000) return;
+    if (len > 0 && double(t) / double(len) > 0.9 && !m_preview) {
+        m_rateKey = key;
+        m_rateTitle = m_req.seriesTitle.value_or(m_req.title);
+        if (m_req.collection) m_rateTitle = key.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1);
+    }
     const bool done = len > 0 && t > len - 15000;
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
     m_lib->noteWatch(key, done ? len : t, len, cid);

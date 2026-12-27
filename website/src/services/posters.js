@@ -4,7 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const config = require("../config");
-const stats = require("./stats");
+const { identify, resolveTid, upsertTitleFromTmdb } = require("./titles");
+const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
 
@@ -173,7 +174,7 @@ async function addBannerExtras(body, match, rawQuery) {
   const runtime = Number(details?.runtime) || Number(Array.isArray(details?.episode_run_time) ? details.episode_run_time[0] : 0) || 0;
   if (runtime > 0 && runtime < 1000) body.runtime = Math.round(runtime);
   if (Number(details?.number_of_seasons) > 0) body.seasons = Number(details.number_of_seasons);
-  stats.upsertTitleFromTmdb(rawQuery, details, body, match);
+  upsertTitleFromTmdb(rawQuery, details, body, match);
 }
 
 // Сезон, который смотрят (&season=N): год выхода, описание и рейтинг этого сезона вместо сведений о первом.
@@ -197,21 +198,30 @@ function applySeason(body, data, season) {
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
 
 async function searchPoster(rawQuery, opts = {}) {
-  const type = opts.type === "tv" ? "tv" : null;
-  const base = await searchBase(rawQuery, type);
-  if (base.ref) {
-    stats.upsertTitleFromTmdb(rawQuery, null, base.body, base.ref, { magnetId: opts.magnetId, cid: opts.cid });
+  const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
+  let base;
+  try {
+    base = await searchBase(rawQuery, type);
+  } catch (error) {
+    if (!opts.magnetId || !(error.status >= 500)) throw error;
+    const { fileName, ...context } = posterIdentity(rawQuery, opts);
+    return { poster: null, tid: resolveTid(identify({ ...context, name: fileName || rawQuery, kind: type })), lookupUnavailable: true };
   }
-  if (!opts.hero || !base.ref) return base.body;
+  const { fileName, ...context } = posterIdentity(rawQuery, opts, base.ref);
+  const tid = base.ref
+    ? upsertTitleFromTmdb(fileName || rawQuery, null, base.body, base.ref, context)
+    : identify({ ...context, name: fileName || rawQuery, kind: type });
+  const result = body => ({ ...body, tid: resolveTid(tid) });
+  if (!opts.hero || !base.ref) return result(base.body);
   const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
   const key = season ? `${base.ck}|s${season}` : base.ck;
   const hit = heroCache.get(key);
   if (hit && Date.now() - hit.at < POSTER_HIT_TTL_MS) {
     heroCache.delete(key);
     heroCache.set(key, hit);
-    return hit.body;
+    return result(hit.body);
   }
-  if (heroInflight.has(key)) return heroInflight.get(key);
+  if (heroInflight.has(key)) return result(await heroInflight.get(key));
   const job = (async () => {
     const body = { ...base.body };
     const [, seasonData] = await Promise.all([addBannerExtras(body, base.ref, rawQuery), season ? fetchSeason(base.ref, season) : null]);
@@ -223,7 +233,7 @@ async function searchPoster(rawQuery, opts = {}) {
     return body;
   })().finally(() => heroInflight.delete(key));
   heroInflight.set(key, job);
-  return job;
+  return result(await job);
 }
 
 async function searchBase(rawQuery, type) {
@@ -239,7 +249,7 @@ async function searchBase(rawQuery, type) {
     throw err;
   }
 
-  const ck = type ? `tv\0${query.toLowerCase()}` : query.toLowerCase();
+  const ck = type ? `${type}\0${query.toLowerCase()}` : query.toLowerCase();
   const hit = posterLookupCache.get(ck);
   const hitTtl = hit?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
   if (hit && Date.now() - hit.at < hitTtl) {
@@ -278,7 +288,8 @@ async function searchBase(rawQuery, type) {
         }
       }
       if (!year && !type) return null;
-      const endpoints = type ? [["tv", "first_air_date_year"]] : [["movie", "primary_release_year"], ["tv", "first_air_date_year"]];
+      const endpoints = [["movie", "primary_release_year"], ["tv", "first_air_date_year"]]
+        .filter(([endpoint]) => !type || type === endpoint);
       for (const [endpoint, yearParam] of endpoints) {
         try {
           const response = await axios.get(`https://api.themoviedb.org/3/search/${endpoint}`, {

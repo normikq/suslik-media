@@ -2,6 +2,8 @@
 #include "src/ImageProvider.h"
 #include "src/Library.h"
 #include "src/RecapModel.h"
+#include "src/HistoryModel.h"
+#include "src/RatingsModel.h"
 #include "src/LibraryPage.h"
 #include "src/DownloadsModel.h"
 #include "src/PlayModel.h"
@@ -119,6 +121,13 @@ int main(int argc, char *argv[]) {
     core::CloudSync sync(api);
     app::Library library(api, sync);
     app::RecapModel recap(library);
+    app::HistoryModel history(api);
+    app::RatingsModel ratings(api);
+    QObject::connect(&library, &app::Library::sessionChanged, &history, &app::HistoryModel::applySession);
+    QObject::connect(&library, &app::Library::sessionChanged, &ratings, &app::RatingsModel::applySession);
+    QObject::connect(&ratings, &app::RatingsModel::ratingsChanged, &library, &app::Library::refreshRatingsSummary);
+    QObject::connect(&ratings, &app::RatingsModel::ratingsChanged, &history, &app::HistoryModel::refresh);
+    QObject::connect(&ratings, &app::RatingsModel::historyChanged, &history, &app::HistoryModel::refresh);
     app::Ui ui(QStringLiteral(SM_VERSION), !site.isEmpty());
     app::Updater updater(api, QStringLiteral(SM_VERSION));
     app::Prefs prefs(api, updater);
@@ -126,6 +135,8 @@ int main(int argc, char *argv[]) {
     // Плеер один на программу: экран плеера поверх медиатеки, mpv создаётся при первом фильме.
     app::PlayerModel player;
     player.setLibrary(&library);
+    QObject::connect(&player, &app::PlayerModel::ratePromptRequested, &ratings, &app::RatingsModel::requestPrompt);
+    QObject::connect(&player, &app::PlayerModel::closed, &history, &app::HistoryModel::refresh);
     app::WindowMode windowMode;
     app::MpvInstall mpvInstall(site);
     // «Вместе»: комната и плеер в ней (до MediaSession — у Discord «Смотрит вместе»)
@@ -193,6 +204,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("Ui"), &ui);
     engine.rootContext()->setContextProperty(QStringLiteral("lib"), &library);
     engine.rootContext()->setContextProperty(QStringLiteral("recap"), &recap);
+    engine.rootContext()->setContextProperty(QStringLiteral("historyModel"), &history);
+    engine.rootContext()->setContextProperty(QStringLiteral("ratingsModel"), &ratings);
     engine.rootContext()->setContextProperty(QStringLiteral("prefs"), &prefs);
     engine.rootContext()->setContextProperty(QStringLiteral("updater"), &updater);
     engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);

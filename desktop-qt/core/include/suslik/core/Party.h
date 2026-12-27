@@ -122,6 +122,22 @@ struct PartyState {
     bool operator==(const PartyState &o) const = default;
 };
 
+struct PartyViewer {
+    QString name;
+    bool watched = false;
+    int score = 0;
+};
+
+struct PartyWatchTitle {
+    QString key, name;
+    QList<PartyViewer> viewers;
+};
+
+struct PartyWatchActivity {
+    PartyWatchTitle current;
+    QList<PartyWatchTitle> candidates;
+};
+
 /// Комната из JSON сервера. Поля, которых нет, — пустые: merge их не трогает.
 struct RoomUpdate {
     std::optional<QString> id, hostId, hostKey;
@@ -131,13 +147,14 @@ struct RoomUpdate {
     std::optional<PartyState> state;
     std::optional<QList<PartyMember>> members;
     std::optional<QList<VariantOffset>> variantOffsets;
+    std::optional<PartyWatchActivity> watchActivity;
     /// state.server_time: ещё одна точка для часов. 0 — нет.
     qint64 serverTime = 0;
 };
 
 /// Событие потока комнаты (`/api/rooms/<id>/events`).
 struct PartyEvent {
-    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary };
+    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity };
     Kind kind = Kind::Init;
     std::optional<QString> myUserId;   ///< Init
     std::optional<RoomUpdate> room;    ///< Init (может не быть), StateChanged
@@ -208,6 +225,7 @@ struct PartyRoom {
     PartyState state;
     QList<PartyMember> members;
     QList<VariantOffset> variantOffsets;
+    PartyWatchActivity watchActivity;
     /// Ведущий поставил этот фильм, сервер ещё не подтвердил: ответы на прежние действия со старым фильмом его не возвращают.
     std::optional<QString> pendingFileKey;
 

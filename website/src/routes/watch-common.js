@@ -1,0 +1,55 @@
+"use strict";
+
+const { TID_RE, resolveTid, titles, kindOf } = require("../services/titles");
+const { OWNER_RE } = require("../services/history");
+const { libraryLocations } = require("../services/watch-titles");
+
+function requireDiscord(req, res, next) {
+  if (OWNER_RE.test(req.user.id)) return next();
+  return res.status(403).json({ error: "Войдите через Discord, чтобы пользоваться этой функцией." });
+}
+
+function badRequest(res) {
+  return res.status(400).json({ error: "Некорректные параметры запроса." });
+}
+
+function parseTid(req, res, next) {
+  if (!TID_RE.test(req.params.tid)) return badRequest(res);
+  req.tid = resolveTid(req.params.tid);
+  next();
+}
+
+function page(query, defaultLimit) {
+  const number = (value, fallback) => typeof value === "string" && /^\d{1,9}$/.test(value) ? Number(value) : fallback;
+  return { limit: Math.max(1, Math.min(100, number(query.limit, defaultLimit))), offset: number(query.offset, 0) };
+}
+
+function metadata(tid) {
+  const meta = titles.items[tid];
+  return {
+    title: meta?.title || tid,
+    kind: kindOf(tid),
+    year: meta?.year ?? null,
+    tmdbRating: meta?.rating ?? null,
+    poster: /^[\w.-]+\.(?:jpg|jpeg|png|webp)$/i.test(meta?.posterPath || "") ? "/api/poster/img/w342/" + meta.posterPath : null
+  };
+}
+
+function find(items, query) {
+  const q = typeof query === "string" ? query.trim().slice(0, 160).toLocaleLowerCase("ru") : "";
+  return q ? items.filter(item => `${item.title} ${item.year ?? ""} ${titles.items[item.tid]?.origTitle || ""}`.toLocaleLowerCase("ru").includes(q)) : items;
+}
+
+async function located(items, limit, offset) {
+  const chunk = items.slice(offset, offset + limit);
+  const locate = chunk.length ? await libraryLocations() : null;
+  return {
+    items: chunk.map(item => ({ ...item, ...locate(item.tid, item.lastFileKey, item.s, item.e) })),
+    total: items.length,
+    limit,
+    offset,
+    hasMore: offset + limit < items.length
+  };
+}
+
+module.exports = { requireDiscord, badRequest, parseTid, page, metadata, find, located };

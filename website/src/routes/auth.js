@@ -423,6 +423,7 @@ router.get("/api/session", (req, res) => {
     avatar: req.user.avatar,
     avatar_proxy: req.user.avatar ? `/api/avatar/${encodeURIComponent(req.user.id)}` : "",
     role: req.user.role,
+    ratings_private: req.user.ratings_private === true,
     ...recapUser(req.user)
   };
 

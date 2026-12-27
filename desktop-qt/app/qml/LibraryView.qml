@@ -5,6 +5,9 @@ import Suslik.Native
 Item {
     id: v
     property bool mine: false
+    property int mineTab: 0
+    signal entryRequested(var entry)
+    signal findRequested(string title)
     property bool wasEverVisible: visible
     onVisibleChanged: if (visible) wasEverVisible = true
     property alias category: lp.category
@@ -14,6 +17,8 @@ Item {
     // меню фильма по правой кнопке — одно на страницу: плитка или строка подставляет свой фильм перед показом
     signal togetherRequested()
     function focusSearch() {
+        if (mine && mineTab === 1) { historySection.focusSearch(); return }
+        if (mine && mineTab === 2) { ratingsSection.focusSearch(); return }
         flick.contentY = 0
         search.input.forceActiveFocus()
         search.input.selectAll()
@@ -48,9 +53,44 @@ Item {
         onTriggered: Ui.trimMemory()
     }
 
+    Row {
+        id: mineTabs
+        visible: v.mine
+        x: 36; y: 20
+        spacing: 8
+        Repeater {
+            model: ["favorites", "history", "ratings"]
+            PillButton {
+                required property int index
+                required property string modelData
+                text: Ui.tx("mine_tabs." + modelData)
+                active: v.mineTab === index
+                onClicked: v.mineTab = index
+            }
+        }
+    }
+
+    HistorySection {
+        id: historySection
+        anchors { top: mineTabs.bottom; topMargin: 14; left: parent.left; right: parent.right; bottom: parent.bottom }
+        visible: v.mine && v.mineTab === 1
+        onOpenEntry: entry => v.entryRequested(entry)
+        onFind: title => v.findRequested(title)
+    }
+
+    RatingsSection {
+        id: ratingsSection
+        anchors { top: mineTabs.bottom; topMargin: 14; left: parent.left; right: parent.right; bottom: parent.bottom }
+        visible: v.mine && v.mineTab === 2
+        onOpenEntry: entry => v.entryRequested(entry)
+        onFind: title => v.findRequested(title)
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
+        anchors.topMargin: v.mine ? mineTabs.y + mineTabs.height : 0
+        visible: !v.mine || v.mineTab === 0
         contentHeight: content.height + 28 + 40
         clip: true
         boundsBehavior: Flickable.StopAtBounds

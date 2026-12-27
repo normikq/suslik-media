@@ -28,6 +28,8 @@ struct PlayRequest {
     QStringList subUrls, audioUrls;     ///< субтитры и внешние озвучки рядом с видео
     QStringList watchKeys;              ///< "magnetId|path" каждого пункта очереди (прогресс в медиатеке)
     qint64 magnetId = 0;
+    QString tid;
+    bool series = false;
     QList<core::MFile> queue;           ///< файлы очереди: их озвучки и субтитры плеер берёт сам
     bool fromStart = false;
     QStringList posterQueries;

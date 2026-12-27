@@ -8,6 +8,15 @@ Sheet {
     id: d
     readonly property alias model: m
     signal play()
+    signal findRequested(string title)
+    readonly property string rateTid: open ? m.tid : ""
+    onRateTidChanged: ratingsModel.loadTitle(rateTid)
+    function showStandalone(entry) { m.loadStandalone(entry); open = true }
+    readonly property var watchedUnit: {
+        const watched = ratingsModel.detail.watched
+        if (!watched || m.kind !== 1) return watched
+        return watched.episodes?.["S" + m.seasonNumber() + "E" + m.episodeNumber()]
+    }
     signal changeVersion(string title, var ids)
     maxWidth: m.kind === 2 ? 660 : 1030
     property string artwork: ""
@@ -104,6 +113,7 @@ Sheet {
                     Text {
                         width: parent.width
                         text: m.heading
+                        textFormat: Text.PlainText
                         color: "white"
                         font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 29
                         lineHeight: 36; lineHeightMode: Text.FixedHeight
@@ -114,7 +124,7 @@ Sheet {
                         width: parent.width
                         spacing: 8
                         Repeater { model: m.chips; DChip { required property string modelData; text: modelData } }
-                        Text { visible: m.rating !== ""; height: 26; verticalAlignment: Text.AlignVCenter; text: "★ " + m.rating; color: "#FACC15"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13 }
+                        Text { visible: m.rating !== ""; height: 26; verticalAlignment: Text.AlignVCenter; text: "TMDB ★ " + m.rating; color: "#FACC15"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13 }
                     }
                     Text {
                         visible: m.overview !== ""
@@ -339,7 +349,7 @@ Sheet {
                     }
                     // ---- состояние, место, «Смотреть» ----
                     Text {
-                        visible: m.kind !== 2
+                        visible: !m.standalone && m.kind !== 2
                         topPadding: m.kind === 1 ? 14 : 18; bottomPadding: 8
                         width: parent.width
                         text: m.status
@@ -377,10 +387,14 @@ Sheet {
                     }
                     Btn {
                         id: watch
+                        visible: !m.standalone
                         width: parent.width; height: 52
                         hoverUp: 1
                         enabled_: m.canWatch
-                        onClicked: m.play()
+                        onClicked: {
+                            if (d.watchedUnit?.completed && !d.watchedUnit.rewatching) m.fromStart = true
+                            m.play()
+                        }
                         Rectangle {
                             anchors.fill: parent; radius: 12
                             color: !watch.enabled_ ? "#161C28" : watch.hovered ? Theme.accentHover : Theme.accent
@@ -390,13 +404,13 @@ Sheet {
                             anchors.centerIn: parent
                             spacing: 8
                             Icon { name: "play"; size: 12; color: watch.enabled_ ? Theme.accentInk : "#5A6478"; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: m.loading ? Ui.tx("library.gotovim") : m.resumeLabel && !m.fromStart ? Ui.tx("library.prodolzhit") : Ui.tx("library.smotret"); color: watch.enabled_ ? Theme.accentInk : "#5A6478"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            Text { text: m.loading ? Ui.tx("library.gotovim") : d.watchedUnit?.completed && !d.watchedUnit.rewatching ? Ui.tx("mine_tabs.rewatch") : m.resumeLabel && !m.fromStart ? Ui.tx("library.prodolzhit") : Ui.tx("library.smotret"); color: watch.enabled_ ? Theme.accentInk : "#5A6478"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
                         }
                     }
 
                     // «Моя медиатека» и избранное
                     Row {
-                        visible: m.kind !== 2
+                        visible: !m.standalone && m.kind !== 2
                         width: parent.width
                         topPadding: 12
                         spacing: 12
@@ -416,6 +430,60 @@ Sheet {
                         }
                     }
                     // сборник: «Закрыть» внизу
+                }
+            }
+            Column {
+                topPadding: 12
+                spacing: 8
+                width: parent.width
+                visible: m.standalone || !!ratingsModel.detail.tid
+                Text {
+                    property var server: ratingsModel.detail.serverRating
+                    text: server?.count ? Ui.tx("mine_tabs.friends", { avg: Number(server.avg).toFixed(1), count: server.count }) : Ui.tx("mine_tabs.unrated")
+                    color: Theme.text; font.family: Theme.onest; font.pixelSize: 14
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    Repeater {
+                        model: ratingsModel.detail.serverRating?.voters || []
+                        Row {
+                            required property var modelData
+                            spacing: 4
+                            Image { width: 22; height: 22; visible: !!parent.modelData.avatar; source: visible ? "image://suslik" + parent.modelData.avatar : "" }
+                            Text { text: parent.modelData.name + " · " + parent.modelData.score; textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.onest }
+                        }
+                    }
+                    Text {
+                        visible: (ratingsModel.detail.serverRating?.hiddenCount || 0) > 0
+                        text: Ui.tx("mine_tabs.hidden", { count: ratingsModel.detail.serverRating?.hiddenCount || 0 })
+                        color: Theme.muted; font.family: Theme.onest
+                    }
+                }
+                RatingBar {
+                    width: Math.min(parent.width, 440)
+                    visible: ratingsModel.discordAccount && !!ratingsModel.detail.tid
+                    selected: ratingsModel.detail.myRating || 0
+                    onPicked: score => ratingsModel.rate(ratingsModel.detail.tid, score, m.heading)
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    PillButton {
+                        visible: ratingsModel.discordAccount && !!ratingsModel.detail.tid
+                        text: Ui.tx(d.watchedUnit?.completed ? "mine_tabs.unmark" : "mine_tabs.mark")
+                        onClicked: ratingsModel.markWatched(ratingsModel.detail.tid, !d.watchedUnit?.completed, m.heading, m.magnetId, m.seasonNumber(), m.episodeNumber())
+                    }
+                    PillButton {
+                        visible: ratingsModel.discordAccount && !!ratingsModel.detail.myRating
+                        text: Ui.tx("mine_tabs.remove_score")
+                        onClicked: ratingsModel.removeRating(ratingsModel.detail.tid)
+                    }
+                    PillButton {
+                        visible: m.standalone
+                        text: Ui.tx("mine_tabs.find")
+                        onClicked: { d.open = false; d.findRequested(m.heading) }
+                    }
                 }
             }
             Item { visible: m.kind === 2; width: 1; height: 14 }

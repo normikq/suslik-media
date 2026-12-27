@@ -77,6 +77,32 @@ QVariantList Party::members() const {
     return out;
 }
 
+namespace {
+QString watchNotes(const PartyWatchTitle &title) {
+    QStringList people;
+    for (const auto &viewer : title.viewers) {
+        QStringList notes;
+        if (viewer.watched) notes << tx(S("mine_tabs.already_watched"));
+        if (viewer.score) notes << S("★ ") + QString::number(viewer.score);
+        people << tx(S("mine_tabs.viewer_note"), {{"name", viewer.name}, {"note", notes.join(S(" · "))}});
+    }
+    return people.join(S("  ·  "));
+}
+} // namespace
+
+QString Party::currentWatchNotes() const {
+    const auto &title = m_room.watchActivity.current;
+    return m_room.file && m_room.file->key == title.key ? watchNotes(title) : QString();
+}
+
+QVariantList Party::candidateWatchNotes() const {
+    QVariantList result;
+    for (const auto &title : m_room.watchActivity.candidates) {
+        result << QVariantMap{{S("name"), title.name}, {S("notes"), watchNotes(title)}};
+    }
+    return result;
+}
+
 QString Party::hostWho() const {
     return m_room.hostName.trimmed().isEmpty() ? tx(S("party.sozdatel_komnaty")) : m_room.hostName;
 }

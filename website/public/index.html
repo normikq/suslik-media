@@ -396,7 +396,7 @@ button.sheet-cancel{min-height:48px;background:rgba(255,255,255,.06);font-weight
 <script>/* App 1.2+: native library and bottom bar */try{if(Number(window.__suslikApp||0)>=3)document.documentElement.classList.add("suslik-native");}catch(e){}
 /* Пока не ответил /api/session, страница скрыта: иначе на секунду мелькает форма входа у тех, кто уже вошёл (снимается в showApp; страховка — через 4 с) */
 try{document.documentElement.classList.add("auth-pending");setTimeout(function(){document.documentElement.classList.remove("auth-pending");},4000);}catch(e){}</script>
-<link rel="stylesheet" href="redesign.css?v=44">
+<link rel="stylesheet" href="redesign.css?v=45">
 <link rel="stylesheet" href="recap.css?v=3">
 <style>
   /* Пока ждём /api/session (страница скрыта, до 4 с): если ответ задержался больше полсекунды — крутилка, а не пустой экран */
@@ -583,6 +583,8 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
       </section>
 
       <section id="libraryTab" class="hidden">
+        <div id="mineTabs" class="mine-tabs" role="tablist" aria-label="Моя медиатека" hidden></div>
+        <div id="minePanel" hidden></div>
         <div class="library-search-bar library-search-top">
           <span class="search-lens" aria-hidden="true">⌕</span>
           <input id="librarySearch" type="search" placeholder="Поиск по названию или файлу…" autocomplete="off" aria-label="Поиск по названию">
@@ -636,6 +638,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
 
       <section id="sessionsTab" class="hidden">
         <div id="recapPrivacy"></div>
+        <div id="ratingsPrivacy"></div>
         <div class="panel sessions-panel">
           <div class="sessions-head">
             <div><h2>Активные сессии</h2><p class="sessions-hint">Браузеры и устройства (ПК, ТВ), где выполнен вход в ваш аккаунт. Завершите сессию, если не узнаёте устройство.</p></div>
@@ -734,6 +737,7 @@ try{document.documentElement.classList.add("auth-pending");setTimeout(function()
 </main>
 <script src="searchcore.js"></script>
 <script src="recap.js?v=4"></script>
+<script src="mine-tabs.js?v=1"></script>
 <script>
 
 const $ = id => document.getElementById(id);
@@ -752,7 +756,11 @@ async function api(path, options={}) {
   if (!response.ok) throw new Error(data.error || `Не удалось выполнить запрос (${response.status})`);
   return data;
 }
-function showApp(authenticated) { if (!authenticated) recap.setSession({}); document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
+const mineTabs = SMMine({
+  api, url: apiUrl, t: (key, params) => tr("mine_tabs." + key, params),
+  open: openMineItem, search: searchMineItem, login: discordStartUrl, notify: showToast
+});
+function showApp(authenticated) { if (!authenticated) { recap.setSession({}); mineTabs.setSession(null); } document.documentElement.classList.remove("auth-pending"); $("loginPanel").classList.toggle("hidden", authenticated); $("appPanel").classList.toggle("hidden", !authenticated); document.body.classList.toggle("authenticated", !!authenticated); }
 // In the app (1.2+) the library is native: the hidden web copy is not loaded at all.
 function webLibraryNeeded(){ return !document.documentElement.classList.contains("suslik-native"); }
 async function checkSession() {
@@ -771,6 +779,7 @@ async function checkSession() {
   try {
     const data = await api("/api/session", { headers: SMRecap.headers("web") });
     sessionUser = data.authenticated ? data.user || null : null;
+    mineTabs.setSession(sessionUser);
     discordEnabled = Boolean(data.discord_enabled);
     showApp(data.authenticated);
     if (data.authenticated) recap.setSession(data);
@@ -906,6 +915,8 @@ $("loginForm").addEventListener("submit", async e => {
   try {
     await api("/api/login",{method:"POST",body:JSON.stringify({password:$("password").value})});
     $("password").value="";
+    sessionUser = { id:"shared" };
+    mineTabs.setSession(sessionUser);
     showApp(true);
     setTab("library");
     if(webLibraryNeeded()) loadLibrary();
@@ -2265,11 +2276,12 @@ function psHead(s,magnet,label,token){
     if(!u||token!==playSheetToken) return;
     s._poster=apiUrl(u); for(const img of s.querySelectorAll(".ps-poster img, .ps-film-art img")) img.src=s._poster;
   }).catch(()=>{});
-  if(!psInfoCache.has(pq.toLowerCase())) psInfoCache.set(pq.toLowerCase(),api("/api/poster?hero=1&q="+encodeURIComponent(pq)).then(info=>{
+  const infoKey=s.dataset.kind+"|"+pq.toLowerCase();
+  if(!psInfoCache.has(infoKey)) psInfoCache.set(infoKey,api("/api/poster?hero=1&q="+encodeURIComponent(pq)+(s.dataset.kind==="series"?"&type=tv":"")).then(info=>{
     if(info && typeof info.animation === "boolean") recordAnimation(base, info.animation);
     return info;
   }).catch(()=>null));
-  psInfoCache.get(pq.toLowerCase()).then(info=>{
+  psInfoCache.get(infoKey).then(info=>{
     if(!info||token!==playSheetToken) return;
     if(info.overview) over.textContent=info.overview;
     if(info.year){yearChip.textContent=info.year;yearChip.classList.remove("hidden");}
@@ -2345,7 +2357,11 @@ function psWatchInfo(s){
 let psFileToken=0;
 async function psLoad(s,file,label,playlistReq,magnet){
   const open=playSheetToken, mine=++psFileToken, live=()=>open===playSheetToken&&mine===psFileToken;
-  s._file=file; s._label=label;
+  s._file=file; s._label=label; s._ratingItem=null; s._ratingPlayback="";
+  s.querySelector(".ps-find").hidden=true;
+  const ratingsContainer=s.querySelector(".ps-ratings");
+  ratingsContainer.replaceChildren();
+  psLoadRatings(s,file,label,magnet,live);
   psSyncShelf(s); psSyncAi(s); psSyncSelection(s); psWatchInfo(s);
   const sub=s.querySelector(".ps-status"); sub.textContent="Готовим к просмотру…"; sub.classList.remove("err");
   fillWatch(s,null,"Готовим к просмотру…");
@@ -2362,10 +2378,31 @@ async function psLoad(s,file,label,playlistReq,magnet){
     }catch{}
     if(!live()) return;
   }
-  fillWatch(s,mUrl,"Смотреть",playlist);
+  fillWatch(s,mUrl,s._ratingPlayback||"Смотреть",playlist);
   sub.textContent=mUrl?"Можно смотреть":(err?.message||"Не удалось открыть фильм");
   sub.classList.toggle("err",!mUrl);
   if(mUrl&&magnet&&s.dataset.kind!=="movie") saveLastEpisode(magnet.id,file.path);
+}
+async function psLoadRatings(s,file,label,magnet,live){
+  const collection=s.dataset.kind==="collection", series=s.dataset.kind==="series";
+  const member=series?s._pl?.seasons.flatMap(season=>season.items.map(ep=>({season:season.season,ep}))).find(x=>x.ep.file.path===file.path):null;
+  const query=collection?(file.name||file.path?.split("/").pop()||label):magnet?(getPosterQueries(magnet)[0]||label):label;
+  const params=new URLSearchParams({q:query});
+  if(magnet) params.set("magnetId",magnet.id);
+  if(magnet) params.set("type",series?"tv":"movie");
+  if(magnet?.aiTitle?.status==="accepted"&&!collection&&magnet.aiTitle.canonical_id) params.set("cid",magnet.aiTitle.canonical_id);
+  const info=await api("/api/poster?"+params).catch(()=>null);
+  if(!live()) return;
+  const tid=info?.tid||(!collection?magnet?.tid:null);
+  if(!tid) return;
+  const item={tid,title:info?.title||label,tmdbRating:info?.rating,magnetId:magnet?.id,s:member?.season,e:member?.ep.episode};
+  s._ratingItem=item;
+  mineTabs.sheet(s.querySelector(".ps-ratings"),item,data=>{
+    const unit=member?data.watched?.episodes?.[`S${member.season}E${member.ep.episode}`]:data.watched;
+    s._ratingPlayback=unit?.completed&&!unit.rewatching?tr("mine_tabs.rewatch"):unit?.posMs>5000?tr("mine_tabs.continue"):"";
+    const action=s.querySelector(".ps-watch");
+    if(!action.classList.contains("disabled")) action.querySelector("span").textContent=s._ratingPlayback||"Смотреть";
+  },live);
 }
 function ensurePlaySheet(){
   let s=document.getElementById("playSheet");
@@ -2381,6 +2418,8 @@ function ensurePlaySheet(){
     '<div class="ps-resume hidden"><div class="ps-resume-top"><span class="ps-resume-ic">'+PS_ICON_PLAY+'</span><span class="ps-resume-text"><b></b><small>здесь вы остановились</small></span></div>'+
       '<div class="ps-resume-bar"><span class="ps-bar"><i></i></span><em></em></div></div>'+
     '<a class="sheet-btn ps-watch disabled" data-act="player" rel="noopener noreferrer">'+PS_ICON_PLAY+'<span></span></a>'+
+    '<button type="button" class="ps-find secondary" data-i18n="mine_tabs.find" hidden></button>'+
+    '<div class="ps-ratings"></div>'+
     '<div class="ps-pick hidden"></div>'+
     '<div class="ps-shelf"><button type="button" class="ps-btn secondary" data-act="mine"></button><button type="button" class="ps-btn secondary" data-act="fav"></button></div>'+
     '<div class="ps-ai hidden"></div>'+
@@ -2391,15 +2430,17 @@ function ensurePlaySheet(){
   s.querySelectorAll(".ps-shelf .ps-btn").forEach(b=>b.addEventListener("click",()=>psToggle(s,b.dataset.act)));
   s.querySelectorAll("a.sheet-btn").forEach(a=>a.addEventListener("click",e=>{
     if(a.classList.contains("disabled")||!a.getAttribute("href")){e.preventDefault();return;}
+    mineTabs.beginPlayback(s._ratingItem);
     setTimeout(close,400);
   }));
   document.addEventListener("keydown",e=>{if(e.key==="Escape"&&s.classList.contains("open"))close();});
-  document.body.append(s);return s;
+  document.body.append(s);applyI18n(s);return s;
 }
 function fillWatch(s,url,text,playlist){
   const player=s.querySelector('[data-act="player"]');
   player.querySelector("span").textContent=text;
   delete player.dataset.playlist; delete player.dataset.mediaUrl;
+  player.hidden=!s._file;
   if(!url){player.classList.add("disabled");player.removeAttribute("href");return;}
   player.dataset.mediaUrl=url;
   if(playlist&&IS_DESKTOP) player.href="potplayer://"+playlist;
@@ -2424,6 +2465,35 @@ async function openPlaySheet(file,label,playlistReq,magnet){
 function playFile(file,label,playlistReq,magnet){
   if(!file||!file.sourceLink){showToast("Ссылка на файл ещё не готова — нажмите «Обновить» в библиотеке.",true);return;}
   openPlaySheet(file,label,playlistReq,magnet);
+}
+function searchMineItem(title){
+  setTab("search");
+  $("searchInput").value=title;
+  runSearch();
+}
+async function openMineItem(item){
+  if(item.inLibrary){
+    if(!cachedLibrary.some(m=>String(m.id)===String(item.magnetId))) await loadLibrary();
+    const magnet=cachedLibrary.find(m=>String(m.id)===String(item.magnetId));
+    if(magnet){
+      const file=magnet.files?.find(f=>f.path===item.targetPath);
+      if(file) return playFile(file,item.title,null,magnet);
+      return openMagnet(magnet);
+    }
+  }
+  const s=ensurePlaySheet(), token=++playSheetToken;
+  ++psFileToken;
+  s._magnet=null; s._file=null; s._pl=null; s._ratingItem=null;
+  s.dataset.kind="movie";
+  s.classList.add("open"); document.body.style.overflow="hidden";
+  psHead(s,null,item.title,token);
+  psBuildPicker(s,null,null);
+  psSyncShelf(s); psSyncAi(s); psWatchInfo(s);
+  s.querySelector(".ps-status").textContent="";
+  fillWatch(s,null,tr("mine_tabs.find"));
+  const find=s.querySelector(".ps-find");
+  find.hidden=false; find.onclick=()=>{ s.querySelector(".ps-close").click(); searchMineItem(item.title); };
+  mineTabs.sheet(s.querySelector(".ps-ratings"),item,()=>{},()=>playSheetToken===token);
 }
 function makeSelect(label){const s=document.createElement("select");s.setAttribute("aria-label",label);return s;}
 function setupTilePlayback(magnet,tile,art,info){
@@ -2704,6 +2774,7 @@ function renderLibraryNow(animate=true) {
   }
 
   const activeCategory = libraryCategory;
+  mineTabs.setActive(activeCategory === "mine");
   const onlyReady = Boolean($("libraryOnlyReady") && $("libraryOnlyReady").checked);
   const sort = $("librarySort") ? $("librarySort").value : "newest";
 

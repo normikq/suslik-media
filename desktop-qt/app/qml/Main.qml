@@ -96,7 +96,7 @@ Window {
                 anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: titleBar.visible ? titleBar.height : 0; bottom: parent.bottom }
                 clip: true
                 Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
-                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
+                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onEntryRequested: entry => dialogs.openWatchEntry(entry); onFindRequested: title => { win.select(2); searchPage.search(title) }; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
                 Page {
                     index: 2
                     SearchView {
@@ -196,7 +196,19 @@ Window {
         enabled: win.pendingRoomKey !== ""
         function onVersionChanged() { win.playRoomKey() }
     }
-    Dialogs { id: dialogs; anchors.fill: parent; defaultPage: win.tab === 1 ? minePage.model : libraryPage.model }
+    Dialogs {
+        id: dialogs
+        anchors.fill: parent
+        defaultPage: win.tab === 1 ? minePage.model : libraryPage.model
+        onFindRequested: title => { win.select(2); searchPage.search(title) }
+    }
+    RateToast {
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 24
+        z: 80
+        visible: !player.open && !!ratingsModel.prompt.tid
+    }
     SettingsSheet { id: settingsSheet; anchors.fill: parent }
     RecapSheet { id: recapSheet; anchors.fill: parent }
     WhatsNew { id: releases; anchors.fill: parent }
@@ -397,7 +409,10 @@ Window {
                 if (a[1] === "audio") { addPage.mode = 1; addPage.audioModel.addInput(a.slice(2).join(":")) }
                 else if (a[1] === "film") addPage.addLinks(a.slice(2).join(":"))
             }
-            else if (a[0] === "mine") win.select(1)
+            else if (a[0] === "mine") {
+                win.select(1)
+                minePage.mineTab = a[1] === "history" ? 1 : a[1] === "ratings" ? 2 : 0
+            }
             else if (a[0] === "search") { win.select(2); searchPage.search(a.slice(1).join(":")) }
             else if (a[0] === "downloads") win.select(5)
             else if (a[0] === "discover") { win.select(2); searchPage.openAi(a.slice(1).join(":")) }

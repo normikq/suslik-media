@@ -1,0 +1,152 @@
+"use strict";
+
+const { identify, rawTid, resolveTid, kindOf, TID_RE } = require("./titles");
+
+const RELEASE_COLLECTION = /(?:collection|trilogy|quadrilogy|anthology|трилогия|тетралогия|антология|коллекция|сборник)/iu;
+const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/i;
+const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailer|bonus|extras|featurettes)(?:$|[\/\\._ -])/i;
+const basename = path => path.split(/[/\\]/).at(-1);
+
+function videoFiles(files) {
+  return (files || []).filter(file => typeof file.path === "string" && VIDEO.test(file.path) && !EXTRA.test(file.path));
+}
+
+function episodeOf(path) {
+  const ep = require("./custom-audio").videoEpisode(path);
+  if (ep) return ep;
+  const number = /^(\d{1,3})(?:v\d)?\.[a-z0-9]+$/i.exec(basename(path));
+  if (!number) return null;
+  const season = /(?:^|[/\\])(?:season|сезон|s)[ ._-]*(\d{1,2})(?:[/\\]|$)/iu.exec(path);
+  return { season: season ? Number(season[1]) : null, episode: Number(number[1]) };
+}
+
+function collectionOf(magnet, ai) {
+  if (ai?.kind === "collection") return true;
+  if (ai?.kind === "movie" || ai?.kind === "series") return false;
+  const videos = videoFiles(magnet?.files);
+  if (videos.length !== 1 && RELEASE_COLLECTION.test(magnet?.name || "")) return true;
+  return videos.length > 1 && videos.every(file => !episodeOf(file.path))
+    && new Set(videos.map(file => rawTid(basename(file.path), true))).size > 1;
+}
+
+function collectionPart(magnet, path) {
+  const name = basename(path);
+  const raw = rawTid(name);
+  const precise = rawTid(name, true);
+  const ambiguous = videoFiles(magnet?.files).some(file => {
+    const other = basename(file.path);
+    return rawTid(other) === raw && rawTid(other, true) !== precise;
+  });
+  return { name, rawKey: ambiguous ? precise : raw };
+}
+
+function releaseKind(magnet, ai) {
+  if (ai?.kind === "series") return "tv";
+  if (ai?.kind === "movie" || ai?.kind === "collection") return "movie";
+  const files = videoFiles(magnet.files);
+  if (!files.length) return null;
+  return files.some(file => episodeOf(file.path)) ? "tv" : "movie";
+}
+
+function watchIdentity(fileKey, cid) {
+  const split = fileKey.indexOf("|");
+  const magnetId = fileKey.slice(0, split);
+  const path = fileKey.slice(split + 1);
+  const { watchMagnet } = require("./library");
+  const magnet = watchMagnet(magnetId);
+  const ai = require("./aititle").resultFor(magnetId);
+  const episode = episodeOf(path);
+  const collection = collectionOf(magnet, ai);
+  const releaseCid = ai?.status === "accepted" ? ai.canonical_id : null;
+  const kind = collection || ai?.kind === "movie" ? "movie"
+    : ai?.kind === "series" || episode ? "tv" : kindOf(resolveTid("magnet:" + magnetId)) || "movie";
+  const file = basename(path);
+  const episodeName = episode ? file.replace(/[ ._-]+(?:S[0-9]+E[0-9]+|[0-9]+x[0-9]+|E[0-9]+)[ ._-].*$/i, "") : file;
+  const name = collection ? file : magnet?.name || episodeName;
+  const tid = collection
+    ? identify({ ...collectionPart(magnet, path), kind: "movie" })
+    : identify({ magnetId, cid: cid || releaseCid, name, kind });
+  return { tid, kind: kindOf(resolveTid(tid)) || kind || "movie", s: collection ? null : episode?.season ?? ai?.season ?? null, e: collection ? null : episode?.episode ?? null };
+}
+
+function roomFileTid(file) {
+  if (!file) return null;
+  const magnetId = file.ad_id || file.key?.split("|")[0];
+  const magnet = require("./library").watchMagnet(magnetId);
+  const ai = magnet && require("./aititle").resultFor(magnetId);
+  if (collectionOf(magnet, ai)) {
+    const separator = file.key?.indexOf("|") ?? -1;
+    return resolveTid(collectionPart(magnet, separator >= 0 ? file.key.slice(separator + 1) : file.name || "").rawKey);
+  }
+  const supplied = "cid:" + (file.canonical_id || ai?.canonical_id || "");
+  const cid = TID_RE.test(supplied) ? resolveTid(supplied) : null;
+  const release = /^\d{1,20}$/.test(String(magnetId)) ? resolveTid("magnet:" + magnetId) : null;
+  const name = resolveTid(rawTid(file.name));
+  return [release, cid, name].find(tid => tid?.startsWith("tmdb:")) || cid || release || name;
+}
+
+function posterIdentity(query, opts, ref) {
+  const { watchMagnet } = require("./library");
+  const magnet = watchMagnet(opts.magnetId);
+  const ai = magnet && require("./aititle").resultFor(magnet.id);
+  if (!collectionOf(magnet, ai)) return { magnetId: opts.magnetId, cid: opts.cid };
+  // Match a collection member by its basename, including release-title variations.
+  const files = videoFiles(magnet?.files);
+  const key = rawTid(query);
+  const precise = rawTid(query, true);
+  const matches = files.filter(file => rawTid(basename(file.path)) === key);
+  const exact = matches.find(file => rawTid(basename(file.path), true) === precise);
+  const file = exact || (matches.length === 1 ? matches[0] : null);
+  if (!file || ref?.media_type === "tv") return {};
+  const part = collectionPart(magnet, file.path);
+  return { fileName: part.name, rawKey: part.rawKey };
+}
+
+async function libraryLocations() {
+  let magnets = [];
+  try {
+    magnets = (await require("./library").getLibrary()).data.magnets || [];
+  } catch {
+    // Metadata remains available while AllDebrid is offline.
+  }
+  const byTid = new Map();
+  const byId = new Map();
+  function add(tid, location, paths) {
+    if (!tid) return;
+    tid = resolveTid(tid);
+    if (!byTid.has(tid)) byTid.set(tid, { location, paths });
+  }
+  for (const magnet of magnets) {
+    if (Number(magnet.statusCode) !== 4) continue;
+    const videos = videoFiles(magnet.files);
+    const ai = require("./aititle").resultFor(magnet.id);
+    const location = { inLibrary: true, magnetId: magnet.id, targetPath: videos[0]?.path || null };
+    const paths = new Set(videos.map(file => file.path));
+    byId.set(String(magnet.id), { location, paths });
+    add(magnet.tid || "magnet:" + magnet.id, location, paths);
+    if (collectionOf(magnet, ai)) {
+      for (const { path } of videos) add(collectionPart(magnet, path).rawKey, { ...location, targetPath: path }, new Set([path]));
+    }
+  }
+  return (tid, fileKey, season, episode) => {
+    const split = fileKey?.indexOf("|") ?? -1;
+    const exact = split >= 0 ? byId.get(fileKey.slice(0, split)) : null;
+    const path = split >= 0 ? fileKey.slice(split + 1) : null;
+    if (exact?.paths.has(path)) return { ...exact.location, targetPath: path };
+    const match = byTid.get(resolveTid(tid)) || (path === "" ? exact : null);
+    if (!match) return { inLibrary: false, magnetId: null, targetPath: null };
+    const previous = path ? episodeOf(path) : null;
+    const e = episode ?? previous?.episode;
+    const s = season ?? previous?.season;
+    if (e == null) return match.location;
+    for (const candidate of match.paths) {
+      const parsed = episodeOf(candidate);
+      if (parsed?.episode === e && (s == null || (parsed.season ?? 1) === s)) {
+        return { ...match.location, targetPath: candidate };
+      }
+    }
+    return match.location;
+  };
+}
+
+module.exports = { collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };

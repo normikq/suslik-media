@@ -58,6 +58,8 @@ public:
 
     void get(const QString &path, Callback cb);
     void post(const QString &path, const QJsonObject &body, Callback cb);
+    void put(const QString &path, const QJsonObject &body, Callback cb);
+    void del(const QString &path, Callback cb);
     /// GET, на который сервер может ответить 304 (не изменилось с etag) — тогда тела нет.
     void getIfChanged(const QString &path, const std::optional<QString> &etag, Callback cb);
     /// .torrent как на сайте: сырое тело, имя в заголовке.

@@ -1,0 +1,137 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-history-"));
+process.env.STATS_ENABLED = "false";
+
+const config = require("../src/config");
+const stats = require("../src/services/stats");
+const titles = require("../src/services/titles");
+const history = require("../src/services/history");
+const sync = require("../src/services/sync");
+const cleanup = require("../src/services/cleanup");
+const { treeCache } = require("../src/services/alldebrid");
+
+const now = Date.UTC(2026, 0, 1);
+const len = 6_000_000;
+function send(uid, key, pos, at, cid, length = len) {
+  sync.apply(uid, { watch: [{ key, pos, len: length, at, cid }] }, at);
+}
+
+test("history records the first normal sync, keeps metadata after cleanup and works with stats disabled", () => {
+  const uid = "u_1";
+  assert.equal(stats.enabled, false);
+  assert.ok(fs.existsSync(config.STATS_DIR));
+  send(uid, "101|Northern.Lights.2024.1080p.mkv", 120_000, now);
+  const item = history.get(uid, "magnet:101");
+  assert.equal(item.watchedSec, 120);
+  assert.equal(titles.titles.items[item.tid].year, 2024);
+  cleanup.forget(101);
+  assert.equal(history.get(uid, item.tid), item);
+  assert.match(titles.titles.items[item.tid].title, /Northern/i);
+});
+
+test("a resumed seek waits for two minutes and mirrored release progress counts once", () => {
+  const uid = "u_2";
+  const cid = "m:sky";
+  send(uid, "201|Sky.mkv", 3_000_000, now, cid);
+  send(uid, "202|Sky.4K.mkv", 3_000_000, now + 500, cid);
+  send(uid, "201|Sky.mkv", 3_060_000, now + 60_000, cid);
+  send(uid, "202|Sky.4K.mkv", 3_060_000, now + 60_500, cid);
+  assert.equal(history.get(uid, "cid:" + cid), null);
+  send(uid, "201|Sky.mkv", 3_120_000, now + 120_000, cid);
+  send(uid, "202|Sky.4K.mkv", 3_120_000, now + 120_500, cid);
+  assert.equal(history.get(uid, "cid:" + cid).watchedSec, 120);
+});
+
+test("completion thresholds, episodes and a rewatch cycle", () => {
+  const uid = "u_3";
+  const key = "301|Signal.S01E02.mkv";
+  const cid = "s:signal_s1";
+  const duration = 1_200_000;
+  const item = () => history.get(uid, "cid:" + cid);
+  send(uid, key, 120_000, now, cid, duration);
+  send(uid, key, 1_080_000, now + 960_000, cid, duration);
+  assert.equal(item().episodes.S1E2.completed, true);
+  assert.equal(item().watchCount, 1);
+  assert.equal(history.markPrompt(uid, item().tid, false), true);
+  assert.equal(history.markPrompt(uid, item().tid, false), false);
+  send(uid, key, 10_000, now + 970_000, cid, duration);
+  send(uid, key, 130_000, now + 1_090_000, cid, duration);
+  assert.equal(item().rewatching, true);
+  send(uid, key, 1_080_000, now + 2_040_000, cid, duration);
+  assert.equal(item().watchCount, 2);
+  assert.equal(history.markPrompt(uid, item().tid, false), false);
+  assert.equal(history.isCompletedPos(3_300_000, 3_600_000, "movie"), true);
+  assert.equal(history.isCompletedPos(1_000_000, 1_180_000, "tv"), false);
+});
+
+test("alias promotion preserves position, both watch totals and tombstones", () => {
+  const uid = "u_4";
+  send(uid, "401|First Title.mkv", 120_000, now);
+  send(uid, "402|Other Title.mkv", 140_000, now + 10, "m:future");
+  titles.linkAlias("magnet:401", "cid:m:future", now + 20);
+  const item = history.get(uid, "cid:m:future");
+  assert.equal(item.firstWatchedAt, now);
+  assert.equal(item.posMs, 140_000);
+  assert.equal(item.watchedSec, 260);
+  history.remove(uid, "magnet:401", now + 100);
+  titles.linkAlias("cid:m:future", "tmdb:movie:401", now + 200);
+  send(uid, "402|Other Title.mkv", 240_000, now + 99, "m:future");
+  assert.equal(history.get(uid, "tmdb:movie:401"), null);
+  history.remove(uid, null, now + 300);
+  send(uid, "403|Unseen Film.mkv", 180_000, now + 299);
+  assert.equal(history.all(uid).length, 0);
+});
+
+test("different films in a collection have independent title IDs", () => {
+  const uid = "u_5";
+  const first = "Orion.2012.mkv";
+  const second = "Orion.Returns.2015.mkv";
+  treeCache.set(501, [{ path: first }, { path: second }]);
+  send(uid, "501|" + first, 120_000, now, "m:collection");
+  send(uid, "501|" + second, 150_000, now + 100, "m:collection");
+  assert.equal(history.all(uid).length, 2);
+  const tid = titles.rawTid(first);
+  titles.linkAlias(tid, "tmdb:movie:501", now + 200);
+  assert.equal(history.get(uid, "tmdb:movie:501").posMs, 120_000);
+  assert.equal(history.get(uid, titles.rawTid(second)).posMs, 150_000);
+});
+
+test("seeking near the end cannot complete an existing history entry without real viewing", () => {
+  const uid = "u_7";
+  const key = "701|Exosphere.mkv";
+  send(uid, key, 120_000, now);
+  send(uid, key, 5_700_000, now + 20_000);
+  assert.equal(history.get(uid, "magnet:701").posMs, 120_000);
+  send(uid, key, 5_820_000, now + 140_000);
+  assert.equal(history.get(uid, "magnet:701").completed, true);
+});
+
+test("series prompts remain one-time after history is cleared", () => {
+  const uid = "u_8";
+  const tid = "tmdb:tv:801";
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 1 }, now);
+  assert.equal(history.markPrompt(uid, tid, false), true);
+  assert.equal(history.markPrompt(uid, tid, true), true);
+  history.remove(uid, null, now + 1);
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 2 }, now + 2);
+  assert.equal(history.markPrompt(uid, tid, false), false);
+  assert.deepEqual(history.prompted(uid)[tid], { count: 1, dismissed: true });
+});
+
+test("same-named remakes in a collection stay independent even when the ordinary title key ignores years", () => {
+  const uid = "u_9";
+  const first = "Reactor.1981.1080p.mkv";
+  const second = "Reactor.2014.1080p.mkv";
+  assert.equal(titles.rawTid(first), titles.rawTid(second));
+  treeCache.set(901, [{ path: first }, { path: second }]);
+  send(uid, "901|" + first, 120_000, now, "m:reactor_collection");
+  send(uid, "901|" + second, 150_000, now + 100, "m:reactor_collection");
+  assert.deepEqual(history.all(uid).map(item => item.tid), [titles.rawTid(first, true), titles.rawTid(second, true)]);
+});

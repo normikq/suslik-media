@@ -277,6 +277,7 @@ void Library::checkSession(std::function<void(std::optional<bool>)> done) {
         applyProfile(s.authenticated ? s.user : std::nullopt);
         m_sync.setUserId(s.authenticated && s.user ? std::optional<QString>(s.user->id) : std::nullopt);
         emit sessionChanged(s);
+        if (s.authenticated) refreshRatingsSummary();
         setAuth(s.authenticated ? 1 : 0);
         done(s.authenticated);
     });
@@ -343,6 +344,9 @@ void Library::cancelDeviceAuth() {
 
 void Library::logout() {
     ++m_sessionGeneration;
+    ++m_ratingsGeneration;
+    m_ratingsSummary = {};
+    m_ratingsEtag.reset();
     emit sessionChanged(SessionInfo{});
     m_api.post(S("/api/logout"), {}, [](const ApiResult &) {});
     m_api.setDeviceToken(std::nullopt);
@@ -836,6 +840,35 @@ QString Library::posterPath(const QStringList &queries) {
         break; // ответа ждём по порядку: следующий запрос — только если у этого постера нет
     }
     return {};
+}
+
+void Library::refreshRatingsSummary() {
+    const auto generation = ++m_ratingsGeneration;
+    m_api.getIfChanged(S("/api/ratings/summary"), m_ratingsEtag, [this, generation](const ApiResult &result) {
+        if (generation != m_ratingsGeneration || !result.ok() || result.code == 304) return;
+        m_ratingsSummary = result.json;
+        m_ratingsEtag = result.etag;
+    });
+}
+
+void Library::lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,
+                               std::function<void(const QString &)> done) {
+    const auto *release = item(magnetId);
+    const QString fallback = collection ? QString() : (release && !release->m.tid.isEmpty() ? release->m.tid
+        : magnetId > 0 ? S("magnet:") + QString::number(magnetId) : QString());
+    if (query.isEmpty()) { done(fallback); return; }
+    QString url = S("/api/poster?q=") + formEncode(query) + S("&magnetId=") + QString::number(magnetId);
+    url += series ? S("&type=tv") : S("&type=movie");
+    if (release && !collection) {
+        if (const auto *ai = release->m.acceptedAi(); ai && ai->canonicalId)
+            url += S("&cid=") + formEncode(*ai->canonicalId);
+    }
+    const auto session = m_sessionGeneration;
+    m_api.get(url, [this, session, fallback, done = std::move(done)](const ApiResult &result) {
+        if (session != m_sessionGeneration) return;
+        const QString tid = result.json.value(S("tid")).toString();
+        done(result.ok() && !tid.isEmpty() ? tid : fallback);
+    });
 }
 
 void Library::lookupPoster(const QString &query) {

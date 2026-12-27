@@ -1,0 +1,75 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-ratings-"));
+process.env.SITE_PASSWORD = "watch-test-password";
+process.env.PASSWORD_AUTH_ENABLED = "true";
+
+const { createApp } = require("../src/app");
+const ratings = require("../src/services/ratings");
+const { linkAlias } = require("../src/services/titles");
+const { findOrCreateUser, setRatingsPrivate, createDevicePairing, authorizeDevicePairing, pollDevicePairing } = require("../src/services/users");
+
+function tokenFor(uid) {
+  const pairing = createDevicePairing();
+  authorizeDevicePairing(pairing.user_code, uid);
+  return pollDevicePairing(pairing.code).device_token;
+}
+
+test("ratings API validates scores and enforces Discord mutations and independent privacy", async t => {
+  const visible = findOrCreateUser({ id: 11, username: "Visible" });
+  const hidden = findOrCreateUser({ id: 12, username: "Hidden" });
+  const denied = findOrCreateUser({ id: 13, username: "Denied" }, "denied");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const address = "http://127.0.0.1:" + server.address().port;
+  const request = (url, token, method = "GET", data, headers = {}) => fetch(address + url, {
+    method, headers: { ...headers, ...(token ? { "X-Device-Token": token } : {}), "Content-Type": "application/json" },
+    body: data === undefined ? undefined : JSON.stringify(data)
+  });
+  const tid = "tmdb:movie:700";
+  const token = tokenFor(visible.id);
+  const other = tokenFor(hidden.id);
+  const shared = tokenFor("shared");
+  assert.equal((await request("/api/ratings/summary")).status, 401);
+  assert.equal((await request("/api/ratings/" + tid, shared, "PUT", { score: 9 })).status, 403);
+  assert.equal((await request("/api/history", shared, "DELETE")).status, 403);
+  assert.equal((await request("/api/ratings/no-tid", token, "PUT", { score: 9 })).status, 400);
+  for (const score of [0, 11, "10", 2.5]) {
+    assert.equal((await request("/api/ratings/" + tid, token, "PUT", { score })).status, 400);
+  }
+  assert.equal((await request("/api/ratings/" + tid, token, "PUT", { score: 9 })).status, 200);
+  assert.equal((await request("/api/ratings/" + tid, other, "PUT", { score: 3 })).status, 200);
+  ratings.set(denied.id, tid, 1);
+  assert.equal((await request("/api/ratings/privacy", other, "POST", { private: true })).status, 200);
+  const detail = await (await request("/api/ratings/title/" + tid, shared)).json();
+  assert.equal(detail.myRating, null);
+  assert.equal(detail.serverRating.avg, 6);
+  assert.equal(detail.serverRating.hiddenCount, 1);
+  assert.deepEqual(detail.serverRating.voters.map(voter => voter.name), ["Visible"]);
+  assert.equal((await (await request("/api/session", other)).json()).user.ratings_private, true);
+  assert.notEqual(hidden.recap_opt_out, true);
+  const summary = await request("/api/ratings/summary", token);
+  assert.equal((await summary.json()).my[tid], 9);
+  assert.equal((await request("/api/ratings/summary", token, "GET", undefined, { "If-None-Match": summary.headers.get("etag"), "Cache-Control": "max-age=0" })).status, 304);
+  assert.equal((await request("/api/ratings/" + tid, token, "DELETE")).status, 200);
+  assert.equal(ratings.get(visible.id, tid), null);
+  await setRatingsPrivate(hidden.id, false);
+});
+
+test("alias promotions keep the latest vote across both indexes", () => {
+  ratings.set("u_51", "magnet:47", 1, 200);
+  ratings.set("u_51", "cid:m:merge", 9, 100);
+  ratings.set("u_52", "magnet:47", 7, 300);
+  linkAlias("magnet:47", "cid:m:merge");
+  linkAlias("cid:m:merge", "tmdb:movie:47");
+  assert.deepEqual([...ratings.all("u_51")], [["tmdb:movie:47", { s: 1, ca: 200, ua: 200 }]]);
+  assert.equal(ratings.get("u_52", "magnet:47").s, 7);
+  assert.deepEqual(ratings.serverRating("tmdb:movie:47"), { avg: 4, count: 2 });
+});

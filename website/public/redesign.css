@@ -2786,3 +2786,41 @@ button.sess-btn.hidden { display: none; }
 .sess-row.stale { opacity: .6; }
 .sess-row.stale .sess-meta { color: #d6a46a; }
 @media (max-width: 900px) { .sessions-actions { width: 100%; flex-direction: column; } .sessions-actions button.sess-btn { width: 100%; } }
+
+/* Моя медиатека */
+.mine-tabs { display:flex; flex-wrap:wrap; gap:.5rem; margin:0 0 1rem; }
+.mine-tabs[hidden], #minePanel[hidden], .ps-find[hidden], .ps-watch[hidden],
+.mine-detail > :is(.library-search-top,.library-controls,#continueHero,#libraryResults,#libraryPager) { display:none !important; }
+.mine-tools, .mine-actions, .mine-pagination { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem; }
+.mine-tools input { flex:1 1 11rem; max-width:32rem; }
+.mine-tools :is(input, select) { width:auto; min-width:0; }
+.mine-pagination { margin:1rem 0; }
+.mine-empty { padding:1.75rem 1rem; text-align:center; }
+.mine-empty .btn-discord { display:inline-flex; width:auto; }
+.mine-summary, .mine-muted { opacity:.76; font-size:.88rem; }
+.mine-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:1rem; }
+.mine-history { display:grid; gap:.65rem; }
+.mine-date { margin:.85rem 0 .1rem; }
+.mine-row, .mine-tile { border:1px solid var(--border, #ffffff20); border-radius:14px; background:var(--card, #ffffff08); overflow:hidden; }
+.mine-row { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:.85rem; padding:.55rem; }
+.mine-info { display:flex; flex-direction:column; align-items:flex-start; min-width:0; gap:.35rem; padding:.45rem; }
+.mine-title { padding:0; background:none; border:0; font:inherit; font-weight:700; color:inherit; text-align:left; overflow-wrap:anywhere; }
+.mine-title:hover { text-decoration:underline; }
+.mine-poster { position:relative; aspect-ratio:2/3; background:var(--accent-soft,#7176b830); overflow:hidden; }
+.mine-poster img { width:100%; height:100%; object-fit:cover; display:block; }
+.mine-row .mine-poster { border-radius:8px; }
+.mine-score { position:absolute; top:.4rem; right:.4rem; padding:.2rem .38rem; border-radius:6px; color:#251900; background:#ffd26e; font-weight:800; }
+.mine-progress { width:min(100%,290px); height:.5rem; accent-color:var(--accent,#8286ff); }
+.mine-actions button { padding:.35rem .55rem; font-size:.8rem; }
+.mine-sheet-rating { display:grid; gap:.55rem; padding:.75rem 0; }
+.mine-voters { display:flex; gap:.45rem; flex-wrap:wrap; }
+.mine-voter { display:inline-flex; align-items:center; gap:.3rem; padding:.2rem .4rem; border-radius:6px; background:#ffffff0d; font-size:.8rem; }
+.mine-voter img { width:22px; height:22px; border-radius:50%; }
+.mine-rating-bar { display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); gap:.25rem; }
+.mine-rating-bar button { min-width:0; padding:.35rem .1rem; }
+.mine-rating-bar button[aria-pressed=true] { color:#251900; background:#ffd26e; }
+.ratings-privacy { display:flex; align-items:center; gap:.65rem; margin:1rem 0; }
+.ratings-privacy input { width:auto; }
+.mine-rate-toast { position:fixed; z-index:2000; right:1rem; bottom:1rem; width:min(360px,calc(100vw - 2rem)); border-radius:14px; background:#25243a; color:white; box-shadow:0 8px 36px #0007; padding:1rem; }
+.mine-rate-toast > button { float:right; margin:0 0 .5rem .5rem; padding:.2rem .5rem; }
+.mine-rate-toast .mine-rating-bar { clear:both; margin-top:.75rem; }

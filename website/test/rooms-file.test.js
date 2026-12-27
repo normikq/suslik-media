@@ -119,3 +119,38 @@ test("variant_change: ключ и серия файла комнаты не ме
   assert.equal(JSON.stringify(room.file), before);
   assert.equal(res.room.file.key, "101|S01E02.2160p.mkv");
 });
+
+test("current title and poll candidates show only participating public viewers and update on rating changes", async () => {
+  const { findOrCreateUser, setRatingsPrivate } = require("../src/services/users");
+  const ratings = require("../src/services/ratings");
+  const history = require("../src/services/history");
+  const { linkAlias } = require("../src/services/titles");
+  const visible = findOrCreateUser({ id: 7401, username: "Visible" });
+  const hidden = findOrCreateUser({ id: 7402, username: "Hidden" });
+  const outside = findOrCreateUser({ id: 7403, username: "Outside" });
+  const room = rooms.getOrCreateChannelRoom("74000", visible);
+  assert.equal(rooms.joinRoom(room.id, visible, "pc_visible").ok, true);
+  const leaveWatcher = rooms.addWatcher(room, hidden);
+  const file = { key: "741|Film.mkv", name: "Фильм" };
+  assert.equal(rooms.handleRoomAction(room.id, visible, { type: "change_file", file }, "pc_visible").ok, true);
+  assert.equal(rooms.suggestFile(room.id, hidden, { key: "742|Other.mkv", name: "Другой" }).ok, true);
+  linkAlias("magnet:741", "tmdb:movie:741");
+  history.markWatched(visible.id, "tmdb:movie:741", { completed: true });
+  history.markWatched(hidden.id, "tmdb:movie:741", { completed: true });
+  ratings.set(hidden.id, "tmdb:movie:741", 5);
+  ratings.set(outside.id, "tmdb:movie:741", 3);
+  ratings.set(visible.id, "magnet:742", 7);
+  const output = listen(room.id);
+  ratings.set(visible.id, "tmdb:movie:741", 9);
+  const live = output.at(-1);
+  assert.equal(live.event, "watch_activity");
+  assert.equal(live.data.current.viewers.length, 2);
+  assert.equal(live.data.candidates[0].viewers[0].score, 7);
+  await setRatingsPrivate(hidden.id, true);
+  ratings.changed(null, hidden.id);
+  const after = output.at(-1).data;
+  assert.deepEqual(after.current.viewers, [{ id: visible.id, name: "Visible", watched: true, score: 9 }]);
+  assert.deepEqual(rooms.getRoomPublicData(room).watch_activity, after);
+  assert.equal(ratings.serverRating("tmdb:movie:741").count, 3);
+  leaveWatcher();
+});

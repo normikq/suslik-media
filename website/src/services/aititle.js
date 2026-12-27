@@ -339,11 +339,12 @@ function resultFor(id) {
 
 function statsView(id, result) {
   const view = publicView(result);
-  if (view?.status === "accepted" && view.canonical_id) {
-    const stats = require("./stats");
+  if (view?.status === "accepted" && view.canonical_id && view.kind !== "collection") {
+    const titles = require("./titles");
     const query = view.original || view.base;
-    stats.identify({
+    titles.identify({
       magnetId: id, cid: view.canonical_id,
+      kind: view.kind === "series" ? "tv" : view.kind === "movie" ? "movie" : null, year: view.year,
       name: query && (view.year ? `${query} (${view.year})` : query)
     });
   }

@@ -48,7 +48,25 @@ QList<Episode> PlayModel::filmList() const {
     return out;
 }
 
+void PlayModel::loadStandalone(const QVariantMap &entry) {
+    ++m_gen;
+    ++m_tidGeneration;
+    m_tidKey.clear();
+    m_id = 0;
+    m_startPath.clear();
+    m_mirror.reset();
+    m_playlist.reset();
+    m_series = m_collection = m_loading = false;
+    m_status.clear();
+    m_standalone = entry;
+    m_tid = entry.value(S("tid")).toString();
+    emit changed();
+}
+
 void PlayModel::load(qint64 magnetId, const QString &path) {
+    m_standalone.clear();
+    m_tidKey.clear();
+    m_tid.clear();
     m_id = magnetId;
     m_startPath = path;
     m_fromStart = false;
@@ -169,6 +187,7 @@ std::pair<QString, QString> PlayModel::filmInfo(const Episode &ep, int index) co
 }
 
 QString PlayModel::currentTitle() const {
+    if (standalone()) return m_standalone.value(S("title")).toString();
     const LibraryItem *it = item();
     const QString base = it ? it->baseTitle : m_startPath.section(QLatin1Char('/'), -1);
     if (m_collection) {
@@ -196,6 +215,7 @@ QString PlayModel::heading() const {
 }
 
 QString PlayModel::poster() const {
+    if (standalone()) return m_standalone.value(S("poster")).toString();
     const LibraryItem *it = item();
     return it ? m_lib->posterPath(it->posterQueries) : QString();
 }
@@ -219,6 +239,10 @@ QStringList PlayModel::chips() const {
 }
 
 QString PlayModel::rating() const {
+    if (standalone()) {
+        const double score = m_standalone.value(S("tmdbRating")).toDouble();
+        return score > 0 ? QString::number(score, 'f', 1) : QString();
+    }
     const LibraryItem *it = item();
     const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     return hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
@@ -383,7 +407,26 @@ QList<MFile> PlayModel::queueFiles() const {
 
 // Всё готовится до того, как «Смотреть» включится: щелчок, пока озвучки, субтитры или очередь были в пути,
 // открывал фильм без них.
+void PlayModel::fetchTid() {
+    const auto *release = item();
+    if (!release || !m_lib) return;
+    const auto file = currentFile();
+    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : QString());
+    if (m_tidKey == key) return;
+    m_tidKey = key;
+    m_tid = m_collection ? QString() : release->m.tid;
+    const QString query = m_collection ? fileName(file) : release->posterQueries.value(0, release->baseTitle);
+    m_lib->lookupWatchTitle(m_id, query, m_series && !m_collection, m_collection,
+        [self = QPointer(this), generation = ++m_tidGeneration](const QString &tid) {
+            if (!self || generation != self->m_tidGeneration || self->m_tid == tid) return;
+            self->m_tid = tid;
+            emit self->changed();
+        });
+    emit changed();
+}
+
 void PlayModel::fetch() {
+    fetchTid();
     const int gen = ++m_gen;
     m_loading = true;
     m_mirror.reset(); m_playlist.reset();
@@ -520,6 +563,8 @@ void PlayModel::play() {
     r.audioUrls = m_audio;
     r.sidePaths = m_sidePaths;
     r.magnetId = m_id;
+    r.tid = m_tid;
+    r.series = m_series && !m_collection;
     r.fromStart = m_fromStart;
     r.collection = m_collection;
     r.startMs = m_startMs;

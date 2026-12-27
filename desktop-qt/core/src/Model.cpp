@@ -535,6 +535,7 @@ QList<Magnet> parseLibrary(const QJsonObject &json) {
         g.name = ifBlank(optString(m, QStringLiteral("name")), QStringLiteral("Magnet %1").arg(g.id));
         g.status = optString(m, QStringLiteral("status"));
         g.statusCode = int(optLong(m, QStringLiteral("statusCode")));
+        g.tid = m.value(QStringLiteral("tid")).toString();
         g.size = optLong(m, QStringLiteral("size"));
         g.downloaded = optLong(m, QStringLiteral("downloaded"));
         g.canRemove = optBool(m, QStringLiteral("canRemove"), true);

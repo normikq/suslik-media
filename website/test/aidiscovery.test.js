@@ -152,3 +152,35 @@ test("язык оригинала из TMDB приходит клиенту", as
   const out = await ai.discover("девяностые", OWNER, NOW, { lookup, refLookup: async () => ({ original_language: "ru" }) });
   assert.equal(out.items[0].lang, "ru");
 });
+
+test("подбор учитывает личный вкус, отбрасывает уже просмотренный tid и разделяет кэш по владельцам", async () => {
+  const history = require("../src/services/history");
+  const ratings = require("../src/services/ratings");
+  const titles = require("../src/services/titles");
+  const owner = "u_54";
+  const watched = "tmdb:movie:541";
+  const favorite = "tmdb:movie:542";
+  const disliked = "tmdb:movie:543";
+  titles.snapshot(watched, { name: "The Thing", year: 1982 });
+  titles.snapshot(favorite, { name: "Понравившийся фильм" });
+  titles.snapshot(disliked, { name: "Неудачный боевик" });
+  history.markWatched(owner, watched, { completed: true }, NOW);
+  ratings.set(owner, favorite, 9, NOW);
+  ratings.set(owner, disliked, 3, NOW);
+  const next = { title: "Прибытие", original: "Arrival", year: 2016, kind: "movie", reason: "Контакт." };
+  const lookupWithTid = async q => ({ tid: q.startsWith("The Thing") ? watched : "tmdb:movie:544" });
+  replies.push(gemini([THING, next]), gemini([THING, next]), gemini([next]));
+  const first = await ai.discover("фантастика", owner, NOW, { lookup: lookupWithTid });
+  assert.deepEqual(first.items.map(item => item.tid), ["tmdb:movie:544"]);
+  const prompt = calls[0].body.contents[0].parts[0].text;
+  assert.match(prompt, /Понравившийся фильм/);
+  assert.match(prompt, /Неудачный боевик/);
+  assert.match(prompt, /The Thing/);
+  assert.equal((await ai.discover("фантастика", owner, NOW + 100, { lookup: lookupWithTid })).cached, true);
+  const other = await ai.discover("фантастика", "u_55", NOW + 100, { lookup: lookupWithTid });
+  assert.equal(other.cached, false);
+  assert.equal(other.items.length, 2);
+  assert.doesNotMatch(calls[1].body.contents[0].parts[0].text, /Понравившийся фильм|The Thing/);
+  ratings.set(owner, favorite, 2, NOW + 300);
+  assert.equal((await ai.discover("фантастика", owner, NOW + 6000, { lookup: lookupWithTid })).cached, false);
+});
