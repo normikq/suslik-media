@@ -46,9 +46,7 @@ function storeTitle(tid, item) {
   itemCount = trim(titles.items, itemCount, MAX_TITLES, key => !titles.items[key].updatedAt);
 }
 
-function rawTid(name, keepYear = false) {
-  if (typeof name !== "string" || !name.trim()) return null;
-  const query = name.trim().slice(0, 160);
+function cleanReleaseTitle(query, keepYear = false) {
   const variant = posterQueryVariants(query)[1] || query;
   const words = variant.normalize("NFKC").replace(/\.(?:mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i, "")
     .replace(/[._]+/g, " ");
@@ -58,8 +56,19 @@ function rawTid(name, keepYear = false) {
     .replace(/[\[\](){}]/g, " ");
   if (!keepYear) title = title.replace(/^(.+?\S)\s+\b(?:19|20)\d{2}\b.*$/, "$1");
   title = title.replace(/[\s-]+$/, "").trim();
-  const clean = (title || words).toLowerCase().replace(/\s+/g, " ").trim();
+  return (title || words).replace(/\s+/g, " ").trim();
+}
+
+function rawTid(name, keepYear = false) {
+  if (typeof name !== "string" || !name.trim()) return null;
+  const clean = cleanReleaseTitle(name.trim().slice(0, 160), keepYear).toLowerCase();
   return "raw:" + createHash("sha1").update(clean).digest("hex").slice(0, 12);
+}
+
+function fallbackTitle(name) {
+  if (typeof name !== "string" || !name.trim()) return null;
+  const query = name.trim().slice(0, 300);
+  return cleanReleaseTitle(query).replace(/(?:\s+dub)+$/i, "") || query;
 }
 
 function resolveTid(tid) {
@@ -219,9 +228,8 @@ function snapshot(tid, { name, kind, year } = {}) {
   const old = titles.items[target];
   if (old?.updatedAt) return;
   const basename = name.trim().slice(0, 300);
-  const title = posterQueryVariants(basename)[1] || basename;
   const fallback = {
-    title: old?.title || title,
+    title: fallbackTitle(old?.title) || fallbackTitle(basename),
     kind: (/^(?:tmdb:|cid:[ms]:)/.test(target) ? kindOf(target) : null) || kind || old?.kind || null,
     year: old?.year || releaseYear(basename, year),
     updatedAt: 0
@@ -232,7 +240,7 @@ function snapshot(tid, { name, kind, year } = {}) {
 }
 
 module.exports = {
-  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot,
+  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot, fallbackTitle,
   aliasVersion: () => aliasRevision
 };
 

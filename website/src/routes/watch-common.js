@@ -1,6 +1,6 @@
 "use strict";
 
-const { TID_RE, resolveTid, titles, kindOf } = require("../services/titles");
+const { TID_RE, resolveTid, titles, kindOf, fallbackTitle } = require("../services/titles");
 const { OWNER_RE } = require("../services/history");
 const { libraryLocations } = require("../services/watch-titles");
 const { validateTz } = require("../services/stats");
@@ -28,8 +28,9 @@ function page(query, defaultLimit) {
 
 function metadata(tid) {
   const meta = titles.items[tid];
+  const title = meta?.updatedAt ? meta.title : fallbackTitle(meta?.title);
   return {
-    title: meta?.title || tid,
+    title: title || tid,
     kind: kindOf(tid),
     year: meta?.year ?? null,
     tmdbRating: meta?.rating ?? null,

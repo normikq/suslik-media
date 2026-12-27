@@ -10,9 +10,17 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-history-"))
 process.env.STATS_ENABLED = "false";
 
 const config = require("../src/config");
+const releaseName = "Пылающий.2018.Dub.1080p.BluRay. .x264.mkv";
+fs.writeFileSync(path.join(config.STATS_DIR, "titles.json"), JSON.stringify({
+  items: {
+    "magnet:110": { title: releaseName, kind: "movie", year: 2018, updatedAt: 0 },
+    "tmdb:movie:111": { title: "Blade Runner 2049", kind: "movie", year: 2017, updatedAt: 1 }
+  }
+}));
 const stats = require("../src/services/stats");
 const titles = require("../src/services/titles");
 const history = require("../src/services/history");
+const { metadata } = require("../src/routes/watch-common");
 const sync = require("../src/services/sync");
 const cleanup = require("../src/services/cleanup");
 const { treeCache } = require("../src/services/alldebrid");
@@ -33,7 +41,22 @@ test("history records the first normal sync, keeps metadata after cleanup and wo
   assert.equal(titles.titles.items[item.tid].year, 2024);
   cleanup.forget(101);
   assert.equal(history.get(uid, item.tid), item);
-  assert.match(titles.titles.items[item.tid].title, /Northern/i);
+  assert.equal(titles.titles.items[item.tid].title, "Northern Lights");
+});
+
+test("history cleans provisional titles from new releases and saved metadata", () => {
+  const tid = "magnet:112";
+  titles.snapshot(tid, { name: releaseName, kind: "movie" });
+  assert.deepEqual(titles.titles.items[tid], { title: "Пылающий", kind: "movie", year: 2018, updatedAt: 0 });
+
+  titles.snapshot("magnet:113", { name: "Northern_Lights.Dub.WEB-DL.x264.mkv" });
+  assert.equal(titles.titles.items["magnet:113"].title, "Northern Lights");
+
+  const legacy = metadata("magnet:110");
+  assert.equal(legacy.title, "Пылающий");
+  assert.equal(legacy.year, 2018);
+  assert.equal(titles.titles.items["magnet:110"].title, releaseName);
+  assert.equal(metadata("tmdb:movie:111").title, "Blade Runner 2049");
 });
 
 test("a resumed seek waits for two minutes and mirrored release progress counts once", () => {
