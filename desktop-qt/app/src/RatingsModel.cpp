@@ -36,13 +36,15 @@ void RatingsModel::readPage(const QJsonObject &data) {
 }
 
 void RatingsModel::loadTitle(const QString &tid) {
-    m_tid = tid;
-    m_detail = {};
     const auto generation = ++m_detailRequest;
-    emit detailChanged();
+    if (m_tid != tid) {
+        m_tid = tid;
+        m_detail = {};
+        emit detailChanged();
+    }
     if (tid.isEmpty() || !m_user) return;
     m_api.get(titleDetails(tid), [self = QPointer(this), generation](const core::ApiResult &result) {
-        if (!self || self->m_detailRequest != generation || !result.ok()) return;
+        if (!self || self->m_detailRequest != generation || !result.ok() || self->m_detail == result.json) return;
         self->m_detail = result.json;
         emit self->detailChanged();
     });
@@ -103,7 +105,8 @@ void RatingsModel::markWatched(const QString &tid, bool completed, const QString
             self->report(result);
             if (!result.ok()) return;
             if (!completed) emit self->progressReset();
-            if (self->m_tid == tid || self->m_detail.value(u"tid"_s).toString() == tid) self->loadTitle(tid);
+            if (self->m_tid == tid || self->m_detail.value(u"tid"_s).toString() == tid)
+                self->loadTitle(self->m_tid);
             emit self->historyChanged();
         });
 }

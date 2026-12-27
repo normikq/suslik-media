@@ -13,9 +13,9 @@ Rectangle {
     readonly property var otherRatings: detail?.serverRating
     readonly property int score: detail?.myRating || 0
     readonly property color gold: "#FFB745"
-    readonly property bool sideBySide: canRate && width >= 688
-    readonly property int inset: 14
-    readonly property int gap: 28
+    readonly property bool sideBySide: canRate && width >= 600
+    readonly property int inset: 12
+    readonly property int gap: 20
     implicitHeight: sections.implicitHeight + 2 * inset
     radius: 14
     color: "#171C27"

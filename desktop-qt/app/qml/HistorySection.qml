@@ -1,16 +1,32 @@
 import QtQuick
 
-Flickable {
+ListView {
     id: view
     property bool active: false
+    property int gutter: 28
     property bool confirmOpen: false
     signal openEntry(var entry)
     signal find(string title)
-    function focusSearch() { field.input.forceActiveFocus(); field.input.selectAll() }
-    function toggleClearConfirm() { confirmOpen = !confirmOpen }
+    function focusSearch() {
+        if (!headerItem || !historyModel.discordAccount) return
+        resetScroll()
+        headerItem.searchField.input.forceActiveFocus()
+        headerItem.searchField.input.selectAll()
+    }
+    function toggleClearConfirm() {
+        confirmOpen = !confirmOpen
+        if (confirmOpen) resetScroll()
+    }
+    function resetScroll() {
+        wheel.stop()
+        cancelFlick()
+        positionViewAtBeginning()
+    }
     function reload() {
-        account = historyModel.discordAccount
-        historyModel.load(filters[filterIndex], field.text)
+        if (!headerItem || !historyModel.discordAccount) return
+        queryTimer.stop()
+        account = true
+        historyModel.load(filters[filterIndex], headerItem.searchField.text)
     }
 
     function entryYear(e) {
@@ -23,7 +39,8 @@ Flickable {
     readonly property var filters: ["all", "completed", "in_progress"]
     readonly property var availableYears: {
         const set = {}
-        const list = []
+        const list = selectedYear ? [selectedYear] : []
+        if (selectedYear) set[selectedYear] = true
         const raw = historyModel.items || []
         for (let i = 0; i < raw.length; ++i) {
             const y = entryYear(raw[i])
@@ -38,37 +55,21 @@ Flickable {
         return raw.filter(e => entryYear(e) === selectedYear)
     }
 
-    contentHeight: body.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    flickableDirection: Flickable.VerticalFlick
-    onActiveChanged: if (active) { scrollAnim.stop(); contentY = 0; scrollTarget = 0; confirmOpen = false; reload() }
-
-    property real scrollTarget: 0
-    NumberAnimation {
-        id: scrollAnim
-        target: view
-        property: "contentY"
-        duration: Theme.simple ? 0 : 220
-        easing.type: Easing.OutCubic
-    }
-    onDragStarted: { scrollAnim.stop(); scrollTarget = contentY }
-    WheelHandler {
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: (ev) => {
-            const dy = ev.pixelDelta.y !== 0 ? ev.pixelDelta.y : ev.angleDelta.y / 120 * 120
-            const maxY = Math.max(0, view.contentHeight - view.height)
-            const base = scrollAnim.running ? view.scrollTarget : view.contentY
-            view.scrollTarget = Math.max(0, Math.min(maxY, base - dy))
-            if (Theme.simple) {
-                view.contentY = view.scrollTarget
-            } else {
-                scrollAnim.stop()
-                scrollAnim.to = view.scrollTarget
-                scrollAnim.start()
-            }
+    reuseItems: true
+    cacheBuffer: 240
+    bottomMargin: 40
+    model: historyModel.discordAccount ? entries : []
+    onActiveChanged: {
+        if (active && (!account || historyModel.error)) reload()
+        if (!active) {
+            wheel.stop()
+            cancelFlick()
+            confirmOpen = false
         }
     }
+    LibraryWheel { id: wheel; viewport: view }
 
     function dateGroup(at) {
         const today = new Date()
@@ -92,21 +93,24 @@ Flickable {
         target: historyModel
         function onChanged() {
             if (view.active && historyModel.discordAccount && !view.account) {
-                view.account = true
                 view.reload()
             }
-            if (!historyModel.discordAccount) view.account = false
-            if (view.selectedYear && view.availableYears.indexOf(view.selectedYear) < 0) view.selectedYear = 0
+            if (!historyModel.discordAccount) {
+                queryTimer.stop()
+                view.account = false
+                view.selectedYear = 0
+            }
         }
     }
     property bool account: false
 
-    Timer { id: queryTimer; interval: 300; onTriggered: view.reload() }
+    Timer { id: queryTimer; interval: 300; onTriggered: { view.resetScroll(); view.reload() } }
 
-    Column {
-        id: body
-        x: 36
-        width: view.width - 72
+    header: Column {
+        property alias searchField: field
+        x: view.gutter
+        width: view.width - 2 * view.gutter
+        Component.onCompleted: if (view.active && !view.account) Qt.callLater(view.reload)
         spacing: 0
 
         WatchSignIn { visible: !historyModel.discordAccount; width: parent.width }
@@ -155,7 +159,11 @@ Flickable {
                             hoverUp: 1
                             height: 32
                             width: segTxt.implicitWidth + 28
-                            onClicked: { view.filterIndex = index; view.reload() }
+                            onClicked: if (!active) {
+                                view.filterIndex = index
+                                view.resetScroll()
+                                view.reload()
+                            }
                             Rectangle {
                                 anchors.fill: parent
                                 radius: 7
@@ -213,7 +221,7 @@ Flickable {
                     tickColumn: true
                     tick: view.selectedYear === 0
                     text: Ui.tx("mine_tabs.all_years")
-                    onTriggered: view.selectedYear = 0
+                    onTriggered: { view.resetScroll(); view.selectedYear = 0 }
                 }
                 Instantiator {
                     model: view.availableYears
@@ -222,7 +230,7 @@ Flickable {
                         tickColumn: true
                         tick: view.selectedYear === modelData
                         text: String(modelData)
-                        onTriggered: view.selectedYear = modelData
+                        onTriggered: { view.resetScroll(); view.selectedYear = modelData }
                     }
                     onObjectAdded: (index, item) => yearMenu.insertItem(index + 1, item)
                     onObjectRemoved: (index, item) => yearMenu.removeItem(item)
@@ -237,7 +245,7 @@ Flickable {
                 radius: 10
                 icon: "search"
                 placeholder: Ui.tx("mine_tabs.search")
-                onTextChanged: if (view.active) queryTimer.restart()
+                onTextChanged: if (historyModel.discordAccount) queryTimer.restart()
             }
         }
 
@@ -288,7 +296,7 @@ Flickable {
 
         // Состояние загрузки / ошибки / пустого списка
         Text {
-            visible: historyModel.discordAccount && (historyModel.busy || historyModel.error || !view.entries.length)
+            visible: historyModel.discordAccount && (historyModel.error || !view.entries.length)
             width: parent.width
             topPadding: 16; bottomPadding: 16
             text: historyModel.error
@@ -298,289 +306,291 @@ Flickable {
             color: historyModel.error ? Theme.bad : Theme.muted
             font.family: Theme.onest; font.pixelSize: 14
         }
+    }
 
-        // Список записей по датам
-        Repeater {
-            model: view.visible && historyModel.discordAccount ? view.entries : []
-            Column {
-                id: groupWrap
-                required property int index
-                required property var modelData
-                width: body.width
-                readonly property string group: view.dateGroup(modelData.lastWatchedAt)
-                readonly property bool showHeader: index === 0 || group !== view.dateGroup(view.entries[index - 1].lastWatchedAt)
+    delegate: Column {
+        id: groupWrap
+        required property int index
+        required property var modelData
+        x: view.gutter
+        width: view.width - 2 * view.gutter
+        readonly property string group: view.dateGroup(modelData.lastWatchedAt)
+        readonly property bool showHeader: index === 0 || group !== view.dateGroup(view.entries[index - 1]?.lastWatchedAt)
 
-                // Заголовок группы («Сегодня», «Вчера», «На этой неделе», «Ранее»)
-                Item {
-                    visible: groupWrap.showHeader
-                    width: parent.width
-                    height: groupWrap.index === 0 ? 28 : 42
-                    Text {
-                        anchors { left: parent.left; bottom: parent.bottom; bottomMargin: 6 }
-                        text: groupWrap.group
-                        color: "#8E90A6"
-                        font.family: Theme.onest
-                        font.pixelSize: 13
-                    }
-                }
-
-                // Строка фильма/сериала
-                Item {
-                    id: rowItem
-                    width: parent.width
-                    height: 108
-                    readonly property var entry: groupWrap.modelData
-                    readonly property bool isCompleted: Boolean((entry.currentCompleted ?? entry.completed) && !entry.rewatching)
-                    readonly property bool hovered: rowHover.hovered
-
-                    HoverHandler { id: rowHover }
-
-                    Rectangle {
-                        anchors { fill: parent; leftMargin: -8; rightMargin: -8; topMargin: 2; bottomMargin: 3 }
-                        radius: 10
-                        color: rowItem.hovered ? "#151622" : "transparent"
-                        Behavior on color { ColorAnimation { duration: 160 } }
-                    }
-
-                    MouseArea {
-                        id: rowMa
-                        anchors { left: parent.left; right: removeBtn.left; top: parent.top; bottom: parent.bottom }
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: view.openEntry(rowItem.entry)
-                    }
-
-                    scale: Theme.simple ? 1 : (rowMa.pressed ? 0.992 : 1)
-                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-
-                    // Вертикальный постер со скруглением
-                    Item {
-                        id: posterBox
-                        x: 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 60; height: 86
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 8
-                            color: Theme.film
-                            border.color: rowItem.hovered ? "#3A3D54" : "#252736"
-                            Behavior on border.color { ColorAnimation { duration: 180 } }
-                        }
-                        RoundedImage {
-                            anchors.fill: parent
-                            radius: 8
-                            zoom: rowItem.hovered && !Theme.simple ? 1.05 : 1.0
-                            Behavior on zoom { NumberAnimation { duration: 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
-                            source: rowItem.entry.poster ? "image://suslik" + rowItem.entry.poster : ""
-                            sourceSize: Qt.size(120, 172)
-                        }
-                    }
-
-                    // Информация: название · год [S4E9], статус / прогресс, оценки
-                    Column {
-                        id: infoCol
-                        anchors {
-                            left: posterBox.right; leftMargin: 16
-                            right: removeBtn.left; rightMargin: 20
-                            verticalCenter: parent.verticalCenter
-                        }
-                        spacing: 7
-
-                        // Название · Год + бейдж серии
-                        Row {
-                            width: parent.width
-                            spacing: 8
-                            Text {
-                                id: titleText
-                                text: rowItem.entry.title || ""
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
-                                elide: Text.ElideRight
-                                width: Math.min(implicitWidth, Math.max(80, parent.width
-                                    - (yearLbl.visible ? yearLbl.implicitWidth + 8 : 0)
-                                    - (epBadge.visible ? epBadge.width + 8 : 0)))
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                id: yearLbl
-                                visible: Boolean(rowItem.entry.year)
-                                text: "·  " + rowItem.entry.year
-                                color: Theme.muted
-                                font.family: Theme.onest; font.pixelSize: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Rectangle {
-                                id: epBadge
-                                visible: rowItem.entry.e != null
-                                width: epTxt.implicitWidth + 14
-                                height: 22
-                                radius: 6
-                                color: "#222332"
-                                border.color: "#323447"
-                                anchors.verticalCenter: parent.verticalCenter
-                                Text {
-                                    id: epTxt
-                                    anchors.centerIn: parent
-                                    text: "S" + (rowItem.entry.s ?? 1) + "E" + rowItem.entry.e
-                                    color: "#B8BACB"
-                                    font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11
-                                }
-                            }
-                        }
-
-                        // Статус «Досмотрено» (зелёная капсула) ИЛИ «Не досмотрено» + прогресс-бар
-                        Rectangle {
-                            visible: rowItem.isCompleted
-                            height: 24
-                            width: doneRow.implicitWidth + 16
-                            radius: 12
-                            color: "#163024"
-                            border.color: "#23523B"
-                            Row {
-                                id: doneRow
-                                anchors.centerIn: parent
-                                spacing: 6
-                                Rectangle {
-                                    width: 14; height: 14; radius: 7
-                                    color: "#4CD48B"
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    Icon { anchors.centerIn: parent; name: "check"; size: 9; color: "#0F2419" }
-                                }
-                                Text {
-                                    text: Ui.tx("mine_tabs.completed")
-                                    color: "#6FE2A3"
-                                    font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                            }
-                        }
-
-                        Column {
-                            visible: !rowItem.isCompleted
-                            width: parent.width
-                            spacing: 6
-                            Text {
-                                text: Ui.tx(rowItem.entry.rewatching ? "mine_tabs.rewatching" : "mine_tabs.in_progress")
-                                color: "#9A9CB0"
-                                font.family: Theme.onest; font.pixelSize: 12
-                            }
-                            Rectangle {
-                                width: Math.min(220, parent.width)
-                                height: 4
-                                radius: 2
-                                color: "#27293A"
-                                Rectangle {
-                                    width: Math.max(0, Math.min(1, Number(rowItem.entry.progress) || 0)) * parent.width
-                                    height: 4
-                                    radius: 2
-                                    color: "#7261CC"
-                                }
-                            }
-                        }
-
-                        // Оценки: Друзья ★ 9.2 · 4  ·  Моя оценка ★ 10
-                        Row {
-                            spacing: 5
-                            readonly property var sr: rowItem.entry.serverRating
-                            readonly property bool hasFriends: Boolean(sr && sr.count > 0)
-                            readonly property bool hasMine: Boolean(rowItem.entry.myRating)
-
-                            Text {
-                                visible: parent.hasFriends
-                                text: Ui.tx("mine_tabs.friends_label")
-                                color: "#8E90A6"
-                                font.family: Theme.onest; font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Icon {
-                                visible: parent.hasFriends
-                                name: "star"; filled: true; size: 12; color: "#F5B041"
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                visible: parent.hasFriends
-                                text: parent.hasFriends ? Number(parent.sr.avg).toFixed(1) : ""
-                                color: "#F5B041"
-                                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                visible: parent.hasFriends
-                                text: parent.hasFriends ? "· " + parent.sr.count : ""
-                                color: "#9A9CB0"
-                                font.family: Theme.onest; font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                visible: parent.hasFriends && parent.hasMine
-                                text: " · "
-                                color: "#5E6075"
-                                font.family: Theme.onest; font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                visible: parent.hasMine
-                                text: Ui.tx("mine_tabs.my_score")
-                                color: "#8E90A6"
-                                font.family: Theme.onest; font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Icon {
-                                visible: parent.hasMine
-                                name: "star"; filled: true; size: 12; color: "#F5B041"
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                visible: parent.hasMine
-                                text: parent.hasMine ? String(rowItem.entry.myRating) : ""
-                                color: "#F5B041"
-                                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                visible: !parent.hasFriends && !parent.hasMine
-                                text: Ui.tx("mine_tabs.unrated")
-                                color: "#72748A"
-                                font.family: Theme.onest; font.pixelSize: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-                    }
-
-                    // Кнопка удаления из истории справа
-                    Btn {
-                        id: removeBtn
-                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                        width: 32; height: 32
-                        hoverUp: 1.04
-                        onClicked: historyModel.remove(rowItem.entry.tid)
-                        Rectangle {
-                            anchors.fill: parent; radius: 16
-                            color: removeBtn.hovered ? "#252636" : "transparent"
-                            Behavior on color { ColorAnimation { duration: 140 } }
-                        }
-                        Icon {
-                            anchors.centerIn: parent
-                            name: "close"; size: 13
-                            color: removeBtn.hovered ? Theme.text : "#7A7C90"
-                        }
-                    }
-
-                    // Тонкая разделительная линия снизу
-                    Rectangle {
-                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                        height: 1
-                        color: "#1F202D"
-                    }
-                }
+        // Заголовок группы («Сегодня», «Вчера», «На этой неделе», «Ранее»)
+        Item {
+            visible: groupWrap.showHeader
+            width: parent.width
+            height: groupWrap.index === 0 ? 28 : 42
+            Text {
+                anchors { left: parent.left; bottom: parent.bottom; bottomMargin: 6 }
+                text: groupWrap.group
+                color: "#8E90A6"
+                font.family: Theme.onest
+                font.pixelSize: 13
             }
         }
 
-        Item { width: 1; height: 14; visible: historyModel.hasMore && !historyModel.busy }
+        // Строка фильма/сериала
+        Item {
+            id: rowItem
+            width: parent.width
+            height: 108
+            readonly property var entry: groupWrap.modelData
+            readonly property bool isCompleted: Boolean((entry.currentCompleted ?? entry.completed) && !entry.rewatching)
+            readonly property bool hovered: rowHover.hovered
+
+            HoverHandler { id: rowHover }
+
+            Rectangle {
+                anchors { fill: parent; leftMargin: -8; rightMargin: -8; topMargin: 2; bottomMargin: 3 }
+                radius: 10
+                color: rowItem.hovered ? "#151622" : "transparent"
+                Behavior on color { ColorAnimation { duration: 160 } }
+            }
+
+            MouseArea {
+                id: rowMa
+                anchors { left: parent.left; right: removeBtn.left; top: parent.top; bottom: parent.bottom }
+                cursorShape: Qt.PointingHandCursor
+                onClicked: view.openEntry(rowItem.entry)
+            }
+
+            scale: Theme.simple ? 1 : (rowMa.pressed ? 0.992 : 1)
+            Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+            // Вертикальный постер со скруглением
+            Item {
+                id: posterBox
+                x: 0
+                anchors.verticalCenter: parent.verticalCenter
+                width: 60; height: 86
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 8
+                    color: Theme.film
+                    border.color: rowItem.hovered ? "#3A3D54" : "#252736"
+                    Behavior on border.color { ColorAnimation { duration: 180 } }
+                }
+                RoundedImage {
+                    anchors.fill: parent
+                    radius: 8
+                    zoom: rowItem.hovered && !Theme.simple ? 1.05 : 1.0
+                    Behavior on zoom { NumberAnimation { duration: 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+                    source: rowItem.entry.poster ? "image://suslik" + rowItem.entry.poster : ""
+                    sourceSize: Qt.size(120, 172)
+                }
+            }
+
+            // Информация: название · год [S4E9], статус / прогресс, оценки
+            Column {
+                id: infoCol
+                anchors {
+                    left: posterBox.right; leftMargin: 16
+                    right: removeBtn.left; rightMargin: 20
+                    verticalCenter: parent.verticalCenter
+                }
+                spacing: 7
+
+                // Название · Год + бейдж серии
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    Text {
+                        id: titleText
+                        text: rowItem.entry.title || ""
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
+                        elide: Text.ElideRight
+                        width: Math.min(implicitWidth, Math.max(80, parent.width
+                            - (yearLbl.visible ? yearLbl.implicitWidth + 8 : 0)
+                            - (epBadge.visible ? epBadge.width + 8 : 0)))
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        id: yearLbl
+                        visible: Boolean(rowItem.entry.year)
+                        text: "·  " + rowItem.entry.year
+                        color: Theme.muted
+                        font.family: Theme.onest; font.pixelSize: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Rectangle {
+                        id: epBadge
+                        visible: rowItem.entry.e != null
+                        width: epTxt.implicitWidth + 14
+                        height: 22
+                        radius: 6
+                        color: "#222332"
+                        border.color: "#323447"
+                        anchors.verticalCenter: parent.verticalCenter
+                        Text {
+                            id: epTxt
+                            anchors.centerIn: parent
+                            text: "S" + (rowItem.entry.s ?? 1) + "E" + rowItem.entry.e
+                            color: "#B8BACB"
+                            font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11
+                        }
+                    }
+                }
+
+                // Статус «Досмотрено» (зелёная капсула) ИЛИ «Не досмотрено» + прогресс-бар
+                Rectangle {
+                    visible: rowItem.isCompleted
+                    height: 24
+                    width: doneRow.implicitWidth + 16
+                    radius: 12
+                    color: "#163024"
+                    border.color: "#23523B"
+                    Row {
+                        id: doneRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Rectangle {
+                            width: 14; height: 14; radius: 7
+                            color: "#4CD48B"
+                            anchors.verticalCenter: parent.verticalCenter
+                            Icon { anchors.centerIn: parent; name: "check"; size: 9; color: "#0F2419" }
+                        }
+                        Text {
+                            text: Ui.tx("mine_tabs.completed")
+                            color: "#6FE2A3"
+                            font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                }
+
+                Column {
+                    visible: !rowItem.isCompleted
+                    width: parent.width
+                    spacing: 6
+                    Text {
+                        text: Ui.tx(rowItem.entry.rewatching ? "mine_tabs.rewatching" : "mine_tabs.in_progress")
+                        color: "#9A9CB0"
+                        font.family: Theme.onest; font.pixelSize: 12
+                    }
+                    Rectangle {
+                        width: Math.min(220, parent.width)
+                        height: 4
+                        radius: 2
+                        color: "#27293A"
+                        Rectangle {
+                            width: Math.max(0, Math.min(1, Number(rowItem.entry.progress) || 0)) * parent.width
+                            height: 4
+                            radius: 2
+                            color: "#7261CC"
+                        }
+                    }
+                }
+
+                // Оценки: Другие оценки ★ 9.2 · 4  ·  Моя оценка ★ 10
+                Row {
+                    spacing: 5
+                    readonly property var sr: rowItem.entry.serverRating
+                    readonly property bool hasOtherRatings: Boolean(sr && sr.count > 0)
+                    readonly property bool hasMine: Boolean(rowItem.entry.myRating)
+
+                    Text {
+                        visible: parent.hasOtherRatings
+                        text: Ui.tx("mine_tabs.other_ratings")
+                        color: "#8E90A6"
+                        font.family: Theme.onest; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Icon {
+                        visible: parent.hasOtherRatings
+                        name: "star"; filled: true; size: 12; color: "#F5B041"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: parent.hasOtherRatings
+                        text: parent.hasOtherRatings ? Number(parent.sr.avg).toFixed(1) : ""
+                        color: "#F5B041"
+                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: parent.hasOtherRatings
+                        text: parent.hasOtherRatings ? "· " + parent.sr.count : ""
+                        color: "#9A9CB0"
+                        font.family: Theme.onest; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: parent.hasOtherRatings && parent.hasMine
+                        text: " · "
+                        color: "#5E6075"
+                        font.family: Theme.onest; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: parent.hasMine
+                        text: Ui.tx("mine_tabs.my_score")
+                        color: "#8E90A6"
+                        font.family: Theme.onest; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Icon {
+                        visible: parent.hasMine
+                        name: "star"; filled: true; size: 12; color: "#F5B041"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: parent.hasMine
+                        text: parent.hasMine ? String(rowItem.entry.myRating) : ""
+                        color: "#F5B041"
+                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: !parent.hasOtherRatings && !parent.hasMine
+                        text: Ui.tx("mine_tabs.unrated")
+                        color: "#72748A"
+                        font.family: Theme.onest; font.pixelSize: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+            }
+
+            // Кнопка удаления из истории справа
+            Btn {
+                id: removeBtn
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                width: 32; height: 32
+                hoverUp: 1.04
+                onClicked: historyModel.remove(rowItem.entry.tid)
+                Rectangle {
+                    anchors.fill: parent; radius: 16
+                    color: removeBtn.hovered ? "#252636" : "transparent"
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "close"; size: 13
+                    color: removeBtn.hovered ? Theme.text : "#7A7C90"
+                }
+            }
+
+            // Тонкая разделительная линия снизу
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 1
+                color: "#1F202D"
+            }
+        }
+    }
+
+    footer: Column {
+        width: view.width
+        visible: historyModel.discordAccount
+        Item { width: 1; height: 14; visible: historyModel.hasMore }
         PillButton {
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: historyModel.hasMore && !historyModel.busy
-            text: Ui.tx("mine_tabs.next")
+            visible: historyModel.hasMore
+            enabled_: !historyModel.busy
+            text: Ui.tx(historyModel.busy ? "mine_tabs.loading" : "mine_tabs.next")
             onClicked: historyModel.more()
         }
     }

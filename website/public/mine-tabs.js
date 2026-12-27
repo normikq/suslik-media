@@ -198,8 +198,8 @@
       return shell;
     }
 
-    function friendRating(rating) {
-      return rating?.count ? t("friends", { avg: rating.avg.toFixed(1), count: rating.count }) : t("unrated");
+    function otherRatings(rating) {
+      return rating?.count ? t("other_ratings", { avg: rating.avg.toFixed(1), count: rating.count }) : t("unrated");
     }
 
     function tile(item, history, reload) {
@@ -219,7 +219,7 @@
         const episode = item.e == null ? "" : `S${String(item.s ?? 1).padStart(2, "0")}E${String(item.e).padStart(2, "0")} · `;
         info.append(node("span", "mine-muted", episode + t(item.rewatching ? "rewatching" : completed ? "completed" : "in_progress")), progress);
       }
-      info.append(node("span", "mine-muted", friendRating(item.serverRating)));
+      info.append(node("span", "mine-muted", otherRatings(item.serverRating)));
       const actions = node("div", "mine-actions");
       actions.append(button(t(item.inLibrary ? completed ? "rewatch" : "continue" : "find"), () => item.inLibrary ? open(item) : search(item.title)));
       if (history) actions.append(button(t("remove"), async () => {
@@ -272,8 +272,8 @@
       return row;
     }
     const detailRoute = tid => path("ratings/title", tid);
-    async function sheet(container, item, onState, live = () => true) {
-      container.replaceChildren();
+    async function sheet(container, item, onState, live = () => true, refreshing = false) {
+      if (!refreshing) container.replaceChildren();
       if (!item?.tid) return;
       try {
         const data = await api(detailRoute(item.tid));
@@ -282,7 +282,7 @@
         onState(data);
         const block = node("div", "mine-sheet-rating");
         if (item.tmdbRating != null) block.append(node("span", "mine-muted", "TMDB ★ " + item.tmdbRating));
-        block.append(node("strong", "", friendRating(data.serverRating)));
+        block.append(node("strong", "", otherRatings(data.serverRating)));
         if (data.serverRating.voters.length || data.serverRating.hiddenCount) {
           const voters = node("div", "mine-voters");
           for (const voter of data.serverRating.voters) {
@@ -306,9 +306,10 @@
             try {
               await write(route, method, body);
               if (method === "POST" && body.completed === false) watchChanged?.();
-              if (live()) sheet(container, item, onState, live);
+              if (live()) await sheet(container, item, onState, live, true);
               if (active && mode !== "favorites") mount();
-            } catch (error) { block.inert = false; notify(error.message, true); }
+            } catch (error) { notify(error.message, true); }
+            finally { block.inert = false; }
           };
           block.append(ratingBar(data.myRating, score => mutate(path("ratings", data.tid), "PUT", { score, title: item.title })));
           const actions = node("div", "mine-actions");
@@ -322,7 +323,7 @@
         }
         container.replaceChildren(block);
       } catch {
-        if (live()) container.replaceChildren();
+        if (!refreshing && live()) container.replaceChildren();
       }
     }
 

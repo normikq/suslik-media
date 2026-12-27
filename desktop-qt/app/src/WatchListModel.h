@@ -11,7 +11,7 @@ namespace suslik::app {
 
 class WatchListModel : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QVariantList items READ items NOTIFY changed)
+    Q_PROPERTY(QVariantList items READ items NOTIFY itemsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool discordAccount READ discordAccount NOTIFY changed)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY changed)
@@ -33,6 +33,7 @@ public:
 
 signals:
     void changed();
+    void itemsChanged();
     void failed(const QString &message);
 
 protected:

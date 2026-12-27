@@ -6,6 +6,7 @@ Item {
     id: tile
     property var t: ({})
     property var page
+    property bool libraryStyle: false
     property var menu: null       // общее TileMenu страницы (одно на все плитки)
     signal flyTo(int tab, var rect, string poster)   // постер летит в раздел боковой панели
 
@@ -23,15 +24,19 @@ Item {
     onTChanged: retrack()
 
     readonly property bool hovered: hover.hovered
-    height: Math.round(width * 1.32) + 48
+    readonly property int captionSpace: libraryStyle ? 57 : 48
+    height: Math.round(width * (libraryStyle ? 1.28 : 1.32)) + captionSpace
 
     HoverHandler { id: hover }
     Column {
-        anchors.bottom: parent.bottom
-        width: parent.width; height: 41; spacing: 2
+        y: card.height + 7
+        width: parent.width; spacing: 2
         Text {
             width: parent.width; text: tile.t.title || ""
-            color: Theme.text; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
+            color: Theme.text; font.family: Theme.onest; font.weight: tile.libraryStyle ? Font.Medium : Font.DemiBold
+            font.pixelSize: tile.libraryStyle ? 16 : 15
+            maximumLineCount: tile.libraryStyle ? 2 : 1
+            wrapMode: tile.libraryStyle ? Text.Wrap : Text.NoWrap
             elide: Text.ElideRight
         }
         Text {
@@ -44,8 +49,8 @@ Item {
     Item {
         id: card
         anchors.fill: parent
-        anchors.bottomMargin: 48
-        transform: Translate { y: tile.hovered ? -6 : 0; Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } } }
+        anchors.bottomMargin: tile.captionSpace
+        transform: Translate { y: tile.hovered && !Theme.simple ? -4 : 0; Behavior on y { NumberAnimation { duration: Theme.simple ? 0 : 250; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } } }
 
         // Без слоя: фон и затемнения — Rectangle со скруглением, постер — RoundedImage (шейдер по текстуре)
         Rectangle { anchors.fill: parent; radius: 14; color: "#13161F" }
@@ -62,7 +67,7 @@ Item {
             source: tile.t.poster ? "image://suslik" + tile.t.poster : ""
             sourceSize: Qt.size(240, 360)
             zoom: tile.hovered && !Theme.simple ? 1.06 : 1
-            Behavior on zoom { NumberAnimation { duration: 360; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+            Behavior on zoom { NumberAnimation { duration: Theme.simple ? 0 : 320; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
         }
         // тень сверху под кнопками в углу
         Rectangle {
@@ -76,7 +81,8 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width
             height: info.height + 22
-            visible: details.shown
+            opacity: details.opacity
+            visible: opacity > 0
             radius: 14
             gradient: Gradient {
                 GradientStop { position: 0; color: "transparent" }
@@ -115,8 +121,8 @@ Item {
                 height: shown ? detailsCol.implicitHeight : 0
                 opacity: shown ? 1 : 0
                 clip: true
-                Behavior on height { NumberAnimation { duration: details.shown ? 240 : 200; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
-                Behavior on opacity { NumberAnimation { duration: details.shown ? 200 : 140 } }
+                Behavior on height { NumberAnimation { duration: Theme.simple ? 0 : (details.shown ? 240 : 200); easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+                Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : (details.shown ? 200 : 140) } }
                 Column {
                     id: detailsCol
                     width: parent.width
@@ -137,7 +143,7 @@ Item {
             radius: 14
             color: "transparent"
             border.color: tile.hovered ? Theme.accent : Theme.line
-            Behavior on border.color { ColorAnimation { duration: 240 } }
+            Behavior on border.color { ColorAnimation { duration: Theme.simple ? 0 : 240 } }
         }
 
         // большой треугольник с белым свечением по центру при наведении
@@ -146,9 +152,9 @@ Item {
             anchors.centerIn: parent
             width: 56; height: 56
             opacity: tile.hovered ? 1 : 0
-            scale: tile.hovered ? 1.05 : 0.72
-            Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
-            Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+            scale: Theme.simple ? 1 : (tile.hovered ? 1.05 : 0.72)
+            Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 240; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+            Behavior on scale { NumberAnimation { duration: Theme.simple ? 0 : 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
             Repeater {
                 model: 5
                 Rectangle {
@@ -165,7 +171,7 @@ Item {
         MouseArea {
             id: tileMouse
             anchors.fill: parent
-            anchors.bottomMargin: -48
+            anchors.bottomMargin: -tile.captionSpace
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: tile.t.canPlay ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: (m) => {

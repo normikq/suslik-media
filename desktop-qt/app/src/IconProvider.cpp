@@ -83,6 +83,12 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         QPainterPath t = path(); t.moveTo(tx, ty); t.lineTo(tx - aw, ty - ah); t.lineTo(tx - aw * 0.7, ty); t.lineTo(tx - aw, ty + ah); t.closeSubpath(); d.fill(t);
     } else if (name == QLatin1String("funnel")) {
         poly({0.15, 0.22, 0.85, 0.22, 0.58, 0.56, 0.58, 0.82, 0.42, 0.74, 0.42, 0.56}, true, false, 1.6 * k);
+    } else if (name == QLatin1String("sort")) {
+        const double sw = 1.6 * k;
+        poly({0.13, 0.37, 0.34, 0.16, 0.55, 0.37}, false, false, sw);
+        poly({0.45, 0.63, 0.66, 0.84, 0.87, 0.63}, false, false, sw);
+        d.line(w * 0.34, h * 0.16, w * 0.34, h * 0.84, sw);
+        d.line(w * 0.66, h * 0.16, w * 0.66, h * 0.84, sw);
     } else if (name == QLatin1String("dots")) {
         for (double y : {0.28, 0.5, 0.72}) d.circle(w / 2, h * y, 1.6 * k, true);
     } else if (name == QLatin1String("dotsH")) {
