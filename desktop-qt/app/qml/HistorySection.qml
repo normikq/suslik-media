@@ -20,13 +20,19 @@ Flickable {
     function dateGroup(at) {
         const today = new Date()
         today.setHours(0, 0, 0, 0)
-        if (at >= today.getTime()) return "today"
+        if (at >= today.getTime()) return Ui.tx("mine_tabs.today")
         const yesterday = new Date(today.getTime())
         yesterday.setDate(today.getDate() - 1)
-        if (at >= yesterday.getTime()) return "yesterday"
+        if (at >= yesterday.getTime()) return Ui.tx("mine_tabs.yesterday")
         const monday = new Date(today.getTime())
         monday.setDate(today.getDate() - (today.getDay() + 6) % 7)
-        return at >= monday.getTime() ? "this_week" : "earlier"
+        if (at >= monday.getTime()) return Ui.tx("mine_tabs.this_week")
+        const date = new Date(at)
+        if (isNaN(date.getTime())) return Ui.tx("mine_tabs.earlier")
+        const month = Qt.locale("ru").standaloneMonthName(date.getMonth())
+        if (!month) return date.getFullYear().toString()
+        const label = month.charAt(0).toUpperCase() + month.slice(1)
+        return date.getFullYear() === today.getFullYear() ? label : label + " " + date.getFullYear()
     }
 
     Connections {
@@ -99,7 +105,7 @@ Flickable {
                 readonly property string group: view.dateGroup(modelData.lastWatchedAt)
                 Text {
                     visible: index === 0 || parent.group !== view.dateGroup(view.entries[index - 1].lastWatchedAt)
-                    text: Ui.tx("mine_tabs." + parent.group)
+                    text: parent.group
                     color: Theme.muted; font.family: Theme.onest; font.pixelSize: 14
                 }
                 Rectangle {
