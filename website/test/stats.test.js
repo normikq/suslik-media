@@ -604,17 +604,19 @@ test("жанры TMDB стабильны в баннере, а кэш-хит в�
 
   const release = "Recap.Genre.Show.2022.1080p.WEB-DL";
   const tid = "tmdb:tv:821";
-  stats.identify({ magnetId: 822, name: release });
-  const base = await searchPoster(tmdb.original_name);
+  const { treeCache } = require("../src/services/alldebrid");
+  treeCache.set(822, [{ path: release + ".S01E01.mkv" }]);
+  t.after(() => treeCache.delete(822));
+  const base = await searchPoster(tmdb.original_name, { magnetId: 822, type: "tv" });
   assert.deepEqual(base.genres, ["фантастика и фэнтези"]);
   assert.equal(stats.resolveTid("magnet:822"), tid);
   const updatedAt = stats.titles.metaUpdatedAt;
-  const hero = await searchPoster(tmdb.original_name, { hero: true });
+  const hero = await searchPoster(tmdb.original_name, { type: "tv", hero: true });
   assert.deepEqual(hero.genres, base.genres);
   assert.equal(stats.titles.metaUpdatedAt, updatedAt);
 
   delete stats.titles.items[tid];
-  await searchPoster(tmdb.original_name);
+  await searchPoster(tmdb.original_name, { type: "tv" });
   assert.deepEqual(stats.titles.items[tid].genres, base.genres);
   assert.equal(axios.get.mock.calls.filter(({ arguments: [url] }) => url.endsWith("/search/multi")).length, 1);
 });
@@ -654,7 +656,15 @@ test("инвалидация работает при отсутствующем 
   await recap.invalidateUser("u_840");
 });
 
-test("раздача фильма без года не приклеивается к чужой экранизации через raw:, а конфликтующий алиас сбрасывается", async t => {
+test("рекап прекращает повторять чтение постоянно меняющегося журнала", async t => {
+  let version = 0;
+  t.mock.method(stats, "filesSignature", async () => ({ "events-2093.jsonl": { size: ++version, mtimeMs: version } }));
+  const read = t.mock.method(stats, "readEvents", async function* () {});
+  await assert.rejects(recap.getRecap("u_902", 2093), { status: 503 });
+  assert.equal(read.mock.callCount(), 3);
+});
+
+test("конфликтующий алиас сбрасывается только по подтверждённому году", async t => {
   const originalTid = "tmdb:movie:1576";
   stats.upsertTitleFromTmdb("Resident Evil", { title: "Resident Evil" }, {
     title: "Обитель зла", year: 2002, genres: ["ужасы", "боевик"], runtime: 100
@@ -673,19 +683,19 @@ test("раздача фильма без года не приклеиваетс�
   stats.titles.aliases["magnet:9103"] = originalTid;
   assert.equal(stats.resolveTid("magnet:9103"), originalTid);
   const beforeTouch = stats.titles.metaUpdatedAt;
-  stats.identify({ magnetId: 9103, name: "Resident Evil", kind: "movie", year: 2026 });
+  stats.identify({ magnetId: 9103, name: "Resident Evil", kind: "movie", year: 2026, trustedYear: 2026 });
   assert.equal(stats.titles.aliases["magnet:9103"], undefined);
   assert.equal(stats.resolveTid("magnet:9103"), "magnet:9103");
   assert.ok(stats.titles.metaUpdatedAt > beforeTouch);
 
-  // При привязке TMDB-карточки 2026 года конфликтующий алиас сбрасывается и перепривязывается к новому TMDB ID
+  // Год из результата поиска не перепривязывает существующий алиас.
   stats.titles.aliases["magnet:9104"] = originalTid;
   stats.upsertTitleFromTmdb("Resident Evil", { title: "Resident Evil" }, {
     title: "Обитель зла", year: 2026, genres: ["ужасы"], runtime: 110
   }, { id: 910426, media_type: "movie" }, { magnetId: 9104 }, T + 1000);
-  assert.equal(stats.resolveTid("magnet:9104"), "tmdb:movie:910426");
+  assert.equal(stats.resolveTid("magnet:9104"), originalTid);
 
-  // buildLibrary извлекает год из главного видеофайла и сбрасывает конфликтующий алиас
+  // Даже год из главного видеофайла не даёт разрешения менять существующий алиас.
   const axios = require("axios");
   const library = require("../src/services/library");
   const { treeCache } = require("../src/services/alldebrid");
@@ -711,6 +721,21 @@ test("раздача фильма без года не приклеиваетс�
   });
   const built = await library.buildLibrary();
   const entry = built.magnets.find(m => m.id === 9105);
-  assert.equal(entry.tid, "magnet:9105");
-  assert.equal(stats.resolveTid("magnet:9105"), "magnet:9105");
+  assert.equal(entry.tid, originalTid);
+  assert.equal(stats.resolveTid("magnet:9105"), originalTid);
+});
+
+test("число в названии не отвязывает оценки от фильма при обновлении библиотеки", () => {
+  const { releaseYear } = require("../src/services/titles");
+  const ratings = require("../src/services/ratings");
+  assert.equal(releaseYear("2012"), null);
+  assert.equal(releaseYear("2012 (2009).mkv"), 2009);
+  assert.equal(releaseYear("Blade Runner 2049 (2017).mkv"), 2017);
+  const tid = "tmdb:movie:14161";
+  stats.upsertTitleFromTmdb("2012", null, { title: "2012", year: 2009 },
+    { id: 14161, media_type: "movie" }, { magnetId: 9106 });
+  ratings.set("u_9106", tid, 8);
+  const refreshed = stats.identify({ magnetId: 9106, name: "2012", kind: "movie", year: 2012 });
+  assert.equal(stats.resolveTid(refreshed), tid);
+  assert.equal(ratings.get("u_9106", refreshed).s, 8);
 });

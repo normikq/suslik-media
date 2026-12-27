@@ -7,7 +7,7 @@ const { setRatingsPrivate } = require("../services/users");
 const ratings = require("../services/ratings");
 const history = require("../services/history");
 const { snapshot } = require("../services/titles");
-const { requireDiscord, badRequest, parseTid, page, metadata, find, located } = require("./watch-common");
+const { requireDiscord, badRequest, parseTid, page, metadata, find, yearFilter, located } = require("./watch-common");
 
 const router = express.Router();
 const write = [requireLogin, requireDiscord, userMutationLimiter];
@@ -27,8 +27,13 @@ router.get("/api/ratings/me", requireLogin, requireDiscord, apiLimiter, async (r
   items.sort((a, b) => (sort === "score_desc" ? b.score - a.score : sort === "score_asc" ? a.score - b.score : 0)
     || b.updatedAt - a.updatedAt || a.tid.localeCompare(b.tid));
   const { limit, offset } = page(req.query, 48);
-  const average = personal.size ? Math.round([...personal.values()].reduce((sum, item) => sum + item.s, 0) * 10 / personal.size) / 10 : null;
-  res.set("Cache-Control", "private, no-store").json({ ...await located(find(items, q), limit, offset), count: personal.size, average });
+  const filtered = yearFilter(req, find(items, q), item => item.updatedAt || item.createdAt);
+  if (!filtered) return badRequest(res);
+  const scores = filtered.selected ? filtered.items.map(item => item.score) : [...personal.values()].map(item => item.s);
+  const average = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) * 10 / scores.length) / 10 : null;
+  res.set("Cache-Control", "private, no-store").json({
+    ...await located(filtered.items, limit, offset), years: filtered.years, count: scores.length, average
+  });
 });
 
 router.get("/api/ratings/title/:tid", requireLogin, apiLimiter, parseTid, (req, res) => {

@@ -151,21 +151,22 @@ void CloudSync::tick() {
     round(*m_user, 0, 0, now);
 }
 
-void CloudSync::round(const QString &user, int rounds, int changedSoFar, qint64 startedAt) {
+void CloudSync::round(const QString &user, int rounds, int changedSoFar, qint64 startedAt, bool pushedWatch) {
     const WatchSync::Sent sent = m_sync->request(user);
     // ответ приходит от ApiClient: он живёт дольше синхронизации
     QPointer<CloudSync> self(this);
-    m_api.post(QString::fromLatin1(WatchSync::PATH), sent.body, [this, self, sent, user, rounds, changedSoFar, startedAt](const ApiResult &r) {
+    m_api.post(QString::fromLatin1(WatchSync::PATH), sent.body, [this, self, sent, user, rounds, changedSoFar, startedAt, pushedWatch](const ApiResult &r) {
         if (!self) return;
         if (!r.ok()) {
             emit log(QStringLiteral("[sync] failed: ") + r.error.message);
             m_lastPull = startedAt - 4 * 60000LL; // повтор через минуту, а не через пять
             m_busy = false;
+            if (m_user == user && (pushedWatch || changedSoFar > 0)) emit watchSynchronized();
             return;
         }
         const int changed = changedSoFar + m_sync->onResponse(sent, r.json);
         if (sent.more && rounds + 1 < 20 && m_user == user) {
-            round(user, rounds + 1, changed, startedAt);
+            round(user, rounds + 1, changed, startedAt, pushedWatch || !sent.watch.isEmpty());
             return;
         }
         m_lastPull = startedAt;
@@ -174,6 +175,7 @@ void CloudSync::round(const QString &user, int rounds, int changedSoFar, qint64 
             emit log(QStringLiteral("[sync] %1 entries from other devices").arg(changed));
             emit this->changed(changed);
         }
+        if (m_user == user && (pushedWatch || !sent.watch.isEmpty() || changed > 0)) emit watchSynchronized();
     });
 }
 

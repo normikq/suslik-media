@@ -14,7 +14,7 @@ Sheet {
     function showStandalone(entry) { m.loadStandalone(entry); open = true }
     readonly property var watchedUnit: {
         const watched = ratingsModel.detail.watched
-        if (!watched || m.kind !== 1) return watched
+        if (!watched || m.episodeNumber < 0) return watched
         return watched.episodes?.["S" + m.seasonNumber + "E" + m.episodeNumber]
     }
     signal changeVersion(string title, var ids)

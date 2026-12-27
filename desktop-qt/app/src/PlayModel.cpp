@@ -114,12 +114,20 @@ void PlayModel::setFilmIndex(int i) {
 }
 
 int PlayModel::seasonNumber() const {
+    if (standalone() && episodeNumber() >= 0) {
+        const auto season = m_standalone.value(S("s"));
+        return season.isNull() ? 1 : season.toInt();
+    }
     const auto *v = item();
     if (kind() != 1 || !v || m_season < 0 || m_season >= v->playable.seasons.size()) return -1;
     return v->playable.seasons[m_season].season;
 }
 
 int PlayModel::episodeNumber() const {
+    if (standalone()) {
+        const auto episode = m_standalone.value(S("e"));
+        return episode.isNull() ? -1 : episode.toInt();
+    }
     if (seasonNumber() < 0) return -1;
     return item()->playable.seasons[m_season].items.value(m_episode).episode;
 }

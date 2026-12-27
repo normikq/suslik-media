@@ -7,6 +7,8 @@ const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
 
 const DAY = 86_400_000;
+const MAX_TITLES = 250_000;
+const MAX_ALIASES = 250_000;
 const TID_RE = /^(?:tmdb:(?:movie|tv):[0-9]{1,16}|cid:[^\p{C}]{1,200}|magnet:[0-9]{1,20}|raw:[a-f0-9]{12})$/u;
 const listeners = new Set();
 const titlesPath = path.join(config.STATS_DIR, "titles.json");
@@ -17,6 +19,32 @@ const titles = {
   aliases: Object.assign(Object.create(null), saved?.aliases)
 };
 const titlesWriter = makeJsonWriter(titlesPath, () => titles);
+let itemCount = Object.keys(titles.items).length;
+let aliasCount = Object.keys(titles.aliases).length;
+let aliasRevision = 0;
+
+function trim(store, count, limit, provisional = () => true) {
+  if (count <= limit) return count;
+  const keep = limit - Math.floor(limit / 100);
+  const keys = Object.keys(store);
+  for (const key of keys) {
+    if (!provisional(key)) continue;
+    delete store[key];
+    if (--count <= keep) return count;
+  }
+  for (const key of keys) {
+    if (!Object.hasOwn(store, key)) continue;
+    delete store[key];
+    if (--count <= keep) break;
+  }
+  return count;
+}
+
+function storeTitle(tid, item) {
+  if (!Object.hasOwn(titles.items, tid)) itemCount++;
+  titles.items[tid] = item;
+  itemCount = trim(titles.items, itemCount, MAX_TITLES, key => !titles.items[key].updatedAt);
+}
 
 function rawTid(name, keepYear = false) {
   if (typeof name !== "string" || !name.trim()) return null;
@@ -47,6 +75,19 @@ function resolveTid(tid) {
   return tid;
 }
 
+function trimAliases() {
+  for (const key of Object.keys(titles.aliases)) {
+    const target = resolveTid(key);
+    if (target === key) {
+      delete titles.aliases[key];
+      aliasCount--;
+    } else {
+      titles.aliases[key] = target;
+    }
+  }
+  aliasCount = trim(titles.aliases, aliasCount, MAX_ALIASES, key => key.startsWith("raw:"));
+}
+
 function touchTitles(now) {
   titles.metaUpdatedAt = Math.max(now, titles.metaUpdatedAt + 1);
   titlesWriter();
@@ -65,7 +106,9 @@ function linkAlias(from, to, now = Date.now()) {
   // Refuse to extend a malformed chain loaded from disk.
   if (titles.aliases[target] || titles.aliases[alias]) return;
   titles.aliases[alias] = target;
-  if (!titles.items[target] && titles.items[alias]) titles.items[target] = titles.items[alias];
+  if (++aliasCount > MAX_ALIASES) trimAliases();
+  aliasRevision++;
+  if (!titles.items[target] && titles.items[alias]) storeTitle(target, titles.items[alias]);
   touchTitles(now);
   for (const fn of listeners) fn(alias, target);
 }
@@ -75,21 +118,23 @@ function onAliasLinked(fn) {
   return () => listeners.delete(fn);
 }
 
-function identify({ magnetId, cid, name, tmdbId, kind, year, skipRaw = false, rawKey } = {}) {
+function identify({ magnetId, cid, name, tmdbId, kind, year, trustedYear, skipRaw = false, rawKey } = {}) {
   const magnet = /^\d{1,20}$/.test(String(magnetId)) ? "magnet:" + magnetId : null;
   const canonical = typeof cid === "string" && cid.trim() && TID_RE.test("cid:" + cid) ? "cid:" + cid : null;
   const raw = skipRaw ? null : rawKey || rawTid(name);
   const tmdb = (kind === "movie" || kind === "tv") && /^\d{1,16}$/.test(String(tmdbId)) ? `tmdb:${kind}:${tmdbId}` : null;
   const tid = tmdb || canonical || magnet || raw;
   const currentYear = releaseYear(name, year);
-  if (currentYear) {
+  if (trustedYear) {
     let unlinked = false;
     for (const id of [magnet, canonical]) {
       if (!id || !titles.aliases[id]) continue;
       const resolved = resolveTid(id);
       const targetYear = resolved.startsWith("tmdb:movie:") ? titles.items[resolved]?.year : null;
-      if (targetYear && Math.abs(targetYear - currentYear) > 1) {
+      if (targetYear && Math.abs(targetYear - trustedYear) > 1) {
         delete titles.aliases[id];
+        aliasCount--;
+        aliasRevision++;
         unlinked = true;
       }
     }
@@ -132,7 +177,7 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
     }
     return tid;
   }
-  titles.items[tid] = {
+  storeTitle(tid, {
     title: body.title || previous?.title || match?.title || match?.name || query,
     origTitle: body.original || previous?.origTitle || null,
     kind,
@@ -145,7 +190,7 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
     firstSeenAt: previous?.firstSeenAt ?? now,
     lastSeenAt: now,
     updatedAt: now
-  };
+  });
   touchTitles(now);
   return tid;
 }
@@ -159,7 +204,13 @@ function kindOf(tid) {
 }
 
 function releaseYear(name, year) {
-  return Number(year) || Number(/(?:^|[^0-9])((?:19|20)[0-9]{2})(?:[^0-9]|$)/.exec(name || "")?.[1]) || null;
+  if (Number(year)) return Number(year);
+  const text = String(name || "").trim();
+  const bracketed = [...text.matchAll(/[\[(]((?:19|20)\d{2})[\])]/g)].at(-1);
+  if (bracketed) return Number(bracketed[1]);
+  // A number at the start of the title can be the name itself (2012, 1917).
+  const candidates = [...text.matchAll(/(?<=[ ._-])((?:19|20)\d{2})(?!\d)/g)];
+  return Number(candidates.at(-1)?.[1]) || null;
 }
 
 function snapshot(tid, { name, kind, year } = {}) {
@@ -176,10 +227,17 @@ function snapshot(tid, { name, kind, year } = {}) {
     updatedAt: 0
   };
   if (old?.kind === fallback.kind && old?.year === fallback.year && old?.title === fallback.title) return;
-  titles.items[target] = fallback;
+  storeTitle(target, fallback);
   touchTitles(Date.now());
 }
 
 module.exports = {
-  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot
+  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot,
+  aliasVersion: () => aliasRevision
 };
+
+if (itemCount > MAX_TITLES || aliasCount > MAX_ALIASES) {
+  itemCount = trim(titles.items, itemCount, MAX_TITLES, key => !titles.items[key].updatedAt);
+  if (aliasCount > MAX_ALIASES) trimAliases();
+  touchTitles(Date.now());
+}

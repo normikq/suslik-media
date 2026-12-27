@@ -71,6 +71,28 @@ axios.get = async (url, { params }) => {
 };
 
 const { searchPoster } = require("../src/services/posters");
+const { treeCache } = require("../src/services/alldebrid");
+const titles = require("../src/services/titles");
+
+test("poster lookup binds only a verified release and preserves existing title identities", async t => {
+  treeCache.set(420, [{ path: "Dune (2021).mkv" }]);
+  treeCache.set(421, [{ path: "Dune (2021).mkv" }]);
+  t.after(() => {
+    treeCache.delete(420);
+    treeCache.delete(421);
+  });
+  const cid = "m:unrelated";
+  titles.linkAlias("cid:" + cid, "tmdb:movie:2002");
+  const verified = await searchPoster("Dune (2021)", { magnetId: 420, cid, type: "movie" });
+  assert.equal(verified.tid, "tmdb:movie:4");
+  assert.equal(titles.resolveTid("magnet:420"), verified.tid);
+  const unrelated = await searchPoster("2012 (2009)", { magnetId: 420, cid, type: "movie" });
+  assert.equal(unrelated.tid, "tmdb:movie:6");
+  assert.equal(titles.resolveTid("magnet:420"), verified.tid);
+  await searchPoster("Dune (1984)", { magnetId: 421, type: "movie" });
+  assert.equal(titles.resolveTid("magnet:421"), "magnet:421");
+  assert.equal(titles.resolveTid("cid:" + cid), "tmdb:movie:2002");
+});
 
 test("posters: «Название (год)» — результат TMDB того же года, год в запрос не уходит", async () => {
   assert.equal((await searchPoster("Shogun (2024)")).poster, "/api/poster/img/w500/new.jpg");

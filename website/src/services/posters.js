@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const config = require("../config");
-const { identify, resolveTid, upsertTitleFromTmdb } = require("./titles");
+const { identify, rawTid, resolveTid, upsertTitleFromTmdb } = require("./titles");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -183,7 +183,7 @@ async function addBannerExtras(body, match, rawQuery) {
   const runtime = Number(details?.runtime) || Number(Array.isArray(details?.episode_run_time) ? details.episode_run_time[0] : 0) || 0;
   if (runtime > 0 && runtime < 1000) body.runtime = Math.round(runtime);
   if (Number(details?.number_of_seasons) > 0) body.seasons = Number(details.number_of_seasons);
-  upsertTitleFromTmdb(rawQuery, details, body, match);
+  upsertTitleFromTmdb(rawQuery, details, body, match, { skipRaw: true });
 }
 
 // Сезон, который смотрят (&season=N): год выхода, описание и рейтинг этого сезона вместо сведений о первом.
@@ -271,18 +271,34 @@ function heroByTid(tid, requestedSeason) {
 async function searchPoster(rawQuery, opts = {}) {
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
+  const { fileName, expectedYear, expectedKind, titleKeys, ...context } = posterIdentity(rawQuery, opts);
+  const query = fileName || rawQuery;
+  const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
+  if (knownTid?.startsWith("tmdb:")) {
+    try {
+      return await heroByTid(knownTid, opts.season);
+    } catch (error) {
+      if (opts.hero) throw error;
+      return { poster: null, tid: knownTid, lookupUnavailable: true };
+    }
+  }
+  const fallbackTid = () => resolveTid(identify({ ...context, name: query, kind: type, skipRaw: Boolean(context.magnetId) }));
   let base;
   try {
     base = await searchBase(rawQuery, type);
   } catch (error) {
     if (!opts.magnetId || !(error.status >= 500)) throw error;
-    const { fileName, ...context } = posterIdentity(rawQuery, opts);
-    return { poster: null, tid: resolveTid(identify({ ...context, name: fileName || rawQuery, kind: type })), lookupUnavailable: true };
+    return { poster: null, tid: fallbackTid(), lookupUnavailable: true };
   }
-  const { fileName, ...context } = posterIdentity(rawQuery, opts, base.ref);
+  const matchedYear = Number(base.body.year);
+  const namedMatch = !titleKeys || [base.body.title, base.body.original].some(name => titleKeys.has(rawTid(name, true)));
+  const safeContext = (expectedKind && base.ref?.media_type !== expectedKind)
+    || (expectedYear && base.ref?.media_type === "movie" && (!matchedYear || Math.abs(matchedYear - expectedYear) > 1))
+    || !namedMatch
+    ? { skipRaw: true } : context;
   const tid = base.ref
-    ? upsertTitleFromTmdb(fileName || rawQuery, null, base.body, base.ref, context)
-    : identify({ ...context, name: fileName || rawQuery, kind: type });
+    ? upsertTitleFromTmdb(query, null, base.body, base.ref, safeContext)
+    : fallbackTid();
   const result = body => ({ ...body, tid: resolveTid(tid) });
   if (!opts.hero || !base.ref) return result(base.body);
   const season = heroSeason(base.ref.media_type, opts.season);

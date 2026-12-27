@@ -1,6 +1,6 @@
 "use strict";
 
-const { identify, rawTid, resolveTid, kindOf, TID_RE } = require("./titles");
+const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE } = require("./titles");
 
 const RELEASE_COLLECTION = /(?:collection|trilogy|quadrilogy|anthology|трилогия|тетралогия|антология|коллекция|сборник)/iu;
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/i;
@@ -85,30 +85,50 @@ function roomFileTid(file) {
   return [release, cid, name].find(tid => tid?.startsWith("tmdb:")) || cid || release || name;
 }
 
-function posterIdentity(query, opts, ref) {
+function posterIdentity(query, opts) {
   const { watchMagnet } = require("./library");
   const magnet = watchMagnet(opts.magnetId);
-  const ai = magnet && require("./aititle").resultFor(magnet.id);
-  if (!collectionOf(magnet, ai)) return { magnetId: opts.magnetId, cid: opts.cid };
-  // Match a collection member by its basename, including release-title variations.
+  if (!magnet) return { skipRaw: true };
+  const ai = require("./aititle").resultFor(magnet.id, { link: false });
   const files = videoFiles(magnet?.files);
-  const key = rawTid(query);
   const precise = rawTid(query, true);
+  if (!precise) return { skipRaw: true };
+  if (!collectionOf(magnet, ai)) {
+    const accepted = ai?.status === "accepted" ? ai : null;
+    const primary = files.reduce((best, file) => !best || Number(file.size || 0) > Number(best.size || 0) ? file : best, null);
+    const names = [primary && basename(primary.path), magnet.name, accepted?.base, accepted?.original].filter(Boolean);
+    const expectedYear = releaseYear(null, accepted?.year) || names.map(name => releaseYear(name)).find(Boolean);
+    const queryYear = releaseYear(query);
+    const withoutReleaseYear = name => rawTid(name.replace(/[\[(]((?:19|20)\d{2})[\])]|\.((?:19|20)\d{2})(?=\.)/g,
+      (match, bracketed, dotted) => Number(bracketed || dotted) === expectedYear ? " " : match), true);
+    const queryTitle = withoutReleaseYear(query);
+    if (!names.some(name => rawTid(name, true) === precise || withoutReleaseYear(name) === queryTitle)
+      || (queryYear && (!expectedYear || Math.abs(expectedYear - queryYear) > 1))) return { skipRaw: true };
+    return {
+      magnetId: magnet.id, cid: accepted?.canonical_id, expectedYear, expectedKind: releaseKind(magnet, accepted),
+      titleKeys: new Set(names.map(withoutReleaseYear)), skipRaw: true
+    };
+  }
+  const key = rawTid(query);
   const matches = files.filter(file => rawTid(basename(file.path)) === key);
   const exact = matches.find(file => rawTid(basename(file.path), true) === precise);
-  const file = exact || (matches.length === 1 ? matches[0] : null);
-  if (!file || ref?.media_type === "tv") return {};
+  const file = exact || (!releaseYear(query) && matches.length === 1 ? matches[0] : null);
+  if (!file) return { skipRaw: true };
   const part = collectionPart(magnet, file.path);
-  return { fileName: part.name, rawKey: part.rawKey };
+  return { fileName: part.name, rawKey: part.rawKey, expectedYear: releaseYear(part.name), expectedKind: "movie" };
 }
 
+let locationCache;
+
 async function libraryLocations() {
-  let magnets = [];
+  let data;
   try {
-    magnets = (await require("./library").getLibrary()).data.magnets || [];
+    ({ data } = await require("./library").getLibrary());
   } catch {
     // Metadata remains available while AllDebrid is offline.
   }
+  const revision = aliasVersion();
+  if (locationCache && locationCache.data === data && locationCache.revision === revision) return locationCache.locate;
   const byTid = new Map();
   const byId = new Map();
   function add(tid, location, paths) {
@@ -116,7 +136,7 @@ async function libraryLocations() {
     tid = resolveTid(tid);
     if (!byTid.has(tid)) byTid.set(tid, { location, paths });
   }
-  for (const magnet of magnets) {
+  for (const magnet of data?.magnets || []) {
     if (Number(magnet.statusCode) !== 4) continue;
     const videos = videoFiles(magnet.files);
     const ai = require("./aititle").resultFor(magnet.id);
@@ -125,10 +145,18 @@ async function libraryLocations() {
     byId.set(String(magnet.id), { location, paths });
     add(magnet.tid || "magnet:" + magnet.id, location, paths);
     if (collectionOf(magnet, ai)) {
-      for (const { path } of videos) add(collectionPart(magnet, path).rawKey, { ...location, targetPath: path }, new Set([path]));
+      const parts = videos.map(({ path }) => ({ path, raw: rawTid(basename(path)), precise: rawTid(basename(path), true) }));
+      const keys = new Map();
+      for (const { raw, precise } of parts) {
+        if (!keys.has(raw)) keys.set(raw, precise);
+        else if (keys.get(raw) !== precise) keys.set(raw, null);
+      }
+      for (const { path, raw, precise } of parts) {
+        add(keys.get(raw) === null ? precise : raw, { ...location, targetPath: path }, new Set([path]));
+      }
     }
   }
-  return (tid, fileKey, season, episode) => {
+  const locate = (tid, fileKey, season, episode) => {
     const split = fileKey?.indexOf("|") ?? -1;
     const exact = split >= 0 ? byId.get(fileKey.slice(0, split)) : null;
     const path = split >= 0 ? fileKey.slice(split + 1) : null;
@@ -147,6 +175,8 @@ async function libraryLocations() {
     }
     return match.location;
   };
+  if (data) locationCache = { data, revision: aliasVersion(), locate };
+  return locate;
 }
 
 module.exports = { videoFiles, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };

@@ -6,7 +6,7 @@ const { requireLogin } = require("../middleware/auth");
 const history = require("../services/history");
 const ratings = require("../services/ratings");
 const { snapshot, TID_RE } = require("../services/titles");
-const { requireDiscord, badRequest, parseTid, page, metadata, find, located } = require("./watch-common");
+const { requireDiscord, badRequest, parseTid, page, metadata, find, yearFilter, located } = require("./watch-common");
 
 const router = express.Router();
 const write = [requireLogin, requireDiscord, userMutationLimiter];
@@ -15,15 +15,19 @@ router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req,
   const { filter = "all", q } = req.query;
   if (!["all", "completed", "in_progress"].includes(filter)) return badRequest(res);
   const items = history.all(req.user.id)
-    .map(item => {
-      const current = item.e == null ? item : item.episodes[`S${item.s ?? 1}E${item.e}`];
+    .map(({ episodes, ...item }) => {
+      const current = item.e == null ? item : episodes?.[`S${item.s ?? 1}E${item.e}`];
       return { ...item, currentCompleted: Boolean(current?.completed && !current.rewatching) };
     })
     .filter(item => filter === "all" || item.currentCompleted === (filter === "completed"))
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt || a.tid.localeCompare(b.tid))
     .map(item => ({ ...metadata(item.tid), ...item, myRating: ratings.get(req.user.id, item.tid)?.s ?? null, serverRating: ratings.serverRating(item.tid) }));
   const { limit, offset } = page(req.query, 30);
-  res.set("Cache-Control", "private, no-store").json(await located(find(items, q), limit, offset));
+  const filtered = yearFilter(req, find(items, q), item => item.lastWatchedAt);
+  if (!filtered) return badRequest(res);
+  res.set("Cache-Control", "private, no-store").json({
+    ...await located(filtered.items, limit, offset), years: filtered.years
+  });
 });
 
 router.post("/api/history/:tid/watched", ...write, parseTid, (req, res) => {

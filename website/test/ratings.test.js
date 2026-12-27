@@ -12,6 +12,7 @@ process.env.PASSWORD_AUTH_ENABLED = "true";
 
 const { createApp } = require("../src/app");
 const ratings = require("../src/services/ratings");
+const history = require("../src/services/history");
 const { linkAlias } = require("../src/services/titles");
 const { findOrCreateUser, setRatingsPrivate, createDevicePairing, authorizeDevicePairing, pollDevicePairing } = require("../src/services/users");
 
@@ -72,6 +73,40 @@ test("alias promotions keep the latest vote across both indexes", () => {
   assert.deepEqual([...ratings.all("u_51")], [["tmdb:movie:47", { s: 1, ca: 200, ua: 200 }]]);
   assert.equal(ratings.get("u_52", "magnet:47").s, 7);
   assert.deepEqual(ratings.serverRating("tmdb:movie:47"), { avg: 4, count: 2 });
+});
+
+test("watch lists calculate available years and rating totals before pagination", async t => {
+  const user = findOrCreateUser({ id: 21, username: "Years" });
+  const token = tokenFor(user.id);
+  const series = "tmdb:tv:901";
+  const old = "tmdb:movie:902";
+  const recent = "tmdb:movie:903";
+  const boundary = Date.UTC(2025, 11, 31, 23);
+  const earlier = Date.UTC(2025, 0, 1);
+  const later = Date.UTC(2026, 1, 1);
+  ratings.set(user.id, old, 3, earlier);
+  ratings.set(user.id, series, 5, boundary);
+  ratings.set(user.id, recent, 9, later);
+  history.markWatched(user.id, old, { completed: true }, earlier);
+  history.markWatched(user.id, series, { completed: true, s: 1, e: 2 }, boundary);
+  t.mock.method(require("../src/services/library"), "getLibrary", async () => ({ data: { magnets: [] } }));
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const request = url => fetch("http://127.0.0.1:" + server.address().port + url, {
+    headers: { "X-Device-Token": token, "X-Suslik-Tz": "Europe/Moscow" }
+  });
+  const scores = await (await request("/api/ratings/me?year=2026&limit=1")).json();
+  assert.deepEqual(scores.years, [2026, 2025]);
+  assert.deepEqual([scores.count, scores.average, scores.total, scores.hasMore], [2, 7, 2, true]);
+  assert.equal(scores.items[0].tid, recent);
+  const watched = await (await request("/api/history?year=2026&limit=1")).json();
+  assert.deepEqual(watched.years, [2026, 2025]);
+  assert.equal(watched.total, 1);
+  assert.equal(watched.items[0].tid, series);
+  assert.deepEqual([watched.items[0].s, watched.items[0].e, watched.items[0].currentCompleted], [1, 2, true]);
+  assert.equal(Object.hasOwn(watched.items[0], "episodes"), false);
+  assert.equal((await request("/api/history?year=invalid")).status, 400);
 });
 
 test("the rating limit evicts the oldest vote from both indexes", () => {

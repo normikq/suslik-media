@@ -332,9 +332,11 @@ function publicView(r) {
 }
 
 /** Сохранённый результат раздачи (или null). */
-function resultFor(id) {
+function resultFor(id, { link = true } = {}) {
   const k = byId.get(String(id));
-  return k ? statsView(id, results.get(k)) : null;
+  if (!k) return null;
+  const result = results.get(k);
+  return link ? statsView(id, result) : publicView(result);
 }
 
 function statsView(id, result) {

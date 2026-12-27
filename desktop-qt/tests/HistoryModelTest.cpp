@@ -16,29 +16,34 @@ private slots:
             const QByteArray header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
             if (request.method == "DELETE") return FakeServer::Response{header + "{}"};
             const bool more = request.path.contains("offset=1");
-            return FakeServer::Response{header + (more
+            return FakeServer::Response{header + (request.path.contains("limit=2")
+                ? "{\"items\":[{\"tid\":\"magnet:1\"},{\"tid\":\"magnet:2\"}],\"hasMore\":false}"
+                : more
                 ? "{\"items\":[{\"tid\":\"magnet:2\"}],\"hasMore\":false}"
                 : "{\"items\":[{\"tid\":\"magnet:1\"}],\"hasMore\":true}")};
         };
         ApiClient api(server.base());
         HistoryModel model(api);
-        model.load(u"completed"_s, u"one two"_s);
+        model.load(u"completed"_s, u"one two"_s, 2026);
         QVERIFY(server.requests.isEmpty());
         SessionInfo session;
         session.authenticated = true;
         session.user = UserProfile{u"u_123"_s};
         model.applySession(session);
-        model.load(u"completed"_s, u"one two"_s);
+        model.load(u"completed"_s, u"one two"_s, 2026);
         QTRY_COMPARE(model.items().size(), 1);
         QVERIFY(server.requests[0].path.contains("filter=completed&q=one+two&offset=0"));
+        QVERIFY(server.requests[0].path.contains("year=2026"));
         QVERIFY(model.hasMore());
         model.more();
         QTRY_COMPARE(model.items().size(), 2);
         QVERIFY(!model.hasMore());
         model.remove(u"cid:m:my film"_s);
-        QTRY_VERIFY(server.requests.size() >= 4);
+        QTRY_VERIFY(server.requests.size() >= 4 && !model.busy());
         QCOMPARE(server.requests[2].method, QByteArray("DELETE"));
         QVERIFY(server.requests[2].path.endsWith("cid%3Am%3Amy%20film"));
+        QVERIFY(server.requests[3].path.contains("offset=0&year=2026&limit=2"));
+        QCOMPARE(model.items().size(), 2);
         model.clear();
         QTRY_VERIFY(server.requests.size() >= 5);
         QCOMPARE(server.requests[4].path, QByteArray("/api/history"));

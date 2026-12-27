@@ -49,11 +49,12 @@ public:
 signals:
     /// Пришло новое с другого устройства.
     void changed(int entries);
+    void watchSynchronized();
     void log(const QString &line);
 
 private:
     void tick();
-    void round(const QString &user, int rounds, int changedSoFar, qint64 startedAt);
+    void round(const QString &user, int rounds, int changedSoFar, qint64 startedAt, bool pushedWatch = false);
 
     ApiClient &m_api;
     DesktopSyncStore m_store;

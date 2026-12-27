@@ -2419,7 +2419,6 @@ async function psLoadRatings(s,file,label,magnet,live){
     const params=new URLSearchParams({q:query});
     if(magnet) params.set("magnetId",magnet.id);
     if(magnet) params.set("type",series?"tv":"movie");
-    if(magnet?.aiTitle?.status==="accepted"&&!collection&&magnet.aiTitle.canonical_id) params.set("cid",magnet.aiTitle.canonical_id);
     info=await api("/api/poster?"+params).catch(()=>null);
   }
   if(!live()) return;

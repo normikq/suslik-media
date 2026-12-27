@@ -26,34 +26,14 @@ ListView {
         if (!headerItem || !historyModel.discordAccount) return
         queryTimer.stop()
         account = true
-        historyModel.load(filters[filterIndex], headerItem.searchField.text)
-    }
-
-    function entryYear(e) {
-        const ts = Number(e && e.lastWatchedAt)
-        return ts > 0 ? new Date(ts).getFullYear() : 0
+        historyModel.load(filters[filterIndex], headerItem.searchField.text, selectedYear)
     }
 
     property int filterIndex: 0
     property int selectedYear: 0
     readonly property var filters: ["all", "completed", "in_progress"]
-    readonly property var availableYears: {
-        const set = {}
-        const list = selectedYear ? [selectedYear] : []
-        if (selectedYear) set[selectedYear] = true
-        const raw = historyModel.items || []
-        for (let i = 0; i < raw.length; ++i) {
-            const y = entryYear(raw[i])
-            if (y > 1970 && !set[y]) { set[y] = true; list.push(y) }
-        }
-        list.sort((a, b) => b - a)
-        return list
-    }
-    readonly property var entries: {
-        const raw = historyModel.items || []
-        if (!selectedYear) return raw
-        return raw.filter(e => entryYear(e) === selectedYear)
-    }
+    readonly property var entries: historyModel.items
+    onSelectedYearChanged: if (active) reload()
 
     clip: true
     boundsBehavior: Flickable.StopAtBounds
@@ -62,7 +42,7 @@ ListView {
     bottomMargin: 40
     model: historyModel.discordAccount ? entries : []
     onActiveChanged: {
-        if (active && (!account || historyModel.error)) reload()
+        if (active) reload()
         if (!active) {
             wheel.stop()
             cancelFlick()
@@ -224,7 +204,7 @@ ListView {
                     onTriggered: { view.resetScroll(); view.selectedYear = 0 }
                 }
                 Instantiator {
-                    model: view.availableYears
+                    model: historyModel.years
                     delegate: SmMenuItem {
                         required property int modelData
                         tickColumn: true

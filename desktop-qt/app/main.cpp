@@ -136,7 +136,7 @@ int main(int argc, char *argv[]) {
     app::PlayerModel player;
     player.setLibrary(&library);
     QObject::connect(&player, &app::PlayerModel::ratePromptRequested, &ratings, &app::RatingsModel::requestPrompt);
-    QObject::connect(&player, &app::PlayerModel::closed, &history, &app::HistoryModel::refresh);
+    QObject::connect(&sync, &core::CloudSync::watchSynchronized, &history, &app::HistoryModel::refresh);
     app::WindowMode windowMode;
     app::MpvInstall mpvInstall(site);
     // «Вместе»: комната и плеер в ней (до MediaSession — у Discord «Смотрит вместе»)

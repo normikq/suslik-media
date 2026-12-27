@@ -21,7 +21,7 @@ ListView {
         if (!headerItem || !ratingsModel.discordAccount) return
         queryTimer.stop()
         account = true
-        ratingsModel.load(sorts[sortIndex], headerItem.searchField.text)
+        ratingsModel.load(sorts[sortIndex], headerItem.searchField.text, selectedYear)
     }
 
     function pluralRatings(n) {
@@ -34,39 +34,11 @@ ListView {
         return Ui.tx("mine_tabs.rating_many", { count: c })
     }
 
-    function entryYear(e) {
-        const ts = Number(e && (e.updatedAt || e.createdAt))
-        return ts > 0 ? new Date(ts).getFullYear() : 0
-    }
-
     property int sortIndex: 0
     property int selectedYear: 0
     readonly property var sorts: ["score_desc", "recent", "score_asc"]
-    readonly property var availableYears: {
-        const set = {}
-        const list = selectedYear ? [selectedYear] : []
-        if (selectedYear) set[selectedYear] = true
-        const raw = ratingsModel.items || []
-        for (let i = 0; i < raw.length; ++i) {
-            const y = entryYear(raw[i])
-            if (y > 1970 && !set[y]) { set[y] = true; list.push(y) }
-        }
-        list.sort((a, b) => b - a)
-        return list
-    }
-    readonly property var entries: {
-        const raw = ratingsModel.items || []
-        if (!selectedYear) return raw
-        return raw.filter(e => entryYear(e) === selectedYear)
-    }
-    readonly property int summaryCount: selectedYear ? entries.length : ratingsModel.count
-    readonly property real summaryAverage: {
-        if (!selectedYear) return ratingsModel.average
-        if (!entries.length) return 0
-        let sum = 0
-        for (let i = 0; i < entries.length; ++i) sum += Number(entries[i].score) || 0
-        return sum / entries.length
-    }
+    readonly property var entries: ratingsModel.items
+    onSelectedYearChanged: if (active) reload()
 
     clip: true
     boundsBehavior: Flickable.StopAtBounds
@@ -75,7 +47,7 @@ ListView {
     bottomMargin: 40
     model: ratingsModel.discordAccount ? entries : []
     onActiveChanged: {
-        if (active && (!account || ratingsModel.error)) reload()
+        if (active) reload()
         if (!active) {
             wheel.stop()
             cancelFlick()
@@ -218,7 +190,7 @@ ListView {
                     onTriggered: { view.resetScroll(); view.selectedYear = 0 }
                 }
                 Instantiator {
-                    model: view.availableYears
+                    model: ratingsModel.years
                     delegate: SmMenuItem {
                         required property int modelData
                         tickColumn: true

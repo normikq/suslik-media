@@ -3,6 +3,8 @@
 const { TID_RE, resolveTid, titles, kindOf } = require("../services/titles");
 const { OWNER_RE } = require("../services/history");
 const { libraryLocations } = require("../services/watch-titles");
+const { validateTz } = require("../services/stats");
+const { localParts } = require("../utils/recap-session");
 
 function requireDiscord(req, res, next) {
   if (OWNER_RE.test(req.user.id)) return next();
@@ -40,6 +42,21 @@ function find(items, query) {
   return q ? items.filter(item => `${item.title} ${item.year ?? ""} ${titles.items[item.tid]?.origTitle || ""}`.toLocaleLowerCase("ru").includes(q)) : items;
 }
 
+function yearFilter(req, items, timestamp) {
+  const value = req.query.year;
+  if (value !== undefined && (typeof value !== "string" || !/^[1-9]\d{3}$/.test(value))) return null;
+  const selected = Number(value) || 0;
+  const tz = validateTz(req.get("X-Suslik-Tz")) || "UTC";
+  const years = new Set();
+  const matches = items.filter(item => {
+    const ts = timestamp(item);
+    const year = Number.isFinite(ts) && ts > 0 ? localParts(ts, tz).year : 0;
+    if (year) years.add(year);
+    return !selected || year === selected;
+  });
+  return { items: matches, years: [...years].sort((a, b) => b - a), selected };
+}
+
 async function located(items, limit, offset) {
   const chunk = items.slice(offset, offset + limit);
   const locate = chunk.length ? await libraryLocations() : null;
@@ -52,4 +69,4 @@ async function located(items, limit, offset) {
   };
 }
 
-module.exports = { requireDiscord, badRequest, parseTid, page, metadata, find, located };
+module.exports = { requireDiscord, badRequest, parseTid, page, metadata, find, yearFilter, located };

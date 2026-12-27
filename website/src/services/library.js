@@ -111,12 +111,14 @@ async function buildLibrary(gen = libraryGen) {
       );
       const mainName = mainVideo?.path ? mainVideo.path.split(/[/\\]/).at(-1) : mainVideo?.name;
       year = (ai?.status === "accepted" ? ai.year : null)
-        || releaseYear(name)
         || releaseYear(mainName)
+        || releaseYear(name)
         || releaseYear(mainVideo?.path);
     }
     m.tid = resolveTid(identify({
-      magnetId: m.id, cid, name, kind: releaseKind(m, ai), year, skipRaw: collection
+      magnetId: m.id, cid, name, kind: releaseKind(m, ai), year,
+      trustedYear: ai?.status === "accepted" && ai.kind === "movie" ? Number(ai.year) : null,
+      skipRaw: collection
     }));
   }
 

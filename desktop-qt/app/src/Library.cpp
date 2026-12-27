@@ -852,10 +852,6 @@ void Library::lookupWatchTitle(qint64 magnetId, const QString &query, bool serie
     if (query.isEmpty() || (!collection && isTmdbTid(fallback))) { done(fallback); return; }
     QString url = S("/api/poster?q=") + formEncode(query) + S("&magnetId=") + QString::number(magnetId);
     url += series ? S("&type=tv") : S("&type=movie");
-    if (release && !collection) {
-        if (const auto *ai = release->m.acceptedAi(); ai && ai->canonicalId)
-            url += S("&cid=") + formEncode(*ai->canonicalId);
-    }
     const auto session = m_sessionGeneration;
     m_api.get(url, [this, session, fallback, done = std::move(done)](const ApiResult &result) {
         if (session != m_sessionGeneration) return;
