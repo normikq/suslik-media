@@ -127,6 +127,7 @@ public:
     // ---- постеры ----
     /// Путь картинки сервера (/api/poster/img/…) для плитки, если уже известен; иначе запрашивает и потом повышает version.
     QString posterPath(const QStringList &queries);
+    static bool isTmdbTid(const QString &tid);
     void lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,
                           std::function<void(const QString &)> done);
     /// Путь постера, по которому одинаковые фильмы с разными названиями сводятся в одну плитку.
@@ -137,7 +138,7 @@ public:
 
     /// «Продолжить просмотр»: широкий кадр, описание, год, оценка, логотип названия.
     struct Hero {
-        QString backdrop, overview, year, logo, title;
+        QString backdrop, overview, year, logo, title, poster;
         double rating = 0;
     };
     std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
@@ -211,7 +212,8 @@ private:
     bool titleKnown(const QString &key);
     void recordTitle(const QString &key, const QJsonObject &j);
     void recordAnimation(const QString &key, const QJsonObject &j);
-    void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index);
+    void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
+                     const QString &tid);
     struct Poster {
         QString path;
         std::optional<QString> year; // nullopt у записей старого кеша

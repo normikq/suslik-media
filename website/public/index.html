@@ -2254,6 +2254,7 @@ function psFillTitle(s){
   s.querySelector(".ps-title").textContent=t; s.querySelector(".ps-coll-title").textContent=t;
 }
 const psInfoCache=new Map();
+const canonicalPosterTid=tid=>/^tmdb:(?:movie|tv):[1-9]\d{0,15}$/.test(tid||"")?tid:null;
 // Шапка: постер, название, год, тип, длительность, рейтинг, описание; у сборника на ПК — своя (подпись и список фильмов)
 function psHead(s,magnet,label,token,metadata=null){
   const base=magnet?displayTitle(magnet):label;
@@ -2264,7 +2265,8 @@ function psHead(s,magnet,label,token,metadata=null){
   s._poster=null; for(const img of s.querySelectorAll(".ps-poster img")) img.removeAttribute("src");
   const chip=(t,c)=>{const e=document.createElement("span");e.className=c||"ps-chip";e.textContent=t;if(!t)e.classList.add("hidden");chips.append(e);return e;};
   const savedYear=metadata?.year ? String(metadata.year) : "";
-  const yearChip=chip(savedYear||(magnet?String(releaseYear(magnet)||""):""));
+  const exactTid=canonicalPosterTid(metadata?.tid)||(s.dataset.kind!=="collection"?canonicalPosterTid(magnet?.tid):null);
+  const yearChip=chip(savedYear||(!exactTid&&magnet?String(releaseYear(magnet)||""):""));
   let type=""; try{ type=magnet?getItemSpecs(magnet).type:""; }catch{}
   chip(type);
   const films=s.dataset.kind==="collection"?s._pl.seasons.flatMap(x=>x.items):[];
@@ -2288,15 +2290,14 @@ function psHead(s,magnet,label,token,metadata=null){
   const titleQuery=savedYear&&!base.endsWith("("+savedYear+")") ? base+" ("+savedYear+")" : base;
   const queries=magnet?getPosterQueries(magnet):[titleQuery];
   const pq=queries[0]||titleQuery;
-  if(!metadata) getFirstPoster(queries).then(setPoster).catch(()=>{});
+  if(!metadata&&!exactTid) getFirstPoster(queries).then(setPoster).catch(()=>{});
   const params=new URLSearchParams({hero:"1",q:pq});
   if(s.dataset.kind==="series") params.set("type","tv");
   else if(metadata?.kind==="movie") params.set("type","movie");
-  const exactTid=/^tmdb:(?:movie|tv):[1-9]\d{0,15}$/.test(metadata?.tid||"") ? metadata.tid : null;
   if(exactTid) params.set("tid",exactTid);
   const infoKey=JSON.stringify([s.dataset.kind,params.get("type"),pq.toLowerCase(),exactTid]);
   if(!psInfoCache.has(infoKey)) psInfoCache.set(infoKey,api("/api/poster?"+params).then(info=>{
-    if(magnet&&typeof info?.animation==="boolean") recordAnimation(base,info.animation);
+    if(magnet&&!exactTid&&typeof info?.animation==="boolean") recordAnimation(base,info.animation);
     return info;
   }).catch(()=>{psInfoCache.delete(infoKey);return null;}));
   psInfoCache.get(infoKey).then(info=>{
@@ -2307,7 +2308,7 @@ function psHead(s,magnet,label,token,metadata=null){
       if(savedYear&&String(info.year)!==savedYear) return;
       if(metadata&&!savedYear&&savedPoster&&savedPoster.split("/").pop()!==info.poster?.split("/").pop()) return;
     }
-    if(metadata&&!savedPoster&&info.poster?.startsWith("/api/poster/img/")) setPoster(info.poster);
+    if((metadata||exactTid)&&!savedPoster&&info.poster?.startsWith("/api/poster/img/")) setPoster(info.poster);
     if(info.overview) over.textContent=info.overview;
     if(!savedYear&&info.year){yearChip.textContent=info.year;yearChip.classList.remove("hidden");}
     if(!savedRating&&info.rating){rating.textContent=(metadata?"TMDB ":"")+"★ "+Number(info.rating).toFixed(1);rating.classList.remove("hidden");}
@@ -2411,14 +2412,18 @@ async function psLoad(s,file,label,playlistReq,magnet){
 async function psLoadRatings(s,file,label,magnet,live){
   const collection=s.dataset.kind==="collection", series=s.dataset.kind==="series";
   const member=series?s._pl?.seasons.flatMap(season=>season.items.map(ep=>({season:season.season,ep}))).find(x=>x.ep.file.path===file.path):null;
-  const query=collection?(file.name||file.path?.split("/").pop()||label):magnet?(getPosterQueries(magnet)[0]||label):label;
-  const params=new URLSearchParams({q:query});
-  if(magnet) params.set("magnetId",magnet.id);
-  if(magnet) params.set("type",series?"tv":"movie");
-  if(magnet?.aiTitle?.status==="accepted"&&!collection&&magnet.aiTitle.canonical_id) params.set("cid",magnet.aiTitle.canonical_id);
-  const info=await api("/api/poster?"+params).catch(()=>null);
+  const exactTid=!collection?canonicalPosterTid(magnet?.tid):null;
+  let info=null;
+  if(!exactTid){
+    const query=collection?(file.name||file.path?.split("/").pop()||label):magnet?(getPosterQueries(magnet)[0]||label):label;
+    const params=new URLSearchParams({q:query});
+    if(magnet) params.set("magnetId",magnet.id);
+    if(magnet) params.set("type",series?"tv":"movie");
+    if(magnet?.aiTitle?.status==="accepted"&&!collection&&magnet.aiTitle.canonical_id) params.set("cid",magnet.aiTitle.canonical_id);
+    info=await api("/api/poster?"+params).catch(()=>null);
+  }
   if(!live()) return;
-  const tid=info?.tid||(!collection?magnet?.tid:null);
+  const tid=exactTid||info?.tid||(!collection?magnet?.tid:null);
   if(!tid) return;
   const item={tid,title:info?.title||label,tmdbRating:info?.rating,magnetId:magnet?.id,s:member?.season,e:member?.ep.episode};
   s._ratingItem=item;

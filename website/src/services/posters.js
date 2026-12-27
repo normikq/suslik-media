@@ -148,14 +148,14 @@ function logoLang(match) {
   const l = typeof match.original_language === "string" ? match.original_language.toLowerCase() : "";
   return /^[a-z]{2}$/.test(l) && l !== "ru" ? l : null;
 }
-async function addBannerExtras(body, match, rawQuery) {
-  const base = `https://api.themoviedb.org/3/${match.media_type}/${match.id}`;
+function fetchBannerImages(base, match) {
+  const langs = ["ru", logoLang(match), "null"].filter(Boolean).join(",");
+  return axios.get(`${base}/images`, { params: { api_key: config.TMDB_API_KEY, include_image_language: langs }, timeout: 5000 })
+    .then(r => r.data).catch(() => null);
+}
+
+function applyBannerImages(body, match, images) {
   const orig = logoLang(match);
-  const langs = ["ru", orig, "null"].filter(Boolean).join(",");
-  const [images, details] = await Promise.all([
-    axios.get(`${base}/images`, { params: { api_key: config.TMDB_API_KEY, include_image_language: langs }, timeout: 5000 }).then(r => r.data).catch(() => null),
-    axios.get(base, { params: { api_key: config.TMDB_API_KEY, language: "ru-RU" }, timeout: 5000 }).then(r => r.data).catch(() => null)
-  ]);
   const name = f => (f && f.file_path ? String(f.file_path).replace(/^\//, "") : "");
   const score = f => (Number(f.vote_average) || 0) * 10 + Math.min(Number(f.vote_count) || 0, 20) / 20;
   const wide = (images?.backdrops || []).filter(f => !f.iso_639_1 && f.width >= 1280 && IMG_FILE.test(name(f))).sort((x, y) => score(y) - score(x));
@@ -164,6 +164,15 @@ async function addBannerExtras(body, match, rawQuery) {
   const best = lang => logos.filter(f => f.iso_639_1 === lang).sort((x, y) => score(y) - score(x))[0];
   const logo = best("ru") || (orig && best(orig));
   if (logo) body.logo = `/api/poster/img/w500/${name(logo)}`;
+}
+
+async function addBannerExtras(body, match, rawQuery) {
+  const base = `https://api.themoviedb.org/3/${match.media_type}/${match.id}`;
+  const [images, details] = await Promise.all([
+    fetchBannerImages(base, match),
+    axios.get(base, { params: { api_key: config.TMDB_API_KEY, language: "ru-RU" }, timeout: 5000 }).then(r => r.data).catch(() => null)
+  ]);
+  applyBannerImages(body, match, images);
   const ov = typeof details?.overview === "string" ? details.overview.trim() : "";
   if (ov) body.overview = ov.slice(0, 600);
   // Карточка фильма в Discord Activity: жанры по-русски и длительность (у сериала — серии)
@@ -217,7 +226,11 @@ function posterBody(match, ruTitle) {
   };
 }
 
-function heroByTid(tid) {
+function heroSeason(type, season) {
+  return type === "tv" && Number.isInteger(season) && season > 0 && season < 100 ? season : 0;
+}
+
+function heroByTid(tid, requestedSeason) {
   const match = typeof tid === "string" && /^tmdb:(movie|tv):([1-9]\d{0,15})$/.exec(tid);
   if (!match || !Number.isSafeInteger(Number(match[2]))) {
     throw Object.assign(new Error("Некорректный идентификатор TMDB."), { status: 400 });
@@ -226,8 +239,19 @@ function heroByTid(tid) {
     throw Object.assign(new Error("На сервере не задан TMDB_API_KEY."), { status: 503 });
   }
   const [, type, id] = match;
-  return cachedHero(`id:${tid}`, async () => {
-    const { data } = await axios.get(`https://api.themoviedb.org/3/${type}/${id}`, {
+  const season = heroSeason(type, requestedSeason);
+  const key = `id:${tid}`;
+  if (season) {
+    return cachedHero(`${key}|s${season}`, async () => {
+      const [base, seasonData] = await Promise.all([heroByTid(tid), fetchSeason({ id }, season)]);
+      const body = { ...base };
+      applySeason(body, seasonData, season);
+      return body;
+    });
+  }
+  return cachedHero(key, async () => {
+    const url = `https://api.themoviedb.org/3/${type}/${id}`;
+    const { data } = await axios.get(url, {
       params: { api_key: config.TMDB_API_KEY, language: "ru-RU" }, timeout: 5000
     });
     if (Number(data?.id) !== Number(id)) {
@@ -236,14 +260,16 @@ function heroByTid(tid) {
     const localized = data.title || data.name || "";
     const genreIds = Array.isArray(data.genres) ? data.genres.map(genre => genre.id) : [];
     const details = { ...data, media_type: type, genre_ids: genreIds };
-    return { ...posterBody(details, localized), tid };
+    const body = { ...posterBody(details, localized), tid };
+    applyBannerImages(body, details, await fetchBannerImages(url, details));
+    return body;
   });
 }
 
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
 async function searchPoster(rawQuery, opts = {}) {
-  if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid);
+  if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   let base;
   try {
@@ -259,7 +285,7 @@ async function searchPoster(rawQuery, opts = {}) {
     : identify({ ...context, name: fileName || rawQuery, kind: type });
   const result = body => ({ ...body, tid: resolveTid(tid) });
   if (!opts.hero || !base.ref) return result(base.body);
-  const season = base.ref.media_type === "tv" && Number.isInteger(opts.season) && opts.season > 0 && opts.season < 100 ? opts.season : 0;
+  const season = heroSeason(base.ref.media_type, opts.season);
   const key = season ? `${base.ck}|s${season}` : base.ck;
   return result(await cachedHero(key, async () => {
     const body = { ...base.body };

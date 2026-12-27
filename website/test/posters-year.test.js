@@ -49,7 +49,9 @@ const TMDB = {
 };
 const HERO_DETAILS = {
   "/3/movie/2002": { id: 2002, title: "Обитель зла", release_date: "2002-03-15", overview: "Первый фильм.", poster_path: "/resident-2002.jpg", vote_average: 6.7 },
-  "/3/tv/2002": { id: 2002, name: "Обитель зла", first_air_date: "2022-07-14", overview: "Сериал.", poster_path: "/resident-tv.jpg" }
+  "/3/tv/2002": { id: 2002, name: "Обитель зла", first_air_date: "2022-07-14", overview: "Сериал.", poster_path: "/resident-tv.jpg" },
+  "/3/tv/2002/season/2": { air_date: "2024-07-14", overview: "Второй сезон.", vote_average: 8.2 },
+  "/3/tv/2002/season/3": { air_date: "2026-07-14", overview: "Третий сезон.", vote_average: 7.4 }
 };
 const detailPaths = [];
 const asked = [];
@@ -174,4 +176,21 @@ test("poster hero rejects non-TMDB and malformed identity values", async () => {
   for (const tid of ["magnet:2002", "tmdb:movie:2002/anything", "tmdb:tv:9007199254740992", ["tmdb:tv:2002"]]) {
     await assert.rejects(searchPoster("Обитель зла", { hero: true, tid }), err => err.status === 400);
   }
+});
+
+test("poster hero caches seasons separately from the canonical series and from each other", async () => {
+  const tid = "tmdb:tv:2002";
+  await Promise.all([tid, "tmdb:movie:2002"].map(id => searchPoster("", { hero: true, tid: id })));
+  const count = multiQueries.length;
+  const before = detailPaths.length;
+  const [second, third] = await Promise.all([2, 3].map(season => searchPoster("", { hero: true, tid, season })));
+  assert.deepEqual([second.tid, second.season, second.year, second.overview, second.rating],
+    [tid, 2, "2024", "Второй сезон.", 8.2]);
+  assert.deepEqual([third.tid, third.season, third.year, third.overview, third.rating],
+    [tid, 3, "2026", "Третий сезон.", 7.4]);
+  assert.equal((await searchPoster("", { hero: true, tid, season: 2 })).year, "2024");
+  assert.equal((await searchPoster("", { hero: true, tid })).year, "2022");
+  assert.equal((await searchPoster("", { hero: true, tid: "tmdb:movie:2002", season: 2 })).year, "2002");
+  assert.deepEqual(detailPaths.slice(before).sort(), ["/3/tv/2002/season/2", "/3/tv/2002/season/3"]);
+  assert.equal(multiQueries.length, count);
 });

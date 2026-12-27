@@ -217,6 +217,10 @@ QString PlayModel::heading() const {
 QString PlayModel::poster() const {
     if (standalone()) return m_standalone.value(S("poster")).toString();
     const LibraryItem *it = item();
+    if (it && !m_collection && Library::isTmdbTid(it->m.tid)) {
+        const auto hero = m_lib->heroFor(*it);
+        return hero ? hero->poster : QString();
+    }
     return it ? m_lib->posterPath(it->posterQueries) : QString();
 }
 
@@ -234,7 +238,8 @@ QStringList PlayModel::chips() const {
     const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     if (hero && !hero->year.isEmpty()) out << hero->year;
     else if (it) {
-        const QString year = m_lib->yearOf(*it);
+        const bool exact = !m_collection && Library::isTmdbTid(it->m.tid);
+        const QString year = exact ? QString() : m_lib->yearOf(*it);
         if (!year.isEmpty()) out << year;
     }
     if (it) out << m_lib->typeLabel(*it);
@@ -415,13 +420,18 @@ void PlayModel::fetchTid() {
     const auto *release = item();
     if (!release || !m_lib) return;
     const auto file = currentFile();
-    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : QString());
+    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : release->m.tid);
     if (m_tidKey == key) return;
     m_tidKey = key;
     m_tid = m_collection ? QString() : release->m.tid;
+    const auto generation = ++m_tidGeneration;
+    if (!m_collection && Library::isTmdbTid(m_tid)) {
+        emit changed();
+        return;
+    }
     const QString query = m_collection ? fileName(file) : release->posterQueries.value(0, release->baseTitle);
     m_lib->lookupWatchTitle(m_id, query, m_series && !m_collection, m_collection,
-        [self = QPointer(this), generation = ++m_tidGeneration](const QString &tid) {
+        [self = QPointer(this), generation](const QString &tid) {
             if (!self || generation != self->m_tidGeneration || self->m_tid == tid) return;
             self->m_tid = tid;
             emit self->changed();
