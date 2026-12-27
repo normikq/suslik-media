@@ -123,8 +123,20 @@ int main(int argc, char *argv[]) {
     app::RecapModel recap(library);
     app::HistoryModel history(api);
     app::RatingsModel ratings(api);
-    QObject::connect(&library, &app::Library::sessionChanged, &history, &app::HistoryModel::applySession);
-    QObject::connect(&library, &app::Library::sessionChanged, &ratings, &app::RatingsModel::applySession);
+    auto prefetchedUser = std::make_shared<QString>();
+    QObject::connect(&library, &app::Library::sessionChanged, &history, [&history, &ratings, prefetchedUser](const core::SessionInfo &s) {
+        history.applySession(s);
+        ratings.applySession(s);
+        const QString uid = s.authenticated && s.user && s.user->isDiscordAccount() ? s.user->id : QString();
+        if (uid.isEmpty()) {
+            prefetchedUser->clear();
+            return;
+        }
+        if (*prefetchedUser == uid) return;
+        *prefetchedUser = uid;
+        history.load(QStringLiteral("all"), QString(), 0);
+        ratings.load(QStringLiteral("score_desc"), QString(), 0);
+    });
     QObject::connect(&ratings, &app::RatingsModel::progressReset, &sync, &core::CloudSync::kick);
     QObject::connect(&ratings, &app::RatingsModel::ratingsChanged, &history, &app::HistoryModel::refresh);
     QObject::connect(&ratings, &app::RatingsModel::historyChanged, &history, &app::HistoryModel::refresh);

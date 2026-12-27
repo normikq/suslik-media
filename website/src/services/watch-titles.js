@@ -125,7 +125,7 @@ let locationCache;
 async function libraryLocations() {
   let data;
   try {
-    ({ data } = await require("./library").getLibrary());
+    ({ data } = await require("./library").getCachedLibrary());
   } catch {
     // Metadata remains available while AllDebrid is offline.
   }

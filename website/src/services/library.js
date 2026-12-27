@@ -183,6 +183,20 @@ async function getLibrary() {
   }
 }
 
+async function getCachedLibrary() {
+  const now = Date.now();
+  if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
+    return { data: libraryFresh.data, stale: false };
+  }
+  if (libraryLastGood) {
+    if (!libraryFresh || libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_CACHE_MS) {
+      startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
+    }
+    return { data: libraryLastGood, stale: libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_STALE_MS };
+  }
+  return getLibrary();
+}
+
 function watchMagnet(id) {
   id = Number(id);
   if (!Number.isSafeInteger(id) || id < 1) return null;
@@ -195,5 +209,6 @@ module.exports = {
   libraryChanged,
   buildLibrary,
   getLibrary,
+  getCachedLibrary,
   getMagnetStatuses
 };
