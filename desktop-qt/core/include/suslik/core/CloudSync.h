@@ -1,13 +1,14 @@
 #pragma once
 #include "suslik/core/WatchSync.h"
 
+#include <QHash>
 #include <QObject>
 #include <QTimer>
 #include <memory>
 
 /// Прогресс и выбранные озвучка/субтитры — на аккаунт Discord (WatchSync, сервер /api/sync): продолжить на телефоне
 /// или ТВ с того же места и с той же озвучкой. При входе по общему паролю не работает. Своё уходит при закрытии плеера
-/// (во время просмотра — раз в 2 минуты), чужое забирается раз в 5 минут. Перенос desktop/.../CloudSync.kt.
+/// (во время просмотра — раз в 2 минуты), чужое забирается раз в 5 минут. Точки отсчёта для истории отправляются сразу.
 namespace suslik::core {
 
 class ApiClient;
@@ -39,6 +40,8 @@ public:
 
     /// Плеер сохранил прогресс (уже записан в "watch").
     void noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid = std::nullopt);
+    /// Начальная позиция для истории, без изменения сохранённого прогресса.
+    void noteWatchAnchor(const WatchEntry &entry);
     /// Выбрали дорожку (filmKey — "m<id>"; общий выбор "*" отмечается здесь же). Уже записано в "player_ui".
     void noteTrack(const QString &filmKey, const std::optional<QString> &audio, const std::optional<QString> &spu,
                    const std::optional<QString> &cid = std::nullopt, const std::optional<QString> &quality = std::nullopt);
@@ -60,6 +63,7 @@ private:
     DesktopSyncStore m_store;
     std::unique_ptr<WatchSync> m_sync;
     std::optional<QString> m_user;
+    QHash<QString, QJsonObject> m_watchAnchors;
     QTimer m_timer;
     qint64 m_lastPull = 0;
     qint64 m_lastPush = 0;

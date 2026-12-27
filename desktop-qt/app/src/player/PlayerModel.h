@@ -278,6 +278,7 @@ private:
     void fetchSubtitles(quint64 gen, const QStringList &urls, const QString &videoUrl);
     void doSeek(qint64 t);
     void savePos(qint64 t, qint64 len, int i = -1);
+    void syncWatchAnchor(qint64 t);
     qint64 savedPos(int i) const;
     QString watchKey(int i = -1) const;
     QString titleKey() const;

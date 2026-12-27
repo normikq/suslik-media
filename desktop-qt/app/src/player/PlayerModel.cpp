@@ -959,6 +959,7 @@ void PlayerModel::evPlayingNow() {
     const bool wasStarted = m_started;
     m_playing = true;
     m_started = true;
+    if (!wasStarted && !m_pendingSeek && now() - m_lastSeekAt > 600) syncWatchAnchor(m_engine->timeMs());
     m_retries = 0;
     m_bufferingShown = 0;
     if (m_status == tx(S("player.otkryvaem")) || m_status == tx(S("player.sleduyuschaya_seriya")) || m_status == tx(S("player.perepodklyuchenie")))
@@ -1134,6 +1135,8 @@ void PlayerModel::seekTo(qint64 t) {
 
 void PlayerModel::doSeek(qint64 t) {
     if (t < m_length) m_endCut = false;
+    if (m_open && !m_closing && m_engine->loaded() && std::abs(t - m_engine->timeMs()) > 20000)
+        syncWatchAnchor(t);
     m_lastGood = t;
     m_engine->seekTo(t);
     emit seeked();
@@ -1921,6 +1924,17 @@ void PlayerModel::dismissSuggestedDowngrade() {
 QString PlayerModel::watchKey(int i) const {
     if (i < 0) i = m_index;
     return i < m_req.watchKeys.size() ? m_req.watchKeys[i] : QString();
+}
+
+void PlayerModel::syncWatchAnchor(qint64 t) {
+    const QString key = watchKey();
+    if (!m_lib || key.isEmpty()) return;
+    const auto cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
+    const qint64 len = m_lengthFresh ? m_length : 0;
+    const qint64 at = now();
+    m_lib->sync().noteWatchAnchor({key, t, len, at, cid});
+    if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != key)
+        m_lib->sync().noteWatchAnchor({m_activeVariantKey, t, len, at, cid});
 }
 
 void PlayerModel::savePos(qint64 t, qint64 len, int i) {

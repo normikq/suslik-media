@@ -72,6 +72,36 @@ test("a resumed seek waits for two minutes and mirrored release progress counts 
   assert.equal(history.get(uid, "cid:" + cid).watchedSec, 120);
 });
 
+test("a desktop seek anchor counts the first two minutes without counting the seek", () => {
+  const uid = "u_20";
+  const key = "211|Reprise.mkv";
+  const tid = "magnet:211";
+  const duration = 7_200_000;
+  const position = 6_660_000;
+  const watchAnchors = [{ key, pos: position, len: duration, at: now }];
+  sync.apply(uid, { watchAnchors }, now);
+  assert.equal(history.get(uid, tid), null);
+  assert.equal(sync.getProgress(uid, key), null);
+  send(uid, key, position + 60_000, now + 60_000, undefined, duration);
+  assert.equal(history.get(uid, tid), null);
+  send(uid, key, position + 120_000, now + 120_000, undefined, duration);
+  assert.equal(history.get(uid, tid).watchedSec, 120);
+  assert.equal(history.get(uid, tid).completed, true);
+});
+
+test("an anchor inside the legacy first-sync window does not create history", () => {
+  const uid = "u_21";
+  const key = "212|Nocturne.mkv";
+  const tid = "magnet:212";
+  sync.apply(uid, {
+    watchAnchors: [{ key, pos: 180_000, len, at: now }],
+    watch: [{ key, pos: 190_000, len, at: now + 10_000 }]
+  }, now + 10_000);
+  assert.equal(history.get(uid, tid), null);
+  send(uid, key, 300_000, now + 120_000);
+  assert.equal(history.get(uid, tid).watchedSec, 120);
+});
+
 test("completion thresholds, episodes and a rewatch cycle", () => {
   const uid = "u_3";
   const key = "301|Signal.S01E02.mkv";

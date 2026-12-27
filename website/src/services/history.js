@@ -161,7 +161,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
 
   if (!session || next.a - session.at > SESSION_MS) {
     const canAnchor = !session && old && old.a > cutoff && old.a < next.a && next.a - old.a <= SESSION_MS;
-    const anchor = canAnchor ? old : next;
+    const anchor = canAnchor && !next.anchor ? old : next;
     const gap = unit?.completed && next.a - unit.lastWatchedAt >= REWATCH_GAP_DAYS * DAY;
     const low = anchor.l > 0 && anchor.p / anchor.l < 0.15;
     session = {
@@ -171,7 +171,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
       valid: Boolean(unit && !gap && Math.abs(unit.posMs - anchor.p) <= 20_000) && !low
     };
     const posSec = Math.floor(next.p / 1000);
-    if (!old && posSec >= 120 && posSec <= 260) {
+    if (!next.anchor && !old && posSec >= 120 && posSec <= 260) {
       session.pending = next.p / 1000;
       if (unit?.completed && next.l > 0 && next.p / next.l < 0.15) session.restart = true;
     }
@@ -184,16 +184,16 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
     session.valid = false;
     session.pending = 0;
     session.start = next.a;
-  } else if (delta > wall * 2.2 + 20 || delta < -20) {
+  } else if (delta > (next.anchor ? 20 : wall * 2.2 + 20) || delta < -20) {
     session.valid = false;
     session.pending = 0;
     session.start = next.a;
-  } else if (wall > 0 && delta > 0) {
+  } else if (!next.anchor && wall > 0 && delta > 0) {
     session.pending += delta;
   }
   Object.assign(session, { at: next.a, pos: next.p, len: next.l, fileKey, receivedAt: next.c ?? Date.now() });
   sessions.set(key, session);
-  if (!session.valid && session.pending < MIN_WATCH_SEC) return;
+  if (next.anchor || (!session.valid && session.pending < MIN_WATCH_SEC)) return;
 
   const data = bucket(uid, next.c ?? next.a);
   const entry = data.items[tid] ||= newItem(tid, kind, session.start);

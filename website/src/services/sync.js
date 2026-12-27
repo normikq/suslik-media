@@ -106,15 +106,16 @@ function touch(d, key, now) {
 }
 
 /**
- * Принять записи клиента. body: { watch: [{ key, pos, len, at }], tracks: [{ key, audio, spu, sidecar, at }] }.
+ * Принять записи клиента. watchAnchors имеют те же поля, что watch, и задают только точку отсчёта истории.
  * Побеждает запись с более поздним `at` (время клиента, но не позже, чем сейчас на сервере). Старше срока — не принимаются.
  * Возвращает { watch, tracks } — сколько записей принято.
  */
 function apply(owner, body, now = Date.now(), meta) {
   if (!OWNER_RE.test(String(owner || ""))) return { watch: 0, tracks: 0 };
   const watch = Array.isArray(body?.watch) ? body.watch.slice(0, MAX_BATCH) : [];
+  const watchAnchors = Array.isArray(body?.watchAnchors) ? body.watchAnchors.slice(0, MAX_BATCH) : [];
   const tracks = Array.isArray(body?.tracks) ? body.tracks.slice(0, MAX_BATCH) : [];
-  if (!watch.length && !tracks.length) return { watch: 0, tracks: 0 };
+  if (!watch.length && !watchAnchors.length && !tracks.length) return { watch: 0, tracks: 0 };
   const d = bucket(owner, true, now);
   const oldest = now - idleMs();
   let nw = 0;
@@ -146,6 +147,18 @@ function apply(owner, body, now = Date.now(), meta) {
     });
     if (stats.canRecord(owner) && rawCid) stats.identify({ magnetId: key.slice(1), cid: rawCid });
     nt++;
+  }
+  // Точка отсчёта может прийти вместе с прогрессом, накопленным за предыдущий сетевой запрос.
+  for (const it of watchAnchors) {
+    const key = typeof it?.key === "string" ? it.key : "";
+    const pos = num(it?.pos);
+    const len = num(it?.len) ?? 0;
+    const at = Math.min(num(it?.at) ?? 0, now);
+    if (!WATCH_KEY_RE.test(key) || pos === null || at <= 0 || at < oldest) continue;
+    const old = d.w.get(key);
+    if (old && old.a >= at) continue;
+    const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : old?.cid;
+    history.onWatchProgress(owner, key, old, { p: pos, l: len, a: at, c: now, cid, anchor: true });
   }
   d.ci = null;
   for (const it of watch) {
