@@ -81,15 +81,28 @@ function identify({ magnetId, cid, name, tmdbId, kind, year, skipRaw = false, ra
   const raw = skipRaw ? null : rawKey || rawTid(name);
   const tmdb = (kind === "movie" || kind === "tv") && /^\d{1,16}$/.test(String(tmdbId)) ? `tmdb:${kind}:${tmdbId}` : null;
   const tid = tmdb || canonical || magnet || raw;
+  const currentYear = releaseYear(name, year);
+  if (currentYear) {
+    let unlinked = false;
+    for (const id of [magnet, canonical]) {
+      if (!id || !titles.aliases[id]) continue;
+      const resolved = resolveTid(id);
+      const targetYear = resolved.startsWith("tmdb:movie:") ? titles.items[resolved]?.year : null;
+      if (targetYear && Math.abs(targetYear - currentYear) > 1) {
+        delete titles.aliases[id];
+        unlinked = true;
+      }
+    }
+    if (unlinked) touchTitles(Date.now());
+  }
   for (const id of [magnet, canonical]) if (id !== tid) linkAlias(id, tid);
   const knownRawTid = resolveTid(raw);
   const knownRaw = titles.items[knownRawTid];
   const knownKind = kindOf(knownRawTid);
-  const currentYear = releaseYear(name, year);
   // Raw names predate year-aware poster lookup. Keep old aliases, but don't
   // promote a remake's release (or its votes) to the original film's TMDB ID.
   if (raw !== tid && (!kind || !knownKind || kind === knownKind)
-    && (kind === "tv" || !knownRaw?.year || !currentYear || Math.abs(knownRaw.year - currentYear) <= 1)) {
+    && (kind === "tv" || !knownRaw?.year || (currentYear && Math.abs(knownRaw.year - currentYear) <= 1))) {
     linkAlias(raw, tid);
   }
   snapshot(tid, { name, kind, year });
@@ -168,5 +181,5 @@ function snapshot(tid, { name, kind, year } = {}) {
 }
 
 module.exports = {
-  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, snapshot
+  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot
 };

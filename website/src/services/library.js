@@ -2,8 +2,8 @@
 
 const axios = require("axios");
 const config = require("../config");
-const { identify, resolveTid } = require("./titles");
-const { collectionOf, releaseKind } = require("./watch-titles");
+const { identify, resolveTid, releaseYear } = require("./titles");
+const { videoFiles, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
@@ -99,9 +99,24 @@ async function buildLibrary(gen = libraryGen) {
       cacheChanged = true;
     }
     const ai = require("./aititle").resultFor(m.id);
+    const collection = collectionOf(m, ai);
+    const name = m.name === `Magnet ${m.id}` ? null : m.name;
+    let cid = null;
+    let year = null;
+    if (!collection) {
+      cid = ai?.status === "accepted" ? ai.canonical_id : null;
+      const mainVideo = videoFiles(m.files).reduce(
+        (best, file) => (!best || (Number(file.size) || 0) > (Number(best.size) || 0) ? file : best),
+        null
+      );
+      const mainName = mainVideo?.path ? mainVideo.path.split(/[/\\]/).at(-1) : mainVideo?.name;
+      year = (ai?.status === "accepted" ? ai.year : null)
+        || releaseYear(name)
+        || releaseYear(mainName)
+        || releaseYear(mainVideo?.path);
+    }
     m.tid = resolveTid(identify({
-      magnetId: m.id, name: m.name === `Magnet ${m.id}` ? null : m.name,
-      kind: releaseKind(m, ai), skipRaw: collectionOf(m, ai)
+      magnetId: m.id, cid, name, kind: releaseKind(m, ai), year, skipRaw: collection
     }));
   }
 

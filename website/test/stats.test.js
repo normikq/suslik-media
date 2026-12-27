@@ -653,3 +653,64 @@ test("инвалидация работает при отсутствующем 
     : original(directory, ...args));
   await recap.invalidateUser("u_840");
 });
+
+test("раздача фильма без года не приклеивается к чужой экранизации через raw:, а конфликтующий алиас сбрасывается", async t => {
+  const originalTid = "tmdb:movie:1576";
+  stats.upsertTitleFromTmdb("Resident Evil", { title: "Resident Evil" }, {
+    title: "Обитель зла", year: 2002, genres: ["ужасы", "боевик"], runtime: 100
+  }, { id: 1576, media_type: "movie" }, {}, T);
+  assert.equal(stats.resolveTid(stats.rawTid("Resident Evil")), originalTid);
+
+  // Раздача без года в имени не должна связываться с фильмом 2002 года через raw:
+  stats.identify({ magnetId: 9101, name: "Resident Evil", kind: "movie" });
+  assert.equal(stats.resolveTid("magnet:9101"), "magnet:9101");
+
+  // А раздача с совпадающим годом (2002) по-прежнему связывается
+  stats.identify({ magnetId: 9102, name: "Resident Evil (2002)", kind: "movie" });
+  assert.equal(stats.resolveTid("magnet:9102"), originalTid);
+
+  // Конфликтующий алиас magnet -> tmdb:movie:1576 (2002) сбрасывается при появлении года 2026
+  stats.titles.aliases["magnet:9103"] = originalTid;
+  assert.equal(stats.resolveTid("magnet:9103"), originalTid);
+  const beforeTouch = stats.titles.metaUpdatedAt;
+  stats.identify({ magnetId: 9103, name: "Resident Evil", kind: "movie", year: 2026 });
+  assert.equal(stats.titles.aliases["magnet:9103"], undefined);
+  assert.equal(stats.resolveTid("magnet:9103"), "magnet:9103");
+  assert.ok(stats.titles.metaUpdatedAt > beforeTouch);
+
+  // При привязке TMDB-карточки 2026 года конфликтующий алиас сбрасывается и перепривязывается к новому TMDB ID
+  stats.titles.aliases["magnet:9104"] = originalTid;
+  stats.upsertTitleFromTmdb("Resident Evil", { title: "Resident Evil" }, {
+    title: "Обитель зла", year: 2026, genres: ["ужасы"], runtime: 110
+  }, { id: 910426, media_type: "movie" }, { magnetId: 9104 }, T + 1000);
+  assert.equal(stats.resolveTid("magnet:9104"), "tmdb:movie:910426");
+
+  // buildLibrary извлекает год из главного видеофайла и сбрасывает конфликтующий алиас
+  const axios = require("axios");
+  const library = require("../src/services/library");
+  const { treeCache } = require("../src/services/alldebrid");
+  stats.titles.aliases["magnet:9105"] = originalTid;
+  treeCache.set(9105, [
+    { name: "sample.mkv", path: "sample.mkv", type: "file", size: 10_000 },
+    { name: "Resident.Evil.2026.2160p.mkv", path: "Resident.Evil.2026.2160p.mkv", type: "file", size: 8_000_000_000 }
+  ]);
+  t.after(() => treeCache.delete(9105));
+  t.mock.method(axios, "post", async url => {
+    if (String(url).includes("/magnet/status")) {
+      return {
+        status: 200,
+        data: {
+          status: "success",
+          data: {
+            magnets: [{ id: 9105, filename: "Resident Evil", status: "Ready", statusCode: 4, size: 8_000_010_000 }]
+          }
+        }
+      };
+    }
+    return { status: 200, data: { status: "success", data: { magnets: [] } } };
+  });
+  const built = await library.buildLibrary();
+  const entry = built.magnets.find(m => m.id === 9105);
+  assert.equal(entry.tid, "magnet:9105");
+  assert.equal(stats.resolveTid("magnet:9105"), "magnet:9105");
+});
