@@ -11,7 +11,7 @@ Sheet {
     signal findRequested(string title)
     readonly property string rateTid: open ? m.tid : ""
     onRateTidChanged: ratingsModel.loadTitle(rateTid)
-    function showStandalone(entry) { m.loadStandalone(entry); open = true }
+    function showStandalone(entry) { m.loadStandalone(entry); open = true; updateArtwork() }
     readonly property var watchedUnit: {
         const watched = ratingsModel.detail.watched
         if (!watched || m.episodeNumber < 0) return watched
@@ -38,7 +38,7 @@ Sheet {
     onVisibleChanged: updateArtwork()
     Connections { target: lib; function onHeroReady() { d.updateArtwork() } }
     onDismissed: open = false
-    function show(magnetId, path) { m.load(magnetId, path); open = true }
+    function show(magnetId, path) { m.load(magnetId, path); open = true; updateArtwork() }
 
     PlayModel {
         id: m
@@ -83,10 +83,11 @@ Sheet {
             // ---- фильм и сериал: обложка, название, факты, описание ----
             Item {
                 id: hero
+                readonly property bool expectBackdrop: d.artwork !== "" && backdrop.status !== Image.Error
                 readonly property bool hasBackdrop: backdrop.status === Image.Ready
                 visible: m.kind !== 2
                 width: parent.width
-                height: Math.max(poster.visible || hasBackdrop ? 198 : 154,
+                height: Math.max(poster.visible || expectBackdrop ? 198 : 154,
                                  info.implicitHeight + (width < 560 ? 48 : 32))
                 Rounded {
                     anchors.fill: parent
@@ -116,7 +117,7 @@ Sheet {
                 Rounded {
                     id: poster
                     x: 12; anchors.verticalCenter: parent.verticalCenter
-                    visible: !hero.hasBackdrop && !!m.poster && hero.width >= 560
+                    visible: !hero.expectBackdrop && !!m.poster && hero.width >= 560
                     width: 118; height: 174
                     radius: 12
                     Rectangle { anchors.fill: parent; gradient: Gradient { GradientStop { position: 0; color: Theme.glassEdge } GradientStop { position: 1; color: "#10131B" } } }
@@ -127,7 +128,7 @@ Sheet {
                     id: info
                     x: poster.visible ? poster.x + poster.width + 18 : hero.width < 560 ? 16 : 22
                     y: hero.width < 560 ? 34 : (hero.height - height) / 2
-                    width: hero.hasBackdrop && hero.width >= 640 ? hero.width * 0.56
+                    width: hero.expectBackdrop && hero.width >= 640 ? hero.width * 0.56
                         : Math.max(0, hero.width - x - (hero.width < 560 ? 16 : 44))
                     Text {
                         width: parent.width
