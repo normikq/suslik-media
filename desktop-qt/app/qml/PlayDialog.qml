@@ -31,9 +31,10 @@ Sheet {
     }
     property string artwork: ""
     function updateArtwork() {
-        artwork = open && m.kind !== 2 ? lib.backdropFor(m.magnetId) : ""
+        artwork = (open || visible) && m.kind !== 2 ? lib.backdropFor(m.magnetId) : ""
     }
     onOpenChanged: updateArtwork()
+    onVisibleChanged: updateArtwork()
     Connections { target: lib; function onHeroReady() { d.updateArtwork() } }
     onDismissed: open = false
     function show(magnetId, path) { m.load(magnetId, path); open = true }
