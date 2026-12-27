@@ -9,6 +9,8 @@ target_compile_definitions(suslik_entry PRIVATE
   SM_SITE_URL="${SM_SITE_URL}"
 )
 target_link_libraries(suslik_entry PUBLIC suslik_core Qt6::Gui Qt6::Quick Qt6::OpenGL Qt6::WebSockets)
+# Заголовки libmpv (ISC): сама библиотека грузится при запуске фильма.
+target_include_directories(suslik_entry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
 
 qt_add_executable(suslik_media WIN32
   src/AppDir.cpp src/AppDir.h
@@ -44,8 +46,6 @@ qt_add_executable(suslik_media WIN32
   src/player/MediaControls.cpp src/player/MediaControls.h
   src/player/MediaSession.cpp src/player/MediaSession.h
 )
-# Заголовки libmpv (ISC): сама библиотека грузится при запуске фильма.
-target_include_directories(suslik_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
 set_target_properties(suslik_media PROPERTIES OUTPUT_NAME "SuslikMediaQt")
 
 file(GLOB SM_QML RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
