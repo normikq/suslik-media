@@ -4,6 +4,7 @@ Row {
     id: bar
     signal picked(int score)
     property int selected: 0
+    property color selectedColor: "#FFD26E"
     spacing: 4
     Repeater {
         model: 10
@@ -18,8 +19,8 @@ Row {
             Rectangle {
                 anchors.fill: parent
                 radius: 7
-                color: scoreButton.chosen ? "#FFD26E" : scoreButton.hovered ? Theme.glassFillHover : Theme.film
-                border.color: scoreButton.chosen ? "#FFD26E" : Theme.glassEdge
+                color: scoreButton.chosen ? bar.selectedColor : scoreButton.hovered ? Theme.glassFillHover : Theme.film
+                border.color: scoreButton.chosen ? bar.selectedColor : Theme.glassEdge
             }
             Text {
                 anchors.centerIn: parent
