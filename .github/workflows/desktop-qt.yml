@@ -87,6 +87,8 @@ jobs:
   windows:
     if: github.event_name == 'workflow_dispatch' && (inputs.windows || inputs.publish)
     runs-on: windows-2022
+    env:
+      SCCACHE_GHA_ENABLED: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -96,6 +98,10 @@ jobs:
           arch: win64_msvc2022_64
           modules: qtshadertools qtwebsockets
           cache: true
+      - name: Кэш компиляции C++
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.23.0
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: "8.0.x" }
       - name: Сборка
@@ -103,7 +109,7 @@ jobs:
         env:
           SITE_URL: ${{ secrets.SITE_URL }}
         run: |
-          cmake -S desktop-qt -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S desktop-qt -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           cmake --build build
           echo "V=$(sed -n 's/^project(SuslikMediaQt VERSION \([0-9.]*\).*/\1/p' desktop-qt/CMakeLists.txt)" >> "$GITHUB_ENV"
       - name: Упаковка
@@ -197,7 +203,7 @@ jobs:
         if: inputs.debug
         shell: bash
         run: |
-          cmake -S desktop-qt -B build-diag -G Ninja -DCMAKE_BUILD_TYPE=Release -DSM_DIAG=ON -DSM_BUILD_TESTS=OFF
+          cmake -S desktop-qt -B build-diag -G Ninja -DCMAKE_BUILD_TYPE=Release -DSM_DIAG=ON -DSM_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           cmake --build build-diag --target suslik_media
           mkdir -p dist-diag
           cp build-diag/app/SuslikMediaQt.exe dist-diag/

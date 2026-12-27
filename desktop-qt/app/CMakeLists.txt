@@ -1,8 +1,18 @@
 # Приложение: интерфейс на QML поверх ядра (core/). Устройство — docs/DESKTOP.md.
 find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Quick OpenGL ShaderTools WebSockets)
 
+# main.cpp embeds the deployment URL and app version. Keep its object out of the shared compiler cache.
+add_library(suslik_entry OBJECT main.cpp)
+set_target_properties(suslik_entry PROPERTIES AUTOMOC OFF CXX_COMPILER_LAUNCHER "")
+target_compile_definitions(suslik_entry PRIVATE
+  SM_VERSION="${PROJECT_VERSION}"
+  SM_SITE_URL="${SM_SITE_URL}"
+)
+target_link_libraries(suslik_entry PUBLIC suslik_core Qt6::Gui Qt6::Quick Qt6::OpenGL Qt6::WebSockets)
+# Заголовки libmpv (ISC): сама библиотека грузится при запуске фильма.
+target_include_directories(suslik_entry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
+
 qt_add_executable(suslik_media WIN32
-  main.cpp
   src/AppDir.cpp src/AppDir.h
   src/SingleInstance.cpp src/SingleInstance.h
   src/UrlScheme.cpp src/UrlScheme.h
@@ -36,8 +46,6 @@ qt_add_executable(suslik_media WIN32
   src/player/MediaControls.cpp src/player/MediaControls.h
   src/player/MediaSession.cpp src/player/MediaSession.h
 )
-# Заголовки libmpv (ISC): сама библиотека грузится при запуске фильма.
-target_include_directories(suslik_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
 set_target_properties(suslik_media PROPERTIES OUTPUT_NAME "SuslikMediaQt")
 
 file(GLOB SM_QML RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
@@ -85,12 +93,8 @@ qt_add_resources(suslik_media sm_shared_res
 )
 
 option(SM_DIAG "Отладочная сборка (своя папка данных, подробный журнал)" OFF)
-target_compile_definitions(suslik_media PRIVATE
-  SM_VERSION="${PROJECT_VERSION}"
-  SM_SITE_URL="${SM_SITE_URL}"
-  $<$<BOOL:${SM_DIAG}>:SM_DIAG>
-)
-target_link_libraries(suslik_media PRIVATE suslik_core Qt6::Gui Qt6::Quick Qt6::OpenGL Qt6::WebSockets)
+target_compile_definitions(suslik_media PRIVATE $<$<BOOL:${SM_DIAG}>:SM_DIAG>)
+target_link_libraries(suslik_media PRIVATE suslik_entry)
 if(WIN32)
   # Значок и версия в самом .exe; путь к значку — с прямыми слешами (rc.exe понимает)
   set(SM_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../resources/icon.ico")
@@ -105,6 +109,7 @@ if(WIN32)
   target_link_libraries(suslik_media PRIVATE dwmapi msi windowsapp opengl32)
 endif()
 if(MSVC)
+  target_compile_options(suslik_entry PRIVATE /utf-8)
   target_compile_options(suslik_media PRIVATE /utf-8)
   set_source_files_properties(src/player/MediaControls.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif()
