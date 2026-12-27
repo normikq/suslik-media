@@ -3,7 +3,6 @@ import QtQuick
 ListView {
     id: view
     property bool active: false
-    property int gutter: 28
     signal openEntry(var entry)
     signal find(string title)
     function focusSearch() {
@@ -74,8 +73,7 @@ ListView {
 
     header: Column {
         property alias searchField: field
-        x: view.gutter
-        width: view.width - 2 * view.gutter
+        width: view.width
         Component.onCompleted: if (view.active && !view.account) Qt.callLater(view.reload)
         spacing: 0
 
@@ -234,8 +232,7 @@ ListView {
     delegate: Item {
         id: rowItem
         required property var modelData
-        x: view.gutter
-        width: view.width - 2 * view.gutter
+        width: view.width
         height: 106
         readonly property var entry: modelData
         readonly property bool hovered: rowHover.hovered
@@ -243,7 +240,7 @@ ListView {
         HoverHandler { id: rowHover }
 
         Rectangle {
-            anchors { fill: parent; leftMargin: -8; rightMargin: -8; topMargin: 2; bottomMargin: 3 }
+            anchors { fill: parent; topMargin: 2; bottomMargin: 3 }
             radius: 10
             color: rowItem.hovered ? "#151622" : "transparent"
             Behavior on color { ColorAnimation { duration: 160 } }

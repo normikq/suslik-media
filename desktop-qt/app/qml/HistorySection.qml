@@ -3,7 +3,6 @@ import QtQuick
 ListView {
     id: view
     property bool active: false
-    property int gutter: 28
     property bool confirmOpen: false
     signal openEntry(var entry)
     signal find(string title)
@@ -88,8 +87,7 @@ ListView {
 
     header: Column {
         property alias searchField: field
-        x: view.gutter
-        width: view.width - 2 * view.gutter
+        width: view.width
         Component.onCompleted: if (view.active && !view.account) Qt.callLater(view.reload)
         spacing: 0
 
@@ -292,8 +290,7 @@ ListView {
         id: groupWrap
         required property int index
         required property var modelData
-        x: view.gutter
-        width: view.width - 2 * view.gutter
+        width: view.width
         readonly property string group: view.dateGroup(modelData.lastWatchedAt)
         readonly property bool showHeader: index === 0 || group !== view.dateGroup(view.entries[index - 1]?.lastWatchedAt)
 
@@ -323,7 +320,7 @@ ListView {
             HoverHandler { id: rowHover }
 
             Rectangle {
-                anchors { fill: parent; leftMargin: -8; rightMargin: -8; topMargin: 2; bottomMargin: 3 }
+                anchors { fill: parent; topMargin: 2; bottomMargin: 3 }
                 radius: 10
                 color: rowItem.hovered ? "#151622" : "transparent"
                 Behavior on color { ColorAnimation { duration: 160 } }

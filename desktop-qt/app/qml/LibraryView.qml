@@ -217,8 +217,7 @@ Item {
 
     HistorySection {
         id: historySection
-        anchors { top: mineHeader.bottom; topMargin: 18; left: parent.left; right: parent.right; bottom: parent.bottom }
-        gutter: v.gutter
+        anchors { top: mineHeader.bottom; topMargin: 18; left: mineHeader.left; right: mineHeader.right; bottom: parent.bottom }
         active: v.mine && v.visible && v.mineTab === 1
         z: active ? 1 : 0
         opacity: active ? 1 : 0
@@ -235,8 +234,7 @@ Item {
 
     RatingsSection {
         id: ratingsSection
-        anchors { top: mineHeader.bottom; topMargin: 18; left: parent.left; right: parent.right; bottom: parent.bottom }
-        gutter: v.gutter
+        anchors { top: mineHeader.bottom; topMargin: 18; left: mineHeader.left; right: mineHeader.right; bottom: parent.bottom }
         active: v.mine && v.visible && v.mineTab === 2
         z: active ? 1 : 0
         opacity: active ? 1 : 0
