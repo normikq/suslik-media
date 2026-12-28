@@ -697,6 +697,8 @@ class PlayerActivity : ComponentActivity() {
             override fun getQueueSize(): Int = playlistQueue.size
             override fun getActiveVariantKey(): String? = ui.activeVariantKey
             override fun getCanonicalId(): String? = canonicalId ?: Party.file?.canonicalId
+            override fun getWatchTitleId(magnetId: Long): String? =
+                libraryStore.magnets.firstOrNull { it.id == magnetId }?.tid
         })
     }
 
