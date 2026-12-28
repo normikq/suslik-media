@@ -161,9 +161,14 @@ function identify({ magnetId, cid, name, tmdbId, kind, year, trustedYear, skipRa
   const knownKind = kindOf(knownRawTid);
   // Raw names predate year-aware poster lookup. Keep old aliases, but don't
   // promote a remake's release (or its votes) to the original film's TMDB ID.
-  if (raw !== tid && (!kind || !knownKind || kind === knownKind)
+  if (raw && raw !== tid && (!kind || !knownKind || kind === knownKind)
     && (kind === "tv" || !knownRaw?.year || (currentYear && Math.abs(knownRaw.year - currentYear) <= 1))) {
     linkAlias(raw, tid);
+    // The magnet and the supplied CID can start out at different CID roots.
+    // Once the raw name promotes the preferred root, promote the other one too.
+    if (knownRawTid.startsWith("tmdb:") && resolveTid(tid) === knownRawTid) {
+      for (const id of [magnet, canonical]) linkAlias(id, knownRawTid);
+    }
   }
   snapshot(tid, { name, kind, year });
   return tid;

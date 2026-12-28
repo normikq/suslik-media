@@ -1926,6 +1926,14 @@ QString PlayerModel::watchKey(int i) const {
     return i < m_req.watchKeys.size() ? m_req.watchKeys[i] : QString();
 }
 
+bool PlayerModel::canMirrorWatch(const QString &key) const {
+    if (m_activeVariantKey.isEmpty() || m_activeVariantKey == key) return false;
+    if (!Library::isTmdbTid(m_req.tid)) return true;
+    const auto activeId = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();
+    const auto *active = m_lib->item(activeId);
+    return active && active->m.tid == m_req.tid;
+}
+
 void PlayerModel::syncWatchAnchor(qint64 t) {
     const QString key = watchKey();
     if (!m_lib || key.isEmpty()) return;
@@ -1933,7 +1941,7 @@ void PlayerModel::syncWatchAnchor(qint64 t) {
     const qint64 len = m_lengthFresh ? m_length : 0;
     const qint64 at = now();
     m_lib->sync().noteWatchAnchor({key, t, len, at, cid});
-    if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != key)
+    if (canMirrorWatch(key))
         m_lib->sync().noteWatchAnchor({m_activeVariantKey, t, len, at, cid});
 }
 
@@ -1953,7 +1961,7 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
     m_lib->noteWatch(key, done ? len : t, len, cid);
     if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != key) {
-        m_lib->noteWatch(m_activeVariantKey, done ? len : t, len, cid);
+        if (canMirrorWatch(key)) m_lib->noteWatch(m_activeVariantKey, done ? len : t, len, cid);
         if (m_queue.size() > 1) {
             const qint64 activeMag = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();
             const QString activePath = m_activeVariantKey.section(QLatin1Char('|'), 1);

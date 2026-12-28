@@ -106,8 +106,12 @@ function posterIdentity(query, opts) {
     const queryTitle = withoutReleaseYear(query);
     if ((!titleKeys.has(queryTitle) && !names.some(name => rawTid(name, true) === precise))
       || (queryYear && (!expectedYear || Math.abs(expectedYear - queryYear) > 1))) return { skipRaw: true };
+    const expectedKind = releaseKind(magnet, accepted);
+    const releaseNames = expectedKind === "tv"
+      ? [magnet.name, primary && basename(primary.path)].filter(Boolean)
+      : [];
     return {
-      magnetId: magnet.id, cid: accepted?.canonical_id, expectedYear, expectedKind: releaseKind(magnet, accepted),
+      magnetId: magnet.id, cid: accepted?.canonical_id, expectedYear, expectedKind, releaseNames,
       titleKeys, skipRaw: true
     };
   }

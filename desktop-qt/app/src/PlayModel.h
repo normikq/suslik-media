@@ -123,6 +123,7 @@ private:
     std::optional<core::WatchInfo> watch() const;
     void fetch();
     void fetchTid();
+    void lookupVersionTids();
 
     Library *m_lib = nullptr;
     qint64 m_id = 0;

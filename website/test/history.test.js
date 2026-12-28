@@ -8,6 +8,7 @@ const { test } = require("node:test");
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-history-"));
 process.env.STATS_ENABLED = "false";
+process.env.TMDB_API_KEY = "test-tmdb-key";
 
 const config = require("../src/config");
 const releaseName = "Пылающий.2018.Dub.1080p.BluRay. .x264.mkv";
@@ -24,6 +25,7 @@ const { metadata } = require("../src/routes/watch-common");
 const sync = require("../src/services/sync");
 const cleanup = require("../src/services/cleanup");
 const { treeCache } = require("../src/services/alldebrid");
+const { searchPoster } = require("../src/services/posters");
 
 const now = Date.UTC(2026, 0, 1);
 const len = 6_000_000;
@@ -79,6 +81,70 @@ test("a resumed seek waits for two minutes and mirrored release progress counts 
   send(uid, "201|Sky.mkv", 3_120_000, now + 120_000, cid);
   send(uid, "202|Sky.4K.mkv", 3_120_000, now + 120_500, cid);
   assert.equal(history.get(uid, "cid:" + cid).watchedSec, 120);
+});
+
+test("a localized poster lookup unifies mirrored Blade Runner 2099 season releases without a CID", async t => {
+  const uid = "u_22";
+  const tid = "tmdb:tv:2099";
+  const original = "Blade Runner 2099";
+  const localized = "Бегущий по лезвию 2099";
+  const fullHd = "Blade.Runner.2099.S01.1080p.WEB-DL";
+  const ultraHd = "Blade.Runner.2099.S01.2160p.WEB-DL";
+  const file1080 = fullHd + "/Blade.Runner.2099.S01E02.1080p.mkv";
+  const file2160 = ultraHd + "/Blade.Runner.2099.S01E02.2160p.mkv";
+  for (const [id, file] of [[221, file1080], [222, file2160]]) {
+    treeCache.set(id, [{ path: file }]);
+    t.after(() => treeCache.delete(id));
+  }
+  const library = require("../src/services/library");
+  const watchMagnet = library.watchMagnet;
+  t.mock.method(library, "watchMagnet", id => {
+    const magnet = watchMagnet(id);
+    if (Number(id) === 221) return { ...magnet, name: localized + " / " + fullHd };
+    if (Number(id) === 222) return { ...magnet, name: ultraHd };
+    return magnet;
+  });
+  const show = {
+    id: 2099, media_type: "tv", name: localized, original_name: original,
+    first_air_date: "2026-01-01", poster_path: "/blade-runner-2099.jpg"
+  };
+  t.mock.method(require("axios"), "get", async url => ({
+    data: url.endsWith("/search/multi") ? { results: [show] } : show
+  }));
+  assert.equal(titles.rawTid(fullHd), titles.rawTid(ultraHd));
+  assert.equal(titles.rawTid(fullHd), titles.rawTid(original));
+  assert.equal((await searchPoster(localized, { magnetId: 221, type: "tv" })).tid, tid);
+  assert.equal(titles.resolveTid(titles.rawTid(fullHd)), tid);
+
+  // The mirrored update can arrive before the one for the original file.
+  send(uid, "222|" + file2160, 120_000, now);
+  send(uid, "221|" + file1080, 120_000, now + 500);
+  assert.deepEqual(history.all(uid).map(item => item.tid), [tid]);
+  assert.equal(history.get(uid, tid).episodes.S1E2.watchedSec, 120);
+  assert.equal(titles.resolveTid("magnet:222"), tid);
+});
+
+test("a known series raw alias promotes an existing intermediate CID and merges its history", () => {
+  const uid = "u_23";
+  const tid = "tmdb:tv:230";
+  const magnet = "magnet:231";
+  const oldCid = "s:alias_show_s1:old";
+  const newCid = "s:alias_show_s1:new";
+  const key = "231|Alias.Show.S01E02.2160p.mkv";
+  send(uid, "231|Локальное.Название.S01E02.2160p.mkv", 120_000, now, oldCid);
+  send(uid, "232|Другой.Алиас.S01E02.1080p.mkv", 150_000, now + 500);
+  titles.linkAlias("magnet:232", tid);
+  assert.equal(history.all(uid).length, 2);
+
+  // This represents a verified raw alias with a different CID on the next sync.
+  titles.identify({ name: "Alias Show", kind: "tv", tmdbId: 230 });
+  assert.equal(titles.resolveTid(magnet), "cid:" + oldCid);
+  send(uid, key, 160_000, now + 40_000, newCid);
+  assert.deepEqual(history.all(uid).map(item => item.tid), [tid]);
+  assert.equal(titles.resolveTid(magnet), tid);
+  assert.equal(titles.resolveTid("cid:" + oldCid), tid);
+  assert.equal(titles.resolveTid("cid:" + newCid), tid);
+  assert.equal(history.get(uid, tid).episodes.S1E2.posMs, 160_000);
 });
 
 test("a desktop seek anchor counts the first two minutes without counting the seek", () => {

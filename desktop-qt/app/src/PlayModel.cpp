@@ -428,12 +428,14 @@ void PlayModel::fetchTid() {
     const auto *release = item();
     if (!release || !m_lib) return;
     const auto file = currentFile();
-    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : release->m.tid);
+    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : release->m.tid)
+        + (m_series && !m_collection ? S("|") + QString::number(seasonNumber()) : QString());
     if (m_tidKey == key) return;
     m_tidKey = key;
     m_tid = m_collection ? QString() : release->m.tid;
     const auto generation = ++m_tidGeneration;
     if (!m_collection && Library::isTmdbTid(m_tid)) {
+        lookupVersionTids();
         emit changed();
         return;
     }
@@ -442,9 +444,23 @@ void PlayModel::fetchTid() {
         [self = QPointer(this), generation](const QString &tid) {
             if (!self || generation != self->m_tidGeneration || self->m_tid == tid) return;
             self->m_tid = tid;
+            self->lookupVersionTids();
             emit self->changed();
         });
     emit changed();
+}
+
+void PlayModel::lookupVersionTids() {
+    if (!m_lib || m_collection || !Library::isTmdbTid(m_tid)) return;
+    const auto versions = m_lib->versionsOf(m_id);
+    const int season = seasonNumber();
+    for (const auto &version : versions) {
+        if (version.m.id == m_id || Library::isTmdbTid(version.m.tid)) continue;
+        if (m_series && std::none_of(version.playable.seasons.cbegin(), version.playable.seasons.cend(),
+                [season](const Season &s) { return s.season == season && !s.items.isEmpty(); })) continue;
+        const QString query = version.posterQueries.value(0, version.baseTitle);
+        m_lib->lookupWatchTitle(version.m.id, query, m_series, false, [](const QString &) {});
+    }
 }
 
 void PlayModel::fetch() {

@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const config = require("../config");
-const { identify, rawTid, resolveTid, upsertTitleFromTmdb } = require("./titles");
+const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -271,10 +271,22 @@ function heroByTid(tid, requestedSeason) {
 async function searchPoster(rawQuery, opts = {}) {
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
-  const { fileName, expectedYear, expectedKind, titleKeys, ...context } = posterIdentity(rawQuery, opts);
+  const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], ...context } = posterIdentity(rawQuery, opts);
   const query = fileName || rawQuery;
   const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
+  const linkReleaseNames = (tid, names) => {
+    if (!tid?.startsWith("tmdb:tv:") || resolveTid("magnet:" + context.magnetId) !== tid) return;
+    const verified = new Set(names.map(name => rawTid(name)).filter(Boolean));
+    for (const name of releaseNames) {
+      // Some season packs have files named only by episode number.
+      if (name.split(/\s+\/\s+/).some(part => verified.has(rawTid(part)))) {
+        identify({ magnetId: context.magnetId, rawKey: rawTid(name), kind: "tv" });
+      }
+    }
+  };
   if (knownTid?.startsWith("tmdb:")) {
+    const known = titles.items[knownTid];
+    linkReleaseNames(knownTid, [known?.title, known?.origTitle]);
     try {
       return await heroByTid(knownTid, opts.season);
     } catch (error) {
@@ -299,6 +311,7 @@ async function searchPoster(rawQuery, opts = {}) {
   const tid = base.ref
     ? upsertTitleFromTmdb(query, null, base.body, base.ref, safeContext)
     : fallbackTid();
+  if (base.ref && safeContext.magnetId) linkReleaseNames(tid, [base.body.title, base.body.original, base.body.title_ru]);
   const result = body => ({ ...body, tid: resolveTid(tid) });
   if (!opts.hero || !base.ref) return result(base.body);
   const season = heroSeason(base.ref.media_type, opts.season);
