@@ -20,6 +20,103 @@ function listen(roomId) {
   return events;
 }
 
+function playbackRoom() {
+  const file = { key: "42|Episode.mkv", name: "Серия" };
+  const room = rooms.createRoom(host, file, "host", "pc_host");
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const send = (user, client_id, body) => rooms.handleRoomAction(room.id, user, { ...body, client_id });
+  return {
+    room, file,
+    hostAction: body => send(host, "pc_host", body),
+    guestAction: body => send(guest, "pc_guest", body)
+  };
+}
+
+test("таймер комнаты останавливается на длительности ведущего даже на повышенной скорости", t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { room, file, hostAction, guestAction } = playbackRoom();
+  hostAction({ type: "variant_change", variant_key: file.key, duration_ms: 24_500 });
+  guestAction({ type: "variant_change", variant_key: file.key, duration_ms: 60_000 });
+  hostAction({ type: "rate", rate: 2 });
+  hostAction({ type: "play", pos: 20 });
+  const seq = room.state.seq;
+  const events = listen(room.id);
+  now += 60_000;
+
+  assert.equal(rooms.getRoomPublicData(room).state.current_pos, 24.5);
+  rooms.sweepRooms();
+  const end = events.at(-1).data.state;
+  assert.equal(end.playing, false);
+  assert.equal(end.waiting, false);
+  assert.equal(end.pos, 24.5);
+  assert.equal(end.seq, seq + 1);
+  rooms.sweepRooms();
+  assert.equal(events.length, 1);
+
+  for (const type of ["seek", "play", "pause"]) {
+    const result = hostAction({ type, pos: 90 });
+    assert.equal(result.room.state.pos, 24.5);
+    assert.equal(result.room.state.current_pos, 24.5);
+    assert.equal(result.room.state.playing, false);
+  }
+  assert.equal(hostAction({ type: "play", pos: 0 }).room.state.playing, true);
+});
+
+test("закрытие плеера ведущего останавливает комнату, пока гость ещё смотрит", t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { room, hostAction, guestAction, file } = playbackRoom();
+  hostAction({ type: "buffering", watching: true });
+  guestAction({ type: "buffering", watching: true });
+  hostAction({ type: "play", pos: 10 });
+  now += 2300;
+  const seq = room.state.seq;
+  const events = listen(room.id);
+  const result = hostAction({ type: "buffering", watching: false });
+  assert.equal(room.members.size, 2);
+  assert.equal(result.room.file.key, file.key);
+  assert.equal(result.room.state.playing, false);
+  assert.equal(result.room.state.pos, 12.3);
+  assert.equal(result.room.state.seq, seq + 1);
+  assert.equal(events.at(-1).data.state.playing, false);
+});
+
+test("последний открытый плеер закрыт, хотя участники остаются в комнате", () => {
+  const { room, hostAction, guestAction } = playbackRoom();
+  hostAction({ type: "buffering", watching: false });
+  guestAction({ type: "buffering", watching: true, buffering: true });
+  assert.equal(hostAction({ type: "play", pos: 10 }).room.state.waiting, true);
+  guestAction({ type: "buffering", watching: false });
+  assert.equal(room.members.size, 2);
+  assert.equal(room.state.playing, false);
+  assert.equal(room.state.waiting, false);
+  assert.equal(hostAction({ type: "play", pos: 10 }).room.state.playing, false);
+});
+
+test("отключение плеера ведущего тоже рассылает паузу", () => {
+  const { room, hostAction, guestAction } = playbackRoom();
+  hostAction({ type: "buffering", watching: true });
+  guestAction({ type: "buffering", watching: true });
+  hostAction({ type: "play", pos: 10 });
+  const events = listen(room.id);
+  rooms.leaveRoom(room.id, "pc_host", true);
+  assert.equal(room.members.size, 1);
+  assert.equal(room.state.playing, false);
+  assert.equal(events.at(-1).data.state.playing, false);
+});
+
+test("старый клиент без watching может продолжать смотреть", () => {
+  const { room, hostAction, guestAction } = playbackRoom();
+  hostAction({ type: "buffering", buffering: false });
+  hostAction({ type: "play", pos: 10 });
+  guestAction({ type: "buffering", watching: true });
+  guestAction({ type: "buffering", watching: false });
+  assert.equal(room.members.get("pc_host").watching, undefined);
+  assert.equal(room.state.playing, true);
+});
+
 test("change_file: файл очищается, лишние поля не рассылаются", () => {
   const room = rooms.createRoom(host);
   const events = listen(room.id);

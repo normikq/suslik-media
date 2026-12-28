@@ -251,13 +251,15 @@
   function roomPos() {
     var st = S.room && S.room.state;
     if (!st) return 0;
-    if (!st.playing || st.waiting) return st.pos || 0;
-    return Math.max(0, (st.pos || 0) + (serverNow() - st.anchor_server_ms) / 1000 * (st.rate || 1));
+    var elapsed = st.playing && !st.waiting ? (serverNow() - st.anchor_server_ms) / 1000 * (st.rate || 1) : 0;
+    var duration = S.room.host_duration_ms / 1000;
+    var pos = Math.max(0, (st.pos || 0) + elapsed);
+    return duration > 0 ? Math.min(pos, duration) : pos;
   }
-  function clockText(sec) {
+  function clockText(sec, showHours) {
     sec = Math.floor(sec);
     var hh = Math.floor(sec / 3600), mm = Math.floor(sec % 3600 / 60), ss = sec % 60;
-    return (hh ? hh + ':' + (mm < 10 ? '0' : '') : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+    return (hh || showHours ? hh + ':' : '') + pad2(mm) + ':' + pad2(ss);
   }
   function prettyCode(id) { return /^\d{6}$/.test(id) ? id.slice(0, 3) + '-' + id.slice(3) : id; }
   function isHost() { return !!(S.room && S.me && S.room.host_id === S.me.id); }
@@ -1051,8 +1053,9 @@
   }
 
   function timeline(r, host) {
-    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos()) });
     var duration = Math.floor(r.host_duration_ms / 1000);
+    var showHours = duration >= 3600;
+    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos(), showHours) });
     function seek(pos) { action({ type: 'seek', pos: Math.max(0, pos) }); }
     if (!(duration > 0)) {
       return h('div', { class: 'timeline' }, [
@@ -1063,7 +1066,7 @@
     }
     var slider = h('input', { id: 'seek', type: 'range', min: 0, max: duration, value: Math.floor(roomPos()),
       disabled: !host, 'aria-label': 'Позиция просмотра в комнате', on: {
-        input: function () { clock.textContent = clockText(Number(slider.value)); },
+        input: function () { clock.textContent = clockText(Number(slider.value), showHours); },
         change: function () { if (host) seek(Number(slider.value)); }
       } });
     return h('div', { class: 'timeline' }, [clock, slider, h('span', { text: clockText(duration) })]);
@@ -1089,6 +1092,7 @@
 
   function viewNow() {
     var r = S.room, f = r.file, info = f ? resolve(f.key) : null, host = isHost();
+    var hostName = (r.host_name || '').trim();
     var card = h('div', { class: 'panel' });
     if (f) {
       var bg = h('div', { class: 'now-bg' });
@@ -1117,7 +1121,7 @@
         ]),
         h('div', { class: 'small muted', text: host
           ? 'Вы ведущий: фильм, пауза и перемотка — у вас. Видео идёт в приложении Suslik Media.'
-          : 'Фильм выбирает ведущий — ' + (r.host_name || 'ведущий') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
+          : 'Фильм выбирает ведущий' + (hostName ? ' — ' + hostName : '') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
       ]);
       card.appendChild(scene);
       card.appendChild(body);
@@ -1127,7 +1131,7 @@
         h('h1', { class: 'now-title', text: 'Фильм ещё не выбран' }),
         h('div', { class: 'now-sub', text: host
           ? 'Выберите фильм в библиотеке и нажмите «Включить в комнате» — или соберите варианты и устройте голосование.'
-          : 'Ведущий — ' + (r.host_name || 'ведущий') + '. Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
+          : (hostName ? 'Ведущий — ' + hostName + '. ' : '') + 'Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
         h('div', { class: 'spacer' }),
         h('div', { class: 'row' }, [
           btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { goSearch('library'); }),
@@ -2254,8 +2258,9 @@
   function tick() {
     var c = document.getElementById('clock'), slider = document.getElementById('seek');
     if (c && !(slider && slider.matches(':active'))) {
-      c.textContent = clockText(roomPos());
-      if (slider) slider.value = Math.floor(roomPos());
+      var pos = roomPos();
+      c.textContent = clockText(pos, S.room && S.room.host_duration_ms >= 3600000);
+      if (slider) slider.value = Math.floor(pos);
     }
     var t = document.getElementById('timer');
     if (t) t.textContent = pollLeft();

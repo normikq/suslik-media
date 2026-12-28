@@ -197,6 +197,11 @@ class TimeTextTest {
         assertEquals("00:00", clockText(-5))
         assertEquals("05:03", clockText(303_999))
         assertEquals("1:05:03", clockText(3_903_000))
+        assertEquals("01:30 / 24:52", roomTimeText(90_000, 1_492_000))
+        assertEquals("24:52 / 24:52", roomTimeText(1_601_000, 1_492_000))
+        assertEquals("0:01:30 / 1:52:00", roomTimeText(90_000, 6_720_000))
+        assertEquals("1:02:15 / 1:52:00", roomTimeText(3_735_000, 6_720_000))
+        assertEquals("01:30", roomTimeText(90_000, 0))
     }
 }
 

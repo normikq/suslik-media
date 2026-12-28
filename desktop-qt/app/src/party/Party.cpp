@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <algorithm>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QPointer>
 #include <QRegularExpression>
@@ -45,6 +46,9 @@ QString savedClientId() {
 Party::Party(ApiClient &api, QObject *parent)
     : QObject(parent), m_api(api), m_clientId(savedClientId()), m_myKey(PartyProtocol::clientKey(m_clientId)) {
     s_instance = this;
+    m_closeFilmTimer.setSingleShot(true);
+    m_closeFilmTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_closeFilmTimer, &QTimer::timeout, this, &Party::closeUnwatchedFilm);
     // Пока в комнате — точка для часов раз в минуту: гость сам ничего не шлёт, а часы за часы просмотра уплывают
     m_clockTimer.setInterval(int(PartyClock::RESAMPLE_MS));
     connect(&m_clockTimer, &QTimer::timeout, this, [this] {
@@ -138,7 +142,12 @@ QString Party::playbackStatus() const {
     return tx(S("party.idyot"));
 }
 
-QString Party::playbackTime() const { return clockText(targetMs()); }
+QString Party::playbackTime(qint64 positionMs, qint64 lengthMs) const { return roomTimeText(positionMs, lengthMs); }
+
+QString Party::playbackController(const QString &hostName) const {
+    const QString host = hostName.trimmed();
+    return host.isEmpty() ? tx(S("party.room_host_only")) : tx(S("party.room_controls")) + S(" ") + host;
+}
 
 bool Party::takeStartedByMe(const QString &key) {
     if (!m_startedByMe) return false;
@@ -247,6 +256,7 @@ void Party::openLink(const QString &link) {
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
+    m_closeFilmTimer.stop();
     m_outbox.clear();
     resetVoice();
     emit changed();
@@ -263,6 +273,8 @@ void Party::enter(const RoomUpdate &u) {
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
+    m_closeFilmTimer.stop();
+    m_playerWatching = false;
     m_outbox.clear();
     // Свежий снимок: seq другой комнаты не должен прятать состояние этой
     m_room = PartyRoom().merge(u);
@@ -295,6 +307,7 @@ void Party::leave() {
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
+    m_closeFilmTimer.stop();
     m_outbox.clear();
     resetVoice();
     log(S("left room %1").arg(id));
@@ -311,22 +324,56 @@ void Party::putFilm(const PartyFileRef &f) {
     action(PartyProtocol::changeFile(f));
 }
 
+void Party::playerOpened() {
+    ++watching;
+    m_closeFilmTimer.stop();
+}
+
 void Party::closeIfNobodyWatches() {
-    QPointer<Party> self(this);
-    QTimer::singleShot(1500, this, [self] {
-        if (!self || self->watching != 0 || !self->inRoom() || !self->isHost() || !self->m_room.file) return;
-        log(S("host closed the film: the room has none now"));
-        self->setRoom(self->m_room.clearFile());
-        self->action(PartyProtocol::closeFile());
-    });
+    m_closingFilm = fileKey();
+    m_closeFilmTimer.start(1500);
+}
+
+void Party::closeUnwatchedFilm() {
+    if (watching != 0 || !canControl() || !m_room.file || fileKey() != m_closingFilm) return;
+    log(S("host closed the film: the room has none now"));
+    setRoom(m_room.clearFile());
+    action(PartyProtocol::closeFile());
+}
+
+void Party::finishPlaybackOnQuit() {
+    if (m_closeFilmTimer.isActive()) {
+        m_closeFilmTimer.stop();
+        closeUnwatchedFilm();
+    }
+    if (!m_sending && m_outbox.isEmpty()) return;
+    // Keep the stream and the ordered action queue alive while the last requests leave.
+    QEventLoop loop;
+    connect(this, &Party::outboxDrained, &loop, &QEventLoop::quit);
+    QTimer::singleShot(1500, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+}
+
+void Party::reportWatching(bool open) {
+    if (m_playerWatching == open) return;
+    m_playerWatching = open;
+    if (!open) m_reportedBuffering = false;
+    sendPlayerStatus();
+}
+
+void Party::sendPlayerStatus() {
+    if (!m_roomId || !m_connected) return;
+    auto body = PartyProtocol::buffering(m_reportedBuffering);
+    body.insert(S("watching"), m_playerWatching);
+    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
+    pump();
 }
 
 void Party::reportBuffering(bool loading) {
     if (!m_roomId || loading == m_reportedBuffering) return;
     m_reportedBuffering = loading;
     log(loading ? S("loading: the room waits") : S("ready"));
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::buffering(loading), m_clientId));
-    pump();
+    sendPlayerStatus();
 }
 
 void Party::sendVariantChange(const QString &variantKey) {
@@ -452,7 +499,8 @@ void Party::enqueueAction(const QJsonObject &body) {
 
 /// По одному и по порядку: «поставить фильм» должно дойти до сервера раньше «пуск отсюда».
 void Party::pump() {
-    if (m_sending || m_outbox.isEmpty()) return;
+    if (m_sending) return;
+    if (m_outbox.isEmpty()) { emit outboxDrained(); return; }
     m_sending = true;
     const auto [id, body] = m_outbox.takeFirst();
     timedPost(PartyProtocol::actionPath(id), body, [this, id, body](const ApiResult &r) {
@@ -479,6 +527,7 @@ void Party::pump() {
                 emit changed();
                 emit kicked();
                 m_sending = false;
+                pump();
                 return;
             }
             if (body.value(S("type")).toString() == S("change_file") && m_roomId == id) setRoom(m_room.fileRejected());
@@ -676,6 +725,7 @@ void Party::onEvent(const PartyEvent &e) {
         return;
     }
     setRoom(m_room.reduce(e));
+    if (e.kind == PartyEvent::Kind::Init) sendPlayerStatus();
 }
 
 } // namespace suslik::app

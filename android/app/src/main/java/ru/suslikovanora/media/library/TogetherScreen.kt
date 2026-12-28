@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import ru.suslikovanora.media.core.clockText
+import ru.suslikovanora.media.core.roomTimeText
 import ru.suslikovanora.media.party.Party
 import ru.suslikovanora.media.tr
 import ru.suslikovanora.media.ui.Avatar
@@ -130,6 +130,7 @@ private fun WatchViewers(title: ru.suslikovanora.media.core.party.RoomSuggestion
 @Composable
 private fun RoomPanel() {
     val id = Party.roomId ?: return
+    val host = Party.hostName.trim()
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
@@ -139,7 +140,7 @@ private fun RoomPanel() {
             modifier = Modifier.padding(top = 2.dp))
         Text(
             (if (Party.connected) tr("party.na_svyazi") else tr("party.podklyuchaemsya")) +
-                (if (Party.hostName.isNotBlank()) tr("party.sozdal", "name" to Party.hostName) else "") +
+                (if (host.isNotEmpty()) tr("party.sozdal", "name" to host) else "") +
                 (if (Party.hostOnly) tr("party.upravlyaet_sozdatel") else ""),
             color = if (Party.connected) Sm.muted else Amber, fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
         )
@@ -165,13 +166,13 @@ private fun RoomPanel() {
 private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayTarget) -> Unit) {
     // The room's clock moves while it plays: the shown time is refreshed every second
     var tick by remember { mutableIntStateOf(0) }
-    val running = Party.file != null && Party.state.playing // no film or a pause: the time stands, nothing to redraw
+    val running = Party.file != null && Party.state.playing && !Party.state.waiting
     LaunchedEffect(running) { while (running) { delay(1000); tick++ } }
     Panel {
         Text(tr("party.film"), fontFamily = Unbounded, fontWeight = FontWeight.Medium, fontSize = 17.sp, color = Sm.text)
         val f = Party.file
         if (f == null) {
-            Text(if (Party.isHost) tr("party.ne_vybran_host") else tr("party.ne_vybran_gost", "who" to Party.hostName.ifBlank { tr("party.sozdatel_komnaty_mal") }),
+            Text(if (Party.isHost) tr("party.ne_vybran_host") else tr("party.ne_vybran_gost", "who" to Party.hostName.trim().ifEmpty { tr("party.sozdatel_komnaty_mal") }),
                 color = Sm.muted, fontFamily = Onest, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
             if (Party.isHost) LampButton(tr("party.k_mediateke")) { onLibrary() }
             return@Panel
@@ -186,7 +187,7 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
             s.waiting -> tr("party.zhdyom") + (if (loadingNames.isNotBlank()) tr("party.u_kogo", "names" to loadingNames) else "")
             else -> tr("party.idyot")
         }
-        Text(stateText + " · " + clockText(tick.let { Party.targetMs() }), color = if (s.playing && s.waiting) Amber else Sm.muted,
+        Text(stateText + " · " + roomTimeText(tick.let { Party.targetMs() }, Party.hostDurationMs), color = if (s.playing && s.waiting) Amber else Sm.muted,
             fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
         val target = remember(store.items, f) { roomPlayTarget(store.items, f) }
         val scope = rememberCoroutineScope()

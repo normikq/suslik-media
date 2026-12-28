@@ -88,7 +88,8 @@ public:
     /// Где комната сейчас, мс (по якорю сервера и откалиброванным часам).
     Q_INVOKABLE qint64 roomMs() const { return targetMs(); }
     QString playbackStatus() const;
-    Q_INVOKABLE QString playbackTime() const;
+    Q_INVOKABLE QString playbackTime(qint64 positionMs, qint64 lengthMs) const;
+    Q_INVOKABLE QString playbackController(const QString &hostName) const;
     /// Кто ведущий, для подсказок плеера: имя или «Создатель комнаты».
     QString hostWho() const;
 
@@ -96,8 +97,10 @@ public:
     void putFilm(const core::PartyFileRef &f);
     /// Плееры, показывающие фильм комнаты здесь (PartySync).
     int watching = 0;
+    void playerOpened();
     /// Ведущий закрыл фильм: через 1,5 с, если никто его здесь не показывает, комната остаётся без фильма.
     void closeIfNobodyWatches();
+    void finishPlaybackOnQuit();
 
     // core::PartyLink
     core::PartyState state() const override { return m_room.state; }
@@ -110,6 +113,7 @@ public:
     void pause(qint64 posMs) override { action(core::PartyProtocol::pause(posMs)); }
     void seek(qint64 posMs) override { if (canSeek()) action(core::PartyProtocol::seek(posMs)); }
     void reportBuffering(bool loading) override;
+    void reportWatching(bool open);
     void sendVariantChange(const QString &variantKey);
     /// Свой вариант и длина его раздачи, когда плеер её узнал (PartySync): тот же ключ и длина повторно не шлются.
     /// variant — описание раздачи, которой нет в списке комнаты (гость добавил свою).
@@ -145,6 +149,9 @@ signals:
     void kicked();
 
 private:
+    Q_SIGNAL void outboxDrained();
+    void closeUnwatchedFilm();
+    void sendPlayerStatus();
     using Done = std::function<void(const core::ApiResult &)>;
     void timedGet(const QString &path, Done done);
     void timedPost(const QString &path, const QJsonObject &body, Done done);
@@ -185,6 +192,9 @@ private:
     QString m_notice, m_followed;
     std::optional<QString> m_startedByMe;
     bool m_reportedBuffering = false;
+    bool m_playerWatching = false;
+    QTimer m_closeFilmTimer;
+    QString m_closingFilm;
     /// Что уже сообщили комнате о своём варианте: ключ, длина и фильм комнаты в тот момент.
     QString m_sentVariant, m_sentVariantFile;
     qint64 m_sentDuration = 0;

@@ -20,11 +20,6 @@ Column {
         return minutes ? (minutes >= 60 ? Math.floor(minutes / 60) + " " + Ui.tx("party.room_hours") + " " : "")
                           + minutes % 60 + " " + Ui.tx("party.room_minutes") : ""
     }
-    function fullTime(ms) {
-        const seconds = Math.floor(ms / 1000)
-        return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-                .map(n => String(n).padStart(2, "0")).join(":")
-    }
     function metadata(key) {
         lib.version
         heroRevision
@@ -340,7 +335,7 @@ Column {
                                 onTriggered: clock.tick++
                             }
                             Connections { target: party; function onChanged() { clock.tick++ } }
-                            text: { tick; return party.playbackTime() + (film.lengthMs ? " / " + room.fullTime(film.lengthMs) : "") }
+                            text: party.playbackTime(clock.position, film.lengthMs)
                             color: "#C2C1CE"; font.pixelSize: 14
                         }
                     }
@@ -356,7 +351,7 @@ Column {
                         visible: film.hasFilm
                         width: parent.width
                         text: [!party.playing && clock.position === 0 && party.guest ? Ui.tx("party.room_waiting") : "",
-                               party.hostName ? Ui.tx("party.room_controls") + " " + party.hostName : Ui.tx("party.room_host_only")].filter(Boolean).join(" · ")
+                               party.playbackController(party.hostName)].filter(Boolean).join(" · ")
                         color: "#C2C1CE"; font.pixelSize: 13
                     }
                     Text {

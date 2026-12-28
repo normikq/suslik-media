@@ -53,11 +53,33 @@ function variantOffsetsOf(room) {
 }
 
 // Комната ждёт, пока кто-то грузится (waiting): её время стоит на месте
-function getEstimatedPos(state) {
-  if (!state.playing || state.waiting) return state.pos;
-  const now = Date.now();
-  const elapsedSec = ((now - state.anchor_server_ms) / 1000) * state.rate;
-  return Math.max(0, state.pos + elapsedSec);
+function hostDurationSec(room) {
+  if (room.file) {
+    for (const m of room.members.values()) {
+      if (m.duration_ms > 0 && isRoomHost(room, { id: m.id }, m.client_id)) return m.duration_ms / 1000;
+    }
+  }
+  return Infinity;
+}
+
+function getEstimatedPos(room, now = Date.now()) {
+  const state = room.state;
+  const elapsed = state.playing && !state.waiting ? (now - state.anchor_server_ms) / 1000 * state.rate : 0;
+  return Math.min(hostDurationSec(room), Math.max(0, state.pos + elapsed));
+}
+
+function stopAtEnd(room, now = Date.now()) {
+  const end = hostDurationSec(room);
+  if (!Number.isFinite(end) || getEstimatedPos(room, now) < end) return false;
+  const s = room.state;
+  if (!s.playing && !s.waiting && s.pos === end) return false;
+  const endAt = s.playing && !s.waiting ? s.anchor_server_ms + Math.max(0, end - s.pos) / s.rate * 1000 : now;
+  advanceStatsSegment(room, Math.min(now, endAt));
+  s.pos = end;
+  s.playing = s.waiting = false;
+  s.anchor_server_ms = now;
+  s.seq++;
+  return true;
 }
 
 function currentStatsMembers(room) {
@@ -237,6 +259,7 @@ history.onChange(refreshWatchActivity);
 ratings.onChange((tid, uid) => refreshWatchActivity(uid, tid));
 
 function getRoomPublicData(room) {
+  const now = Date.now();
   return {
     id: room.id,
     host_id: room.host_id,
@@ -246,8 +269,8 @@ function getRoomPublicData(room) {
     controls: room.controls,
     state: {
       ...room.state,
-      current_pos: getEstimatedPos(room.state),
-      server_time: Date.now()
+      current_pos: getEstimatedPos(room, now),
+      server_time: now
     },
     members: Array.from(room.members.values()).map(publicMember),
     member_count: room.members.size,
@@ -585,7 +608,6 @@ function previewMember(user, clientId) {
   return memberOf(user, clientId);
 }
 
-// Комната, где никого не осталось, встаёт на паузу: иначе её время «идёт» в пустоте
 // Дольше этого чужая загрузка комнату не держит: сломанный плеер не останавливает всех навсегда
 const BUFFERING_LIMIT_MS = 30 * 1000;
 
@@ -598,20 +620,27 @@ function updateWaiting(room) {
   const s = room.state;
   if (someone === Boolean(s.waiting)) return false;
   advanceStatsSegment(room, now);
-  s.pos = getEstimatedPos(s);
+  s.pos = getEstimatedPos(room, now);
   s.waiting = someone;
   s.anchor_server_ms = now;
   s.seq++;
   return true;
 }
 
-function pauseIfEmpty(room) {
-  if (room.members.size > 0 || !room.state.playing) return;
-  room.state.pos = getEstimatedPos(room.state);
-  room.state.waiting = false;
-  room.state.playing = false;
-  room.state.anchor_server_ms = Date.now();
-  room.state.seq++;
+// Без признака watching считаем, что у старого клиента плеер может быть открыт.
+function nobodyWatches(room) {
+  return [...room.members.values()].every(m => m.watching === false);
+}
+
+function pauseRoom(room, now = Date.now()) {
+  const s = room.state;
+  if (!s.playing && !s.waiting) return false;
+  advanceStatsSegment(room, now);
+  s.pos = getEstimatedPos(room, now);
+  s.playing = s.waiting = false;
+  s.anchor_server_ms = now;
+  s.seq++;
+  return true;
 }
 
 // Ведущий ушёл (закрыл приложение, пропала связь) и не вернулся за минуту: ведущим становится тот, кто в комнате
@@ -712,6 +741,9 @@ function leaveRoom(roomId, clientId, force = false) {
     advanceStatsSegment(room, now);
     member.streams = force ? 0 : Math.max(0, (member.streams || 1) - 1);
     if (member.streams === 0) {
+      const hostLeft = member.watching === true && isRoomHost(room, { id: member.id }, clientId);
+      const lastViewerLeft = [...room.members.values()].every(m => m === member || m.watching === false);
+      const paused = (hostLeft || lastViewerLeft) && pauseRoom(room, now);
       closeMemberStreams(roomId, clientId);
       room.members.delete(clientId);
       syncStatsMembers(room, now);
@@ -729,9 +761,8 @@ function leaveRoom(roomId, clientId, force = false) {
       sendWatchActivity(room);
       if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
       noteHostAbsence(room);
-      pauseIfEmpty(room);
       // Ушёл тот, кого ждали: комната идёт дальше
-      if (updateWaiting(room)) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      if (paused || updateWaiting(room)) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
   }
 }
@@ -740,6 +771,7 @@ function leaveRoom(roomId, clientId, force = false) {
 // живёт меньше: её код и список фильмов никому не нужны, когда в канале никого не осталось
 function sweepRooms(now = Date.now()) {
   for (const [id, room] of rooms) {
+    if (stopAtEnd(room, now)) broadcast(id, "state_changed", getRoomPublicData(room));
     const ttl = room.channel_id ? CHANNEL_ROOM_TTL_MS : EMPTY_ROOM_TTL_MS;
     if (room.members.size === 0 && room.watchers.size === 0 && room.empty_since && now - room.empty_since > ttl) {
       finishStatsSegment(room, now);
@@ -752,7 +784,7 @@ function sweepRooms(now = Date.now()) {
     }
   }
 }
-setInterval(sweepRooms, 30 * 1000).unref?.();
+setInterval(sweepRooms, 1000).unref?.();
 
 const VARIANT_KEY_RE = /^\d{1,20}\|.{1,900}$/s;
 
@@ -816,8 +848,12 @@ function handleRoomAction(roomId, user, action) {
     const { member: m, error } = actingMember(room, user, action);
     if (error) return { ok: false, error };
     if (m) {
-      const b = Boolean(action.buffering);
-      if (Boolean(m.buffering) !== b) {
+      const wasWatching = m.watching;
+      if (typeof action.watching === "boolean") m.watching = action.watching;
+      const watchingChanged = wasWatching !== m.watching;
+      const b = m.watching !== false && Boolean(action.buffering);
+      const bufferingChanged = Boolean(m.buffering) !== b;
+      if (bufferingChanged) {
         m.buffering = b;
         m.buffering_since = b ? Date.now() : 0;
         if (b) {
@@ -826,7 +862,12 @@ function handleRoomAction(roomId, user, action) {
           }, BUFFERING_LIMIT_MS + 100);
           t.unref?.();
         }
-        updateWaiting(room);
+      }
+      const hostClosed = watchingChanged && m.watching === false && isRoomHost(room, user, action.client_id);
+      const paused = (hostClosed || nobodyWatches(room)) && pauseRoom(room);
+      if (watchingChanged || bufferingChanged || paused) {
+        if (!paused && bufferingChanged) updateWaiting(room);
+        stopAtEnd(room);
         broadcast(roomId, "state_changed", getRoomPublicData(room));
       }
     }
@@ -863,7 +904,7 @@ function handleRoomAction(roomId, user, action) {
           const stored = variantOffsets.get(m.timeline_key, vk);
           const shift = stored != null ? stored : timelineShiftMs(d, m.duration_ms);
           if (shift !== 0) {
-            room.state.pos = Math.max(0, getEstimatedPos(room.state) + shift / 1000);
+            room.state.pos = Math.max(0, getEstimatedPos(room) + shift / 1000);
             room.state.anchor_server_ms = Date.now();
             room.state.seq++;
           }
@@ -872,7 +913,7 @@ function handleRoomAction(roomId, user, action) {
         m.timeline_key = vk;
         changed = true;
       }
-      if (changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      if (stopAtEnd(room) || changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
     return { ok: true, room: getRoomPublicData(room) };
   }
@@ -926,28 +967,30 @@ function handleRoomAction(roomId, user, action) {
   advanceStatsSegment(room, now);
   switch (action.type) {
     case "play": {
-      const pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
+      const pos = Number.isFinite(action.pos) ? Math.max(0, action.pos) : getEstimatedPos(room, now);
       state.pos = pos;
       state.playing = true;
       state.anchor_server_ms = now;
       state.seq++;
+      if (room.members.size > 0 && nobodyWatches(room)) pauseRoom(room, now);
       break;
     }
     case "pause": {
-      state.pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
+      state.pos = Number.isFinite(action.pos) ? Math.max(0, action.pos) : getEstimatedPos(room, now);
       state.playing = false;
       state.anchor_server_ms = now;
       state.seq++;
       break;
     }
     case "seek": {
-      state.pos = Math.max(0, Number(action.pos) || 0);
+      const pos = Number(action.pos);
+      state.pos = Number.isFinite(pos) ? Math.max(0, pos) : 0;
       state.anchor_server_ms = now;
       state.seq++;
       break;
     }
     case "rate": {
-      state.pos = getEstimatedPos(state);
+      state.pos = getEstimatedPos(room, now);
       state.rate = Math.max(0.25, Math.min(3.0, Number(action.rate) || 1.0));
       state.anchor_server_ms = now;
       state.seq++;
@@ -994,6 +1037,7 @@ function handleRoomAction(roomId, user, action) {
       return { ok: false, error: `Неизвестное действие: ${action.type}` };
   }
 
+  stopAtEnd(room, now);
   const roomData = getRoomPublicData(room);
   broadcast(roomId, "state_changed", roomData);
   if (action.type === "change_file" && room.file) {

@@ -119,7 +119,7 @@ void PartySync::onOpen() {
     if (showing) {
         if (!m_watching) {
             m_watching = true;
-            ++m_party.watching;
+            m_party.playerOpened();
             m_timer.start();
         }
         m_showedRoomFilm = false;
@@ -138,16 +138,19 @@ void PartySync::onOpen() {
         }
         m_roomKey = S("\x01"); // onRoom — как при первом показе
         m_lastKey = key;
+        m_party.reportWatching(m_party.file() && m_party.file()->matches(key, m_player.canonicalId()));
         onRoom();
     } else if (!showing && m_watching) {
         m_watching = false;
         --m_party.watching;
         m_timer.stop();
-        m_engine.idle(*this);
-        // ведущий закрыл фильм: комната остаётся без него (через миг — пересоздание плеера закрытием не считается)
+        // Пауза уходит до очистки фильма: плеер ещё может открыться снова.
         if (m_party.isHost() && !m_lastKey.isEmpty() && (m_party.fileKey() == m_lastKey || (m_party.file() && m_party.file()->matches(m_lastKey, m_player.canonicalId())))) {
+            if (m_party.playing()) m_party.pause(timeMs());
             m_party.closeIfNobodyWatches();
         }
+        m_party.reportWatching(false);
+        m_engine.idle(*this);
     }
 }
 
@@ -202,6 +205,7 @@ void PartySync::tick() {
     const auto &f = m_party.file();
     const QString rk = m_party.fileKey();
     const bool matches = f ? f->matches(key, m_player.canonicalId()) : (!rk.isEmpty() && rk == key);
+    m_party.reportWatching(inRoom && matches);
     // Ведущий закрыл фильм (в комнате его больше нет): гость, смотревший его, тоже закрывает
     if (inRoom && !key.isEmpty() && matches) m_showedRoomFilm = true;
     else if (!inRoom || !rk.isEmpty()) m_showedRoomFilm = false;

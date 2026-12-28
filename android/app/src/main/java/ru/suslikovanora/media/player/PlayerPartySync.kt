@@ -57,7 +57,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         fun playIndex(i: Int, roomKey: String)
         fun notice(text: String)
         /** Called every tick: the player's own look for a guest («● Вместе», locked seeking). */
-        fun onTick()
+        fun onTick(roomFilmReady: Boolean)
         /** The host closed the room's film: a guest's player closes too. */
         fun close()
         fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
@@ -68,6 +68,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
     private var lastKey: String? = null
     private var switchedTo: String? = null
     private var running = false
+    private var visible = false
     /** This player showed the room's film (a guest's player closes when the host closes it). */
     private var showedRoomFilm = false
 
@@ -83,7 +84,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         if (running) return
         player = p
         running = true
-        Party.watching++
+        Party.playerOpened()
         handler.post(tick)
     }
 
@@ -96,27 +97,39 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
     /** The player closes: when the host closes the room's film, the room pauses (nobody would be watching it). */
     fun stop() {
         if (!running) return
+        hostAway(player?.timeMs ?: Party.targetMs())
         running = false
         handler.removeCallbacks(tick)
         Party.watching--
         Party.playerHandlingFile = null
         player?.let { engine.idle(it) }
-        if (Party.isHost && lastKey != null && Party.file?.matches(lastKey, cb.canonicalId()) == true) Party.closeIfNobodyWatches()
+        if (Party.isHost && matchesRoomFilm()) Party.closeIfNobodyWatches()
+    }
+
+    fun hostReturned() { visible = true }
+
+    private fun matchesRoomFilm(): Boolean {
+        val film = Party.file ?: return false
+        return film.matches(cb.activeVariantKey(), cb.canonicalId()) || film.matches(cb.watchKey(), cb.canonicalId())
     }
 
     /** The host's player went behind the lock screen / another app: the room waits for them on pause. */
     fun hostAway(posMs: Long) {
-        val activeKey = cb.activeVariantKey()?.ifBlank { null } ?: cb.watchKey()
-        if (Party.isHost && Party.file?.matches(activeKey, cb.canonicalId()) == true && Party.state.playing) {
+        if (!visible) return
+        visible = false
+        if (Party.isHost && matchesRoomFilm() && Party.state.playing) {
             AppLog.write("[party] host left the player: pause")
             Party.pause(posMs)
         }
+        Party.reportWatching(false)
+        player?.let { engine.idle(it) }
     }
 
     private fun findEpisodeIndex(keys: List<String>, f: PartyFileRef): Int = f.resolveIndex(keys, cb.canonicalId())
 
     private fun step() {
         val p = player ?: return
+        if (!visible) return
         val key = cb.watchKey()
         val activeKey = cb.activeVariantKey()?.ifBlank { null } ?: key
         val cid = cb.canonicalId()
@@ -140,6 +153,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         val roomEpIdx = if (rf != null) findEpisodeIndex(keys, rf) else -1
         val matchesFilm = rf?.matches(activeKey, cid) == true || rf?.matches(key, cid) == true ||
             (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
+        Party.reportWatching(Party.inRoom && matchesFilm)
         val follow = episodeFollow(cb.queueState(), roomEpIdx)
         if (Party.isGuest) {
             val handled = if (matchesFilm || (showedRoomFilm && follow != EpisodeFollow.Notify)) rk else null
@@ -159,8 +173,9 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
             AppLog.write("[party] room episode -> $roomEpIdx")
             cb.playIndex(roomEpIdx, rk)
         }
-        cb.onTick()
-        if (Party.inRoom && matchesFilm && activeKey != null && cb.ready()) {
+        val roomFilmReady = Party.inRoom && matchesFilm && cb.ready()
+        cb.onTick(roomFilmReady)
+        if (roomFilmReady && activeKey != null) {
             engine.tick(p, activeKey, System.currentTimeMillis())
         } else engine.idle(p)
     }

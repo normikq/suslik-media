@@ -863,12 +863,12 @@ class PlayerActivity : ComponentActivity() {
                 playlistQueue.playEntry(i, roomKey = roomKey) { roomId == Party.roomId && roomKey == Party.file?.key }
             }
             override fun notice(text: String) = showSeekLabel(text)
-            override fun onTick() {
+            override fun onTick(roomFilmReady: Boolean) {
                 ui.live = partyGuest()
                 // Длина своей раздачи: по ней гости выравнивают время (у ведущего сервер сдвигает комнату при смене раздачи)
                 val len = lengthOf(player)
                 val vk = ui.activeVariantKey ?: watchProgress.currentWatchKey()
-                if (Party.inRoom && vk != null && len > 0L) Party.reportVariant(vk, len, ui.variants.find { it.key == vk })
+                if (roomFilmReady && vk != null && len > 0L) Party.reportVariant(vk, len, ui.variants.find { it.key == vk })
                 val shift = roomShiftMs()
                 if (shift != loggedShift) {
                     loggedShift = shift
@@ -2148,6 +2148,7 @@ class PlayerActivity : ComponentActivity() {
     // ---- lifecycle -------------------------------------------------------------------------
     override fun onStart() {
         super.onStart()
+        partySync.hostReturned()
         audioSession.setActive(true)
         BurstProxy.onScreenOn()
         handler.removeCallbacks(idleReleaseRunnable)
@@ -2208,7 +2209,6 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun keepOnStop(p: PlayerEngine) {
-        partySync.hostAway(perceivedPosition())
         stoppedAt = SystemClock.elapsedRealtime()
         networkAtStop = networkMonitor.activeNetwork()
         endCatchUp()
@@ -2371,6 +2371,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        partySync.hostAway(perceivedPosition())
         if (!waitingForEpisodeVariant) player?.let { p ->
             playbackPosition = perceivedPosition()
             persistPosition(playbackPosition, lengthOf(p))

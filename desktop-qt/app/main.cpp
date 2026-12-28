@@ -281,6 +281,7 @@ int main(int argc, char *argv[]) {
     }).detach();
     mpvInstall.cancel();
     player.close();
+    party.finishPlaybackOnQuit();
     app::BrowserBridge::instance().shutdown(); // фоновый браузер RuTracker
     app::Reserve::shutdown();
     return rc;

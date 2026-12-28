@@ -8,7 +8,9 @@
 #include "player/PlayerModel.h"
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
+#include "suslik/core/Strings.h"
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -122,6 +124,82 @@ private slots:
         qputenv("TEMP", directory.path().toUtf8());
         qputenv("TMP", directory.path().toUtf8());
         Store::setDirectory(directory.path());
+    }
+
+    void playbackControllerUsesTrimmedHostName() {
+        Fixture f;
+        Party party(f.api);
+        const auto fallback = tx(QStringLiteral("party.room_host_only"));
+        QCOMPARE(party.playbackController({}), fallback);
+        QCOMPARE(party.playbackController(QStringLiteral(" \t\n ")), fallback);
+        QCOMPARE(party.playbackController(QStringLiteral("  Анна  ")),
+                 tx(QStringLiteral("party.room_controls")) + QStringLiteral(" Анна"));
+    }
+
+    void hostClosesRoomFilm_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("stays closed") << QStringLiteral("closed");
+        QTest::newRow("reopens") << QStringLiteral("reopen");
+        QTest::newRow("application quits") << QStringLiteral("quit");
+    }
+
+    void hostClosesRoomFilm() {
+        QFETCH(QString, mode);
+        QStringList actions;
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        const auto responses = f.server.respond;
+        f.server.respond = [&actions, responses](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join")) {
+                auto snapshot = room(1);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 10}, {"rate", 1}, {"seq", 1}});
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", "host"}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                const QJsonObject event{{"event", "init"}, {"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n"};
+            }
+            if (req.path.endsWith("/123456/action")) {
+                const auto body = QJsonDocument::fromJson(req.body).object();
+                if (body.value("type") == QStringLiteral("pause")) actions << QStringLiteral("pause");
+                if (body.value("type") == QStringLiteral("change_file") && body.value("file").isNull())
+                    actions << QStringLiteral("close_file");
+                return json({});
+            }
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost() && party.playing());
+        f.player.start(&f.play);
+        QVERIFY(f.player.isOpen());
+        QElapsedTimer sinceClose;
+        sinceClose.start();
+        if (mode == QStringLiteral("quit")) {
+            QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
+            QCOMPARE(QCoreApplication::exec(), 0);
+        }
+        f.player.close();
+
+        if (mode == QStringLiteral("quit")) {
+            party.finishPlaybackOnQuit();
+            QCOMPARE(actions, QStringList({QStringLiteral("pause"), QStringLiteral("close_file")}));
+            return;
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(actions, QStringList({QStringLiteral("pause")}), 1000);
+        if (mode == QStringLiteral("reopen")) {
+            f.player.start(&f.play);
+            QTest::qWait(1600);
+            QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
+        } else {
+            QTRY_COMPARE(actions, QStringList({QStringLiteral("pause"), QStringLiteral("close_file")}));
+            QVERIFY(sinceClose.elapsed() >= 1500);
+        }
     }
 
     void opensBeforePlaylistAndSurvivesRetryAndQualityChange() {

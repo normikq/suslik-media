@@ -111,6 +111,12 @@ object Party {
 
     /** Players showing the room's film here (PlayerActivity): when the host closes the last one, the room pauses. */
     @Volatile var watching = 0
+    private var closeFilmJob: Job? = null
+
+    fun playerOpened() {
+        watching++
+        closeFilmJob?.cancel()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var stream: Job? = null
@@ -199,9 +205,12 @@ object Party {
      * if no player shows it by then: re-creating the player (rotation) or opening the next film is not closing.
      */
     fun closeIfNobodyWatches() {
-        scope.launch {
+        val id = roomId ?: return
+        val key = file?.key ?: return
+        closeFilmJob?.cancel()
+        closeFilmJob = scope.launch(Dispatchers.Main.immediate) {
             delay(1500)
-            if (watching != 0 || !inRoom || !isHost || file == null) return@launch
+            if (watching != 0 || roomId != id || !isHost || file?.key != key) return@launch
             AppLog.write("[party] host closed the film: the room has none now")
             synchronized(this@Party) { room = room.clearFile() }
             action(PartyProtocol.closeFile())
@@ -235,14 +244,29 @@ object Party {
     }
 
     @Volatile private var reportedBuffering = false
+    private var playerWatching = false
+
+    @Synchronized fun reportWatching(open: Boolean) {
+        if (playerWatching == open) return
+        playerWatching = open
+        if (!open) reportedBuffering = false
+        sendPlayerStatus()
+    }
+
+    private fun sendPlayerStatus() {
+        val id = roomId ?: return
+        if (!connected) return
+        val body = PartyProtocol.buffering(reportedBuffering).put("watching", playerWatching)
+        outbox.trySend(id to PartyProtocol.withClient(body, clientId))
+    }
 
     /** «My player is loading» / «ready»: while anyone is loading the room waits (any member may say it). */
-    fun reportBuffering(loading: Boolean) {
-        val id = roomId ?: return
+    @Synchronized fun reportBuffering(loading: Boolean) {
+        if (roomId == null) return
         if (loading == reportedBuffering) return
         reportedBuffering = loading
         AppLog.write("[party] ${if (loading) "loading: the room waits" else "ready"}")
-        outbox.trySend(id to PartyProtocol.withClient(PartyProtocol.buffering(loading), clientId))
+        sendPlayerStatus()
     }
 
     fun sendVariantChange(variantKey: String) {
@@ -304,7 +328,10 @@ object Party {
         reportedBuffering = false
         sentVariant = null
         // A fresh snapshot: another room's seq must not hide this one's state
-        synchronized(this) { room = PartyRoom().merge(update) }
+        synchronized(this) {
+            playerWatching = false
+            room = PartyRoom().merge(update)
+        }
         val id = update.id!!
         roomId = id
         // A few more clock samples: the shortest round trip wins
@@ -387,6 +414,7 @@ object Party {
             return
         }
         room = room.reduce(e)
+        if (e is PartyEvent.Init) sendPlayerStatus()
         if (room.file == null) resetFilmNotices()
     }
 
