@@ -362,18 +362,42 @@ QString Party::hostVariantKey() const {
     return fileKey();
 }
 
-qint64 Party::shiftFor(const QString &myKey, qint64 myDurationMs) const {
-    if (!inRoom() || isHost()) return 0;
-    // Ещё не отправленная подстройка важнее снимка комнаты (поток мог прийти без неё)
-    if (m_pendingOffset && m_pendingOffset->from == hostVariantKey() && m_pendingOffset->to == myKey) return m_pendingOffset->offsetMs;
-    return core::roomShiftMs(m_room.variantOffsets, hostVariantKey(), hostDurationMs(), myKey, myDurationMs);
+bool Party::hasSavedOffset(const QString &myKey) const {
+    if (!inRoom() || isHost() || myKey.isEmpty()) return false;
+    const QString host = hostVariantKey();
+    if (host.isEmpty() || host == myKey) return false;
+    if (m_pendingOffset && m_pendingOffset->from == host && m_pendingOffset->to == myKey) return true;
+    for (const auto &o : m_room.variantOffsets) {
+        if ((o.from == host && o.to == myKey) || (o.from == myKey && o.to == host)) return true;
+    }
+    return false;
 }
 
-void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs) {
+qint64 Party::suggestedShiftFor(const QString &myKey, qint64 myDurationMs) const {
+    if (!inRoom() || isHost() || myKey.isEmpty()) return 0;
+    const QString host = hostVariantKey();
+    if (host.isEmpty() || host == myKey) return 0;
+    return core::timelineShiftMs(myDurationMs, hostDurationMs());
+}
+
+qint64 Party::shiftFor(const QString &myKey, qint64 /*myDurationMs*/) const {
+    if (!inRoom() || isHost()) return 0;
+    const QString host = hostVariantKey();
+    // Ещё не отправленная подстройка важнее снимка комнаты (поток мог прийти без неё)
+    if (m_pendingOffset && m_pendingOffset->from == host && m_pendingOffset->to == myKey) return m_pendingOffset->offsetMs;
+    for (const auto &o : m_room.variantOffsets) {
+        if (o.from == host && o.to == myKey) return o.offsetMs;
+        if (o.from == myKey && o.to == host) return -o.offsetMs;
+    }
+    // Без явного выбора пользователя не сдвигаем автоматически по разнице длин
+    return 0;
+}
+
+void Party::setShift(const QString &myKey, qint64 offsetMs) {
     if (!m_roomId || isHost() || myKey.isEmpty()) return;
     const QString host = hostVariantKey();
     if (host.isEmpty() || host == myKey) return;
-    const core::VariantOffset o{host, myKey, shiftFor(myKey, myDurationMs) + deltaMs};
+    const core::VariantOffset o{host, myKey, offsetMs};
     // Здесь — сразу (плеер перемотается сам), не дожидаясь сервера
     core::PartyRoom r = m_room;
     r.variantOffsets.erase(std::remove_if(r.variantOffsets.begin(), r.variantOffsets.end(), [&](const core::VariantOffset &v) {
@@ -396,6 +420,10 @@ void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs
         });
     }
     m_offsetTimer.start();
+}
+
+void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs) {
+    setShift(myKey, shiftFor(myKey, myDurationMs) + deltaMs);
 }
 
 void Party::suggest(const QString &key, const QString &name, const QString &canonicalId, const QString &poster, int year) {

@@ -118,9 +118,15 @@ public:
     qint64 hostDurationMs() const;
     /// Раздача, которую сейчас смотрит ведущий (иначе — фильм комнаты).
     QString hostVariantKey() const;
-    /// Насколько своя раздача myKey (длиной myDurationMs) сдвинута от раздачи ведущего: сохранённая подстройка пары,
-    /// иначе разница длин. Ведущему — 0.
+    /// Есть ли сохранённая (или ожидающая отправки) подстройка времени для пары (ведущий, myKey).
+    bool hasSavedOffset(const QString &myKey) const;
+    /// Предлагаемый сдвиг по разнице длин раздач, мс (0 — не отличается или мы ведущий).
+    qint64 suggestedShiftFor(const QString &myKey, qint64 myDurationMs) const;
+    /// Насколько своя раздача myKey (длиной myDurationMs) сдвинута от раздачи ведущего: только сохранённая
+    /// подстройка пары (иначе 0 — без автоскачка). Ведущему — 0.
     qint64 shiftFor(const QString &myKey, qint64 myDurationMs) const;
+    /// Гость задаёт точный сдвиг своей раздачи относительно ведущего: сразу здесь, на сервере — для пары раздач.
+    void setShift(const QString &myKey, qint64 offsetMs);
     /// Гость двигает свою раздачу относительно ведущего на deltaMs: сразу здесь, на сервере — для пары раздач.
     void nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs);
     /// Приглушение, когда говорят в Discord: множитель громкости фильма (1 — как есть). Вне комнаты — 1.

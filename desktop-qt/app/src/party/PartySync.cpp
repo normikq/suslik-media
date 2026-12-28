@@ -67,6 +67,26 @@ QString PartySync::myVariantKey() const {
     return m_player.activeVariantKey().isEmpty() ? m_player.activeWatchKey() : m_player.activeVariantKey();
 }
 
+qint64 PartySync::suggestedShiftMs() const {
+    if (!canNudge() || m_player.fileLength() <= 0) return 0;
+    return m_party.suggestedShiftFor(myVariantKey(), m_player.fileLength());
+}
+
+bool PartySync::shiftPromptVisible() const {
+    return canNudge() && m_player.fileLength() > 0 && suggestedShiftMs() != 0 &&
+           !m_party.hasSavedOffset(myVariantKey());
+}
+
+void PartySync::setShift(qint64 offsetMs) {
+    if (!canNudge()) return;
+    const qint64 oldShift = shiftMs();
+    const qint64 t = m_player.syncTimeMs();
+    m_party.setShift(myVariantKey(), offsetMs);
+    const qint64 deltaMs = offsetMs - oldShift;
+    if (deltaMs != 0) m_player.roomSeekTo(std::max<qint64>(0, t + deltaMs));
+    emit shiftChanged();
+}
+
 void PartySync::nudge(qint64 deltaMs) {
     if (!canNudge() || deltaMs == 0) return;
     const qint64 t = m_player.syncTimeMs();
@@ -207,7 +227,14 @@ void PartySync::tick() {
         }
         const qint64 shift = shiftMs();
         const bool can = canNudge();
-        if (can != m_shownCanNudge) { m_shownCanNudge = can; emit shiftChanged(); }
+        const qint64 suggested = suggestedShiftMs();
+        const bool prompt = shiftPromptVisible();
+        if (can != m_shownCanNudge || suggested != m_shownSuggested || prompt != m_shownPrompt) {
+            m_shownCanNudge = can;
+            m_shownSuggested = suggested;
+            m_shownPrompt = prompt;
+            emit shiftChanged();
+        }
         if (shift != m_loggedShift) {
             m_loggedShift = shift;
             emit shiftChanged();
