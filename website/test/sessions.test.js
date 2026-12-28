@@ -126,7 +126,12 @@ test("portal and Discord Activity scripts and styles comply with their CSP", asy
     const directives = csp.split("; ");
     assert.ok(directives.includes("script-src 'self'"));
     assert.ok(directives.includes("connect-src 'self'"));
-    if (!activity) assert.ok(!directives.some(rule => rule.startsWith("media-src ")));
+    if (!activity) {
+      assert.doesNotMatch(csp, /(?:^|; )media-src /);
+      assert.match(html, /<main [^>]*id="login-page" aria-labelledby="login-title">/);
+      assert.match(html, /<aside [^>]*id="sidebar" hidden>/);
+      assert.match(html, /<main id="portal-page" hidden>/);
+    }
     assert.ok(csp.includes("img-src 'self' data: blob: https://cdn.discordapp.com"));
     assert.doesNotMatch(html, /<[a-z][^<>]*\son[a-z]+\s*=/i);
     const [, js] = html.match(activity ? /<script src="(recap\.js\?v=\w+)"/ : /<script src="(portal\.js)"/);

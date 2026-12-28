@@ -68,26 +68,34 @@ function discordUrl() {
   return apiRoot + "/api/auth/discord/start?return=" + encodeURIComponent(target.pathname + target.search);
 }
 
-function openLogin() {
-  if (!session) return;
+function showLogin() {
+  document.title = "Вход · Suslik Media";
+  $("sidebar").hidden = true;
+  $("portal-page").hidden = true;
+  $("login-page").hidden = false;
   $("discord-login").href = discordUrl();
   $("login-form").hidden = !session.password_enabled;
   $("discord-login").hidden = !session.discord_enabled;
   message($("login-message"), (session.discord_enabled || session.password_enabled) ? "" : "На сервере не настроен вход.");
-  $("login-dialog").showModal();
 }
 
 function renderAccount() {
   const user = session?.user;
-  $("account-name").textContent = user ? (user.id === "shared" ? "Общий доступ" : user.name || user.username) : "Гость";
-  $("account-login").hidden = Boolean(user);
-  $("account-login").disabled = !session;
-  $("logout").hidden = !user;
-  $("pair-submit").disabled = !session;
-  $("pair-submit").textContent = user ? "Подключить устройство" : "Войти и подключить";
+  $("account-name").textContent = user?.id === "shared" ? "Общий доступ" : user?.name || user?.username || "";
   message($("pair-account"), user
     ? (user.id === "shared" ? "Устройство подключится к общему доступу." : "Аккаунт для подключения — " + (user.name || user.username))
     : "");
+
+  const icon = $("account-icon");
+  icon.querySelector("img")?.remove();
+  if (!user?.avatar_proxy) return;
+  const avatar = element("img", "account-avatar");
+  avatar.alt = "";
+  avatar.hidden = true;
+  avatar.addEventListener("load", () => { avatar.hidden = false; }, { once: true });
+  avatar.addEventListener("error", () => avatar.remove(), { once: true });
+  avatar.src = apiRoot + user.avatar_proxy;
+  icon.append(avatar);
 }
 
 function recordRelease(platform, update) {
@@ -107,7 +115,7 @@ function recordRelease(platform, update) {
       update.publishedAt ? dates.format(update.publishedAt) : ""
     ].filter(Boolean).join(" · ");
   } else {
-    summary.textContent = update?.error || (update ? "Сборка пока не опубликована" : "Для загрузки нужен вход");
+    summary.textContent = update?.error || (update ? "Сборка пока не опубликована" : "Проверяем доступность сборки…");
   }
 
   for (const control of controls) {
@@ -120,9 +128,8 @@ function recordRelease(platform, update) {
       if (update.notes) next.title = update.notes;
     } else {
       next.type = "button";
-      next.disabled = Boolean(update);
-      next.textContent = update ? (update.error ? "Загрузка недоступна" : "Сборка недоступна") : "Войти для загрузки";
-      next.addEventListener("click", openLogin);
+      next.disabled = true;
+      next.textContent = update ? (update.error ? "Загрузка недоступна" : "Сборка недоступна") : label;
     }
     control.replaceWith(next);
   }
@@ -176,18 +183,15 @@ async function loadHistory() {
 }
 
 async function loadDownloads() {
-  if (!session.authenticated) {
-    for (const platform of Object.keys(platforms)) recordRelease(platform);
-    return;
-  }
   const activeSession = session;
+  for (const platform of Object.keys(platforms)) recordRelease(platform);
   await Promise.all(Object.keys(platforms).map(async platform => {
     try {
       const update = await api("/api/app/update?platform=" + platform);
       if (session === activeSession) recordRelease(platform, update);
     } catch (error) {
       if (session !== activeSession) return;
-      if (error.status === 401) await signedOut();
+      if (error.status === 401) signedOut();
       else recordRelease(platform, { error: error.message });
     }
   }));
@@ -240,11 +244,11 @@ function sessionControls() {
   for (const button of $("session-list").querySelectorAll("[data-revoke]")) button.disabled = busy;
 }
 
-function sessionState(title, text, login = false) {
+function sessionState(title, text) {
   $("session-state").hidden = !title;
   $("session-state-title").textContent = title;
   $("session-state-text").textContent = text;
-  $("session-login").hidden = !login;
+  $("session-login").hidden = true;
 }
 
 function renderSessions() {
@@ -254,26 +258,14 @@ function renderSessions() {
   $("nav-count").hidden = !sessionItems.length;
   if (shared) {
     sessionState("Общий доступ", "При входе по общему паролю доступна только текущая сессия.");
-    if (session.discord_enabled) {
-      $("session-login").hidden = false;
-      $("session-login").textContent = "Войти через Discord";
-    }
+    $("session-login").hidden = !session.discord_enabled;
   } else {
     sessionState(sessionItems.length ? "" : "Активных сессий нет", "");
   }
 }
 
 async function loadSessions() {
-  $("session-toolbar").hidden = !session.authenticated;
-  if (!session.authenticated) {
-    sessionItems = [];
-    $("session-list").replaceChildren();
-    $("nav-count").hidden = true;
-    $("session-login").textContent = "Войти";
-    sessionState("Войдите, чтобы управлять сессиями", "Здесь появятся браузеры и приложения, в которых выполнен вход.", true);
-    sessionControls();
-    return;
-  }
+  if (!session.authenticated) return;
   const activeSession = session;
   if (loadingSessionsFor === activeSession) return;
   loadingSessionsFor = activeSession;
@@ -286,7 +278,7 @@ async function loadSessions() {
     renderSessions();
   } catch (error) {
     if (session !== activeSession) return;
-    if (error.status === 401) await signedOut();
+    if (error.status === 401) signedOut();
     else {
       if (!sessionItems.length) {
         $("session-total").textContent = "Сессии недоступны";
@@ -307,17 +299,20 @@ function confirmRevoke(label, path, body) {
   $("confirm-text").textContent = label;
   dialog.addEventListener("close", async () => {
     if (dialog.returnValue !== "confirm") return;
+    const activeSession = session;
     revokeBusy = true;
     sessionControls();
     message($("session-message"), "");
     try {
       const result = await api(path, body);
+      if (session !== activeSession) return;
       await loadSessions();
-      if (!$("session-message").textContent && session.authenticated) {
+      if (session === activeSession && !$("session-message").textContent) {
         message($("session-message"), result.revoked === undefined ? "Сессия завершена." : "Завершено сессий — " + result.revoked + ".");
       }
     } catch (error) {
-      if (error.status === 401) await signedOut();
+      if (session !== activeSession) return;
+      if (error.status === 401) signedOut();
       else {
         message($("session-message"), error.message, true);
         if (error.status === 404) await loadSessions();
@@ -330,22 +325,40 @@ function confirmRevoke(label, path, body) {
   dialog.showModal();
 }
 
-async function renderSession() {
+function renderSession() {
+  if (!session.authenticated) {
+    showLogin();
+    return;
+  }
+  document.title = (sessionsPage ? "Управление сессиями" : "Скачать приложения") + " · Suslik Media";
   renderAccount();
-  await (sessionsPage ? loadSessions() : loadDownloads());
+  $("login-page").hidden = true;
+  $("sidebar").hidden = false;
+  $("portal-page").hidden = false;
+  if (sessionsPage) {
+    loadSessions();
+    if (pairingPage && $("pair-code").value) $("pair-code").focus();
+  } else {
+    loadHistory();
+    loadDownloads();
+  }
 }
 
-async function signedOut() {
+function signedOut() {
   if (!session?.authenticated) return;
   session = { ...session, authenticated: false, user: null };
-  await renderSession();
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  renderAccount();
+  sessionItems = [];
+  $("session-list").replaceChildren();
+  $("nav-count").hidden = true;
+  $("session-total").textContent = "Проверяем сессии…";
+  sessionState("Загружаем сессии…", "");
+  for (const id of ["portal-message", "session-message", "pair-status"]) message($(id), "");
+  showLogin();
 }
 
-$("account-login").addEventListener("click", openLogin);
-$("session-login").addEventListener("click", () => {
-  if (session?.authenticated && session.discord_enabled) location.assign(discordUrl());
-  else openLogin();
-});
+$("session-login").addEventListener("click", () => location.assign(discordUrl()));
 $("show-history").addEventListener("click", () => $("history-dialog").showModal());
 $("show-tv").addEventListener("click", () => $("tv-dialog").showModal());
 $("refresh").addEventListener("click", () => {
@@ -363,11 +376,9 @@ $("logout").addEventListener("click", async event => {
   button.disabled = true;
   try {
     await api("/api/logout", {});
-    message($("session-message"), "");
-    message($("pair-status"), "");
-    await signedOut();
+    signedOut();
   } catch (error) {
-    if (error.status === 401) await signedOut();
+    if (error.status === 401) signedOut();
     else message($("portal-message"), error.message, true);
   } finally {
     button.disabled = false;
@@ -383,9 +394,8 @@ $("login-form").addEventListener("submit", async event => {
     await api("/api/login", { password: $("password").value });
     session = await api("/api/session");
     $("password").value = "";
-    $("login-dialog").close();
-    await renderSession();
-    if (sessionsPage && $("pair-code").value) $("pair-code").focus();
+    if (!session.authenticated) throw new Error("Сеанс не сохранился. Разрешите файлы cookie и попробуйте войти снова.");
+    renderSession();
   } catch (error) {
     message($("login-message"), error.message, true);
   } finally {
@@ -402,11 +412,13 @@ $("pair-form").addEventListener("submit", async event => {
     input.focus();
     return;
   }
-  if (!session?.authenticated) return openLogin();
+  if (!session?.authenticated) return;
+  const activeSession = session;
   $("pair-submit").disabled = true;
   message($("pair-status"), "Проверяем код…");
   try {
     const result = await api("/api/auth/device/confirm", { user_code: code });
+    if (session !== activeSession) return;
     input.value = "";
     const target = new URL(location.href);
     target.searchParams.delete("code");
@@ -416,11 +428,9 @@ $("pair-form").addEventListener("submit", async event => {
     message($("pair-status"), result.message);
     await loadSessions();
   } catch (error) {
-    if (error.status === 401) {
-      await signedOut();
-      openLogin();
-    }
-    message($("pair-status"), error.message, true);
+    if (session !== activeSession) return;
+    if (error.status === 401) signedOut();
+    else message($("pair-status"), error.message, true);
   } finally {
     $("pair-submit").disabled = false;
   }
@@ -428,15 +438,15 @@ $("pair-form").addEventListener("submit", async event => {
 
 async function init() {
   if (sessionsPage) {
-    document.title = "Управление сессиями · Suslik Media";
     $("downloads").hidden = true;
     $("sessions").hidden = false;
     $("download-nav").removeAttribute("aria-current");
     $("sessions-nav").setAttribute("aria-current", "page");
     $("pair-code").value = (page.searchParams.get("code") || "").slice(0, 12);
   }
-  if (page.searchParams.has("auth_error")) {
-    message($("portal-message"), "Вход через Discord не завершён. Попробуйте ещё раз.", true);
+  if (pairingPage) $("login-intro").textContent = "Войдите, чтобы подключить устройство.";
+  const authError = page.searchParams.has("auth_error");
+  if (authError) {
     page.searchParams.delete("auth_error");
     window.history.replaceState(null, "", page);
   }
@@ -445,17 +455,18 @@ async function init() {
     if (!response.ok) throw new Error();
     ({ apiRoot } = await response.json());
   } catch {
-    message($("portal-message"), "Сайт не смог подключиться к серверу. Обновите страницу.", true);
+    message($("login-message"), "Сайт не смог подключиться к серверу. Обновите страницу.", true);
     return;
   }
-  if (!sessionsPage) loadHistory();
   try {
     session = await api("/api/session");
-    await renderSession();
+    renderSession();
+    if (authError) {
+      message($(session.authenticated ? "portal-message" : "login-message"),
+        "Вход через Discord не завершён. Попробуйте ещё раз.", true);
+    }
   } catch (error) {
-    if (sessionsPage) sessionState("Проверка входа недоступна", "Обновите страницу, чтобы повторить запрос.");
-    else for (const platform of Object.keys(platforms)) recordRelease(platform, { error: error.message });
-    message($("portal-message"), error.message, true);
+    message($("login-message"), error.message, true);
   }
 }
 

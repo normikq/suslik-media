@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10141d">
-  <title>Скачать приложения · Suslik Media</title>
+  <title>Вход · Suslik Media</title>
   <link rel="icon" href="brand-mark.png">
   <link rel="stylesheet" href="portal.css">
   <script src="portal.js" defer></script>
@@ -23,21 +23,35 @@
     <symbol id="i-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01"/></symbol>
   </svg>
 
-  <aside class="sidebar">
+  <main class="login-page" id="login-page" aria-labelledby="login-title">
+    <section class="panel login-card">
+      <img class="login-mark" src="brand-mark.png" alt="" width="58" height="58">
+      <h1 id="login-title">Вход в Suslik Media</h1>
+      <p class="login-intro" id="login-intro">Войдите, чтобы скачать приложения и управлять сессиями.</p>
+      <a class="button discord" id="discord-login" hidden>Войти через Discord</a>
+      <form id="login-form" hidden>
+        <label for="password">Пароль доступа</label>
+        <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+        <button type="submit" class="button primary">Войти</button>
+      </form>
+      <p class="form-status muted" id="login-message" role="status">Проверяем вход…</p>
+    </section>
+  </main>
+
+  <aside class="sidebar" id="sidebar" hidden>
     <a class="brand" href="download"><img src="brand-mark.png" alt="" width="34" height="34">Suslik Media</a>
     <nav aria-label="Разделы сайта">
       <a id="download-nav" href="download" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Скачать приложения</a>
       <a id="sessions-nav" href="sessions"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg> Активные сессии <span class="nav-count" id="nav-count" hidden></span></a>
     </nav>
     <div class="account">
-      <span class="tile account-icon"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg></span>
-      <span class="account-name" id="account-name">Гость</span>
-      <button class="button small" id="account-login" type="button" disabled>Войти</button>
-      <button class="button icon-button" id="logout" type="button" title="Выйти" aria-label="Выйти" hidden><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg></button>
+      <span class="tile account-icon" id="account-icon"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg></span>
+      <span class="account-name" id="account-name"></span>
+      <button class="button icon-button" id="logout" type="button" title="Выйти" aria-label="Выйти"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg></button>
     </div>
   </aside>
 
-  <main>
+  <main id="portal-page" hidden>
     <p id="portal-message" class="notice" role="status" hidden></p>
     <section id="downloads" aria-labelledby="download-title">
       <div class="hero panel">
@@ -108,7 +122,7 @@
         <h1 id="sessions-title">Управление сессиями</h1>
         <p>Подключайте устройства и завершайте сеансы на других устройствах.</p>
       </header>
-      <div class="panel session-toolbar" id="session-toolbar" hidden>
+      <div class="panel session-toolbar">
         <strong id="session-total">Проверяем сессии…</strong>
         <div class="toolbar-actions">
           <button type="button" class="button small" id="refresh" title="Обновить список" aria-label="Обновить список"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
@@ -118,9 +132,9 @@
       <div class="session-layout">
         <div>
           <section class="panel session-state" id="session-state" aria-label="Ваши сессии">
-            <h2 id="session-state-title">Проверяем вход…</h2>
+            <h2 id="session-state-title">Загружаем сессии…</h2>
             <p id="session-state-text"></p>
-            <button class="button primary" id="session-login" type="button" hidden>Войти</button>
+            <button class="button primary" id="session-login" type="button" hidden>Войти через Discord</button>
           </section>
           <p class="notice" id="session-message" role="status" hidden></p>
           <ul class="session-list" id="session-list" aria-label="Активные сессии"></ul>
@@ -133,7 +147,7 @@
             <label for="pair-code">Код устройства</label>
             <input id="pair-code" type="text" placeholder="A3F-821" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
             <p class="pair-account muted" id="pair-account" hidden></p>
-            <button type="submit" class="button primary" id="pair-submit" disabled>Подключить устройство</button>
+            <button type="submit" class="button primary" id="pair-submit">Подключить устройство</button>
             <p class="form-status" id="pair-status" role="status" hidden></p>
           </form>
           <div class="qr-help">
@@ -144,18 +158,6 @@
       </div>
     </section>
   </main>
-
-  <dialog id="login-dialog" aria-labelledby="login-title">
-    <form method="dialog" class="dialog-close"><button type="submit" class="button icon-button" aria-label="Закрыть">×</button></form>
-    <h2 id="login-title">Вход в Suslik Media</h2>
-    <a class="button discord" id="discord-login" hidden>Войти через Discord</a>
-    <form id="login-form" hidden>
-      <label for="password">Пароль доступа</label>
-      <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
-      <button type="submit" class="button primary">Войти</button>
-    </form>
-    <p class="form-status" id="login-message" role="status" hidden></p>
-  </dialog>
 
   <dialog id="history-dialog" aria-labelledby="changes-title">
     <form method="dialog" class="dialog-close"><button type="submit" class="button icon-button" aria-label="Закрыть">×</button></form>
