@@ -583,7 +583,8 @@ public:
         const QString base = trimSlash(baseUrl);
         // Поиск напрямую по tracker.php?nm=... без длинного списка f=... (200+ разделов в GET
         // вешают/таймаутят навигацию); не-видео разделы отсеиваются при разборе результатов.
-        const QString target = base + S("/forum/tracker.php?nm=") + QString::fromLatin1(Cp1251::urlEncode(query));
+        const QString encodedQuery = QString::fromLatin1(Cp1251::urlEncode(query));
+        const QString target = base + S("/forum/tracker.php?nm=") + encodedQuery;
         const auto nr = tab.cdp.send(S("Page.navigate"), {{S("url"), target}}, 10000);
         QString navNote = nr ? nr->value(S("result")).toObject().value(S("errorText")).toString() : S("nav-timeout");
         if (navNote.isEmpty()) navNote = S("ok");
@@ -633,7 +634,25 @@ public:
                 PlayerLog::write(S("[trackers] rutracker search: browser network error (%1)").arg(pageSummary(tab.cdp)));
                 return {std::nullopt, {}};
             }
-            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return {v, {}};
+            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) {
+                const int rawCount = QJsonDocument::fromJson(v.toUtf8()).array().size();
+                const int videoCount = RuTracker::parseJsonResults(v).size();
+                // Кросс-медийный запрос («Ведьмак», «Fallout»): если страница близка к лимиту 50 раздач,
+                // а видео-раздач мало, уточняем выдачу одним POST-запросом fetch() по видео-разделам из select#fs-main.
+                if (rawCount >= 40 && videoCount < 15 && clock.elapsed() < 20000 && !over()) {
+                    const int rem = int(std::min<qint64>(10000, 25000 - clock.elapsed()));
+                    const QString refined = searchVideoForums(tab.cdp, encodedQuery, rem);
+                    if (refined.startsWith(QLatin1Char('[')) && refined.endsWith(QLatin1Char(']'))) {
+                        const int refinedVideoCount = RuTracker::parseJsonResults(refined).size();
+                        if (refinedVideoCount > videoCount) {
+                            PlayerLog::write(S("[trackers] rutracker search: video-forum POST refined %1 -> %2 video hits (raw %3)")
+                                                 .arg(videoCount).arg(refinedVideoCount).arg(rawCount));
+                            return {refined, {}};
+                        }
+                    }
+                }
+                return {v, {}};
+            }
             if (!v.isEmpty()) last = v;
         }
         PlayerLog::write(S("[trackers] rutracker search: no results after %1ms (nav=%2, last=%3, %4)")
@@ -681,7 +700,7 @@ public:
             "if (document.querySelector('input[name=\"login_username\"]')) return '__LOGIN__'; "
             "if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*=\"challenges.cloudflare.com\"]')) return '__CF__'; "
             "return ''; })()");
-        for (int i = 0; i < 28 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 28 && !aborting; ++i) {
             sleepMs(500);
             const QString v = evalString(tab.cdp, js);
             if (v.startsWith(S("USER:"))) {
@@ -716,7 +735,7 @@ public:
         args << S("about:blank");
         if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
         std::optional<QString> res;
-        for (int i = 0; i < 25 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 25 && !aborting; ++i) {
             sleepMs(150);
             Cdp cdp;
             if (!openBrowserSession(cdp, port)) continue;
@@ -944,7 +963,7 @@ public:
   }
   return '__LOGIN__';
 })())js").arg(jsQuote(uid));
-        for (int i = 0; i < 28 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 28 && !aborting; ++i) {
             sleepMs(500);
             const QString v = evalString(tab.cdp, js);
             if (v.startsWith(S("USER:"))) {
@@ -978,7 +997,7 @@ public:
         args << S("about:blank");
         if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
         std::optional<QString> res;
-        for (int i = 0; i < 25 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 25 && !aborting; ++i) {
             sleepMs(150);
             Cdp cdp;
             if (!openBrowserSession(cdp, port)) continue;
@@ -1191,6 +1210,67 @@ private:
 
     static QString evalString(Cdp &cdp, const QString &js) {
         const auto r = cdp.send(S("Runtime.evaluate"), {{S("expression"), js}, {S("returnByValue"), true}});
+        return r ? r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toString() : QString();
+    }
+
+    static QString searchVideoForums(Cdp &cdp, const QString &encodedQuery, int timeoutMs) {
+        const QString js = S(R"js((async () => {
+  try {
+    const sel = document.querySelector('select#fs-main, select[name="f[]"], select[name="f"]');
+    if (!sel) return '';
+    const keep = /кино|видео|мульт|аниме|сериал/i, drop = /обуч|музык|игр|программ|книг|софт/i;
+    const ids = [];
+    const seen = new Set();
+    for (const g of sel.querySelectorAll('optgroup')) {
+      const label = g.getAttribute('label') || '';
+      if (drop.test(label)) continue;
+      const whole = keep.test(label);
+      for (const o of g.querySelectorAll('option')) {
+        if (!/^\d+$/.test(o.value) || seen.has(o.value)) continue;
+        const name = o.textContent || '';
+        if (whole || (keep.test(name) && !drop.test(name))) { seen.add(o.value); ids.push(o.value); }
+      }
+    }
+    if (!ids.length) return '';
+    const body = ids.map(id => 'f%5B%5D=' + id).join('&') + '&nm=' + %1 + '&o=10&s=2';
+    const resp = await fetch('/forum/tracker.php', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body
+    });
+    if (!resp.ok) return '';
+    const html = new TextDecoder('windows-1251').decode(await resp.arrayBuffer());
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const table = doc.getElementById('tor-tbl');
+    if (!table) return '';
+    const rows = table.querySelectorAll('tr.hl-tr, tr.tCenter, tr[id^="trs-tr-"]');
+    const items = [];
+    for (const r of rows) {
+      const link = r.querySelector('a.tLink, a[href*="viewtopic.php?t="]');
+      if (!link) continue;
+      const href = link.getAttribute('href') || '';
+      const tMatch = href.match(/viewtopic\.php\?t=(\d+)/);
+      const topicId = tMatch ? tMatch[1] : '';
+      if (!topicId) continue;
+      const title = link.textContent.trim();
+      if (!title) continue;
+      const forumEl = r.querySelector('a.f, a[href*="tracker.php?f="]');
+      const forum = forumEl ? forumEl.textContent.trim() : '';
+      const sizeEl = r.querySelector('td.tor-size');
+      const sizeBytes = sizeEl ? (parseInt(sizeEl.getAttribute('data-ts_text') || '0', 10) || 0) : 0;
+      const seedEl = r.querySelector('.seedmed');
+      const seeds = seedEl ? (parseInt(seedEl.textContent.replace(/\D/g, ''), 10) || 0) : 0;
+      const leechEl = r.querySelector('.leechmed');
+      const leeches = leechEl ? (parseInt(leechEl.textContent.replace(/\D/g, ''), 10) || 0) : 0;
+      const magnetEl = r.querySelector('a[href^="magnet:"]');
+      const magnet = magnetEl ? magnetEl.getAttribute('href') : '';
+      items.push({ topicId, title, forum, sizeBytes, seeds, leeches, magnet });
+    }
+    return JSON.stringify(items);
+  } catch (e) { return ''; }
+})())js").arg(jsQuote(encodedQuery));
+        const auto r = cdp.send(S("Runtime.evaluate"), {{S("expression"), js}, {S("awaitPromise"), true}, {S("returnByValue"), true}}, timeoutMs);
         return r ? r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toString() : QString();
     }
 
