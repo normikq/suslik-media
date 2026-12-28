@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import ru.suslikovanora.media.library.BrandHeader
 import ru.suslikovanora.media.library.LocalHeaderHeight
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import ru.suslikovanora.media.library.AddModel
@@ -158,11 +159,16 @@ class MainActivity : ComponentActivity() {
         var update by remember { mutableStateOf<Updater.Info?>(null) }
         LaunchedEffect(Unit) {
             store.restoreSnapshot()
-            val ok = store.checkSession()
+            // Если есть сохранённый снимок — не ждём checkSession() последовательно: сессия и медиатека идут параллельно
+            // (если сессия протухла, /api/library вернёт 401 и откроет экран входа).
+            val hasSnapshot = store.magnets.isNotEmpty()
+            val sessionJob = async { store.checkSession() }
+            if (hasSnapshot) launch { store.refresh() }
+            val ok = sessionJob.await()
             // New version on the own server? Asked at every start, alongside the library load (offline: quietly nothing).
             if (ok == true) launch { update = Updater.check(this@MainActivity) }
             if (ok == true) add.resume()
-            if (ok == true || (ok == null && store.magnets.isNotEmpty())) store.refresh()
+            if (!hasSnapshot && ok == true) store.refresh()
         }
         // Dolby Vision / HDR / DTS marks (the server looks into the files) and the TV banners' pictures: once the library is there
         // (also when it arrives later: first start without a snapshot, sign-in after the start)

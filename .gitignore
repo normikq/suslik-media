@@ -7,6 +7,7 @@ build-test/
 website/.env
 website/updates/
 website/data/
+website/stats/
 website/changelog/
 website/*.json
 !website/package.json

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import Suslik.Native
 
 // Окно приложения (Main.kt): вход или боковая панель и страницы; страницы остаются живыми — возврат мгновенный.
 Window {
@@ -30,6 +31,11 @@ Window {
 
     // Когда приложение свёрнуто > 30 секунд: выгрузка страниц процесса в ОС
     readonly property bool isMinimized: win.visibility === Window.Minimized
+    DownloadsModel {
+        id: downloadQueue
+        library: lib
+        active: win.tab === 5 && !win.isMinimized
+    }
     onIsMinimizedChanged: {
         if (isMinimized) minimizeTimer.restart(); else minimizeTimer.stop()
     }
@@ -76,22 +82,45 @@ Window {
                 id: sidebar
                 height: parent.height
                 tab: win.tab
+                downloadCount: downloadQueue.count
                 onSelect: (t) => win.select(t)
                 onChooseCategory: (c) => { if (win.tab === 1) minePage.category = c; else libraryPage.category = c }
                 onSettings: settingsSheet.open = true
+                onRecapRequested: recapSheet.open = true
                 onLogout: lib.logout()
             }
 
             Item {
                 id: pages
-                // сверху — место под свой заголовок окна (TitleBar): кнопки окна не заходят на шапку страницы
-                anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: 22; bottom: parent.bottom }
+                // сверху — место под свой заголовок окна (TitleBar): прокрутка страниц не заходит под кнопки окна
+                anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: titleBar.visible ? titleBar.height : 0; bottom: parent.bottom }
                 clip: true
                 Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
-                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
-                Page { index: 2; SearchView { id: searchPage; anchors.fill: parent; active: win.tab === 2; onPlayRequested: (id, p) => dialogs.play_(id, p) } }
+                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onEntryRequested: entry => dialogs.openWatchEntry(entry); onFindRequested: title => { win.select(2); searchPage.search(title) }; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
+                Page {
+                    index: 2
+                    SearchView {
+                        id: searchPage; anchors.fill: parent; active: win.tab === 2
+                        onPlayRequested: (id, p) => dialogs.play_(id, p)
+                        onAlternativeAdded: win.select(5)
+                        onDownloadAccepted: (id, name) => downloadQueue.track(id, name)
+                        onDownloadStatusReceived: (id, status) => downloadQueue.observe(id, status)
+                    }
+                }
                 Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => dialogs.play_(id, path) } }
                 Page { index: 3; AddView { id: addPage; anchors.fill: parent; active: win.tab === 3; onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) } } }
+                Page {
+                    index: 5
+                    DownloadsView {
+                        anchors.fill: parent
+                        downloads: downloadQueue
+                        onAlternativeRequested: (id, title, year) => {
+                            win.select(2)
+                            searchPage.findAlternative(id, title, year)
+                        }
+                        onError: message => dialogs.say(message)
+                    }
+                }
             }
         }
     }
@@ -132,7 +161,7 @@ Window {
     FavFlight { id: flight; anchors.fill: parent; sidebar: sidebar }
     // гость комнаты «Вместе»: медиатека закрыта (Sidebar), остаётся страница комнаты; фильм ведущего открывается сам
     readonly property bool partyGuest: party.guest
-    onPartyGuestChanged: if (partyGuest && (tab === 0 || tab === 1)) select(4)
+    onPartyGuestChanged: if (partyGuest && (tab === 0 || tab === 1 || tab === 5)) select(4)
     PartyFollow { anchors.fill: parent }
     // Вошли по ссылке из Discord Activity: страница комнаты; ведущему — сразу фильм комнаты (гостю его откроет PartyFollow)
     // При холодном запуске медиатека ещё грузится: ключ ждёт её в pendingRoomKey и открывается по versionChanged
@@ -167,8 +196,21 @@ Window {
         enabled: win.pendingRoomKey !== ""
         function onVersionChanged() { win.playRoomKey() }
     }
-    Dialogs { id: dialogs; anchors.fill: parent; defaultPage: win.tab === 1 ? minePage.model : libraryPage.model }
+    Dialogs {
+        id: dialogs
+        anchors.fill: parent
+        defaultPage: win.tab === 1 ? minePage.model : libraryPage.model
+        onFindRequested: title => { win.select(2); searchPage.search(title) }
+    }
+    RateToast {
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 24
+        z: 80
+        visible: !player.open && !!ratingsModel.prompt.tid
+    }
     SettingsSheet { id: settingsSheet; anchors.fill: parent }
+    RecapSheet { id: recapSheet; anchors.fill: parent }
     WhatsNew { id: releases; anchors.fill: parent }
     // Экран плеера: вылет из постера и отлёт обратно (Main.kt + ExitFlight.kt). playerPresence: 0 — медиатека, 1 — плеер.
     property real playerPresence: 0
@@ -314,8 +356,9 @@ Window {
         width: parent.width
         visible: !windowMode.fullscreen && !windowMode.mini
         shown: !player.open || !playerLoader.item || playerLoader.item.barsShown
+        plate: !player.open && win.playerPresence === 0
         // в плеере слева его кнопки «Назад» и «Поверх окон» (до 118 px)
-        dragLeft: player.open ? 130 : 0
+        dragLeft: player.open ? 130 : shell.visible ? sidebar.width : 0
         onActivity: if (player.open && playerLoader.item) playerLoader.item.poke()
     }
     // Вне Windows окно без системной рамки: размер меняют края окна
@@ -350,7 +393,7 @@ Window {
     onSignedInChanged: if (signedIn) { updater.check(); whatsNewDelay.start() }
     Timer { id: whatsNewDelay; interval: 700; onTriggered: updater.loadWhatsNew() }
 
-    // проверка вёрстки без мыши: SM_OPEN=play:<id>:<путь> | versions:<id>,<id> | settings | add[:film|audio:<magnet>]
+    // проверка вёрстки без мыши: SM_OPEN=play:<id>:<путь> | versions:<id>,<id> | settings | recap | add[:film|audio:<magnet>]
     // | search:<запрос> | discover[:запрос] | trackers[:вкладка] | together[:create|<код>] | toast:<текст>
     Timer {
         running: Ui.env("SM_OPEN") !== ""
@@ -360,13 +403,18 @@ Window {
             if (a[0] === "play") dialogs.play_(Number(a[1]), a.slice(2).join(":"))
             else if (a[0] === "versions") dialogs.versions(libraryPage.model, "Версии", a[1].split(",").map(Number))
             else if (a[0] === "settings") { settingsSheet.open = true; if (a[1]) settingsSheet.scrollTo(Number(a[1])) }
+            else if (a[0] === "recap") recapSheet.open = true
             else if (a[0] === "add") {
                 win.select(3)
                 if (a[1] === "audio") { addPage.mode = 1; addPage.audioModel.addInput(a.slice(2).join(":")) }
                 else if (a[1] === "film") addPage.addLinks(a.slice(2).join(":"))
             }
-            else if (a[0] === "mine") win.select(1)
+            else if (a[0] === "mine") {
+                win.select(1)
+                minePage.mineTab = a[1] === "history" ? 1 : a[1] === "ratings" ? 2 : 0
+            }
             else if (a[0] === "search") { win.select(2); searchPage.search(a.slice(1).join(":")) }
+            else if (a[0] === "downloads") win.select(5)
             else if (a[0] === "discover") { win.select(2); searchPage.openAi(a.slice(1).join(":")) }
             else if (a[0] === "together") { win.select(4); if (a[1] === "create") party.create(); else if (a[1]) party.join(a[1]) }
             else if (a[0] === "trackers") { win.select(2); searchPage.openTrackers(Number(a[1] || 0)) }
@@ -378,7 +426,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: win.signedIn && win.tab <= 1 && !player.open && !party.guest && !dialogs.modalOpen && !settingsSheet.open && !releases.open
+        enabled: win.signedIn && win.tab <= 1 && !player.open && !party.guest && !dialogs.modalOpen && !settingsSheet.open && !recapSheet.open && !releases.open
         onActivated: (win.tab === 1 ? minePage : libraryPage).focusSearch()
     }
     Shortcut {

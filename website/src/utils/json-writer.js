@@ -4,8 +4,13 @@ const fs = require("fs");
 const path = require("path");
 
 const pendingWriters = [];
+let shuttingDown = false;
 for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => {
+  process.on(sig, async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    // Allow an append already submitted to the OS to finish before the synchronous flush.
+    await Promise.allSettled(pendingWriters.flatMap(w => w.prepareFlush?.() || []));
     for (const w of pendingWriters) w.flush();
     process.exit(0);
   });
@@ -52,6 +57,7 @@ let tmpSeq = 0;
 function makeJsonWriter(file, collect, delayMs = 2000) {
   let timer = null;
   let dueAt = 0;
+  let inFlight = null;
   let writing = false; // идёт асинхронная запись
   let again = false; // за время записи были новые изменения
 
@@ -73,7 +79,7 @@ function makeJsonWriter(file, collect, delayMs = 2000) {
     }
     writing = true;
     const tmp = tmpName();
-    (async () => {
+    inFlight = (async () => {
       try {
         await fs.promises.writeFile(tmp, data, { mode: 0o600 });
         await renameRetry(tmp, file);
@@ -90,7 +96,7 @@ function makeJsonWriter(file, collect, delayMs = 2000) {
     });
   };
 
-  const writeSync = () => {
+  const writeSync = (throwOnError = false) => {
     const tmp = tmpName();
     try {
       fs.writeFileSync(tmp, JSON.stringify(collect()), { mode: 0o600 });
@@ -98,6 +104,7 @@ function makeJsonWriter(file, collect, delayMs = 2000) {
     } catch (err) {
       fail(err);
       try { fs.unlinkSync(tmp); } catch {}
+      if (throwOnError) throw err;
     }
   };
 
@@ -111,12 +118,16 @@ function makeJsonWriter(file, collect, delayMs = 2000) {
     timer.unref?.();
   };
   // Синхронно, сейчас: при остановке процесса асинхронная запись не успеет
-  schedule.flush = () => {
-    if (!timer && !writing && !again) return;
+  schedule.flush = (force = false) => {
+    if (!force && !timer && !writing && !again) return;
     if (timer) clearTimeout(timer);
     timer = null;
     again = false;
-    writeSync();
+    writeSync(force);
+  };
+  schedule.flushAsync = async () => {
+    while (inFlight && writing) await inFlight;
+    schedule.flush(true);
   };
   pendingWriters.push(schedule);
   return schedule;

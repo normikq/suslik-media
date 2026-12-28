@@ -25,6 +25,25 @@ class WatchSyncTest {
     }
 
     @Test
+    fun mirrorProgressRequiresTheSameServerTitle() {
+        val (fullHd, ultraHd, linkedUltraHd, legacy) = parseLibrary(JSONObject("""
+            {"magnets":[
+              {"id":101,"name":"Blade.Runner.2099.S01.1080p","tid":"tmdb:tv:2099"},
+              {"id":102,"name":"Blade.Runner.2099.S01.2160p","tid":"magnet:102"},
+              {"id":102,"name":"Blade.Runner.2099.S01.2160p","tid":"tmdb:tv:2099"},
+              {"id":103,"name":"Blade.Runner.2099.S01.720p"}
+            ]}
+        """.trimIndent()))
+        assertFalse(WatchSync.canMirrorTitle(fullHd.tid, ultraHd.tid, null))
+        assertFalse(WatchSync.canMirrorTitle(fullHd.tid, legacy.tid, null))
+        assertFalse(WatchSync.canMirrorTitle(fullHd.tid, "tmdb:movie:2099", null))
+        assertTrue(WatchSync.canMirrorTitle(fullHd.tid, linkedUltraHd.tid, null))
+        assertTrue(WatchSync.canMirrorTitle("cid:s:blade_runner", "cid:s:blade_runner", "s:blade_runner"))
+        assertFalse(WatchSync.canMirrorTitle("cid:s:blade_runner", "cid:s:blade_runner", null))
+        assertFalse(WatchSync.canMirrorTitle(legacy.tid, legacy.tid, null))
+    }
+
+    @Test
     fun firstSyncUploadsEverythingThenOnlyNew() {
         val store = MemStore()
         store.putWatch(WatchEntry("1|a.mkv", 10_000, 100_000, 50))

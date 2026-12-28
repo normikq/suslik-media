@@ -1,65 +1,95 @@
 import QtQuick
 
-// Пункт боковой панели (Sidebar.kt: NavItem): значок на одном месте в обоих состояниях, подпись выезжает справа.
+// В свёрнутой панели значок центрируется, при раскрытии уступает место подписи.
 Btn {
     id: n
     property string text
     property string icon
-    property bool iconFilled: false
     property bool active: false
-    property bool expanded: true
+    property real labelOpacity: 1
+    property real iconInset: 12
+    property real expandedWidth: width
     property string note          // мелкая строка под названием («скоро», «вы в комнате»)
-    property int count: -1
+    property int badgeCount: 0
     property bool glowing: false  // постер только что прилетел сюда
     property real glow: glowing ? 1 : 0
     Behavior on glow { NumberAnimation { duration: 260 } }
     hoverUp: 1
     scale: 1 + 0.05 * glow
-    implicitHeight: 48
-    readonly property color fg: !enabled_ ? Theme.dim : active ? Theme.accentHover : hovered ? "white" : "#CBD2E0"
+    implicitHeight: 36
+    readonly property color fg: !enabled_ ? Theme.dim : active || hovered ? "#F5F5FA" : "#CACBD5"
 
     Rectangle {
         anchors.fill: parent
-        radius: 12
-        color: n.active ? Theme.accentSoft : (n.hovered && n.enabled_) ? "#0FFFFFFF" : "transparent"
-        border.color: n.active ? Theme.glassEdge : "transparent"
-        Behavior on color { ColorAnimation { duration: 200 } }
-        Rectangle { anchors.fill: parent; radius: 12; color: Theme.accent; opacity: 0.55 * n.glow }
+        radius: 8
+        color: n.active ? "#232631" : n.hovered && n.enabled_ ? "#191C25" : "transparent"
+    }
+    Rectangle {
+        visible: n.active
+        x: 4
+        anchors.verticalCenter: parent.verticalCenter
+        width: 3; height: 20; radius: 1.5
+        color: "#A18AEF"
+    }
+    Rectangle {
+        anchors.fill: parent
+        radius: 10
+        color: Theme.accent
+        opacity: 0.55 * n.glow
+        visible: opacity > 0
     }
     Icon {
         id: ic
-        x: 15 + 1; anchors.verticalCenter: parent.verticalCenter
-        name: n.icon; filled: n.iconFilled; size: 19; color: n.fg
-    }
-    Column {
-        x: 15 + 18 + 12
+        x: n.iconInset
         anchors.verticalCenter: parent.verticalCenter
-        width: parent.width - x - (cnt.visible ? cnt.width + 12 : 8)
-        opacity: n.expanded ? 1 : 0
+        name: n.icon; size: 18
+        color: n.active && n.enabled_ ? Theme.accentHover : n.fg
+    }
+    Item {
+        id: labels
+        x: 41
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.max(0, parent.width - x - 8 - (badge.visible ? badge.width + 5 : 0))
+        height: labelText.height
+        opacity: n.labelOpacity
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: n.expanded ? 200 : 90 } }
-        Text {
-            width: parent.width
-            text: n.text
-            color: n.fg
-            font.family: Theme.onest; font.weight: n.active ? Font.DemiBold : Font.Medium; font.pixelSize: 14
-            elide: Text.ElideRight
-        }
-        Text {
-            visible: n.note !== ""
-            width: parent.width
-            text: n.note
-            color: n.active ? "#C7FFFFFF" : Theme.dim
-            font.family: Theme.onest; font.pixelSize: 11
-            elide: Text.ElideRight
+        clip: true
+        Column {
+            id: labelText
+            width: Math.max(0, n.expandedWidth - labels.x - 8 - (badge.visible ? badge.width + 5 : 0))
+            Text {
+                width: parent.width
+                text: n.text
+                color: n.fg
+                font.family: Theme.onest
+                font.weight: Font.Normal
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+            Text {
+                visible: n.note !== ""
+                width: parent.width
+                text: n.note
+                color: n.active ? "#C7FFFFFF" : Theme.dim
+                font.family: Theme.onest; font.pixelSize: 11
+                elide: Text.ElideRight
+            }
         }
     }
-    Text {
-        id: cnt
-        visible: n.count >= 0 && n.expanded
-        anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-        text: n.count
-        color: n.active ? "white" : Theme.muted
-        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
+    Rectangle {
+        id: badge
+        anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+        visible: n.badgeCount > 0 && n.labelOpacity > 0
+        opacity: n.labelOpacity
+        width: Math.max(22, number.implicitWidth + 10)
+        height: 20; radius: 6
+        color: n.active ? "#41365F" : Theme.glassFill
+        Text {
+            id: number
+            anchors.centerIn: parent
+            text: n.badgeCount
+            color: n.fg
+            font.family: Theme.onest; font.pixelSize: 11; font.weight: Font.DemiBold
+        }
     }
 }

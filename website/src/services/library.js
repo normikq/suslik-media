@@ -2,13 +2,20 @@
 
 const axios = require("axios");
 const config = require("../config");
+const { identify, resolveTid, releaseYear } = require("./titles");
+const { videoFiles, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
 let libraryInflight = null;
 let libraryLastGood = null;
+let libraryLastGoodAt = 0;
+let libraryLastGoodGen = -1;
 let libraryFresh = null; // { at, data } — the last AllDebrid answer, reused for a few seconds
 let libraryGen = 0;
+const STATUS_CACHE_MS = 4000;
+let statusRequest;
+let statusSnapshot;
 
 // Bumped on every change: an AllDebrid answer asked for before a change is not kept as fresh (it would hide a torrent
 // that was just added for the next 20 s), and a library load after the change does not wait for that old answer.
@@ -16,12 +23,14 @@ function libraryChanged() {
   libraryGen++;
   libraryFresh = null;
   libraryInflight = null;
+  statusRequest = null;
+  statusSnapshot = null;
 }
 
 // Connect downloads slot listener to library invalidation
 setLibraryChangedHook(libraryChanged);
 
-async function buildLibrary(gen = libraryGen) {
+async function fetchMagnetStatuses() {
   const statusResponse = await axios.post(
     `${config.ALLDEBRID_API_BASE}/v4.1/magnet/status`,
     new URLSearchParams(),
@@ -36,7 +45,32 @@ async function buildLibrary(gen = libraryGen) {
     err.userMessage = err.message;
     throw err;
   }
-  const rawMagnets = statusResponse.data?.data?.magnets;
+  return statusResponse.data?.data?.magnets;
+}
+
+function getMagnetStatuses(fresh = false) {
+  if (!fresh && statusSnapshot && Date.now() - statusSnapshot.at < STATUS_CACHE_MS) {
+    return Promise.resolve(statusSnapshot.magnets);
+  }
+  if (statusRequest) return statusRequest;
+  const request = fetchMagnetStatuses().then(raw => {
+    if (!raw || typeof raw !== "object") return null;
+    const magnets = Array.isArray(raw) ? raw : [raw];
+    if (statusRequest === request) {
+      statusSnapshot = { at: Date.now(), magnets };
+      const states = new Map(magnets.filter(m => m?.id != null).map(m => [String(m.id), Number(m.statusCode ?? 0)]));
+      cleanupFinishedDownloads(states);
+    }
+    return magnets;
+  }).finally(() => {
+    if (statusRequest === request) statusRequest = null;
+  });
+  statusRequest = request;
+  return request;
+}
+
+async function buildLibrary(gen = libraryGen) {
+  const rawMagnets = await getMagnetStatuses(true);
   const listKnown = !!rawMagnets && typeof rawMagnets === "object"; // поля нет — это не «облако пусто»
   const magnets = Array.isArray(rawMagnets) ? rawMagnets : (rawMagnets && typeof rawMagnets === "object" ? [rawMagnets] : []);
   const normalized = magnets
@@ -58,15 +92,34 @@ async function buildLibrary(gen = libraryGen) {
   let cacheChanged = false;
 
   for (const m of normalized) {
-    if (isReady(m) && treeCache.has(m.id)) {
-      m.files = treeCache.get(m.id);
-      continue;
-    }
-    m.files = fetched.get(m.id) || [];
-    if (isReady(m) && m.files.length) {
+    const cached = isReady(m) && treeCache.get(m.id);
+    m.files = cached || fetched.get(m.id) || [];
+    if (!cached && isReady(m) && m.files.length) {
       treeCache.set(m.id, m.files);
       cacheChanged = true;
     }
+    const ai = require("./aititle").resultFor(m.id);
+    const collection = collectionOf(m, ai);
+    const name = m.name === `Magnet ${m.id}` ? null : m.name;
+    let cid = null;
+    let year = null;
+    if (!collection) {
+      cid = ai?.status === "accepted" ? ai.canonical_id : null;
+      const mainVideo = videoFiles(m.files).reduce(
+        (best, file) => (!best || (Number(file.size) || 0) > (Number(best.size) || 0) ? file : best),
+        null
+      );
+      const mainName = mainVideo?.path ? mainVideo.path.split(/[/\\]/).at(-1) : mainVideo?.name;
+      year = (ai?.status === "accepted" ? ai.year : null)
+        || releaseYear(mainName)
+        || releaseYear(name)
+        || releaseYear(mainVideo?.path);
+    }
+    m.tid = resolveTid(identify({
+      magnetId: m.id, cid, name, kind: releaseKind(m, ai), year,
+      trustedYear: ai?.status === "accepted" && ai.kind === "movie" ? Number(ai.year) : null,
+      skipRaw: collection
+    }));
   }
 
   // Forget trees of magnets that were deleted from the account.
@@ -79,12 +132,7 @@ async function buildLibrary(gen = libraryGen) {
   }
   if (cacheChanged) persistTreeCache();
 
-  // The «two downloads per IP» slots of torrents that finished, failed or are gone (the app that added them may have
-  // stopped asking for their status long ago: closed, or the PC gives up after ~30 minutes).
-  // Not from an answer asked for before a change: a torrent added meanwhile is missing from it.
-  const states = new Map(normalized.map(m => [String(m.id), m.statusCode]));
   if (listKnown && gen === libraryGen) {
-    cleanupFinishedDownloads(states);
     // Автоочистка (не чаще раза в час) — в фоне: ответ библиотеки её не ждёт, следующий уже без удалённых
     require("./cleanup").maybeSweep(normalized, libraryChanged).catch(err => console.warn("[cleanup]", err.message));
   }
@@ -92,25 +140,39 @@ async function buildLibrary(gen = libraryGen) {
   return { ok: true, total: normalized.length, magnets: normalized };
 }
 
+function startLibraryFetch() {
+  if (!libraryInflight) {
+    const gen = libraryGen;
+    const job = buildLibrary(gen)
+      .then(d => {
+        const now = Date.now();
+        libraryLastGood = d;
+        libraryLastGoodAt = now;
+        libraryLastGoodGen = gen;
+        if (gen === libraryGen) libraryFresh = { at: now, data: d };
+        return d;
+      })
+      .finally(() => {
+        if (libraryInflight === job) libraryInflight = null;
+      });
+    libraryInflight = job;
+  }
+  return libraryInflight;
+}
+
 async function getLibrary() {
-  if (libraryFresh && Date.now() - libraryFresh.at < config.LIBRARY_CACHE_MS) {
+  const now = Date.now();
+  if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
     return { data: libraryFresh.data, stale: false };
   }
+  // Stale-while-revalidate: если локальных изменений (добавить/удалить раздачу) не было и последний снимок
+  // ещё свежий (до LIBRARY_STALE_MS), отдаём его клиенту сразу, а AllDebrid опрашиваем в фоне.
+  if (libraryLastGood && libraryLastGoodGen === libraryGen && now - libraryLastGoodAt < config.LIBRARY_STALE_MS) {
+    startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
+    return { data: libraryLastGood, stale: false };
+  }
   try {
-    if (!libraryInflight) {
-      const gen = libraryGen;
-      const job = buildLibrary(gen)
-        .then(d => {
-          if (gen === libraryGen) libraryFresh = { at: Date.now(), data: d };
-          return d;
-        })
-        .finally(() => {
-          if (libraryInflight === job) libraryInflight = null;
-        });
-      libraryInflight = job;
-    }
-    const data = await libraryInflight;
-    libraryLastGood = data;
+    const data = await startLibraryFetch();
     return { data, stale: false };
   } catch (err) {
     console.error("Не удалось получить медиатеку:", err.message);
@@ -121,8 +183,41 @@ async function getLibrary() {
   }
 }
 
+async function getCachedLibrary() {
+  const now = Date.now();
+  if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
+    return { data: libraryFresh.data, stale: false };
+  }
+  if (libraryLastGood) {
+    if (!libraryFresh || libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_CACHE_MS) {
+      startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
+    }
+    return { data: libraryLastGood, stale: libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_STALE_MS };
+  }
+  return getLibrary();
+}
+
+function watchMagnet(id) {
+  id = Number(id);
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  return libraryLastGood?.magnets.find(magnet => magnet.id === id)
+    || (treeCache.has(id) ? { id, files: treeCache.get(id) } : null);
+}
+
+function magnetTid(magnet, ai) {
+  const key = "magnet:" + magnet.id;
+  const resolved = resolveTid(key);
+  // An accepted title can replace an alias after the library snapshot was built.
+  if (resolved !== key || (ai?.status === "accepted" && ai.canonical_id && ai.kind !== "collection")) return resolved;
+  return resolveTid(magnet.tid || key);
+}
+
 module.exports = {
+  watchMagnet,
+  magnetTid,
   libraryChanged,
   buildLibrary,
-  getLibrary
+  getLibrary,
+  getCachedLibrary,
+  getMagnetStatuses
 };

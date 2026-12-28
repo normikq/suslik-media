@@ -83,6 +83,30 @@ const QString KEY = S("42|a.mkv");
 class PartyTest : public QObject {
     Q_OBJECT
 private slots:
+    void roomWatchActivityDoesNotChangePlaybackState() {
+        auto snapshot = room();
+        const auto activity = testutil::json(R"json({
+            "current":{"key":"42|Season 1/e01.mkv","name":"Episode",
+                       "viewers":[{"name":"Alice","watched":true,"score":9}]},
+            "candidates":[{"key":"57|Film.mkv","name":"Film","viewers":[{"name":"Alice","score":7}]}]
+        })json");
+        snapshot.insert(S("watch_activity"), activity);
+        const auto entered = PartyRoom{}.merge(PartyProtocol::parseRoom(snapshot));
+        QCOMPARE(entered.watchActivity.current.viewers.first().score, 9);
+        QCOMPARE(entered.watchActivity.candidates.first().viewers.first().score, 7);
+        const auto update = PartyProtocol::parseEvent(S(R"json({
+            "event":"watch_activity",
+            "data":{"current":{"key":"42|Season 1/e01.mkv","viewers":[]},"candidates":[]}
+        })json"));
+        QVERIFY(update.has_value());
+        const auto next = entered.reduce(*update);
+        QVERIFY(next.watchActivity.current.viewers.isEmpty());
+        QVERIFY(next.watchActivity.candidates.isEmpty());
+        QCOMPARE(next.file->key, entered.file->key);
+        QCOMPARE(next.state.seq, entered.state.seq);
+        QCOMPARE(next.members.size(), entered.members.size());
+    }
+
     // ---- PartyTest.kt ----
     void clockOffset() {
         PartyClock c;

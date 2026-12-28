@@ -5,19 +5,20 @@ const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { clientIp } = require("../utils/helpers");
 const { deviceId } = require("../middleware/auth");
+const stats = require("./stats");
 
 // Limit each client IP (or Discord user) to two unfinished magnet/torrent submissions.
 // This is process-local; use a shared store if running multiple Node workers/instances.
 const MAX_ACTIVE_DOWNLOADS_PER_IP = 2;
 const activeDownloadsByIp = new Map(); // ip -> { ids: Set<string>, pending: number }
-const downloadOwnerById = new Map(); // magnet id -> ip
+const slotKeysByDownloadId = new Map(); // magnet id -> Set of IPs or Discord user IDs
 
 // ---- Владелец раздачи ------------------------------------------------------------------------
 // Кто добавил magnet/torrent в библиотеку, тот один и может его удалить/отменить. Устройство определяется
 // долгоживущим cookie "sdev" (случайный токен; IP меняется при переходе Wi-Fi <-> мобильная сеть, поэтому
 // на него нельзя опираться). Записи без владельца (добавлены раньше или напрямую в AllDebrid) удалять может любой.
 // Отключить проверку: OWNER_LOCK=false.
-const magnetOwners = new Map(); // magnet id -> { dev, ip, at }
+const magnetOwners = new Map(); // magnet id -> { dev, ip, at, submittedName? }
 try {
   for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(config.OWNERS_FILE, "utf8")))) {
     if (v && typeof v.dev === "string") magnetOwners.set(k, v);
@@ -32,11 +33,21 @@ function setLibraryChangedHook(fn) {
   if (typeof fn === "function") libraryChangedHook = fn;
 }
 
-function recordOwner(id, dev, ip) {
+function recordOwner(id, dev, ip, submittedName) {
   if (id === undefined || id === null) return;
+  const key = String(id);
+  const name = typeof submittedName === "string" ? submittedName.trim().slice(0, 400) : "";
   // Уже известная раздача (AllDebrid вернул тот же id на повторное добавление): владелец остаётся прежним
-  if (magnetOwners.has(String(id))) return;
-  magnetOwners.set(String(id), { dev, ip, at: Date.now() });
+  const owner = magnetOwners.get(key);
+  if (owner) {
+    if (owner.dev === dev && !owner.submittedName && name) {
+      owner.submittedName = name;
+      persistOwners();
+    }
+    return;
+  }
+  magnetOwners.set(key, { dev, ip, at: Date.now(), ...(name && { submittedName: name }) });
+  stats.onAction(dev, "add_magnet", "magnet:" + id);
   if (magnetOwners.size > 5000) {
     for (const k of [...magnetOwners.keys()].slice(0, magnetOwners.size - 5000)) {
       magnetOwners.delete(k);
@@ -100,6 +111,11 @@ function ownedBy(owner) {
   return out;
 }
 
+function submittedDownloadName(id) {
+  const name = magnetOwners.get(String(id))?.submittedName;
+  return typeof name === "string" ? name : undefined;
+}
+
 // Первый вход через Discord: раздачи, добавленные с этого устройства, переходят пользователю
 function adoptOwners(fromDev, toUser) {
   if (!fromDev || fromDev === toUser) return 0;
@@ -122,13 +138,14 @@ function cleanupIpState(ip, state) {
 
 function releaseTrackedDownload(id) {
   const key = String(id);
-  const ip = downloadOwnerById.get(key);
-  if (!ip) return;
-  downloadOwnerById.delete(key);
-  const state = activeDownloadsByIp.get(ip);
-  if (state) {
+  const slotKeys = slotKeysByDownloadId.get(key);
+  if (!slotKeys) return;
+  slotKeysByDownloadId.delete(key);
+  for (const slotKey of slotKeys) {
+    const state = activeDownloadsByIp.get(slotKey);
+    if (!state) continue;
     state.ids.delete(key);
-    cleanupIpState(ip, state);
+    cleanupIpState(slotKey, state);
   }
 }
 
@@ -146,19 +163,21 @@ function reserveDownloadSlot(req, res) {
   let completed = false;
   return {
     dev,
-    attach(id, ready) {
+    attach(id, ready, { restarting = false, submittedName } = {}) {
       if (completed) return;
       completed = true;
       state.pending = Math.max(0, state.pending - 1);
-      recordOwner(id, dev, ip);
-      // Добавленное попадает и в общую библиотеку, и в «Мои фильмы» — любым путём: magnet, torrent, поиск.
-      // (require внутри: shelf сам зависит от этого модуля)
-      if (id !== undefined && id !== null) require("./shelf").setOnShelf(dev, id, true);
+      if (!restarting) {
+        recordOwner(id, dev, ip, submittedName);
+        // require внутри: shelf сам зависит от этого модуля.
+        if (id !== undefined && id !== null) require("./shelf").setOnShelf(dev, id, true);
+      }
       libraryChangedHook(); // a library answer already on its way does not know this torrent: it must not free the slot
       if (!ready && id !== undefined && id !== null) {
         const key = String(id);
         state.ids.add(key);
-        downloadOwnerById.set(key, slotKey);
+        if (!slotKeysByDownloadId.has(key)) slotKeysByDownloadId.set(key, new Set());
+        slotKeysByDownloadId.get(key).add(slotKey);
       }
       cleanupIpState(slotKey, state);
     },
@@ -172,7 +191,7 @@ function reserveDownloadSlot(req, res) {
 }
 
 function cleanupFinishedDownloads(states) {
-  for (const id of [...downloadOwnerById.keys()]) {
+  for (const id of [...slotKeysByDownloadId.keys()]) {
     if (!states.has(id) || states.get(id) >= 4) releaseTrackedDownload(id);
   }
 }
@@ -188,6 +207,7 @@ module.exports = {
   deleteOwner,
   adoptOwners,
   ownedBy,
+  submittedDownloadName,
   releaseTrackedDownload,
   reserveDownloadSlot,
   cleanupFinishedDownloads,

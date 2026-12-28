@@ -101,16 +101,16 @@ const RE EXTRAS = rx(QStringLiteral(
     R"((?:^|/)(?:extras?|bonus|featurettes?|behind[ ._-]?the[ ._-]?scenes|trailers?|доп[^/]*|бонус[^/]*|допы)(?:/|$))"), true);
 const RE BLURAY_DIR = rx(QStringLiteral(R"((?:^|/)(?:BDMV|STREAM|VIDEO_TS)(?:/|$))"), true);
 
-const RE EXT = rx(QStringLiteral(R"(\.[a-z0-9]{2,5}$)"), true);
+const RE EXT = rx(QStringLiteral(R"(\.(?!\d{4}$)[a-z0-9]{2,5}$)"), true);
 const RE TAGS = rx(QStringLiteral(
     R"(\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$)"), true);
-const RE YEAR_TAIL = rx(QStringLiteral(R"(\b(19|20)\d{2}\b.*$)"));
+const RE YEAR_TOKEN = rx(QStringLiteral(R"((?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?![\p{L}\p{N}]))"));
 
 const RE SEASON_NOISE = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}]))"), true);
 const RE NON_WORD = rx(QStringLiteral(R"([^\p{L}\p{N}]+)"));
 
-const RE YEAR_IN_NAME = rx(QStringLiteral(R"(\b(19\d{2}|20\d{2})\b)"));
+const RE YEAR_IN_NAME = rx(QStringLiteral(R"((?<!\d)(19\d{2}|20\d{2})(?!\d))"));
 const RE YEAR_BRACKETED = rx(QStringLiteral(R"([(\[{](19\d{2}|20\d{2})[)\]}])"));
 const RE SEASON_RANGE_REGEX = rx(QStringLiteral(
     R"((?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*)"), true);
@@ -123,6 +123,21 @@ const RE AUDIO_EXT = rx(QStringLiteral(R"(\.(mka|ac3|eac3|dts|aac|flac|mp3|m4a|o
 constexpr int MAX_FILM_QUERIES = 6;
 
 int latestYear() { return QDate::currentDate().year() + 2; }
+
+QRegularExpressionMatch releaseYearMatch(const QString &name) {
+    auto bracketed = YEAR_BRACKETED.globalMatch(name);
+    while (bracketed.hasNext()) {
+        const auto match = bracketed.next();
+        if (match.captured(1).toInt() <= latestYear()) return match;
+    }
+    auto tokens = YEAR_TOKEN.globalMatch(name);
+    while (tokens.hasNext()) {
+        const auto match = tokens.next();
+        if (match.captured(1).toInt() <= latestYear() && !name.left(match.capturedStart()).trimmed().isEmpty())
+            return match;
+    }
+    return {};
+}
 
 /// Естественный порядок: «Episode 2» раньше «Episode 10» (как localeCompare с numeric: true).
 int naturalCompare(const QString &a, const QString &b) {
@@ -362,12 +377,27 @@ QString titleOf(const Magnet &m) {
     return cleanTitle(m.name);
 }
 
-QStringList posterQueriesOf(const Magnet &m, const QString &base) {
+QStringList posterQueriesOf(const Magnet &m, const QString &base, const Playable &playable) {
+    const AiTitle *ai = m.acceptedAi();
+    const auto aiQuery = ai ? ai->posterQuery() : std::nullopt;
+    if (ai && ai->kind == QStringLiteral("movie") && ai->year) {
+        const QString localized = QStringLiteral("%1 (%2)").arg(base).arg(*ai->year);
+        if (aiQuery && *aiQuery != localized) return {*aiQuery, localized};
+        return {localized};
+    }
+    const auto main = mainVideo(m);
+    const QString mainName = main ? fileRawName(*main) : QString();
+    std::optional<int> year;
+    if ((!ai || !ai->year) && playable.isMovie() && !isBlank(base)) {
+        year = extractYear(m.name);
+        if (!year) year = extractYear(mainName);
+    }
     QStringList out;
-    if (const AiTitle *ai = m.acceptedAi())
-        if (auto q = ai->posterQuery()) out << *q;
+    if (year) out << QStringLiteral("%1 (%2)").arg(aiQuery.value_or(base)).arg(*year);
+    else if (aiQuery) out << *aiQuery;
     out << base;
-    if (auto main = mainVideo(m)) out << cleanTitle(fileRawName(*main));
+    if (year && aiQuery) out << *aiQuery;
+    if (main) out << cleanTitle(mainName);
     out.removeDuplicates();
     return out;
 }
@@ -510,6 +540,7 @@ QList<Magnet> parseLibrary(const QJsonObject &json) {
         g.name = ifBlank(optString(m, QStringLiteral("name")), QStringLiteral("Magnet %1").arg(g.id));
         g.status = optString(m, QStringLiteral("status"));
         g.statusCode = int(optLong(m, QStringLiteral("statusCode")));
+        g.tid = m.value(QStringLiteral("tid")).toString();
         g.size = optLong(m, QStringLiteral("size"));
         g.downloaded = optLong(m, QStringLiteral("downloaded"));
         g.canRemove = optBool(m, QStringLiteral("canRemove"), true);
@@ -752,7 +783,8 @@ Playable applyAiTitle(const Playable &p, const Magnet &m) {
 QString cleanTitle(const QString &value) {
     QString s = replaced(replaced(ifBlank(value, QStringLiteral("Untitled")), EXT, QString()), DOTS, QStringLiteral(" "));
     s = replaced(s, TAGS, QString());
-    s = replaced(replaced(replaced(s, YEAR_TAIL, QStringLiteral(" ")), BRACKETS, QStringLiteral(" ")), SPACES, QStringLiteral(" ")).trimmed();
+    if (const auto year = releaseYearMatch(s); year.hasMatch()) s.truncate(year.capturedStart());
+    s = replaced(replaced(s, BRACKETS, QStringLiteral(" ")), SPACES, QStringLiteral(" ")).trimmed();
     return ifBlank(s, replaced(value, DOTS, QStringLiteral(" ")).trimmed());
 }
 
@@ -805,7 +837,7 @@ LibraryItem LibraryItem::withAiTitle(const std::optional<AiTitle> &ai) const {
     out.m.aiTitle = ai;
     out.baseTitle = titleOf(out.m);
     out.playable = buildPlayable(out.m);
-    out.posterQueries = posterQueriesOf(out.m, out.baseTitle);
+    out.posterQueries = posterQueriesOf(out.m, out.baseTitle, out.playable);
     out.searchText = searchTextOf(out.m);
     return out;
 }
@@ -815,9 +847,72 @@ QList<LibraryItem> prepareItems(const QList<Magnet> &list) {
     out.reserve(list.size());
     for (const Magnet &m : list) {
         const QString base = titleOf(m);
-        out << LibraryItem{m, buildPlayable(m), base, posterQueriesOf(m, base), searchTextOf(m)};
+        const Playable playable = buildPlayable(m);
+        out << LibraryItem{m, playable, base, posterQueriesOf(m, base, playable), searchTextOf(m)};
     }
     return out;
+}
+
+namespace {
+QString searchNorm(const QString &s) {
+    static const QRegularExpression sep(QStringLiteral(R"([._\-–—:;,!?'"«»()\[\]{}|/\\\s]+)"));
+    QString out = s.toLower();
+    out.replace(QChar(0x0451), QChar(0x0435)); // ё -> е
+    out.replace(sep, QStringLiteral(" "));
+    return out.trimmed();
+}
+
+QString translitFold(const QString &norm) {
+    QString out;
+    out.reserve(norm.size());
+    for (const QChar c : norm) {
+        switch (c.unicode()) {
+        case 0x0430: out += QLatin1Char('a'); break; // а
+        case 0x0431: out += QLatin1Char('b'); break; // б
+        case 0x0432: out += QLatin1Char('v'); break; // в
+        case 0x0433: out += QLatin1Char('g'); break; // г
+        case 0x0434: out += QLatin1Char('d'); break; // д
+        case 0x0435: case 0x0451: case 0x044D: out += QLatin1Char('e'); break; // е, ё, э
+        case 0x0436: out += QStringLiteral("zh"); break; // ж
+        case 0x0437: out += QLatin1Char('z'); break; // з
+        case 0x0438: out += QLatin1Char('i'); break; // и
+        case 0x0439: case 0x044B: out += QLatin1Char('y'); break; // й, ы
+        case 0x043A: out += QLatin1Char('k'); break; // к
+        case 0x043B: out += QLatin1Char('l'); break; // л
+        case 0x043C: out += QLatin1Char('m'); break; // м
+        case 0x043D: out += QLatin1Char('n'); break; // н
+        case 0x043E: out += QLatin1Char('o'); break; // о
+        case 0x043F: out += QLatin1Char('p'); break; // п
+        case 0x0440: out += QLatin1Char('r'); break; // р
+        case 0x0441: out += QLatin1Char('s'); break; // с
+        case 0x0442: out += QLatin1Char('t'); break; // т
+        case 0x0443: out += QLatin1Char('u'); break; // у
+        case 0x0444: out += QLatin1Char('f'); break; // ф
+        case 0x0445: out += QLatin1Char('h'); break; // х
+        case 0x0446: out += QStringLiteral("ts"); break; // ц
+        case 0x0447: out += QStringLiteral("ch"); break; // ч
+        case 0x0448: out += QStringLiteral("sh"); break; // ш
+        case 0x0449: out += QStringLiteral("sch"); break; // щ
+        case 0x044A: case 0x044C: break; // ъ, ь
+        case 0x044E: out += QStringLiteral("yu"); break; // ю
+        case 0x044F: out += QStringLiteral("ya"); break; // я
+        default: out += c; break;
+        }
+    }
+    out.replace(QStringLiteral("shch"), QStringLiteral("sch"));
+    out.replace(QStringLiteral("kh"), QStringLiteral("h"));
+    out.replace(QStringLiteral("yo"), QStringLiteral("e"));
+    return out;
+}
+} // namespace
+
+bool matchesLibrarySearch(const LibraryItem &item, const QString &displayTitle, const QString &query) {
+    const QString nq = searchNorm(query);
+    if (nq.isEmpty()) return true;
+    const QString hay = searchNorm(item.searchText + QLatin1Char('\n') + displayTitle);
+    if (hay.contains(nq)) return true;
+    const QString tq = translitFold(nq);
+    return !tq.isEmpty() && translitFold(hay).contains(tq);
 }
 
 QString seriesLine(const Playable &p) {
@@ -836,16 +931,12 @@ QString seriesLine(const Playable &p) {
 }
 
 std::optional<int> extractYear(const QString &name) {
-    if (const auto m = YEAR_BRACKETED.match(name); m.hasMatch())
-        if (const int y = m.captured(1).toInt(); y <= latestYear()) return y;
-    auto it = YEAR_IN_NAME.globalMatch(name);
-    while (it.hasNext())
-        if (const int y = it.next().captured(1).toInt(); y <= latestYear()) return y;
+    if (const auto match = releaseYearMatch(name); match.hasMatch()) return match.captured(1).toInt();
     return std::nullopt;
 }
 
 std::optional<int> releaseYear(const LibraryItem &item) {
-    if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->year) return ai->year;
+    if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->year && *ai->year <= latestYear()) return ai->year;
     if (auto y = extractYear(item.m.name)) return y;
     if (auto y = extractYear(item.baseTitle)) return y;
     for (const MFile &f : item.m.files)
@@ -1023,7 +1114,13 @@ QString versionLine(const LibraryItem &v, bool inSection) {
     return {};
 }
 
-std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(const QList<LibraryItem> &list, const PosterOf &posterOf) {
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf) {
+    return groupVersions(list, posterOf, VersionGrouping::SameEdition);
+}
+
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf, VersionGrouping grouping) {
     QHash<QString, int> byKey;       // ключ → номер группы
     QList<QList<LibraryItem>> groups;
     QList<LibraryItem> shown;
@@ -1033,13 +1130,15 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(c
         if (it.playable.isNone() || !it.m.ready() || isBlank(base)) { shown << it; continue; }
         const QString kind = it.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s");
         QString ed;
-        if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
-            const QString e = *ai->edition;
-            if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
-                e == QLatin1String("unrated") || e == QLatin1String("remastered"))
-                ed = e;
+        if (grouping == VersionGrouping::SameEdition || !it.playable.isMovie()) {
+            if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
+                const QString &e = *ai->edition;
+                if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
+                    e == QLatin1String("unrated") || e == QLatin1String("remastered"))
+                    ed = e;
+            }
+            if (ed.isEmpty()) ed = parseEdition(it.m.name);
         }
-        if (ed.isEmpty()) ed = parseEdition(it.m.name);
         const QString edKey = ed.isEmpty() ? QString() : (QLatin1Char('|') + ed);
         QStringList keys;
         if (posterOf)

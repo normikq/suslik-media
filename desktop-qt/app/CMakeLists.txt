@@ -18,7 +18,12 @@ qt_add_executable(suslik_media WIN32
   src/UrlScheme.cpp src/UrlScheme.h
   src/TitleBar.cpp src/TitleBar.h
   src/Library.cpp src/Library.h
+  src/RecapModel.cpp src/RecapModel.h
+  src/WatchListModel.cpp src/WatchListModel.h
+  src/HistoryModel.cpp src/HistoryModel.h
+  src/RatingsModel.cpp src/RatingsModel.h
   src/LibraryPage.cpp src/LibraryPage.h
+  src/DownloadsModel.cpp src/DownloadsModel.h
   src/ImageProvider.cpp src/ImageProvider.h src/PosterCache.h
   src/IconProvider.cpp src/IconProvider.h
   src/Ui.cpp src/Ui.h
@@ -29,6 +34,7 @@ qt_add_executable(suslik_media WIN32
   src/Updater.cpp src/Updater.h
   src/SearchModel.cpp src/SearchModel.h
   src/trackers/BrowserBridge.cpp src/trackers/BrowserBridge.h
+  src/trackers/KinozalClient.cpp src/trackers/KinozalClient.h
   src/trackers/RuTrackerClient.cpp src/trackers/RuTrackerClient.h
   src/trackers/TrackerSettingsModel.cpp src/trackers/TrackerSettingsModel.h
   src/party/Party.cpp src/party/Party.h

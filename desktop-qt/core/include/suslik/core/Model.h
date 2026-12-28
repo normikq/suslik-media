@@ -57,6 +57,8 @@ struct Magnet {
     std::optional<AiTitle> aiTitle;
     bool canAiTitle = false; ///< этот пользователь добавил готовую раздачу (или админ)
 
+    QString tid;
+
     bool ready() const { return statusCode == 4; }
     bool downloading() const { return statusCode < 4; }
     bool failed() const { return statusCode >= 5; }
@@ -171,6 +173,8 @@ QString tileTitle(const LibraryItem &item, const std::function<std::optional<QSt
 QString episodeLabel(const QString &base, const Season &s, const Episode &e);
 std::optional<Season> watchedSeason(const LibraryItem &item, const QString &path);
 QList<LibraryItem> prepareItems(const QList<Magnet> &list);
+/// Поиск по медиатеке: с нормализацией разделителей/«ё» и транслитом («завод 2018» находит «Zavod_2018_...»).
+bool matchesLibrarySearch(const LibraryItem &item, const QString &displayTitle, const QString &query);
 /// «Сезоны 1–3 · 24 серии» (или «3 фильма» для сборника).
 QString seriesLine(const Playable &series);
 
@@ -216,7 +220,11 @@ struct SeasonOptions {
 QList<SeasonOptions> seriesSeasons(const QList<LibraryItem> &versions);
 
 /// Один фильм или сериал, добавленный несколько раз: одна плитка. second — id показанного → все версии по порядку.
-std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(const QList<LibraryItem> &list, const PosterOf &posterOf = {});
+enum class VersionGrouping { SameEdition, AllMovieEditions };
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf = {});
+std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
+    const QList<LibraryItem> &list, const PosterOf &posterOf, VersionGrouping grouping);
 
 QList<MFile> subtitlesFor(const Magnet &m, const MFile &video);
 QList<MFile> externalAudioFor(const Magnet &m, const MFile &video);

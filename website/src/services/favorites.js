@@ -7,6 +7,8 @@ const { deviceId } = require("../middleware/auth");
 const { removeChecker, ownerChecker, isLibraryAdmin } = require("./downloads");
 const aiTitle = require("./aititle");
 const { shelfOf } = require("./shelf");
+const stats = require("./stats");
+const { magnetTid } = require("./library");
 
 // ---- Избранное -------------------------------------------------------------------------------
 // У каждого владельца своё избранное: отмеченные раздачи показываются в библиотеке первыми.
@@ -40,7 +42,7 @@ function favoriteIds(owner) {
 // Для каждого устройства свои права: кнопка «Отменить/Удалить» показывается только владельцу раздачи.
 function withRemovable(data, req) {
   const fav = favoritesOf(req);
-  const mine = shelfOf(req);
+  const mine = shelfOf(req, data.magnets || []);
   const canRemove = removeChecker(req);
   const ai = aiTitle.enabled();
   const added = ai ? ownerChecker(req) : () => false;
@@ -53,6 +55,7 @@ function withRemovable(data, req) {
       const suggested = aiTitle.resultFor(m.id);
       return {
         ...m,
+        tid: magnetTid(m, suggested),
         canRemove: canRemove(m.id, m.statusCode),
         favorite: Boolean(fav && fav.has(String(m.id))),
         mine: Boolean(mine && mine.has(String(m.id))), // в «Моих фильмах» (services/shelf.js)
@@ -72,6 +75,7 @@ function setFavorite(dev, id, on) {
     favorites.set(dev, set);
   }
   if (on) {
+    if (!set.has(id)) stats.onAction(dev, "favorite", "magnet:" + id);
     set.add(id);
     if (set.size > 2000) set.delete(set.values().next().value);
   } else {

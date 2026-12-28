@@ -16,6 +16,15 @@ class TrackerSettingsModel : public QObject {
     Q_PROPERTY(bool rtParty READ rtParty WRITE setRtParty NOTIFY changed)
     Q_PROPERTY(QString rtUrl READ rtUrl WRITE setRtUrl NOTIFY changed)
     Q_PROPERTY(QString rtCookie READ rtCookie WRITE setRtCookie NOTIFY changed)
+    Q_PROPERTY(bool kzEnabled READ kzEnabled WRITE setKzEnabled NOTIFY changed)
+    Q_PROPERTY(QString kzUrl READ kzUrl WRITE setKzUrl NOTIFY changed)
+    Q_PROPERTY(QString kzCookie READ kzCookie WRITE setKzCookie NOTIFY changed)
+    Q_PROPERTY(bool kzBusy READ kzBusy NOTIFY changed)
+    Q_PROPERTY(QString kzBrowserStatus READ kzBrowserStatus NOTIFY changed)
+    Q_PROPERTY(int kzBrowserStatusKind READ kzBrowserStatusKind NOTIFY changed)
+    Q_PROPERTY(bool kzTesting READ kzTesting NOTIFY changed)
+    Q_PROPERTY(QString kzTestStatus READ kzTestStatus NOTIFY changed)
+    Q_PROPERTY(bool kzTestOk READ kzTestOk NOTIFY changed)
     Q_PROPERTY(QVariantList browsers READ browsers NOTIFY changed)
     Q_PROPERTY(bool scanned READ scanned NOTIFY changed)
     Q_PROPERTY(int selected READ selected WRITE setSelected NOTIFY changed)
@@ -46,6 +55,18 @@ public:
     QString rtCookie() const { return m_rtCookie; }
     /// Ввод руками: источник cookie забывается.
     void setRtCookie(const QString &c);
+    bool kzEnabled() const { return m_kzEnabled; }
+    void setKzEnabled(bool on);
+    QString kzUrl() const { return m_kzUrl; }
+    void setKzUrl(const QString &u) { m_kzUrl = u; emit changed(); }
+    QString kzCookie() const { return m_kzCookie; }
+    void setKzCookie(const QString &c);
+    bool kzBusy() const { return m_kzBusy; }
+    QString kzBrowserStatus() const { return m_kzBrowserStatus; }
+    int kzBrowserStatusKind() const { return m_kzBrowserStatusKind; }
+    bool kzTesting() const { return m_kzTesting; }
+    QString kzTestStatus() const { return m_kzTestStatus; }
+    bool kzTestOk() const { return m_kzTestOk; }
     QVariantList browsers() const;
     bool scanned() const { return m_scanned; }
     int selected() const { return m_selected; }
@@ -71,6 +92,9 @@ public:
     /// «Вставить» cookie из буфера обмена.
     Q_INVOKABLE void paste(const QString &clip);
     Q_INVOKABLE void test();
+    Q_INVOKABLE void captureKinozal();
+    Q_INVOKABLE void pasteKinozal(const QString &clip);
+    Q_INVOKABLE void testKinozal();
     Q_INVOKABLE void toggleSource(const QString &id);
     Q_INVOKABLE void enableAll();
     Q_INVOKABLE void onlyRussian();
@@ -83,9 +107,18 @@ signals:
 private:
     void saveAll();
     void captured(BrowserType t, const QString &cookie);
+    void capturedKinozal(BrowserType t, const QString &cookie);
 
     bool m_rtEnabled = false;
     QString m_rtUrl, m_rtCookie;
+    bool m_kzEnabled = false;
+    QString m_kzUrl, m_kzCookie;
+    bool m_kzBusy = false;
+    QString m_kzBrowserStatus;
+    int m_kzBrowserStatusKind = 2;
+    bool m_kzTesting = false;
+    QString m_kzTestStatus;
+    bool m_kzTestOk = false;
     QList<DetectedBrowser> m_browsers;
     bool m_scanned = false;
     int m_selected = -1;

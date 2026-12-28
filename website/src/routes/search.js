@@ -37,7 +37,7 @@ router.post("/api/search/add", requireLogin, apiLimiter, async (req, res) => {
     if (r.magnet) attempts.push(() => adUploadMagnet(r.magnet));
     if (r.lazy) {
       attempts.push(async () => {
-        // closed trackers (rutracker/kinozal): magnet from the topic page / info hash
+        // closed trackers (rutracker/nnmclub): magnet from the topic page / info hash
         const lz = await torrentSearch.resolveLazy(r);
         if (!lz.magnet) throw adFail(502, "Не удалось получить magnet-ссылку со страницы раздачи.");
         return adUploadMagnet(lz.magnet);
@@ -64,7 +64,7 @@ router.post("/api/search/add", requireLogin, apiLimiter, async (req, res) => {
       }
     }
     if (!item) throw lastErr || adFail(400, "У этого результата нет magnet-ссылки или торрент-файла.");
-    slot.attach(item.id, Boolean(item.ready) || Number(item.statusCode) === 4);
+    slot.attach(item.id, Boolean(item.ready) || Number(item.statusCode) === 4, { submittedName: r.title });
     const hash = typeof item.hash === "string" ? item.hash.trim().toLowerCase() : r.infoHash || null;
     const sha256 = hash ? crypto.createHash("sha256").update(hash).digest("hex") : null;
     res.json({ ok: true, id: item.id, name: item.name || r.title, ready: Boolean(item.ready), hash, sha256 });

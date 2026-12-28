@@ -35,6 +35,15 @@ const loginLimiter = rateLimit({
   message: { error: "Слишком много попыток входа. Попробуйте позже." }
 });
 
+const userMutationLimiter = rateLimit({
+  keyGenerator: req => req.user.id,
+  windowMs: 60_000,
+  limit: 45,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  handler: (req, res, next, options) => res.status(options.statusCode).json({ error: "Слишком много изменений. Подождите минуту." })
+});
+
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   // Status polling and library refreshes are frequent; keep this above normal UI usage.
@@ -180,6 +189,7 @@ const activityAuthLimiter = rateLimit({
 });
 
 module.exports = {
+  userMutationLimiter,
   activityAuthLimiter,
   deviceAuthLimiter,
   devicePollLimiter,

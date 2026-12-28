@@ -64,17 +64,6 @@ QString seasonChip(const Season &s) {
 }
 } // namespace
 
-QString itemYear(const LibraryItem &item) {
-    static const QRegularExpression re(S("\\b(19\\d{2}|20\\d{2})\\b"));
-    auto m = re.match(item.m.name);
-    if (m.hasMatch()) return m.captured(0);
-    for (const MFile &f : item.m.files) {
-        m = re.match(f.name);
-        if (m.hasMatch()) return m.captured(0);
-    }
-    return S("2024");
-}
-
 std::pair<QString, QString> itemSpecs(
     const LibraryItem &item,
     const std::optional<QString> &media,
@@ -152,7 +141,53 @@ QStringList collapseTags(const QStringList &all) {
     return out;
 }
 
-LibraryPage::LibraryPage(QObject *parent) : QObject(parent) {}
+int LibraryTiles::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : int(m_tiles.size());
+}
+
+QVariant LibraryTiles::data(const QModelIndex &index, int role) const {
+    if (role != TileRole || !checkIndex(index, CheckIndexOption::IndexIsValid)) return {};
+    return m_tiles.at(index.row());
+}
+
+QHash<int, QByteArray> LibraryTiles::roleNames() const {
+    return {{TileRole, "film"}};
+}
+
+void LibraryTiles::update(QList<QVariantMap> tiles) {
+    const auto idOf = [](const QVariantMap &tile) { return tile.value(S("id")).toLongLong(); };
+    QSet<qint64> ids;
+    for (const auto &tile : std::as_const(tiles)) ids.insert(idOf(tile));
+    for (int row = int(m_tiles.size()) - 1; row >= 0; --row) {
+        if (ids.contains(idOf(m_tiles[row]))) continue;
+        beginRemoveRows({}, row, row);
+        m_tiles.removeAt(row);
+        endRemoveRows();
+    }
+
+    for (int row = 0; row < tiles.size(); ++row) {
+        const auto id = idOf(tiles[row]);
+        int old = row;
+        while (old < m_tiles.size() && idOf(m_tiles[old]) != id) ++old;
+        if (old == m_tiles.size()) {
+            beginInsertRows({}, row, row);
+            m_tiles.insert(row, std::move(tiles[row]));
+            endInsertRows();
+        } else {
+            if (old != row) {
+                beginMoveRows({}, old, old, {}, row);
+                m_tiles.move(old, row);
+                endMoveRows();
+            }
+            if (m_tiles[row] != tiles[row]) {
+                m_tiles[row] = std::move(tiles[row]);
+                emit dataChanged(index(row), index(row), {TileRole});
+            }
+        }
+    }
+}
+
+LibraryPage::LibraryPage(QObject *parent) : QObject(parent), m_tiles(this) {}
 
 void LibraryPage::setLibrary(Library *l) {
     if (m_lib == l) return;
@@ -219,8 +254,10 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     QVariantMap t;
     t[S("id")] = m.id;
     t[S("title")] = m_lib->titleOf(item);
-    t[S("subtitle")] = itemYear(item) + S(" • ") + m_lib->typeLabel(item);
     t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries);
+    const QString year = m_lib->yearOf(item);
+    const QString type = m_lib->typeLabel(item);
+    t[S("subtitle")] = year.isEmpty() ? type : year + S(" • ") + type;
     t[S("ready")] = m.ready();
     t[S("downloading")] = m.downloading();
     t[S("progress")] = m.progress();
@@ -310,17 +347,19 @@ QList<LibraryItem> LibraryPage::group(qint64 id) const {
 void LibraryPage::rebuild() {
     if (!m_lib) return;
     const QList<LibraryItem> &all = m_lib->items();
-    // поиск, «только готовые», категория
-    const QString q = m_query.trimmed().toLower();
+    // Загрузки показаны в отдельном разделе, медиатека содержит готовые раздачи.
+    const QString q = m_query.trimmed();
     QList<LibraryItem> list;
     for (const auto &i : all) {
         if (m_mine && !i.m.mine) continue;
-        if (!q.isEmpty() && !i.searchText.contains(q) && !m_lib->titleOf(i).toLower().contains(q)) continue; // «дюна» находит «Dune.2021»
-        if (m_onlyReady && !i.m.ready()) continue;
+        if (!q.isEmpty() && !matchesLibrarySearch(i, m_lib->titleOf(i), q)) continue; // «дюна» → «Dune.2021», «завод» → «Zavod_2018»
+        if (!i.m.ready()) continue;
         if (m_category != 0 && int(m_lib->category(i)) != m_category) continue;
         list << i;
     }
-    m_emptyMine = m_mine && list.isEmpty();
+    m_emptyMine = m_mine && std::none_of(all.cbegin(), all.cend(), [](const LibraryItem &item) {
+        return item.m.mine && item.m.ready();
+    });
     // избранные первыми, дальше по выбранному порядку
     QHash<qint64, QString> titles;
     if (m_sortBy == 0)
@@ -329,21 +368,19 @@ void LibraryPage::rebuild() {
         if (a.m.favorite != b.m.favorite) return a.m.favorite;
         switch (m_sortBy) {
         case 0: return titles.value(a.m.id) < titles.value(b.m.id);
-        case 1: return a.m.id > b.m.id;
+        case 1: return false; // порядок ответа сервера: новые и передобавленные раздачи сверху
         case 2: return a.m.size > b.m.size;
         default: return false;
         }
     });
     // Один фильм, добавленный несколько раз, — одна плитка.
-    auto [shown, versionsOf] = groupVersions(list, [this](const LibraryItem &i) { return m_lib->posterPathOf(i); });
+    auto [shown, versionsOf] = groupVersions(list, [this](const LibraryItem &i) { return m_lib->posterPathOf(i); },
+                                             VersionGrouping::AllMovieEditions);
     m_versionsOf = versionsOf;
     m_total = int(shown.size());
     const int pageSize = m_viewMode == 0 ? m_columns * PAGE_ROWS : PAGE_ROWS * 4;
     m_pageCount = std::max(1, (m_total + pageSize - 1) / pageSize);
     m_page = std::clamp(m_page, 0, m_pageCount - 1);
-    m_tiles.clear();
-    for (int i = m_page * pageSize; i < std::min<int>(m_total, (m_page + 1) * pageSize); ++i)
-        m_tiles << tileOf(shown[i], m_versionsOf.value(shown[i].m.id));
     m_pageNumbers.clear();
     QList<int> nums;
     for (int n = 0; n < m_pageCount; ++n)
@@ -356,7 +393,15 @@ void LibraryPage::rebuild() {
     // «Продолжить просмотр»: только на «Главной», без поиска и категории
     m_continue.clear();
     if (!m_mine && q.isEmpty() && m_category == 0) {
-        struct E { QVariantMap map; qint64 at; QString groupKey; };
+        struct E {
+            QVariantMap map;
+            qint64 at;
+            QString groupKey;
+            const LibraryItem *item;
+            MFile target;
+            int heroSeason;
+            bool collection;
+        };
         std::vector<E> entries;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         const QSet<qint64> recent = m_lib->watchedSince(now - 60LL * 24 * 3600 * 1000);
@@ -399,21 +444,8 @@ void LibraryPage::rebuild() {
             e[S("path")] = target.path;
             e[S("label")] = label;
             e[S("fraction")] = fraction;
-            const QStringList queries = continueItemPosterQueries(item, target);
-            e[S("poster")] = m_lib->posterPath(queries);
             const auto season = watchedSeason(item, target.path);
-            const int heroSeason = season ? season->season : 0;
-            const auto hero = m_lib->heroFor(item, heroSeason, coll ? &target : nullptr);
-            e[S("backdrop")] = hero ? hero->backdrop : QString();
-            e[S("logo")] = hero ? hero->logo : QString();
-            e[S("overview")] = hero ? hero->overview : QString();
-            e[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
-            e[S("title")] = coll ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, target)) : m_lib->titleOf(item);
             QStringList chips;
-            if (hero && !hero->year.isEmpty()) chips << hero->year;
-            else if (!coll) {
-                if (const auto year = releaseYear(item)) chips << QString::number(*year);
-            }
             chips << m_lib->typeLabel(item);
             const auto films = collectionFilms(item);
             if (!films.isEmpty()) chips << filmCountRu(int(films.size()));
@@ -446,17 +478,39 @@ void LibraryPage::rebuild() {
             const auto vs = m_lib->versionsOf(item.m.id);
             const qint64 rootId = vs.isEmpty() ? item.m.id : vs.first().m.id;
             const QString groupKey = coll ? (QString::number(rootId) + QLatin1Char('|') + target.path) : QString::number(rootId);
-            entries.push_back({e, w.at, groupKey});
+            entries.push_back({std::move(e), w.at, groupKey, &item, std::move(target), season ? season->season : 0, coll});
         }
         std::stable_sort(entries.begin(), entries.end(), [](const E &a, const E &b) { return a.at > b.at; });
         QSet<QString> seenGroups;
-        for (const auto &entry : entries) {
+        for (auto &entry : entries) {
             if (seenGroups.contains(entry.groupKey)) continue;
             seenGroups.insert(entry.groupKey);
-            m_continue << entry.map;
+            const auto &item = *entry.item;
+            const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
+            auto &e = entry.map;
+            e[S("poster")] = m_lib->posterPath(continueItemPosterQueries(item, entry.target));
+            e[S("backdrop")] = hero ? hero->backdrop : QString();
+            e[S("logo")] = hero ? hero->logo : QString();
+            e[S("overview")] = hero ? hero->overview : QString();
+            e[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
+            e[S("title")] = entry.collection
+                ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, entry.target))
+                : m_lib->titleOf(item);
+            auto chips = e.value(S("chips")).toStringList();
+            if (hero && !hero->year.isEmpty()) chips.prepend(hero->year);
+            else if (!entry.collection) {
+                if (const auto year = releaseYear(item)) chips.prepend(QString::number(*year));
+            }
+            e[S("chips")] = chips;
+            m_continue << std::move(e);
             if (m_continue.size() >= 4) break;
         }
     }
+    // Баннеры первого экрана получают очередь сетевых запросов раньше плиток.
+    QList<QVariantMap> tiles;
+    for (int i = m_page * pageSize; i < std::min<int>(m_total, (m_page + 1) * pageSize); ++i)
+        tiles << tileOf(shown[i], m_versionsOf.value(shown[i].m.id));
+    m_tiles.update(std::move(tiles));
     emit resultChanged();
 }
 
@@ -545,10 +599,15 @@ void LibraryPage::open(qint64 id) {
             chooseVersion(preferredId);
             return;
         }
-        QVariantList ids;
-        for (const auto &v : vs) ids << v.m.id;
-        emit versionsRequested(vs.first().baseTitle, ids);
-        return;
+        // Фильм ранее не открывался — открываем карточку фильма (в ней есть выбор версии), а не сразу окно версий.
+        qint64 targetId = id;
+        const LibraryItem *curItem = m_lib->item(targetId);
+        if (!curItem || !curItem->m.ready() || !currentFile(*curItem)) {
+            for (const auto &v : vs) {
+                if (v.m.ready() && currentFile(v)) { targetId = v.m.id; break; }
+            }
+        }
+        id = targetId;
     }
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;
@@ -579,7 +638,7 @@ void LibraryPage::openContinue(qint64 id, const QString &path) {
 }
 
 void LibraryPage::setMineGroup(qint64 id, bool on) {
-    for (const auto &v : group(id)) m_lib->setMine(v.m.id, on);
+    m_lib->setMine(id, on);
 }
 
 void LibraryPage::setFavoriteGroup(qint64 id, bool on) {
@@ -688,7 +747,7 @@ QString LibraryPage::versionsLabel(int n) const { return versionsWord(n); }
 void LibraryPage::chooseVersion(qint64 id) {
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;
-    const auto vs = m_lib->versionsOf(id);
+    const auto vs = m_lib->versionsOf(id, VersionGrouping::AllMovieEditions);
     auto &ui = core::Store::of(S("player_ui"));
     const QString mag = QString::number(id);
     ui.put(S("vmagnet:m") + mag, mag);

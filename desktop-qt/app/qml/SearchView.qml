@@ -8,9 +8,23 @@ import Suslik.Native
 Item {
     id: v
     property bool active: false
+    property var alternativeFor: 0
     signal playRequested(var magnetId, string path)
+    signal alternativeAdded()
+    signal downloadAccepted(var id, string name)
+    signal downloadStatusReceived(var id, var status)
 
     SearchModel { id: s; library: lib }
+    Connections {
+        target: s
+        function onDownloadAccepted(id, name) { v.downloadAccepted(id, name) }
+        function onDownloadStatusReceived(id, status) { v.downloadStatusReceived(id, status) }
+        function onAlternativeAdded(originalId) {
+            if (!v.active || v.alternativeFor !== originalId) return
+            v.alternativeFor = 0
+            v.alternativeAdded()
+        }
+    }
 
     onActiveChanged: {
         if (!active) s.leave()
@@ -18,10 +32,19 @@ Item {
 
     function toTop() { flick.contentY = 0 }
     /// Проверка вёрстки (SM_OPEN=search:…): запрос как будто введён и нажат «Найти».
-    function search(q) { queryField.text = q; s.run(q) }
+    function search(q) { alternativeFor = 0; queryField.text = q; s.run(q) }
+    function findAlternative(id, title, year) {
+        alternativeFor = id
+        s.aiMode = false
+        const query = year && !title.includes(year) ? title + " " + year : title
+        queryField.text = query
+        toTop()
+        s.runAlternative(query)
+    }
     function openTrackers(tab) { trackers.tab = tab; trackers.show() }
     /// Вкладка открыта с подбором по настроению (кнопка медиатеки, SM_OPEN=discover[:запрос]).
     function openAi(q) {
+        alternativeFor = 0
         s.aiMode = true
         toTop()
         if (q) { aiField.text = q; s.runAi(q, false) }
@@ -29,6 +52,7 @@ Item {
     }
     /// «Найти раздачу» из карточки: обычный поиск по трекерам оригинальным названием и годом.
     function findOnTrackers(q) {
+        alternativeFor = 0
         s.aiMode = false
         queryField.text = q
         toTop()
@@ -36,6 +60,7 @@ Item {
     }
     /// «По названию»: наверх и курсор в поле поиска раздач.
     function openTrackerSearch() {
+        alternativeFor = 0
         s.aiMode = false
         toTop()
         Qt.callLater(() => queryField.input.forceActiveFocus())
@@ -209,11 +234,12 @@ Item {
 
                 // ответы трекеров
                 Flow {
-                    visible: !s.aiMode && (s.providers.length > 0 || s.ruSearching)
+                    visible: !s.aiMode && (s.providers.length > 0 || s.ruSearching || s.kzSearching)
                     width: parent.width
                     topPadding: 12
                     spacing: 6
                     Pill { visible: s.ruSearching; text: Ui.tx("search.rutracker_searching"); fg: Theme.muted; bg: "#161A24"; edge: Theme.line }
+                    Pill { visible: s.kzSearching; text: Ui.tx("search.kinozal_searching"); fg: Theme.muted; bg: "#161A24"; edge: Theme.line }
                     Repeater {
                         model: s.providers
                         delegate: Pill {
@@ -234,6 +260,14 @@ Item {
                     font.family: Theme.onest; font.pixelSize: 14
                 }
 
+                Text {
+                    visible: !s.aiMode && v.alternativeFor > 0
+                    width: parent.width
+                    topPadding: 10
+                    text: Ui.tx("downloads.alternative_hint")
+                    color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
                 // строка 1: что искать, только с сидами, только RU, уточнение
                 Item { visible: !s.aiMode && s.hitCount > 0; width: 1; height: 12 }
                 Item {
@@ -618,7 +652,7 @@ Item {
                 anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
                 text: Ui.tx("search.v_biblioteku")
                 enabled_: hr.hit.canAdd
-                onClicked: s.add(hr.hit.id)
+                onClicked: s.add(hr.hit.id, v.alternativeFor)
             }
         }
     }

@@ -61,6 +61,96 @@ async function passwordLogin() {
   return res.setCookie.map(c => c.split(";")[0]).find(c => c.startsWith("movieportal.sid="));
 }
 
+test("recap session flags reflect server configuration and Discord privacy preferences", async t => {
+  const keys = ["STATS_ENABLED", "DISCORD_BOT_TOKEN", "DISCORD_GUILD_ID", "DISCORD_RECAP_CHANNEL_ID", "DISCORD_RECAP_WEBHOOK_URL"];
+  const saved = Object.fromEntries(keys.map(key => [key, config[key]]));
+  t.after(() => Object.assign(config, saved));
+  Object.assign(config, {
+    STATS_ENABLED: false, DISCORD_BOT_TOKEN: "bot", DISCORD_GUILD_ID: "",
+    DISCORD_RECAP_CHANNEL_ID: "invalid", DISCORD_RECAP_WEBHOOK_URL: ""
+  });
+  const user = users.findOrCreateUser({ id: "1003", username: "recap" });
+  const { cookie } = seedSession({ uid: user.id });
+  const first = (await call("/api/session", { cookie })).json;
+  assert.equal(first.recap_enabled, false);
+  assert.equal(first.recap_share_enabled, false);
+  assert.deepEqual(first.recap_share_targets, { channel: false, voice: false });
+  assert.equal(first.user.recap_opt_out, false);
+
+  await users.setRecapOptOut(user.id, true);
+  config.STATS_ENABLED = true;
+  config.DISCORD_GUILD_ID = "999";
+  const second = (await call("/api/session", { cookie })).json;
+  assert.equal(second.recap_enabled, true);
+  assert.equal(second.recap_share_enabled, true);
+  assert.deepEqual(second.recap_share_targets, { channel: false, voice: true });
+  assert.equal(second.user.recap_opt_out, true);
+
+  config.DISCORD_BOT_TOKEN = "";
+  config.DISCORD_RECAP_WEBHOOK_URL = "https://example.invalid/webhook";
+  const shared = (await call("/api/session", { cookie: seedSession({}).cookie })).json;
+  assert.equal(shared.recap_share_enabled, true);
+  assert.deepEqual(shared.recap_share_targets, { channel: true, voice: false });
+  assert.equal(shared.user.id, "shared");
+  assert.equal(Object.hasOwn(shared.user, "recap_opt_out"), false);
+  const anonymous = (await call("/api/session")).json;
+  assert.equal(anonymous.authenticated, false);
+  assert.equal(anonymous.recap_enabled, true);
+});
+
+test("session reports the recap window in the validated client time zone", async t => {
+  const saved = config.RECAP_FORCE_OPEN;
+  t.after(() => { config.RECAP_FORCE_OPEN = saved; });
+  config.RECAP_FORCE_OPEN = false;
+  let now = Date.UTC(2030, 11, 15, 21);
+  t.mock.method(Date, "now", () => now);
+  const { cookie } = seedSession({});
+  const session = async tz => (await call("/api/session", { cookie, headers: { "X-Suslik-Tz": tz } })).json;
+  assert.equal((await session("Europe/Moscow")).recap_window_open, true);
+  assert.equal((await session("UTC")).recap_window_open, false);
+  assert.equal((await session("invalid")).recap_window_open, false);
+  now = Date.UTC(2031, 0, 5, 21);
+  assert.equal((await session("Europe/Moscow")).recap_window_open, false);
+  assert.equal((await session("UTC")).recap_window_open, true);
+  now = Date.UTC(2031, 2, 10);
+  config.RECAP_FORCE_OPEN = true;
+  const anonymous = (await call("/api/session")).json;
+  assert.equal(anonymous.recap_window_open, true);
+});
+
+test("portal and Discord Activity scripts and styles comply with their CSP", async () => {
+  for (const [url, activity] of [["/", false], ["/download", false], ["/sessions", false], ["/link?code=ABC123", false], ["/?activity", true]]) {
+    const response = await fetch(base + url);
+    const html = await response.text();
+    const csp = response.headers.get("content-security-policy");
+    const directives = csp.split("; ");
+    assert.ok(directives.includes("script-src 'self'"));
+    assert.ok(directives.includes("connect-src 'self'"));
+    if (!activity) {
+      assert.doesNotMatch(csp, /(?:^|; )media-src /);
+      assert.match(html, /<main [^>]*id="login-page" aria-labelledby="login-title">/);
+      assert.match(html, /<aside [^>]*id="sidebar" hidden>/);
+      assert.match(html, /<main id="portal-page" hidden>/);
+    }
+    assert.ok(csp.includes("img-src 'self' data: blob: https://cdn.discordapp.com"));
+    assert.doesNotMatch(html, /<[a-z][^<>]*\son[a-z]+\s*=/i);
+    const [, js] = html.match(activity ? /<script src="(recap\.js\?v=\w+)"/ : /<script src="(portal\.js)"/);
+    const [, css] = html.match(activity ? /<link rel="stylesheet" href="(recap\.css\?v=\w+)"/ : /<link rel="stylesheet" href="(portal\.css)"/);
+    for (const asset of [js, css]) {
+      if (activity) assert.match(asset, /\?v=[0-9a-f]{10}$/);
+      assert.equal((await fetch(new URL(asset, base))).status, 200);
+    }
+    assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  }
+});
+
+test("the portal no longer serves assets from the old media page", async () => {
+  for (const asset of ["/home.js", "/mine-tabs.js", "/redesign.js", "/redesign.css", "/i18n.js", "/locales/ru.json"]) {
+    const response = await fetch(base + asset);
+    assert.equal(response.status, 404, asset);
+  }
+});
+
 test("sessions: only own sessions are listed and revocable", async () => {
   const a = seedSession({ uid: userA.id, meta: { ua: "Firefox/130 Linux", at: Date.now() } });
   const b = seedSession({ uid: userB.id, meta: { ua: "Chrome/130 Windows", at: Date.now() } });

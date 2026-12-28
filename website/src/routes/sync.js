@@ -5,6 +5,8 @@ const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin } = require("../middleware/auth");
 const { apply, changesSince, lookup, OWNER_RE } = require("../services/sync");
 
+const { requestMeta } = require("../services/stats");
+
 const router = express.Router();
 
 // Синхронизация прогресса и выбранных дорожек (services/sync.js) — только по аккаунту Discord:
@@ -35,7 +37,7 @@ router.post("/api/sync", requireLogin, apiLimiter, (req, res) => {
   const id = owner(req, res);
   if (!id) return;
   const since = req.body?.since;
-  const accepted = apply(id, req.body);
+  const accepted = apply(id, req.body, Date.now(), requestMeta(req));
   res.set("Cache-Control", "no-store");
   res.json({ ...changesSince(id, since), accepted });
 });

@@ -542,13 +542,13 @@ class ModelTest {
     fun acceptedAiTitleNamesTheTileAndItsPoster() {
         val items = prepareItems(parseLibrary(aiLibrary("accepted")))
         assertEquals("Тачки 2", items[1].baseTitle)
-        assertEquals("Тачки 2", items[1].posterQueries.first())
+        assertEquals(listOf("Тачки 2 (2011)", "Тачки 2"), items[1].posterQueries.take(2))
         val suggested = prepareItems(parseLibrary(aiLibrary("suggested")))[1]
         assertTrue(suggested.baseTitle != "Тачки 2" || suggested.m.name.contains("Тачки"))
         // «Принять» и «Отклонить» без новой загрузки медиатеки
         val accepted = suggested.withAiTitle(suggested.m.aiTitle!!.copy(status = "accepted"))
         assertEquals("Тачки 2", accepted.baseTitle)
-        assertEquals("Тачки 2", accepted.posterQueries.first())
+        assertEquals(listOf("Тачки 2 (2011)", "Тачки 2"), accepted.posterQueries.take(2))
         val rejected = accepted.withAiTitle(accepted.m.aiTitle!!.copy(status = "rejected"))
         assertEquals(cleanTitle(suggested.m.name), rejected.baseTitle)
         assertEquals(suggested.playable, rejected.playable)
@@ -600,6 +600,27 @@ class ModelTest {
     }
 
     @Test
+    fun movieYearBetweenUnderscoresIsUsedForPostersAndGrouping() {
+        val name = "Zavod_2018_WEB-DL 1080p.mkv"
+        val json = JSONObject("""{"magnets":[{"id":1,"name":"$name","statusCode":4,
+            "files":[{"name":"$name","path":"$name","type":"file","size":4000,"sourceLink":"https://host/1"}]}]}""")
+        val magnet = parseLibrary(json).single()
+        val items = prepareItems(listOf(
+            magnet,
+            magnet.copy(id = 2, name = "Zavod (2018) BDRip"),
+            magnet.copy(id = 3, name = "Zavod_2019_WEB-DL 1080p.mkv"),
+            magnet.copy(id = 4, name = "Zavod")
+        ))
+        assertEquals(2018, extractYear(name))
+        val queries = listOf("Zavod (2018)", "Zavod")
+        assertEquals(queries, items[0].posterQueries)
+        assertEquals(queries, items[3].posterQueries)
+        val (shown, versions) = groupVersions(items)
+        assertEquals(listOf(1L, 3L, 4L), shown.map { it.m.id })
+        assertEquals(listOf(1L, 2L), versions[1L]?.map { it.m.id })
+    }
+
+    @Test
     fun acceptedAiOriginalTitleWithYearIsTheFirstPosterQuery() {
         val json = JSONObject("""{"magnets":[{"id":1,"name":"Дюна (2021) BDRip","statusCode":4,
             "files":[{"name":"Dune.2021.mkv","path":"Dune.2021.mkv","type":"file","size":4000,"sourceLink":"https://host/1"}],
@@ -608,8 +629,10 @@ class ModelTest {
         assertEquals("Dune", item.m.aiTitle?.original)
         assertEquals(2021, item.m.aiTitle?.year)
         assertFalse("Dune (2021)" in item.posterQueries)
-        val accepted = item.withAiTitle(item.m.aiTitle!!.copy(status = "accepted"))
-        assertEquals(listOf("Dune (2021)", "Дюна"), accepted.posterQueries.take(2))
+        val answer = item.m.aiTitle!!.copy(status = "accepted")
+        val queries = listOf("Dune (2021)", "Дюна")
+        assertEquals(queries, item.withAiTitle(answer).posterQueries.take(2))
+        assertEquals(queries, item.withAiTitle(answer.copy(year = null)).posterQueries.take(2))
         // без оригинала — как раньше; null в JSON — не строка "null"
         val none = parseAiTitle(JSONObject("""{"base":"X","original":null,"year":null,"status":"accepted"}"""))!!
         assertNull(none.original)
@@ -725,5 +748,22 @@ class ModelTest {
         val vUnknown = buildPartyVariant(itemUnknown, fUnknown)
         assertEquals("", vUnknown.quality)
         assertEquals(false, vUnknown.label.contains("1080p"))
+    }
+
+    @Test
+    fun matchesLibrarySearchSupportsTranslitAndSeparators() {
+        val name = "Zavod_2018_WEB-DL 1080p.mkv"
+        val zavod = prepareItems(listOf(Magnet(1L, name, "Ready", 4, 0, 0, listOf(aiFile(0, name, 4000)), true))).first()
+        assertTrue(matchesLibrarySearch(zavod, "Комендантский час", "завод"))
+        assertTrue(matchesLibrarySearch(zavod, "Комендантский час", "Завод 2018"))
+        assertTrue(matchesLibrarySearch(zavod, "Комендантский час", "zavod 2018"))
+        assertFalse(matchesLibrarySearch(zavod, "Комендантский час", "интерстеллар"))
+
+        val kholop = prepareItems(listOf(Magnet(2L, "Kholop.2019.1080p.mkv", "Ready", 4, 0, 0, listOf(aiFile(0, "Kholop.2019.1080p.mkv", 4000)), true))).first()
+        assertTrue(matchesLibrarySearch(kholop, "Kholop", "холоп 2019"))
+
+        val ruFile = prepareItems(listOf(Magnet(3L, "Завод (2018) 1080p", "Ready", 4, 0, 0, listOf(aiFile(0, "Завод.mkv", 4000)), true))).first()
+        assertTrue(matchesLibrarySearch(ruFile, "Завод", "zavod 2018"))
+        assertTrue(matchesLibrarySearch(ruFile, "Завод", ""))
     }
 }

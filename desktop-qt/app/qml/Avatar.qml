@@ -6,11 +6,17 @@ Item {
     property string url
     property string name
     property real size: 34
+    property color fallbackStart: Theme.accent
+    property color fallbackEnd: "#6366F1"
     width: size; height: size
     Rectangle {
         anchors.fill: parent
         radius: width / 2
-        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: Theme.accent } GradientStop { position: 1; color: "#6366F1" } }
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: a.fallbackStart }
+            GradientStop { position: 1; color: a.fallbackEnd }
+        }
         border.color: "#33FFFFFF"
         Text {
             anchors.centerIn: parent

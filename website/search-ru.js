@@ -1,5 +1,5 @@
 "use strict";
-// Русскоязычные трекеры: rutor (открытый), rutracker.org, kinozal.tv и NNM-Club (нужен аккаунт или cookie).
+// Русскоязычные трекеры: rutor (открытый), rutracker.org и NNM-Club (нужен аккаунт или cookie).
 // Парсеры написаны по текущей вёрстке сайтов; если вёрстка изменится, включите SEARCH_DEBUG=1 — в лог попадёт
 // фрагмент ответа, по нему парсер легко поправить. Самый устойчивый вариант — подключить эти же трекеры через Prowlarr.
 const axios = require("axios");
@@ -292,7 +292,7 @@ function make(h) {
     }
     return out;
   }
-  // ---------- TorAPI (https://github.com/Lifailon/TorAPI): RuTracker и Kinozal без аккаунта ----------
+  // ---------- TorAPI (https://github.com/Lifailon/TorAPI): RuTracker без аккаунта ----------
   // Свой экземпляр на VPS (TORAPI_URL=http://127.0.0.1:8443). Используется, когда для трекера не задан
   // аккаунт/cookie; magnet берётся по id раздачи только при нажатии «В библиотеку».
   const torapiBase = () => String(process.env.TORAPI_URL || "").trim().replace(/\/+$/, "");
@@ -376,104 +376,6 @@ function make(h) {
       const base = rtBase(), cookie = await rtCookie();
       const res = await fetchPage(`${base}/forum/dl.php?t=${r.lazy.topic}`, { headers: { Cookie: cookie, Referer: `${base}/forum/viewtopic.php?t=${r.lazy.topic}` }, buffer: true });
       if (res.status !== 200 || res.buf[0] !== 0x64) throw new Error("RuTracker не отдал .torrent (нужна авторизация или раздача закрыта)");
-      return res.buf;
-    }
-  };
-
-  // ---------- kinozal.tv (аккаунт или KINOZAL_COOKIE) ----------
-  const kzBase = () => String(process.env.KINOZAL_URL || "https://kinozal.tv").trim().replace(/\/+$/, "");
-  const kzDl = () => String(process.env.KINOZAL_DL_URL || kzBase().replace("//kinozal.", "//dl.kinozal.")).replace(/\/+$/, "");
-  async function kzCookie() {
-    return sessionCookie("kinozal", envCookie("kinozal", process.env.KINOZAL_COOKIE, "pass"), async () => {
-      const base = kzBase();
-      const form = formBody([["username", process.env.KINOZAL_USER || ""], ["password", process.env.KINOZAL_PASS || ""], ["returnto", ""]]);
-      if (flare()) {
-        const sol = await flarePost(`${base}/takelogin.php`, form);
-        if (!/(^|;\s*)pass=/.test(sol.cookie)) throw new Error("вход по паролю не удался (неверный пароль или капча) — проверьте KINOZAL_USER/KINOZAL_PASS");
-        cfCache.set(new URL(base).host, { cookie: sol.cookie, ua: sol.ua, until: Date.now() + 20 * 60 * 1000 });
-        return sol.cookie;
-      }
-      const r = await request(`${base}/takelogin.php`, {
-        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: `${base}/`, Origin: base },
-        data: form, charset: "windows-1251"
-      });
-      if (isChallenge(r)) throw new Error("Cloudflare-защита мешает входу по паролю: используйте KINOZAL_COOKIE + FLARESOLVERR_URL");
-      const cookie = r.cookies.join("; ");
-      if (!/(^|;\s*)pass=/.test(cookie)) throw new Error("вход не удался (пароль или капча) — задайте KINOZAL_COOKIE");
-      return cookie;
-    });
-  }
-  function kinozalHash(html) {
-    const s = String(html || "");
-    const hm = /Инфо\s*хеш[\s\S]{0,200}?\b([0-9a-f]{40})\b/i.exec(s) || /<li\b[^>]*>[^<]{0,40}:\s*([0-9a-f]{40})\s*<\/li>/i.exec(s);
-    return { magnet: "", infoHash: hm ? normHash(hm[1]) : "" };
-  }
-
-  function parseKinozal(html) {
-    const out = [];
-    for (const m of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
-      const row = m[1];
-      if (!/class=['"](?:bt|nam|sl_s)['"]/i.test(row)) continue;
-      const a = /<a\b[^>]*href=['"]\/?details\.php\?id=(\d+)[^'"]*['"][^>]*>([\s\S]*?)<\/a>/i.exec(row);
-      if (!a) continue;
-      const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => text(c[1]));
-      const seed = /class=['"]sl_s['"][^>]*>\s*(\d+)/i.exec(row);
-      const leech = /class=['"]sl_p['"][^>]*>\s*(\d+)/i.exec(row);
-      const size = /(\d[\d.,]*\s*(?:ТБ|ГБ|МБ|КБ|[KMGT]B))/i.exec(cells[3] || "") || /(\d[\d.,]*\s*(?:ТБ|ГБ|МБ|КБ|[KMGT]B))/i.exec(text(row));
-      out.push({
-        title: text(a[2]), size: parseSize(size ? size[1] : ""),
-        seeders: int(seed ? seed[1] : cells[4]), leechers: int(leech ? leech[1] : cells[5]),
-        date: ruDate(text(row)), infoHash: "", lazy: { id: a[1] }
-      });
-    }
-    return out;
-  }
-  const kzAccount = () => !!((process.env.KINOZAL_USER && process.env.KINOZAL_PASS) || process.env.KINOZAL_COOKIE);
-  const kinozal = {
-    label: "Kinozal", ru: true,
-    enabled: () => kzAccount() || !!torapiBase(),
-    async search(q) {
-      if (!kzAccount()) return torapiSearch("kinozal", q);
-      const base = kzBase();
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const cookie = await kzCookie();
-        const r = await fetchPage(`${base}/browse.php?s=${encodeCp1251(q)}&g=0&c=0&v=0&d=0&w=0&t=0&f=0`, { headers: { Cookie: cookie }, charset: "windows-1251" });
-        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
-        if (/name=['"]password['"]/.test(r.text) && !/browse\.php\?.*page=/.test(r.text) && !/class=['"]bg['"]/.test(r.text)) {
-          sessions.delete("kinozal");
-          if (process.env.KINOZAL_COOKIE && !rejectedCookie.has("kinozal")) {
-            if (process.env.KINOZAL_USER && process.env.KINOZAL_PASS) { rejectedCookie.add("kinozal"); continue; }
-            throw new Error("сайт не принял cookie (устарела или создана с другого IP): скопируйте заново uid и pass либо задайте KINOZAL_USER/KINOZAL_PASS + FLARESOLVERR_URL");
-          }
-          continue;
-        }
-        const rows = parseKinozal(r.text);
-        if (!rows.length) debugEmpty("kinozal", r.text, r.finalUrl);
-        return rows;
-      }
-      throw new Error("не удалось войти");
-    },
-    async resolve(r) {
-      if (viaTorapi(r)) return torapiResolve(r);
-      const base = kzBase(), cookie = await kzCookie();
-      const id = encodeURIComponent(r.lazy.id);
-      const headers = { Cookie: cookie, Referer: `${base}/details.php?id=${id}`, "X-Requested-With": "XMLHttpRequest" };
-      // Новая разметка отдаёт хеш отдельным запросом. Старые зеркала оставляют его на странице.
-      const srv = await fetchPage(`${base}/get_srv_details.php?id=${id}&action=2`, { headers, charset: "windows-1251" }).catch(() => null);
-      if (srv && srv.status === 200) {
-        const result = kinozalHash(srv.text);
-        if (result.infoHash) return result;
-      }
-      const page = await fetchPage(headers.Referer, { headers: { Cookie: cookie }, charset: "windows-1251" });
-      const result = kinozalHash(page.text);
-      if (!result.infoHash && /name=['"]password['"]/.test(page.text)) sessions.delete("kinozal");
-      return result;
-    },
-    async download(r) {
-      if (viaTorapi(r) && !kzAccount()) throw new Error("Файл .torrent Kinozal отдаёт только с аккаунтом — используется magnet");
-      const cookie = await kzCookie();
-      const res = await fetchPage(`${kzDl()}/download.php?id=${encodeURIComponent(r.lazy.id)}`, { headers: { Cookie: cookie, Referer: `${kzBase()}/details.php?id=${encodeURIComponent(r.lazy.id)}` }, buffer: true });
-      if (res.status !== 200 || res.buf[0] !== 0x64) throw new Error("Kinozal не отдал .torrent (нужна авторизация или недостаточно рейтинга)");
       return res.buf;
     }
   };
@@ -602,7 +504,7 @@ function make(h) {
 
   // Только успешные ответы, без записи сессий или содержимого страниц на диск.
   const resolved = new Map();
-  for (const [name, provider] of Object.entries({ rutracker, kinozal, nnmclub })) {
+  for (const [name, provider] of Object.entries({ rutracker, nnmclub })) {
     const resolve = provider.resolve;
     provider.resolve = async r => {
       const id = r.lazy.topic || r.lazy.id;
@@ -618,7 +520,7 @@ function make(h) {
       return value;
     };
   }
-  return { rutor, rutracker, kinozal, nnmclub };
+  return { rutor, rutracker, nnmclub };
 }
 
 module.exports = { make, encodeCp1251, parseHelpers: { text, ruDate, decodeHtml } };

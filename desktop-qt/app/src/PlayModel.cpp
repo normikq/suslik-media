@@ -1,6 +1,5 @@
 #include "PlayModel.h"
 #include "Library.h"
-#include "LibraryPage.h"
 
 #include "suslik/core/ApiClient.h"
 #include "suslik/core/MarkersDetector.h"
@@ -35,7 +34,10 @@ void PlayModel::setLibrary(Library *l) {
     if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
     m_lib = l;
     if (m_lib) {
-        connect(m_lib, &Library::versionChanged, this, &PlayModel::changed);
+        connect(m_lib, &Library::versionChanged, this, [this] {
+            fetchTid();
+            emit changed();
+        });
         connect(m_lib, &Library::heroReady, this, &PlayModel::changed);
     }
 }
@@ -49,7 +51,25 @@ QList<Episode> PlayModel::filmList() const {
     return out;
 }
 
+void PlayModel::loadStandalone(const QVariantMap &entry) {
+    ++m_gen;
+    ++m_tidGeneration;
+    m_tidKey.clear();
+    m_id = 0;
+    m_startPath.clear();
+    m_mirror.reset();
+    m_playlist.reset();
+    m_series = m_collection = m_loading = false;
+    m_status.clear();
+    m_standalone = entry;
+    m_tid = entry.value(S("tid")).toString();
+    emit changed();
+}
+
 void PlayModel::load(qint64 magnetId, const QString &path) {
+    m_standalone.clear();
+    m_tidKey.clear();
+    m_tid.clear();
     m_id = magnetId;
     m_startPath = path;
     m_fromStart = false;
@@ -97,12 +117,20 @@ void PlayModel::setFilmIndex(int i) {
 }
 
 int PlayModel::seasonNumber() const {
+    if (standalone() && episodeNumber() >= 0) {
+        const auto season = m_standalone.value(S("s"));
+        return season.isNull() ? 1 : season.toInt();
+    }
     const auto *v = item();
     if (kind() != 1 || !v || m_season < 0 || m_season >= v->playable.seasons.size()) return -1;
     return v->playable.seasons[m_season].season;
 }
 
 int PlayModel::episodeNumber() const {
+    if (standalone()) {
+        const auto episode = m_standalone.value(S("e"));
+        return episode.isNull() ? -1 : episode.toInt();
+    }
     if (seasonNumber() < 0) return -1;
     return item()->playable.seasons[m_season].items.value(m_episode).episode;
 }
@@ -170,6 +198,7 @@ std::pair<QString, QString> PlayModel::filmInfo(const Episode &ep, int index) co
 }
 
 QString PlayModel::currentTitle() const {
+    if (standalone()) return m_standalone.value(S("title")).toString();
     const LibraryItem *it = item();
     const QString base = it ? it->baseTitle : m_startPath.section(QLatin1Char('/'), -1);
     if (m_collection) {
@@ -197,7 +226,12 @@ QString PlayModel::heading() const {
 }
 
 QString PlayModel::poster() const {
+    if (standalone()) return m_standalone.value(S("poster")).toString();
     const LibraryItem *it = item();
+    if (it && !m_collection && Library::isTmdbTid(it->m.tid)) {
+        const auto hero = m_lib->heroFor(*it);
+        return hero ? hero->poster : QString();
+    }
     return it ? m_lib->posterPath(it->posterQueries) : QString();
 }
 
@@ -206,17 +240,29 @@ std::optional<WatchInfo> PlayModel::watch() const {
 }
 
 QStringList PlayModel::chips() const {
+    if (standalone()) {
+        const QString year = m_standalone.value(S("year")).toString();
+        return year.isEmpty() ? QStringList{} : QStringList{year};
+    }
     const LibraryItem *it = item();
     QStringList out;
     const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     if (hero && !hero->year.isEmpty()) out << hero->year;
-    else if (it) out << itemYear(*it);
+    else if (it) {
+        const bool exact = !m_collection && Library::isTmdbTid(it->m.tid);
+        const QString year = exact ? QString() : m_lib->yearOf(*it);
+        if (!year.isEmpty()) out << year;
+    }
     if (it) out << m_lib->typeLabel(*it);
     if (const auto w = watch(); w && w->len > 0) out << durationText(w->len);
     return out;
 }
 
 QString PlayModel::rating() const {
+    if (standalone()) {
+        const double score = m_standalone.value(S("tmdbRating")).toDouble();
+        return score > 0 ? QString::number(score, 'f', 1) : QString();
+    }
     const LibraryItem *it = item();
     const auto hero = it ? m_lib->heroFor(*it) : std::nullopt;
     return hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
@@ -351,7 +397,7 @@ QString PlayModel::versionTitle() const {
 QVariantList PlayModel::versionIds() const {
     QVariantList out;
     if (!m_lib) return out;
-    const auto versions = m_lib->versionsOf(m_id);
+    const auto versions = m_lib->versionsOf(m_id, VersionGrouping::AllMovieEditions);
     if (kind() == 1) {
         for (const auto &s : seriesSeasons(versions))
             if (s.number == seasonNumber())
@@ -381,7 +427,47 @@ QList<MFile> PlayModel::queueFiles() const {
 
 // Всё готовится до того, как «Смотреть» включится: щелчок, пока озвучки, субтитры или очередь были в пути,
 // открывал фильм без них.
+void PlayModel::fetchTid() {
+    const auto *release = item();
+    if (!release || !m_lib) return;
+    const auto file = currentFile();
+    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : release->m.tid)
+        + (m_series && !m_collection ? S("|") + QString::number(seasonNumber()) : QString());
+    if (m_tidKey == key) return;
+    m_tidKey = key;
+    m_tid = m_collection ? QString() : release->m.tid;
+    const auto generation = ++m_tidGeneration;
+    if (!m_collection && Library::isTmdbTid(m_tid)) {
+        lookupVersionTids();
+        emit changed();
+        return;
+    }
+    const QString query = m_collection ? fileName(file) : release->posterQueries.value(0, release->baseTitle);
+    m_lib->lookupWatchTitle(m_id, query, m_series && !m_collection, m_collection,
+        [self = QPointer(this), generation](const QString &tid) {
+            if (!self || generation != self->m_tidGeneration || self->m_tid == tid) return;
+            self->m_tid = tid;
+            self->lookupVersionTids();
+            emit self->changed();
+        });
+    emit changed();
+}
+
+void PlayModel::lookupVersionTids() {
+    if (!m_lib || m_collection || !Library::isTmdbTid(m_tid)) return;
+    const auto versions = m_lib->versionsOf(m_id);
+    const int season = seasonNumber();
+    for (const auto &version : versions) {
+        if (version.m.id == m_id || Library::isTmdbTid(version.m.tid)) continue;
+        if (m_series && std::none_of(version.playable.seasons.cbegin(), version.playable.seasons.cend(),
+                [season](const Season &s) { return s.season == season && !s.items.isEmpty(); })) continue;
+        const QString query = version.posterQueries.value(0, version.baseTitle);
+        m_lib->lookupWatchTitle(version.m.id, query, m_series, false, [](const QString &) {});
+    }
+}
+
 void PlayModel::fetch() {
+    fetchTid();
     const int gen = ++m_gen;
     m_loading = true;
     m_mirror.reset(); m_playlist.reset();
@@ -518,6 +604,8 @@ void PlayModel::play() {
     r.audioUrls = m_audio;
     r.sidePaths = m_sidePaths;
     r.magnetId = m_id;
+    r.tid = m_tid;
+    r.series = m_series && !m_collection;
     r.fromStart = m_fromStart;
     r.collection = m_collection;
     r.startMs = m_startMs;

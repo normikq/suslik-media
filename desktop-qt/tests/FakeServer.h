@@ -5,6 +5,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
+#include <QTimer>
 #include <memory>
 #include <optional>
 
@@ -15,6 +16,8 @@ using namespace suslik::core;
 class FakeServer : public QObject {
 public:
     struct Request { QByteArray method, path; QHash<QByteArray, QByteArray> headers; QByteArray body; };
+    struct Response { QByteArray raw; int delayMs = 0; };
+    std::function<Response(const Request &)> respond;
     QList<Request> requests;
     QByteArray response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}";
     QTcpServer server;
@@ -43,13 +46,18 @@ public:
                     if (buf->size() < end + 4 + len) return;
                     r.body = buf->mid(end + 4, len);
                     requests << r;
-                    QByteArray resp = response;
+                    const Response plan = respond ? respond(r) : Response{response};
+                    QByteArray resp = plan.raw;
                     const auto he = resp.indexOf("\r\n\r\n");
                     const QByteArray body = resp.mid(he + 4);
                     resp = resp.left(he) + "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-                    s->write(resp);
                     *done = true;
-                    s->disconnectFromHost();
+                    auto send = [s, resp = std::move(resp)] {
+                        s->write(resp);
+                        s->disconnectFromHost();
+                    };
+                    if (plan.delayMs > 0) QTimer::singleShot(plan.delayMs, s, std::move(send));
+                    else send();
                 });
                 connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
             }

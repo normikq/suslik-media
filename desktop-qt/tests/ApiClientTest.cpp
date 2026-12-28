@@ -42,6 +42,8 @@ private slots:
         QCOMPARE(req.headers.value("cookie"), QByteArray("dev=42; sid=abc"));
         QCOMPARE(req.headers.value("x-device-token"), QByteArray("tok"));
         QCOMPARE(req.headers.value("x-beta-code"), QByteArray("beta"));
+        QCOMPARE(req.headers.value("x-suslik-client"), QByteArray("desktop-qt"));
+        QVERIFY(!req.headers.value("x-suslik-tz").isEmpty());
         QCOMPARE(req.body, QByteArray("{\"since\":0}"));
 
         // Чужой адрес (аватар с CDN): без cookie и токена
@@ -55,6 +57,9 @@ private slots:
         ApiClient api(own.base());
         const ApiResult r = wait([&](auto cb) { api.bytes(cdn.base() + S("/a.png"), cb); });
         QCOMPARE(r.bytes, QByteArray("png"));
+        QCOMPARE(cdn.requests.size(), 1);
+        QVERIFY(!cdn.requests.first().headers.contains("x-suslik-client"));
+        QVERIFY(!cdn.requests.first().headers.contains("x-suslik-tz"));
         QCOMPARE(api.cookieHeader(), QString());
     }
 

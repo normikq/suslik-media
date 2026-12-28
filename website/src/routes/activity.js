@@ -10,12 +10,14 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 const { requireLogin, resolveAuth } = require("../middleware/auth");
-const { activityAuthLimiter, roomLimiter, apiLimiter, searchLimiter, speakingLimiter } = require("../middleware/rate-limit");
+const { activityAuthLimiter, roomLimiter, roomLookupLimiter, apiLimiter, searchLimiter, speakingLimiter } = require("../middleware/rate-limit");
 const { DISCORD_FRAME_ANCESTORS, isActivityPage } = require("../middleware/security");
 const { exchangeOAuthCode, fetchMe, revokeOAuthToken, checkGuildMember, inviteMessage, sendChannelMessage, userVoiceChannel } = require("../services/discord");
 const { findOrCreateUser } = require("../services/users");
 const { issueActivityToken, revokeActivityToken } = require("../services/activity");
 const { basePath, sseSender } = require("../utils/helpers");
+const { recapSession, recapUser } = require("../utils/recap-session");
+const { validateTz } = require("../services/stats");
 const rooms = require("../services/rooms");
 const pcSearch = require("../services/pc-search");
 const { getVoiceDuck, setVoiceDuck } = require("../services/voice-duck");
@@ -94,7 +96,13 @@ function siteUrl(req) {
 
 // 0. ID приложения Discord для рукопожатия с клиентом (публичный: он и так в ссылке входа)
 router.get("/api/activity/config", apiLimiter, (req, res) => {
-  res.json({ ok: true, client_id: config.DISCORD_CLIENT_ID || "", enabled: config.DISCORD_ENABLED });
+  res.json({
+    ok: true,
+    client_id: config.DISCORD_CLIENT_ID || "",
+    enabled: config.DISCORD_ENABLED,
+    recap_link_id: config.DISCORD_RECAP_LINK_ID,
+    room_link_id: config.DISCORD_ROOM_LINK_ID
+  });
 });
 
 // Одноразовый код OAuth2 Discord — несколько десятков латинских букв и цифр. Мусор отсекаем до запроса к Discord
@@ -110,19 +118,17 @@ function requireOAuthCode(req, res, next) {
   next();
 }
 
-// Scope, ради которых странице нужен токен Discord (commands.authenticate)
+// Дополнительные scope для статуса Discord и событий речи.
 const DISCORD_RPC_SCOPES = ["rpc.activities.write", "rpc.voice.read"];
 
 // 1. Вход: одноразовый код из commands.authorize Discord SDK → ключ Activity.
-// Если человек разрешил rpc.activities.write (статус «Смотрит …» в профиле Discord) или rpc.voice.read (кто говорит —
-// приглушение фильма), токен Discord не отзывается, а отдаётся странице: с ним она зовёт commands.authenticate и потом
-// SET_ACTIVITY и SUBSCRIBE SPEAKING_*. Сервер его не хранит.
+// Даже с одним identify клиенту нужен OAuth-токен для AUTHENTICATE перед SHARE_LINK.
+// Сервер передаёт токен одобренной Activity и не хранит его.
 router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter, async (req, res) => {
   if (!config.DISCORD_ENABLED) return res.status(503).json({ error: "Вход через Discord не настроен на сервере." });
   const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
   if (!isOAuthCode(code)) return res.status(400).json({ error: "Discord не прислал код входа." });
-  // Токен Discord, который ещё надо отозвать при сбое: сначала обычный, потом (если разрешён статус) — presence.
-  // Отдан странице — уже не наш (outstanding = null)
+  // При сбое или отказе в доступе отзываем OAuth-токен, который ещё не передали странице.
   let outstanding = null;
   try {
     const tokenData = await exchangeOAuthCode(code, null);
@@ -130,14 +136,9 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
     const me = await fetchMe(outstanding);
     const scopes = String(tokenData.scope || "").split(/\s+/);
     const rpcScopes = DISCORD_RPC_SCOPES.filter(sc => scopes.includes(sc));
-    const presence = rpcScopes.length ? outstanding : null;
-    if (!presence) {
-      revokeOAuthToken(outstanding);
-      outstanding = null;
-    }
     const check = await checkGuildMember(me.id);
     if (!check.allowed) {
-      if (presence) revokeOAuthToken(presence);
+      revokeOAuthToken(outstanding);
       outstanding = null;
       const error =
         check.reason === "not_in_guild"
@@ -150,15 +151,17 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
     const user = findOrCreateUser(me, check.role);
     const { token, expires_in } = issueActivityToken(user.id);
     res.setHeader("Cache-Control", "no-store");
-    outstanding = null;
     res.json({
       ok: true,
       token,
       expires_in,
       site_url: siteUrl(req),
-      user: { id: user.id, name: user.name, avatar: user.avatar, role: user.role },
-      ...(presence ? { discord_token: presence, discord_scopes: rpcScopes } : {})
+      user: { id: user.id, name: user.name, avatar: user.avatar, role: user.role, ...recapUser(user) },
+      ...recapSession(validateTz(req.get("X-Suslik-Tz"))),
+      discord_token: outstanding,
+      discord_scopes: rpcScopes
     });
+    outstanding = null;
   } catch (err) {
     if (outstanding) revokeOAuthToken(outstanding);
     console.error("Вход из Discord Activity:", err.response?.status || "", err.message);
@@ -172,8 +175,8 @@ router.post("/api/auth/discord/activity/logout", (req, res) => {
 });
 
 // Человек сейчас в этом голосовом канале? Спрашиваем бота (ответ помним VOICE_CHECK_MS). channel_id присылает
-// клиент: без проверки любой вошедший мог бы заранее создать комнату чужого канала и стать в ней ведущим или войти
-// в чужую комнату по коду. Бот не настроен или Discord не ответил — пропускаем (null): Activity и так открыта
+// клиент: без проверки любой вошедший мог бы заранее создать комнату чужого канала и стать в ней ведущим.
+// Бот не настроен или Discord не ответил — пропускаем (null): Activity и так открыта
 // внутри Discord, а сломать вход из-за сбоя Discord хуже.
 async function voiceCheck(user, channelId, fresh = false) {
   if (!config.DISCORD_BOT_TOKEN || !config.DISCORD_GUILD_ID || !user || !user.discord_id) return null;
@@ -189,6 +192,17 @@ async function voiceCheck(user, channelId, fresh = false) {
   }
 }
 
+// Discord может передать channel_id и при запуске карточки из текстового канала.
+router.get("/api/activity/voice-context", requireLogin, apiLimiter, async (req, res) => {
+  if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
+  const channelId = req.query.channel_id;
+  const inVoice = typeof channelId === "string" && /^\d{5,25}$/.test(channelId)
+    ? await voiceCheck(req.user, channelId)
+    : false;
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ in_voice: inVoice });
+});
+
 // 2. Комната голосового канала: первый, кто открыл Activity, — ведущий
 router.post("/api/activity/room", requireLogin, roomLimiter, async (req, res) => {
   if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
@@ -201,14 +215,27 @@ router.post("/api/activity/room", requireLogin, roomLimiter, async (req, res) =>
   res.json({ ok: true, room: rooms.getRoomPublicData(room), me: { id: req.user.id, name: req.user.name, avatar: req.user.avatar } });
 });
 
-// 3. Поток событий пульта: без входа в плеер комнаты (иначе ПК того же человека не смог бы войти)
-router.get("/api/activity/rooms/:id/events", requireLogin, async (req, res) => {
+// Карточка приглашает к пульту по коду комнаты. Обычный запуск проверяет голосовой канал.
+function limitInvitedRoomLookup(req, res, next) {
+  if (req.query.invite === "1") return roomLookupLimiter(req, res, next);
+  next();
+}
+
+async function activityRoom(req, res, next) {
   if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
   const room = rooms.getRoom(req.params.id);
   if (!room || !room.channel_id) return res.status(404).json({ error: "Комната не найдена." });
-  // «у пульта» становится только тот, кто в голосовом канале комнаты: код комнаты — не пропуск
-  if ((await voiceCheck(req.user, room.channel_id)) === false) return res.status(403).json({ error: "Вы не в голосовом канале этой комнаты." });
+  if (req.query.invite !== "1" && (await voiceCheck(req.user, room.channel_id)) === false) {
+    return res.status(403).json({ error: "Вы не в голосовом канале этой комнаты." });
+  }
+  if (rooms.getRoom(room.id) !== room) return res.status(404).json({ error: "Комната не найдена." });
+  req.activityRoom = room;
+  next();
+}
 
+// 3. Поток событий пульта: без входа в плеер комнаты (иначе ПК того же человека не смог бы войти)
+router.get("/api/activity/rooms/:id/events", requireLogin, limitInvitedRoomLookup, activityRoom, (req, res) => {
+  const room = req.activityRoom;
   // TCP keepalive на соединении с reverse proxy (реальный обрыв внешнего клиента ловит nginx при отправке пинга)
   if (req.socket && typeof req.socket.setKeepAlive === "function") {
     req.socket.setKeepAlive(true, 10000);
@@ -242,15 +269,17 @@ router.get("/api/activity/rooms/:id/events", requireLogin, async (req, res) => {
 });
 
 // Тот же поток событий, но опросом: если прокси Discord держит поток пачкой (тогда страница переходит на опрос)
-router.get("/api/activity/rooms/:id", requireLogin, async (req, res) => {
-  if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
-  const room = rooms.getRoom(req.params.id);
-  if (!room || !room.channel_id) return res.status(404).json({ error: "Комната не найдена." });
-  if ((await voiceCheck(req.user, room.channel_id)) === false) return res.status(403).json({ error: "Вы не в голосовом канале этой комнаты." });
+router.get("/api/activity/rooms/:id", requireLogin, limitInvitedRoomLookup, activityRoom, (req, res) => {
+  const room = req.activityRoom;
   // Опрос из Activity держит человека «у пульта», как открытый поток (rooms.touchWatcher)
   rooms.touchWatcher(room, req.user);
   res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: true, room: rooms.getRoomPublicData(room), server_time: Date.now() });
+  res.json({
+    ok: true,
+    room: rooms.getRoomPublicData(room),
+    server_time: Date.now(),
+    ...(req.query.invite === "1" && { channel_id: room.channel_id })
+  });
 });
 
 // 3а. Приглушение фильма, когда говорят в Discord (docs/DISCORD-ACTIVITY.md, «Приглушение»).
@@ -290,12 +319,15 @@ function checkSpeakerLater(discordId, roomId, channelId) {
   }, () => { /* Discord не ответил — верим пульту */ }).finally(() => voiceChecking.delete(discordId));
   voiceChecking.set(discordId, p);
 }
-router.post("/api/activity/rooms/:id/speaking", requireLogin, speakingLimiter, (req, res) => {
+router.post("/api/activity/rooms/:id/speaking", requireLogin, speakingLimiter, async (req, res) => {
   if (!req.activity) return res.status(403).json({ error: "Только из Discord Activity." });
   const room = rooms.getRoom(req.params.id);
   if (!room || !room.channel_id) return res.status(404).json({ error: "Комната не найдена." });
   const discordId = String(req.body?.user_id ?? "");
   if (!/^\d{5,25}$/.test(discordId)) return res.status(400).json({ error: "Нет участника канала." });
+  if ((await voiceCheck(req.user, room.channel_id)) === false) {
+    return res.status(403).json({ error: "Вы не в голосовом канале этой комнаты." });
+  }
   const speaking = req.body?.speaking === true;
   // Конец фразы не проверяем: он только возвращает громкость
   const known = speaking ? knownVoiceChannel(discordId) : null;

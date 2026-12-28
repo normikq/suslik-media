@@ -37,18 +37,57 @@
       .then(function () { s.busy = false; rerender(); });
   }
 
-  function note(id, text, ok) { s.notes[id] = { text: text, ok: ok }; rerender(); }
+  function note(id, text, ok, magnetId, inLibrary) {
+    var items = SM.app.items ? SM.app.items() : [];
+    var seen = !!(inLibrary && magnetId && items.some(function (it) { return it.m && it.m.id === magnetId; }));
+    s.notes[id] = { text: text, ok: ok, magnetId: magnetId || 0, inLibrary: !!inLibrary, seenInLibrary: seen };
+    rerender();
+  }
+
+  function syncNotesWithLibrary() {
+    var items = SM.app.items ? SM.app.items() : [];
+    var ids = {};
+    for (var i = 0; i < items.length; i++) if (items[i].m) ids[items[i].m.id] = true;
+    var dirty = false;
+    for (var k in s.notes) {
+      if (!Object.prototype.hasOwnProperty.call(s.notes, k)) continue;
+      var n = s.notes[k];
+      if (n && n.inLibrary && n.magnetId) {
+        if (ids[n.magnetId]) n.seenInLibrary = true;
+        else if (n.seenInLibrary) { delete s.notes[k]; dirty = true; }
+      }
+    }
+    return dirty;
+  }
+
+  var watchers = {};
+
+  function onRemoved(id) {
+    if (!id) return;
+    if (watchers[id]) { watchers[id](); delete watchers[id]; }
+    var dirty = false;
+    for (var k in s.notes) {
+      if (Object.prototype.hasOwnProperty.call(s.notes, k) && s.notes[k] && s.notes[k].magnetId === id) {
+        delete s.notes[k];
+        dirty = true;
+      }
+    }
+    if (dirty) rerender();
+  }
 
   function add(hit) {
+    syncNotesWithLibrary();
     if (s.notes[hit.id] && s.notes[hit.id].ok) return; // уже добавляется
     note(hit.id, 'Добавляю…', true);
     api.post('/api/search/add', { id: hit.id }, false).then(function (r) {
-      if (r.ready) { note(hit.id, 'Готово — уже в медиатеке', true); SM.app.libraryChanged(); return; }
-      note(hit.id, 'Добавлено, идёт загрузка…', true);
-      SM.downloads.watch(r.id, function (st) {
-        if (st.done) { note(hit.id, 'Готово — файлы в медиатеке', true); SM.app.libraryChanged(); }
-        else if (st.failed) note(hit.id, 'Ошибка: ' + st.text, false);
-        else note(hit.id, st.text, true);
+      if (r.ready) { note(hit.id, 'Готово — уже в медиатеке', true, r.id, true); SM.app.libraryChanged(); return; }
+      note(hit.id, 'Добавлено, идёт загрузка…', true, r.id, false);
+      watchers[r.id] = SM.downloads.watch(r.id, function (st) {
+        if (!s.notes[hit.id] || s.notes[hit.id].magnetId !== r.id) return;
+        if (st.cancelled) { delete watchers[r.id]; delete s.notes[hit.id]; rerender(); return; }
+        if (st.done) { delete watchers[r.id]; note(hit.id, 'Готово — файлы в медиатеке', true, r.id, true); SM.app.libraryChanged(); }
+        else if (st.failed) { delete watchers[r.id]; note(hit.id, 'Ошибка: ' + st.text, false, r.id, false); }
+        else note(hit.id, st.text, true, r.id, false);
       });
     }).catch(function (e) { note(hit.id, api.describe(e), false); });
   }
@@ -67,6 +106,7 @@
   }
 
   function render(box) {
+    syncNotesWithLibrary();
     var input = ui.field('Название фильма или сериала…', run, s.query);
     input.setAttribute('data-key', 'q');
     box.appendChild(h('div', { class: 'search-head' }, [
@@ -128,13 +168,22 @@
         if (stopped || n++ >= 60) return;
         setTimeout(function () {
           api.get('/api/magnets/' + id).then(function (st) {
+            if (stopped) return;
             var total = Number(st.size) || 0, done = Number(st.downloaded) || 0, code = Number(st.statusCode) || 0;
             if (code === 4 || st.ready) { cb({ done: true, text: 'Готово' }); return; }
             if (code >= 5) { cb({ failed: true, text: String(st.status || 'ошибка') }); return; }
             var pct = total > 0 ? Math.floor(done * 100 / total) : null;
             cb({ text: (st.status || 'Обработка') + (pct != null ? ' · ' + pct + '%' : ''), percent: pct });
             next();
-          }, function () { next(); });
+          }, function (e) {
+            if (stopped) return;
+            var msg = String((e && e.message) || '').toLowerCase();
+            if ((e && e.code === 404) || msg.indexOf('does not exist') !== -1 || msg.indexOf('not found') !== -1 || msg.indexOf('не найден') !== -1) {
+              cb({ cancelled: true, text: 'Отменено' });
+              return;
+            }
+            next();
+          });
         }, Date.now() - started < 60000 ? 4000 : 15000);
       }
       next();
@@ -143,5 +192,9 @@
   };
 
   SM.tabs = SM.tabs || {};
-  SM.tabs.search = { render: render };
+  SM.tabs.search = {
+    render: render,
+    syncLibrary: function () { if (syncNotesWithLibrary()) rerender(); },
+    onRemoved: onRemoved
+  };
 })(window);

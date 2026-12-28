@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import ru.suslikovanora.media.core.sync.WatchSync
+import ru.suslikovanora.media.library.CloudSync
 
 /**
  * Manages video playback position persistence across app restarts and library progress reporting.
@@ -21,6 +23,7 @@ class PlayerWatchProgress(
         fun getQueueSize(): Int
         fun getActiveVariantKey(): String? = null
         fun getCanonicalId(): String? = null
+        fun getWatchTitleId(magnetId: Long): String? = null
     }
 
     companion object {
@@ -77,6 +80,15 @@ class PlayerWatchProgress(
         intent.getLongExtra(PlayerExtras.START_MS, -1L).takeIf { it >= 0L }
             ?: if (intent.getBooleanExtra(PlayerExtras.FROM_START, false)) 0L else savedPosition(url)
 
+    private fun mirroredWatchKey(key: String, variantKey: String?, cid: String?): String? {
+        if (variantKey == null || variantKey == key) return null
+        val magnetId = key.substringBefore('|', "").toLongOrNull() ?: return null
+        val variantId = variantKey.substringBefore('|', "").toLongOrNull() ?: return null
+        val tid = callback.getWatchTitleId(magnetId)
+        val variantTid = callback.getWatchTitleId(variantId)
+        return variantKey.takeIf { WatchSync.canMirrorTitle(tid, variantTid, cid) }
+    }
+
     fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {
         val key = positionKey(url) ?: return
         val activeVarKey = callback.getActiveVariantKey()?.takeIf { it.isNotBlank() && '|' in it }
@@ -99,11 +111,12 @@ class PlayerWatchProgress(
             val len = length.coerceAtLeast(0L)
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
+            val mirroredKey = mirroredWatchKey(wk, activeVarKey, cid)
             val suffix = if (cid != null) "|$cid" else ""
             watchPrefs.edit().apply {
                 putString(wk, "$pos|$len|$at$suffix")
-                if (activeVarKey != null && activeVarKey != wk) {
-                    putString(activeVarKey, "$pos|$len|$at$suffix")
+                if (mirroredKey != null) {
+                    putString(mirroredKey, "$pos|$len|$at$suffix")
                 }
             }.apply()
             if (activeVarKey != null && activeVarKey != wk) {
@@ -113,9 +126,9 @@ class PlayerWatchProgress(
                     context.getSharedPreferences("last_episode", Context.MODE_PRIVATE).edit().putString(activeMag, activePath).apply()
                 }
             }
-            ru.suslikovanora.media.library.CloudSync.noteWatch(wk, pos, len, at, cid)
-            if (activeVarKey != null && activeVarKey != wk) {
-                ru.suslikovanora.media.library.CloudSync.noteWatch(activeVarKey, pos, len, at, cid)
+            CloudSync.noteWatch(wk, pos, len, at, cid)
+            if (mirroredKey != null) {
+                CloudSync.noteWatch(mirroredKey, pos, len, at, cid)
             }
         }
     }

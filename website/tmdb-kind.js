@@ -9,8 +9,8 @@ const MAX_LOOKUPS = 60, CONCURRENCY = 6;
 
 // «ВАЛЛ·И / WALL·E (2008) BDRip 1080p» -> { query: "WALL·E", year: "2008" }
 function cleanTitle(title) {
-  const raw = String(title || "");
-  const year = (/[\(\[]\s*((?:19|20)\d{2})/.exec(raw) || /\b((?:19|20)\d{2})\b/.exec(raw) || [])[1] || "";
+  const raw = String(title || "").replace(/[_.]+/g, " ");
+  const year = (/[(\[]\s*((?:19|20)\d{2})(?!\d)/.exec(raw) || /(?<!\d)((?:19|20)\d{2})(?!\d)/.exec(raw) || [])[1] || "";
   let t = raw.split(/[(\[]/)[0];
   if (!t.trim()) t = raw.replace(/[\[(][^\])]*[\])]/, " ");
   t = t.replace(/\b(?:BDRip|BDRemux|REMUX|WEB-?DL|WEB-?Rip|HDRip|DVDRip|BluRay|1080p|720p|2160p|4K|UHD|HDR)\b.*$/i, "");

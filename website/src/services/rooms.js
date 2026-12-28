@@ -2,6 +2,11 @@
 
 const crypto = require("crypto");
 const variantOffsets = require("./variant-offsets");
+const stats = require("./stats");
+const history = require("./history");
+const ratings = require("./ratings");
+const { getUser } = require("./users");
+const { roomFileTid, episodeOf } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -55,7 +60,87 @@ function getEstimatedPos(state) {
   return Math.max(0, state.pos + elapsedSec);
 }
 
-function createRoom(hostUser, file = null, controls = "all", hostClientId = null, fixedId = null) {
+function currentStatsMembers(room) {
+  return new Set([...room.members.values()].filter(m => m.streams > 0 && stats.canRecord(m.id)).map(m => m.id));
+}
+
+function syncStatsMembers(room, now) {
+  const segment = room._stats;
+  if (!segment) return;
+  const active = currentStatsMembers(room);
+  for (const [uid, member] of segment.members) {
+    if (member.active && !active.has(uid)) member.toTs = now;
+    member.active = active.has(uid);
+  }
+  for (const uid of active) {
+    if (!segment.members.has(uid)) {
+      segment.members.set(uid, { uid, fromTs: now, toTs: now, elapsed: 0, peers: new Map(), host: false, active: true });
+    }
+  }
+}
+
+function startStatsSegment(room, now) {
+  if (!stats.enabled || !room.file) return;
+  const { key, ad_id, canonical_id, name } = room.file;
+  room._stats = {
+    fileKey: key, tid: stats.identify({ magnetId: ad_id, cid: canonical_id, name }),
+    startedAt: now, at: now, members: new Map()
+  };
+  syncStatsMembers(room, now);
+}
+
+function advanceStatsSegment(room, now = Date.now()) {
+  const segment = room._stats;
+  if (!segment || now < segment.at) return;
+  const elapsed = now - segment.at;
+  segment.at = now;
+  const playing = room.state.playing && !room.state.waiting;
+  const active = [...segment.members.values()].filter(m => m.active);
+  for (const member of active) {
+    member.toTs = now;
+    if (!playing || !elapsed) continue;
+    if (member.uid === room.host_id) member.host = true;
+    if (active.length < 2) continue;
+    member.elapsed += elapsed;
+    for (const peer of active) {
+      if (peer !== member) member.peers.set(peer.uid, (member.peers.get(peer.uid) || 0) + elapsed);
+    }
+  }
+}
+
+function finishStatsSegment(room, now = Date.now()) {
+  const segment = room._stats;
+  if (!segment) return;
+  advanceStatsSegment(room, now);
+  room._stats = null;
+  stats.onPartySegment({
+    roomId: room.id, startedAt: segment.startedAt, endedAt: now, fileKey: segment.fileKey, tid: segment.tid,
+    source: room.channel_id ? "discord-activity" : room._statsDev,
+    members: [...segment.members.values()].map(m => ({
+      uid: m.uid, fromTs: m.fromTs, toTs: m.toTs, coPlayingSec: Math.floor(m.elapsed / 1000),
+      peersSec: Object.fromEntries([...m.peers].map(([uid, ms]) => [uid, Math.floor(ms / 1000)])), host: m.host
+    }))
+  });
+}
+
+function flushActiveSegmentsSync() {
+  const now = Date.now();
+  for (const room of rooms.values()) finishStatsSegment(room, now);
+}
+
+stats.setRoomHooks({
+  flush: flushActiveSegmentsSync,
+  count: () => [...rooms.values()].filter(room => room._stats).length,
+  privacy(uid, now) {
+    for (const room of rooms.values()) {
+      if (![...room.members.values()].some(m => m.id === uid)) continue;
+      advanceStatsSegment(room, now);
+      syncStatsMembers(room, now);
+    }
+  }
+});
+
+function createRoom(hostUser, file = null, controls = "all", hostClientId = null, fixedId = null, meta = {}) {
   const id = fixedId || shortRoomId(); // шестизначный код, как в Activity
   const normHostClientId = typeof hostClientId === "string" && hostClientId.trim() ? hostClientId.trim().slice(0, 64) : null;
 
@@ -90,6 +175,8 @@ function createRoom(hostUser, file = null, controls = "all", hostClientId = null
     speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { until, timer } (reportSpeaking)
   };
 
+  room._statsDev = meta.dev || null;
+  startStatsSegment(room, room.created_at);
   rooms.set(id, room);
   roomListeners.set(id, new Set());
 
@@ -108,6 +195,45 @@ function getRoom(roomId) {
   return r;
 }
 
+function participantsOf(room) {
+  return new Set([...room.members.values(), ...room.watchers.values()].map(member => member.id));
+}
+
+function watchActivity(room) {
+  const visible = [...participantsOf(room)].sort().map(getUser)
+    .filter(user => user && history.OWNER_RE.test(user.id) && user.role !== "denied" && !user.ratings_private);
+  function movie(file) {
+    if (!file) return null;
+    const tid = roomFileTid(file);
+    const episode = episodeOf(file.key.slice(file.key.indexOf("|") + 1));
+    const viewers = [];
+    if (tid) for (const user of visible) {
+      const item = history.get(user.id, tid);
+      const watched = item?.kind === "tv" && episode ? item.episodes[history.episodeKey(episode.season, episode.episode)] : item;
+      const completed = Boolean(watched?.completed);
+      const score = ratings.get(user.id, tid)?.s ?? null;
+      if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
+    }
+    return { key: file.key, name: file.name, viewers };
+  }
+  return { current: movie(room.file), candidates: room.candidates.map(movie) };
+}
+
+function sendWatchActivity(room) {
+  broadcast(room.id, "watch_activity", watchActivity(room));
+}
+
+function refreshWatchActivity(uid, tid) {
+  for (const room of rooms.values()) {
+    if (uid && !participantsOf(room).has(uid)) continue;
+    if (tid && ![room.file, ...room.candidates].some(file => roomFileTid(file) === tid)) continue;
+    sendWatchActivity(room);
+  }
+}
+
+history.onChange(refreshWatchActivity);
+ratings.onChange((tid, uid) => refreshWatchActivity(uid, tid));
+
 function getRoomPublicData(room) {
   return {
     id: room.id,
@@ -123,6 +249,7 @@ function getRoomPublicData(room) {
     },
     members: Array.from(room.members.values()).map(publicMember),
     member_count: room.members.size,
+    watch_activity: watchActivity(room),
     variant_offsets: variantOffsetsOf(room),
     // Экран кинотеатра ведущего в Cyberpunk (cinema/, действие screen): только у комнаты, где им поделились
     ...(room.screen ? { screen: room.screen } : {}),
@@ -417,10 +544,13 @@ function joinRoom(roomId, user, clientId = null) {
   const fresh = memberOf(user, clientId);
   adoptIfHostAbsent(room, user, fresh.client_id);
   room.had_members = true;
+  const now = Date.now();
+  advanceStatsSegment(room, now);
   const existing = room.members.get(fresh.client_id);
   const member = existing ? Object.assign(existing, { last_seen: fresh.last_seen }) : { ...fresh, streams: 0 };
   member.streams++;
   room.members.set(member.client_id, member);
+  syncStatsMembers(room, now);
   room.empty_since = 0;
   // Ведущий вернулся: отсчёт его отсутствия сбрасывается (иначе следующий уход унаследовал бы старую отметку)
   if (room.host_absent_since && hostPresent(room)) room.host_absent_since = 0;
@@ -440,6 +570,7 @@ function joinRoom(roomId, user, clientId = null) {
 
   if (!existing) {
     broadcast(roomId, "member_joined", { member: publicMember(member), total: room.members.size });
+    if (!hostChanged) sendWatchActivity(room);
   }
   if (hostChanged) {
     broadcast(roomId, "state_changed", getRoomPublicData(room));
@@ -464,6 +595,7 @@ function updateWaiting(room) {
   );
   const s = room.state;
   if (someone === Boolean(s.waiting)) return false;
+  advanceStatsSegment(room, now);
   s.pos = getEstimatedPos(s);
   s.waiting = someone;
   s.anchor_server_ms = now;
@@ -508,6 +640,7 @@ function promoteIfHostGone(room) {
 }
 
 function setHost(room, who, clientId) {
+  advanceStatsSegment(room);
   room.host_id = who.id;
   room.host_name = who.name;
   room.host_client_id = clientId || null;
@@ -573,10 +706,13 @@ function leaveRoom(roomId, clientId, force = false) {
 
   const member = room.members.get(clientId);
   if (member) {
+    const now = Date.now();
+    advanceStatsSegment(room, now);
     member.streams = force ? 0 : Math.max(0, (member.streams || 1) - 1);
     if (member.streams === 0) {
       closeMemberStreams(roomId, clientId);
       room.members.delete(clientId);
+      syncStatsMembers(room, now);
       if (member.id) {
         // Явный выход («Выйти», переход в другую комнату) снимает выбор устройства. Обрыв потока — нет: пока устройство
         // переподключается, ещё PENDING_DEVICE_TTL_MS его место не займёт старое, повторяющее /events
@@ -588,6 +724,7 @@ function leaveRoom(roomId, clientId, force = false) {
         room.host_client_id = null;
       }
       broadcast(roomId, "member_left", { key: clientKey(clientId), total: room.members.size });
+      sendWatchActivity(room);
       if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
       noteHostAbsence(room);
       pauseIfEmpty(room);
@@ -603,6 +740,7 @@ function sweepRooms(now = Date.now()) {
   for (const [id, room] of rooms) {
     const ttl = room.channel_id ? CHANNEL_ROOM_TTL_MS : EMPTY_ROOM_TTL_MS;
     if (room.members.size === 0 && room.watchers.size === 0 && room.empty_since && now - room.empty_since > ttl) {
+      finishStatsSegment(room, now);
       rooms.delete(id);
       roomListeners.delete(id);
       if (room.poll && room.poll.timer) clearTimeout(room.poll.timer);
@@ -769,6 +907,7 @@ function handleRoomAction(roomId, user, action) {
   const state = room.state;
   const now = Date.now();
 
+  advanceStatsSegment(room, now);
   switch (action.type) {
     case "play": {
       const pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
@@ -802,7 +941,9 @@ function handleRoomAction(roomId, user, action) {
       // Файл приходит из тела запроса: та же проверка, что у голосования и рулетки. null — фильм закрыт
       const file = action.file == null ? null : cleanFile(action.file);
       if (action.file != null && !file) return { ok: false, error: "Неверный формат файла." };
+      finishStatsSegment(room, now);
       room.file = file; // { key, name, ad_id }
+      startStatsSegment(room, now);
       state.pos = 0;
       state.playing = false;
       // Новый фильм: прежние загрузки не в счёт
@@ -996,6 +1137,7 @@ function allVoted(room) {
 
 function activityChanged(room) {
   broadcast(room.id, "activity_changed", { ...activityPublicData(room), host_id: room.host_id, host_name: room.host_name });
+  sendWatchActivity(room);
 }
 
 // Открыт поток событий Activity: человек «у пульта». Возвращает функцию «ушёл» (можно звать сколько угодно раз)
@@ -1242,6 +1384,7 @@ function finishPoll(room) {
   if (rooms.get(room.id) !== room || !room.poll) return null;
   clearTimeout(room.poll.timer);
   const win = pollWinner(room);
+  if (win) stats.onPartyPick(room, "poll", win.candidate, room.poll.votes);
   room.poll = null;
   if (win) {
     room.candidates = [];
@@ -1287,6 +1430,7 @@ function finishSpin(room) {
   const win = room.candidates.find(c => c.key === room.spin.key);
   room.spin = null;
   if (win) {
+    stats.onPartyPick(room, "roulette", win);
     room.candidates = [];
     handleRoomAction(room.id, { id: room.host_id }, { type: "change_file", file: cleanFile(win), client_id: room.host_client_id });
   }
@@ -1359,6 +1503,7 @@ function closeRoom(roomId, user) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
   if (!isRoomHost(room, user, null)) return { ok: false, error: "Закрыть комнату может только ведущий." };
+  finishStatsSegment(room);
   broadcast(room.id, "room_closed", {});
   rooms.delete(room.id);
   roomListeners.delete(room.id);
@@ -1401,6 +1546,7 @@ module.exports = {
   isRoomHost,
   leaveRoom,
   sweepRooms,
+  flushActiveSegmentsSync,
   promoteIfHostGone,
   handleRoomAction,
   isDeviceDisplaced,

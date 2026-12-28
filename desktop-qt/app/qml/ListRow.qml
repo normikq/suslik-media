@@ -10,7 +10,7 @@ Btn {
     height: 96
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     onClicked: if (t.canPlay) { Theme.fromContinue = false; page.open(t.id) }
-    onRightClicked: (x, y) => { if (menu) { menu.t = row.t; menu.page = row.page; menu.popup(row, x, y) } }
+    onRightClicked: (x, y) => { if (menu) { menu.t = row.t; menu.page = row.page; menu.openAt(row.parent || row, (row.parent ? row.x : 0) + x + 2, (row.parent ? row.y : 0) + y + 2) } }
     Rectangle {
         anchors.fill: parent
         radius: 12

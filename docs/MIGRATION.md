@@ -90,9 +90,8 @@
 3. `routes/auth.js`: redirect URI Discord — `<proto>://<host><путь>/api/auth/discord/callback`; `siteHome(req)` и запасной
    адрес кода устройства — `<путь> + SITE_PREFIX`. **`DISCORD_REDIRECT_URI` в `.env` убрать**: пока он задан, вход через
    Discord работает только на том адресе, что в нём записан.
-4. Сайт (`public/index.html`, `public/home.js`): `API_ROOT` — путь страницы без последнего `media/` (страница всегда
-   `<база>/media/…`), `apiUrl()` дописывает его к `/api/…`: все запросы `api()`, вход через Discord, постеры, фоны,
-   ссылки на скачивание приложений. На старом адресе `API_ROOT` пустой — всё как раньше.
+4. Сайт (`public/portal.js`) получает путь до API из `portal-config.json`. Сервер берёт его из доверенного
+   `X-Forwarded-Prefix`. На адресе без префикса API доступен по `/api/…`.
 5. Cookie оставлены с `Path=/` — на это рассчитан перенос cookie в Android. Сузить до пути можно позже, отдельно.
 6. Тест `test/base-path.test.js`: подделанный/кривой заголовок не действует, без заголовка адреса прежние, с ним —
    redirect URI Discord и ссылка кода устройства с путём. Все тесты сайта: 164 прошли, 0 упали; `npm run check` — OK.

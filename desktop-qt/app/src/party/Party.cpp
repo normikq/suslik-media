@@ -66,13 +66,41 @@ QVariantList Party::members() const {
         QString name = m.name;
         for (QChar &c : name)
             if (c == u'\n' || c == u'\r' || c == u'\t') c = u' ';
-        const QString label = QStringLiteral("\u200E\u2068") + name.trimmed() + QStringLiteral("\u2069") +
-                              (m.key == m_myKey ? tx(S("party.vy")) : QString()) +
-                              (m_room.isCreator(m) ? tx(S("party.sozdatel")) : QString()) +
-                              (m.buffering ? tx(S("party.zagruzhaetsya")) : QString());
-        out << QVariantMap{{S("name"), m.name}, {S("label"), label}, {S("avatar"), m.avatar.value_or(QString())}};
+        const QString displayName = QStringLiteral("\u200E\u2068") + name.trimmed() + QStringLiteral("\u2069");
+        QStringList role;
+        if (m.key == m_myKey) role << tx(S("party.room_you"));
+        role << tx(m_room.isCreator(m) ? S("party.room_host") : S("party.room_member"));
+        if (m.buffering) role << tx(S("party.room_buffering"));
+        out << QVariantMap{{S("name"), name.trimmed()}, {S("displayName"), displayName},
+                           {S("role"), role.join(S(" · "))}, {S("avatar"), m.avatar.value_or(QString())}};
     }
     return out;
+}
+
+namespace {
+QString watchNotes(const PartyWatchTitle &title) {
+    QStringList people;
+    for (const auto &viewer : title.viewers) {
+        QStringList notes;
+        if (viewer.watched) notes << tx(S("mine_tabs.already_watched"));
+        if (viewer.score) notes << S("★ ") + QString::number(viewer.score);
+        people << tx(S("mine_tabs.viewer_note"), {{"name", viewer.name}, {"note", notes.join(S(" · "))}});
+    }
+    return people.join(S("  ·  "));
+}
+} // namespace
+
+QString Party::currentWatchNotes() const {
+    const auto &title = m_room.watchActivity.current;
+    return m_room.file && m_room.file->key == title.key ? watchNotes(title) : QString();
+}
+
+QVariantList Party::candidateWatchNotes() const {
+    QVariantList result;
+    for (const auto &title : m_room.watchActivity.candidates) {
+        result << QVariantMap{{S("name"), title.name}, {S("notes"), watchNotes(title)}};
+    }
+    return result;
 }
 
 QString Party::hostWho() const {
@@ -81,18 +109,19 @@ QString Party::hostWho() const {
 
 qint64 Party::targetMs() const { return m_room.state.targetMs(m_clock.serverNow(nowMs())); }
 
-QString Party::stateLine() const {
+QString Party::playbackStatus() const {
     const PartyState &s = m_room.state;
-    QString text;
-    if (!s.playing) text = tx(S("party.na_pauze"));
-    else if (s.waiting) {
+    if (!s.playing) return tx(S("party.na_pauze"));
+    if (s.waiting) {
         QStringList names;
         for (const auto &m : m_room.members)
             if (m.buffering) names << m.name;
-        text = tx(S("party.zhdyom")) + (names.isEmpty() ? QString() : tx(S("party.u_kogo"), {{"names", names.join(S(", "))}}));
-    } else text = tx(S("party.idyot"));
-    return text + S(" · ") + clockText(targetMs());
+        return tx(S("party.zhdyom")) + (names.isEmpty() ? QString() : tx(S("party.u_kogo"), {{"names", names.join(S(", "))}}));
+    }
+    return tx(S("party.idyot"));
 }
+
+QString Party::playbackTime() const { return clockText(targetMs()); }
 
 bool Party::takeStartedByMe(const QString &key) {
     if (!m_startedByMe) return false;

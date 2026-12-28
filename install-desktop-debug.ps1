@@ -52,14 +52,18 @@ if (!$QtDir -or !(Test-Path -LiteralPath "$QtDir\bin\windeployqt.exe")) { throw 
 $QtDir = (Resolve-Path -LiteralPath $QtDir).Path
 if ($NativeDebug -and !(Test-Path -LiteralPath "$QtDir\bin\Qt6Cored.dll")) { throw 'Qt debug DLLs are required for -NativeDebug.' }
 
-# Use separate Ninja caches for each checkout, Qt kit and configuration.
-$key = [Text.Encoding]::UTF8.GetBytes("$source|$QtDir|utf8")
+# Use separate Ninja caches for each checkout, Qt kit and compiler language.
+# The dependency prefix must match cl.exe during configuration and compilation.
+# Force UTF-8 console output so localized MSVC /showIncludes matches Ninja's UTF-8 rules.ninja.
+if (Test-Path -LiteralPath "$env:SystemRoot\System32\chcp.com") {
+    & "$env:SystemRoot\System32\chcp.com" 65001 >$null 2>&1
+}
+$key = [Text.Encoding]::UTF8.GetBytes("$source|$QtDir|msvc-includes-v3|$env:VSLANG")
 $id = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($key)).Replace('-','').Substring(0,12)
 $build = Join-Path $env:LOCALAPPDATA "SuslikBuild\$id\$config"
 Import-MsvcEnvironment
 $env:PATH = "$QtDir\bin;$env:PATH"
 $env:SITE_URL = $SiteUrl
-$env:VSLANG = '1033'
 $null = Get-Command cmake.exe,ninja.exe,cl.exe
 Write-Host "Building Suslik Debug Qt ($config, SM_DIAG=ON) in $build"
 $cmakeArgs = @(

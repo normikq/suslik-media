@@ -5,6 +5,7 @@ Item {
     id: sh
     property bool open: false
     property real maxWidth: 560
+    property Component cardBackground
     property real pad: 22
     default property alias content: body.data
     signal dismissed()
@@ -35,6 +36,7 @@ Item {
         color: Theme.sheet
         border.color: Theme.sheetEdge
         clip: true      // длинное содержимое не вылезает на затемнение (у длинных окон — своя прокрутка)
+        Loader { anchors.fill: parent; sourceComponent: sh.cardBackground }
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (w) => w.accepted = true } // щелчки по карточке её не закрывают
         Column {
             id: body

@@ -622,6 +622,18 @@ Item {
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
                         C.ScrollBar.vertical: C.ScrollBar {}
+                        WheelHandler {
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: (ev) => {
+                                const maxY = Math.max(0, trackScroll.contentHeight - trackScroll.height)
+                                if (maxY > 0) {
+                                    const dy = ev.pixelDelta.y !== 0 ? ev.pixelDelta.y : ev.angleDelta.y / 120 * 72
+                                    trackScroll.contentY = Math.max(0, Math.min(maxY, trackScroll.contentY - dy))
+                                }
+                                ev.accepted = true
+                                pv.poke()
+                            }
+                        }
                         Connections {
                             target: tracks
                             function onKindChanged() { trackScroll.contentY = 0 }
@@ -761,20 +773,30 @@ Item {
 
             // кнопки: мини-плеер
             Item {
+                id: miniRow
                 visible: pv.mini
                 width: parent.width; height: visible ? 50 : 0
+                readonly property real mbtn: pv.width < 420 ? 34 : 38
+                readonly property bool wideSlider: width >= miniLeft.width + 260
                 Row {
+                    id: miniLeft
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 10
-                    PlayButton { size: 42 }
-                    GlassBtn { visible: player.prevTitle !== "" && !player.partyGuest; size: 42; tip: Ui.tx("player.predyduschaya"); onClicked: player.playEntry(player.index - 1); PlayerIcon { anchors.centerIn: parent; name: "prev"; size: 16 } }
-                    GlassBtn { visible: player.nextEntryTitle !== "" && !player.partyGuest; size: 42; tip: Ui.tx("player.sleduyuschaya"); onClicked: player.playEntry(player.index + 1); PlayerIcon { anchors.centerIn: parent; name: "next"; size: 16 } }
+                    spacing: pv.width < 420 ? 4 : 8
+                    PlayButton { size: miniRow.mbtn }
+                    GlassBtn { visible: player.prevTitle !== "" && !player.partyGuest; size: miniRow.mbtn; tip: Ui.tx("player.predyduschaya"); onClicked: player.playEntry(player.index - 1); PlayerIcon { anchors.centerIn: parent; name: "prev"; size: 15 } }
+                    GlassBtn { visible: player.nextEntryTitle !== "" && !player.partyGuest; size: miniRow.mbtn; tip: Ui.tx("player.sleduyuschaya"); onClicked: player.playEntry(player.index + 1); PlayerIcon { anchors.centerIn: parent; name: "next"; size: 15 } }
                 }
                 Row {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    spacing: 10
+                    spacing: pv.width < 420 ? 4 : 8
+                    VolumeCapsule {
+                        btnSize: miniRow.mbtn
+                        sliderWidth: 96
+                        vertical: !miniRow.wideSlider
+                        alwaysOpen: miniRow.wideSlider
+                    }
                     GlassBtn {
-                        size: 42
+                        size: miniRow.mbtn
                         active: player.crop219
                         tip: player.crop219 ? Ui.tx("player.format_iskhodnyy") : Ui.tx("player.format_21_9")
                         onClicked: player.toggleCrop219()
@@ -787,8 +809,8 @@ Item {
                             font.weight: Font.DemiBold
                         }
                     }
-                    GlassBtn { size: 42; tip: Ui.tx("player.obychnyy_rezhim_o"); onClicked: pv.setMini(false); PlayerIcon { anchors.centerIn: parent; name: "mini"; size: 16 } }
-                    GlassBtn { size: 42; tip: Ui.tx("player.zakryt_esc"); onClicked: pv.closePlayer(); PlayerIcon { anchors.centerIn: parent; name: "cross"; size: 11 } }
+                    GlassBtn { size: miniRow.mbtn; tip: Ui.tx("player.obychnyy_rezhim_o"); onClicked: pv.setMini(false); PlayerIcon { anchors.centerIn: parent; name: "mini"; size: 15 } }
+                    GlassBtn { size: miniRow.mbtn; tip: Ui.tx("player.zakryt_esc"); onClicked: pv.closePlayer(); PlayerIcon { anchors.centerIn: parent; name: "cross"; size: 11 } }
                 }
             }
 
@@ -1025,7 +1047,7 @@ Item {
             color: "#F2181922"; border.color: "#26FFFFFF"
             y: pn.shown ? 0 : 24
             Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.16, 1, 0.3, 1, 1, 1] } }
-            MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: pv.poke() } // клики внутри не закрывают меню
+            MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: pv.poke(); onWheel: (w) => { w.accepted = true; pv.poke() } } // клики и колесо внутри не уходят в видео
             Item { id: inner; x: pn.padH; y: pn.padV; width: parent.width - pn.padH * 2; height: childrenRect.height }
         }
     }
@@ -1116,9 +1138,12 @@ Item {
     component VolumeCapsule: Item {
         id: vc
         property bool vertical: false
-        readonly property bool open: hover.hovered || popHover.hovered || drag.pressed || wheelShow.running
-        width: pv.btn + (open && !vertical ? 118 : 0)
-        height: pv.btn
+        property bool alwaysOpen: false
+        property real btnSize: pv.btn
+        property real sliderWidth: 118
+        readonly property bool open: alwaysOpen || hover.hovered || popHover.hovered || drag.pressed || wheelShow.running
+        width: vc.btnSize + (open && !vertical ? vc.sliderWidth : 0)
+        height: vc.btnSize
         Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
         HoverHandler { id: hover }
         Connections { target: player; function onSoundChanged() { if (player.volumeWheelAt > 0) wheelShow.restart() } }
@@ -1129,14 +1154,14 @@ Item {
             border.color: vc.open && !vc.vertical ? "#26FFFFFF" : "transparent"
         }
         GlassBtn {
-            size: pv.btn
+            size: vc.btnSize
             onClicked: player.toggleMute()
             PlayerIcon { anchors.centerIn: parent; name: "volume"; size: pv.compact ? 19 : 21; volume: player.volume; muted: player.muted }
         }
         // горизонтальный
         Item {
-            visible: !vc.vertical && vc.width > pv.btn + 20
-            x: pv.btn; width: vc.width - pv.btn - 14; height: parent.height
+            visible: !vc.vertical && vc.width > vc.btnSize + 20
+            x: vc.btnSize; width: vc.width - vc.btnSize - 14; height: parent.height
             clip: true
             Text { id: volText; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 34; horizontalAlignment: Text.AlignRight
                 text: player.volume + "%"; color: player.volume > 100 ? Theme.lamp : Theme.text; font.family: Theme.onest; font.bold: true; font.pixelSize: 10 }
@@ -1164,7 +1189,7 @@ Item {
             visible: vc.vertical && vc.open
             anchors.bottom: parent.top; anchors.bottomMargin: 6
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 38; height: 134; radius: 19
+            width: 38; height: Math.min(134, Math.max(88, pv.height - 96)); radius: 19
             color: "#F2141824"; border.color: "#4DFFFFFF"
             HoverHandler { id: popHover }
             Text { anchors.top: parent.top; anchors.topMargin: 8; anchors.horizontalCenter: parent.horizontalCenter

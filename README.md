@@ -1,6 +1,6 @@
 # Suslik Media
 
-Частная медиатека поверх AllDebrid: сервер с зеркалом файлов и сайтом, приложения для Android (и Android TV), Windows и Samsung TV.
+Частная медиатека поверх AllDebrid: сервер с зеркалом файлов, сайт для скачивания и управления сессиями, приложения для Android (и Android TV), Windows и Samsung TV.
 Как всё устроено — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Папка | Что | Документация |
@@ -20,7 +20,7 @@
 - **Windows**: `desktop-qt/resources/strings/ru.json`, функция `tx(key, ...)` (`desktop-qt/core/.../Strings`, в QML — `Ui.tx`).
 - **Android**: `android/app/src/main/assets/strings/ru.json`, функция `tr(key, ...)` в `Strings.kt`.
 - **Samsung Smart TV (Tizen)**: `tizen/locales/ru.json`, модуль `tizen/js/i18n.js`, атрибуты `data-i18n`.
-- **Сайт**: `website/public/locales/ru.json`, модуль `website/public/i18n.js` (`window.tr`, атрибуты `data-i18n`).
+- **Сайт**: тексты интерфейса в `website/public/index.html` и `website/public/portal.js`.
 
 Тексты — для людей: понятные, без технического жаргона и упоминаний внешних сервисов загрузки.
 

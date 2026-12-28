@@ -71,6 +71,7 @@ public:
     const LibraryItem *item(qint64 id) const;
     /// Все версии одного фильма / сериала, сгруппированные groupVersions.
     QList<core::LibraryItem> versionsOf(qint64 magnetId) const;
+    QList<core::LibraryItem> versionsOf(qint64 magnetId, core::VersionGrouping grouping) const;
     qint64 seasonVersion(const core::SeasonOptions &season, qint64 fallback = 0) const;
     void saveSeasonVersion(qint64 id, int number);
     /// Профиль медиафайла от сервера (/api/tags profiles).
@@ -126,14 +127,18 @@ public:
     // ---- постеры ----
     /// Путь картинки сервера (/api/poster/img/…) для плитки, если уже известен; иначе запрашивает и потом повышает version.
     QString posterPath(const QStringList &queries);
+    static bool isTmdbTid(const QString &tid);
+    void lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,
+                          std::function<void(const QString &)> done);
     /// Путь постера, по которому одинаковые фильмы с разными названиями сводятся в одну плитку.
     std::optional<QString> posterPathOf(const LibraryItem &item) const;
+    QString yearOf(const LibraryItem &item) const;
     /// Картинка сервера: с диска или скачать (и положить на диск, если persist). Пусто — нет.
     void image(const QString &path, std::function<void(const QByteArray &)> cb, bool persist = true);
 
     /// «Продолжить просмотр»: широкий кадр, описание, год, оценка, логотип названия.
     struct Hero {
-        QString backdrop, overview, year, logo, title;
+        QString backdrop, overview, year, logo, title, poster;
         double rating = 0;
     };
     std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
@@ -171,11 +176,14 @@ public:
 
 signals:
     void authenticatedChanged();
+    void sessionChanged(const suslik::core::SessionInfo &session);
     void statusChanged();
     void profileChanged();
     void pairingChanged();
     void aiChanged();
     void versionChanged();
+    /// Раздача удалена или её загрузка отменена пользователем.
+    void magnetRemoved(qint64 id);
     /// Ответ входа по паролю или кода устройства: пусто — удалось.
     void loginFinished(const QString &error);
     /// Ошибка действия с плиткой (избранное, удаление…).
@@ -195,27 +203,37 @@ private:
     void pollDeviceAuth();
     void cleanUp();
     void classifyAnimation(bool cacheOnly = false);
+    void scheduleClassifyAnimation();
     void refreshTags(int round);
     void loadLibrary();
     void notifyRefreshWaiters();
-    void setAi(const QHash<qint64, std::optional<AiTitle>> &answers);
+    void setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids = {});
     void noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);
     void recordTitle(const QString &key, const QJsonObject &j);
     void recordAnimation(const QString &key, const QJsonObject &j);
-    void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index);
-    void notePoster(const QString &key, const QString &path);
+    void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
+                     const QString &tid);
+    struct Poster {
+        QString path;
+        std::optional<QString> year; // nullopt у записей старого кеша
+    };
+    static Poster cachedPoster(const QString &stored);
+    void recordPoster(const QString &key, Poster poster);
     void lookupPoster(const QString &query);
+    void downloadImage(const QString &path, const QString &file, int attempt);
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
 
     ApiClient &m_api;
     CloudSync &m_sync;
     Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex, &m_episodes, &m_watch, &m_hidden;
+    Store &m_profileStore, &m_heroIndex;
 
     QList<LibraryItem> m_items;
     QList<Magnet> m_voiceOvers;
     int m_auth = -1;
+    quint64 m_sessionGeneration = 0;
     bool m_loading = false;
     QString m_status;
     int m_statusKind = 0;
@@ -229,7 +247,7 @@ private:
     qint64 m_bumpAt = 0; // когда страницы пересчитывались в последний раз
 
     QHash<QString, PosterGenre> m_genres;
-    QHash<QString, QString> m_posterPaths;      // запрос → путь картинки
+    QHash<QString, Poster> m_posters;
     QHash<QString, QString> m_ruTitles;         // запрос → русское название TMDB
     QHash<qint64, QStringList> m_serverTags;    // id → отметки сервера
     QSet<QString> m_posterAsked;                // запрос уже ушёл (или ответ известен в этом запуске)
@@ -237,6 +255,7 @@ private:
     QSet<QString> m_imagePersist; ///< качающиеся картинки, которые кто-то из ждущих просил положить на диск
     QHash<QString, Hero> m_heroes;
     QSet<QString> m_heroAsked;
+    bool m_classifyScheduled = false;
     QSet<QString> m_mediaAsked;
     std::deque<std::pair<qint64, MFile>> m_mediaQueue;
     bool m_mediaBusy = false;
@@ -249,9 +268,12 @@ private:
     std::vector<std::function<void()>> m_refreshWaiters;
     int m_tagsRound = 0;
     QHash<qint64, core::PartyVariant> m_serverProfiles;
-    mutable bool m_versionsBuilt = false;
-    mutable QHash<qint64, QList<LibraryItem>> m_versionsMap;
-    mutable QHash<qint64, qint64> m_versionRoot;
+    struct VersionGroups {
+        QHash<qint64, QList<LibraryItem>> versions;
+        QHash<qint64, qint64> roots;
+    };
+    mutable std::optional<VersionGroups> m_sameEditionGroups;
+    mutable std::optional<VersionGroups> m_allMovieEditionGroups;
 };
 
 } // namespace suslik::app

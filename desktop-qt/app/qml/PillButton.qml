@@ -5,6 +5,7 @@ Btn {
     id: b
     property string text
     property string icon
+    property string trailingIcon
     property real iconRotation: 0
     property bool active: false
     hoverUp: 1.02
@@ -16,8 +17,8 @@ Btn {
         radius: 18
         color: b.active ? Theme.accentSoft : b.hovered ? Theme.glassFillHover : Theme.film
         border.color: b.active || b.hovered ? "#3E475C" : "#242A38"
-        Behavior on color { ColorAnimation { duration: 200 } }
-        Behavior on border.color { ColorAnimation { duration: 200 } }
+        Behavior on color { ColorAnimation { duration: Theme.simple ? 0 : 200 } }
+        Behavior on border.color { ColorAnimation { duration: Theme.simple ? 0 : 200 } }
     }
     Row {
         id: row
@@ -35,7 +36,13 @@ Btn {
             color: b.fg
             font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
             anchors.verticalCenter: parent.verticalCenter
-            Behavior on color { ColorAnimation { duration: 200 } }
+            Behavior on color { ColorAnimation { duration: Theme.simple ? 0 : 200 } }
+        }
+        Icon {
+            visible: b.trailingIcon !== ""
+            name: b.trailingIcon; size: 12
+            color: Theme.muted
+            anchors.verticalCenter: parent.verticalCenter
         }
     }
 }

@@ -1,7 +1,7 @@
 /*
  * Связь с клиентом Discord изнутри Activity (iframe): то же, что делает @discord/embedded-app-sdk (2.x), но без сборщика —
  * рукопожатие, ожидание READY и команды postMessage-ом. Нужны AUTHORIZE, AUTHENTICATE, SET_ACTIVITY, OPEN_EXTERNAL_LINK
- * и SUBSCRIBE (SPEAKING_START / SPEAKING_STOP — кто говорит в канале, для приглушения фильма).
+ * SHARE_LINK и SUBSCRIBE (SPEAKING_START / SPEAKING_STOP — кто говорит в канале, для приглушения фильма).
  * Протокол: [opcode, payload]; 0 — рукопожатие, 1 — кадр (команда/ответ/событие), 2 — закрытие, 3 — HELLO (старый).
  */
 (function (g) {
@@ -16,6 +16,8 @@
     instanceId: params.get('instance_id'),
     channelId: params.get('channel_id'),
     guildId: params.get('guild_id'),
+    customId: params.get('custom_id') || '',
+    linkId: params.get('link_id') || '',
     platform: params.get('platform') === 'mobile' ? 'mobile' : 'desktop',
     mobileVersion: params.get('mobile_app_version') || ''
   };
@@ -101,6 +103,20 @@
     setActivity: function (activity) { return command('SET_ACTIVITY', { activity: activity }); },
     /** Ссылка во внешнем браузере (Discord спросит «Покинуть Discord?»). */
     openExternal: function (url) { return command('OPEN_EXTERNAL_LINK', { url: url }); },
+    shareLink: function (opts) {
+      var args = { message: String((opts && opts.message) || '').slice(0, 1000) };
+      if (opts && opts.customId) args.custom_id = String(opts.customId).slice(0, 64);
+      var share = opts && opts.linkId
+        ? command('SHARE_LINK', { ...args, link_id: String(opts.linkId) })
+        : command('SHARE_LINK', args);
+      if (opts && opts.linkId && args.custom_id) {
+        share = share.catch(function () { return command('SHARE_LINK', args); });
+      }
+      return share.catch(function (error) {
+        console.warn('Discord отклонил SHARE_LINK', error.code);
+        throw error;
+      });
+    },
     /** Подписка на событие клиента (DISPATCH evt): f(data) на каждое. Нужен вход AUTHENTICATE с нужным scope. */
     subscribe: function (evt, args, f) {
       listeners[evt] = f;

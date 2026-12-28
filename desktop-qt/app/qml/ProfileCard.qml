@@ -1,46 +1,87 @@
 import QtQuick
+import QtQuick.Controls as Controls
 
-// Чья это медиатека: картинка Discord, имя, «Выйти» (Sidebar.kt: ProfileCard).
-Glass {
+// Профиль медиатеки и выход из аккаунта.
+Item {
     id: card
-    property bool expanded: true
+    property real expansion: 1
+    property real labelOpacity: 1
     signal logout()
-    implicitHeight: expanded ? full.implicitHeight + 24 : small.implicitHeight + 20
-    Behavior on implicitHeight { NumberAnimation { duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+    implicitHeight: 96 - 36 * expansion
     clip: true
 
-    Column {
-        id: full
-        visible: card.expanded
-        x: 12; y: 12; width: parent.width - 24
-        spacing: 10
-        Row {
-            width: parent.width
-            spacing: 10
-            Avatar { url: lib.avatarUrl; name: lib.profileName; size: 34 }
-            Column {
-                width: parent.width - 44
-                anchors.verticalCenter: parent.verticalCenter
-                Text { width: parent.width; text: lib.profileName; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14; elide: Text.ElideRight }
-                Text { width: parent.width; text: lib.profileNote; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 12; elide: Text.ElideRight }
-            }
+    Avatar {
+        id: avatar
+        x: 11 - 3 * card.expansion
+        y: 9 + 5 * card.expansion
+        size: 30
+        url: lib.avatarUrl
+        name: lib.profileName
+        fallbackStart: "#30254A"
+        fallbackEnd: "#514487"
+
+        Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: "transparent"
+            border.color: "#8F7AC6"
         }
-        PillButton { width: parent.width; text: Ui.tx("library.vyyti"); onClicked: card.logout() }
+        Rectangle {
+            visible: lib.authenticated === 1
+            anchors { right: parent.right; bottom: parent.bottom }
+            width: 9; height: width; radius: width / 2
+            color: "#55C982"
+            border { color: "#101218"; width: 2 }
+        }
     }
+
     Column {
-        id: small
-        visible: !card.expanded
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 10
-        spacing: 8
-        Avatar { url: lib.avatarUrl; name: lib.profileName; size: 34; anchors.horizontalCenter: parent.horizontalCenter }
-        Btn {
-            id: out
-            width: 30; height: 30
-            anchors.horizontalCenter: parent.horizontalCenter
-            Rectangle { anchors.fill: parent; radius: 15; color: out.hovered ? "#26FFFFFF" : "#0DFFFFFF" }
-            Icon { anchors.centerIn: parent; name: "close"; size: 11; color: out.hovered ? "white" : Theme.muted }
-            onClicked: card.logout()
+        opacity: card.labelOpacity
+        visible: opacity > 0
+        x: avatar.x + avatar.width + 9
+        width: Math.max(0, out.x - x - 8)
+        spacing: 2
+        anchors.verticalCenter: avatar.verticalCenter
+        Text {
+            width: parent.width
+            text: lib.profileName
+            color: Theme.text
+            font.family: Theme.onest; font.pixelSize: 13
+            elide: Text.ElideRight
         }
+        Text {
+            width: parent.width
+            text: lib.profileNote
+            visible: text.length > 0 && text !== lib.profileName
+            color: Theme.muted
+            font.family: Theme.onest; font.pixelSize: 11
+            elide: Text.ElideRight
+        }
+    }
+
+    Btn {
+        id: out
+        x: card.width - width - 10 + 6 * card.expansion
+        y: 51 - 38 * card.expansion
+        width: 32; height: 32
+        hoverUp: 1
+        Accessible.role: Accessible.Button
+        Accessible.name: Ui.tx("library.vyyti")
+        Accessible.onPressAction: card.logout()
+        Controls.ToolTip.visible: hovered
+        Controls.ToolTip.delay: 450
+        Controls.ToolTip.text: Accessible.name
+        Rectangle {
+            anchors.fill: parent
+            radius: 8
+            color: out.hovered ? "#342129" : "#191C25"
+            border.color: out.hovered ? "#60343F" : "#282B37"
+        }
+        Icon {
+            anchors.centerIn: parent
+            name: "logout"; size: 16
+            color: out.hovered ? "#FF9DA8" : "#B9B9C9"
+        }
+        onClicked: card.logout()
     }
 }

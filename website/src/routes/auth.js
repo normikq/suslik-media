@@ -21,6 +21,8 @@ const {
   revokeDeviceById
 } = require("../services/users");
 const { readCookie, basePath } = require("../utils/helpers");
+const { recapSession, recapUser } = require("../utils/recap-session");
+const { validateTz } = require("../services/stats");
 
 const router = express.Router();
 
@@ -155,7 +157,9 @@ router.get("/api/auth/discord/callback", async (req, res) => {
   if (req.session) delete req.session.oauth_return;
 
   if (error) {
-    return res.redirect(`${home}?auth_error=${encodeURIComponent(error_description || error)}`);
+    const target = new URL("https://local.invalid" + returnTo);
+    target.searchParams.set("auth_error", String(error_description || error));
+    return res.redirect(safeReturnPath(target.pathname + target.search) || home);
   }
 
   const expectedState = req.session?.oauth_state || readCookie(req, "s_ostate");
@@ -402,10 +406,12 @@ router.post("/api/sessions/revoke-stale", requireLogin, apiLimiter, (req, res) =
 // 9. Получение текущего состояния сеанса и пользователя
 router.get("/api/session", (req, res) => {
   const isAuth = resolveAuth(req);
+  const recapFlags = recapSession(validateTz(req.get("X-Suslik-Tz")));
 
   if (!isAuth) {
     return res.json({
       authenticated: false,
+      ...recapFlags,
       discord_enabled: config.DISCORD_ENABLED,
       password_enabled: config.PASSWORD_AUTH_ENABLED
     });
@@ -417,12 +423,16 @@ router.get("/api/session", (req, res) => {
     name: req.user.name,
     username: req.user.username,
     avatar: req.user.avatar,
-    role: req.user.role
+    avatar_proxy: req.user.avatar ? `/api/avatar/${encodeURIComponent(req.user.id)}` : "",
+    role: req.user.role,
+    ratings_private: req.user.ratings_private === true,
+    ...recapUser(req.user)
   };
 
   res.json({
     authenticated: true,
     user: userInfo,
+    ...recapFlags,
     discord_enabled: config.DISCORD_ENABLED,
     // ID приложения Discord (публичный, он и так в ссылке входа): ПК показывает по нему активность в профиле
     discord_client_id: config.DISCORD_CLIENT_ID || "",

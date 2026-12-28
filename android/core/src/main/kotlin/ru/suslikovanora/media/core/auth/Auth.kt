@@ -20,11 +20,12 @@ data class UserProfile(val id: String, val name: String, val role: String, val a
             if (u == null) return null
             fun str(key: String) = if (u.isNull(key)) "" else u.optString(key)
             val id = str("id")
+            val proxy = str("avatar_proxy").takeIf { it.startsWith("/api/avatar/") }
             return UserProfile(
                 id = id,
                 name = str("name").ifBlank { str("username") },
                 role = str("role"),
-                avatarUrl = str("avatar").takeIf { it.isNotBlank() }
+                avatarUrl = proxy ?: str("avatar").takeIf { it.isNotBlank() }
             )
         }
     }

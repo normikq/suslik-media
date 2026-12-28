@@ -4,8 +4,9 @@ import QtQuick
 Btn {
     id: b
     property string text
+    property string icon: ""
     property bool busy: false
-    implicitWidth: label.implicitWidth + 32
+    implicitWidth: contents.implicitWidth + 32
     implicitHeight: Math.max(38, label.implicitHeight + 18)
     opacity: enabled_ ? 1 : 0.55
     Rectangle {
@@ -16,11 +17,22 @@ Btn {
         Behavior on color { ColorAnimation { duration: 200 } }
         Behavior on border.color { ColorAnimation { duration: 240 } }
     }
-    Text {
-        id: label
+    Row {
+        id: contents
         anchors.centerIn: parent
-        text: b.text
-        color: Theme.accentInk
-        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
+        spacing: 8
+        Icon {
+            visible: b.icon !== ""
+            name: b.icon
+            size: 14
+            color: Theme.accentInk
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Text {
+            id: label
+            text: b.text
+            color: Theme.accentInk
+            font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
+        }
     }
 }

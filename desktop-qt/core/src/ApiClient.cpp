@@ -10,6 +10,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QTimeZone>
+#include <algorithm>
 
 namespace suslik::core {
 
@@ -65,6 +67,13 @@ QNetworkRequest ApiClient::request(const QString &pathOrUrl) const {
     if (DeviceAuth::isOwnServer(url, m_base)) {
         // Переадресация на чужой адрес унесла бы туда и эти заголовки (Qt копирует запрос целиком): только свой сервер
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+        req.setRawHeader("X-Suslik-Client", "desktop-qt");
+        const QByteArray tz = QTimeZone::systemTimeZoneId();
+        if (!tz.isEmpty() && std::all_of(tz.cbegin(), tz.cend(), [](unsigned char ch) {
+                return ch >= 0x21 && ch <= 0x7e;
+            })) {
+            req.setRawHeader("X-Suslik-Tz", tz);
+        }
         if (const QString c = cookieHeader(); !c.isEmpty()) req.setRawHeader("Cookie", c.toUtf8());
         if (const auto t = deviceToken()) req.setRawHeader(DeviceAuth::TOKEN_HEADER, t->toUtf8());
         if (m_betaCode)
@@ -79,6 +88,16 @@ void ApiClient::post(const QString &path, const QJsonObject &body, Callback cb) 
     QNetworkRequest req = request(path);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     run(req, "POST", QJsonDocument(body).toJson(QJsonDocument::Compact), Mode::Json, std::move(cb));
+}
+
+void ApiClient::put(const QString &path, const QJsonObject &body, Callback cb) {
+    auto req = request(path);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    run(req, "PUT", QJsonDocument(body).toJson(QJsonDocument::Compact), Mode::Json, std::move(cb));
+}
+
+void ApiClient::del(const QString &path, Callback cb) {
+    run(request(path), "DELETE", {}, Mode::Json, std::move(cb));
 }
 
 void ApiClient::getIfChanged(const QString &path, const std::optional<QString> &etag, Callback cb) {

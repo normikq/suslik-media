@@ -30,6 +30,27 @@ sm_test(PartyTest)
 sm_test(TrackersTest)
 sm_test(SafetyTest)
 
+if(SM_BUILD_APP)
+  foreach(model HistoryModel RatingsModel)
+    sm_test(${model}Test)
+    target_include_directories(${model}Test PRIVATE ../app/src)
+    target_sources(${model}Test PRIVATE ../app/src/${model}.cpp ../app/src/WatchListModel.cpp)
+  endforeach()
+
+  find_package(Qt6 REQUIRED COMPONENTS Gui)
+  sm_test(RecapModelTest)
+  target_include_directories(RecapModelTest PRIVATE ../app/src)
+  target_sources(RecapModelTest PRIVATE ../app/src/RecapModel.cpp ../app/src/Library.cpp
+                                        ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(RecapModelTest PRIVATE Qt6::Gui)
+  set_tests_properties(RecapModelTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  sm_test(LibraryPosterTest)
+  target_include_directories(LibraryPosterTest PRIVATE ../app/src)
+  target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(LibraryPosterTest PRIVATE Qt6::Gui)
+endif()
+
 if(WIN32 AND SM_BUILD_APP)
   find_package(Qt6 REQUIRED COMPONENTS Quick)
   sm_test(WindowGeometryTest)

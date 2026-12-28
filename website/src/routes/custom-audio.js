@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const stats = require("../services/stats");
 const config = require("../config");
 const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin, deviceId } = require("../middleware/auth");
@@ -310,6 +311,7 @@ router.post("/api/custom-audio/attach", requireLogin, apiLimiter, async (req, re
       allExisting.push(...existing);
     }
     res.set("Cache-Control", "no-store");
+    if (allCreated.length) stats.onAction(req.user?.id, "custom_audio", "magnet:" + s.movieMagnetId);
     res.status(allCreated.length ? 201 : 200).json({
       ok: true,
       movieMagnetId: s.movieMagnetId,

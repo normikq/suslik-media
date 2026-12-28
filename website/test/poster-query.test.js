@@ -17,6 +17,8 @@ test("posterQueryVariants cleans release names", () => {
 
 test("cleanTitle", () => {
   assert.deepEqual(cleanTitle("ВАЛЛ·И / WALL·E (2008) BDRip 1080p"), { query: "WALL·E", year: "2008" });
+  assert.deepEqual(cleanTitle("Zavod_2018_WEB-DL 1080p.mkv"), { query: "Zavod", year: "2018" });
+  assert.deepEqual(cleanTitle("Zavod.2018.WEB-DL.1080p.mkv"), { query: "Zavod", year: "2018" });
 });
 
 test("refineKinds without a key changes nothing and keeps series", async () => {

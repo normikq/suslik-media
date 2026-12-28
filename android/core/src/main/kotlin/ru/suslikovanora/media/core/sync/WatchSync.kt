@@ -55,6 +55,13 @@ class WatchSync(private val store: SyncStore) {
         /** Синхронизация только по Discord: при входе по общему паролю у всех один пользователь. */
         private val USER_RE = Regex("""u_\d{1,25}""")
         fun eligible(userId: String?) = userId != null && USER_RE.matches(userId)
+
+        private val TMDB_TID_RE = Regex("""tmdb:(movie|tv):[1-9][0-9]{0,15}""")
+
+        /** The server must already resolve both releases to the same title before we send mirrored progress. */
+        fun canMirrorTitle(tid: String?, variantTid: String?, cid: String?): Boolean =
+            tid != null && tid == variantTid &&
+                (TMDB_TID_RE.matches(tid) || (!cid.isNullOrBlank() && tid == "cid:$cid"))
     }
 
     private val lock = Any()

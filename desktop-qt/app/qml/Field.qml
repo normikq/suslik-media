@@ -7,6 +7,7 @@ Rectangle {
     property string placeholder
     property bool password: false
     property string icon
+    property int trailingSpace: 0
     property alias input: input
     signal accepted()
     implicitHeight: 44
@@ -19,7 +20,7 @@ Rectangle {
     Icon { id: ic; visible: f.icon !== ""; name: f.icon; size: 16; color: Theme.muted; x: 14; anchors.verticalCenter: parent.verticalCenter }
     TextInput {
         id: input
-        anchors { left: ic.visible ? ic.right : parent.left; leftMargin: ic.visible ? 10 : 14; right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
+        anchors { left: ic.visible ? ic.right : parent.left; leftMargin: ic.visible ? 10 : 14; right: parent.right; rightMargin: 14 + f.trailingSpace; verticalCenter: parent.verticalCenter }
         color: Theme.text
         selectionColor: Theme.accent
         selectedTextColor: "white"
@@ -53,7 +54,7 @@ Rectangle {
                 const p = mapToItem(input, m.x, m.y)
                 input.cursorPosition = input.positionAt(p.x, p.y)
             }
-            editMenu.popup(f, m.x, m.y)
+            editMenu.openAt(f, m.x + 2, m.y + 2)
         }
     }
     SmMenu {

@@ -25,7 +25,7 @@ public:
     static bool isEnabled(const QString &id);
     static void setEnabled(const QString &id, bool enabled);
     static void setAll(bool enabled);
-    /// Только русские: Rutor, NNM-Club, RuTracker.
+    /// Только русские: Rutor, NNM-Club, RuTracker, Kinozal.
     static void setOnlyRussian();
     /// Строка «Источники» сервера: показывать ли этот трекер.
     static bool isProviderEnabled(const QString &providerName);
@@ -81,6 +81,43 @@ public:
     /// Поиск без найденного года: «Дюна 2021» → «Дюна».
     static QString withoutYear(const QString &q);
     static std::optional<QString> yearOf(const QString &q);
+};
+
+class Kinozal {
+public:
+    static QString defaultUrl() { return QStringLiteral("https://kinozal.tv"); }
+
+    // ---- настройки ----
+    static QString url();
+    static void setUrl(const QString &u);
+    static bool enabled();
+    static void setEnabled(bool on);
+    static QString cookie();
+    static void setCookie(const QString &c);
+    static QString cookieSource();
+    static void setCookieSource(const QString &type);
+    static bool isReady() { return enabled() && !cookie().trimmed().isEmpty(); }
+
+    // ---- разбор ----
+    /// Только https и зеркала kinozal.tv / .me / .guru; иначе пусто и текст ошибки в error.
+    static QString validateUrl(const QString &url, QString *error = nullptr);
+    /// Адрес скачивания .torrent: https://dl.<домен>.
+    static QString downloadBaseUrl(const QString &baseUrl);
+    static QString normalizeCookie(const QString &raw);
+    static CookieList parseCookieMap(const QString &raw);
+    static QString cookieDomain(const QString &baseUrl);
+    static qint64 parseSize(const QString &text);
+    /// Страница browse.php (прямой HTTP).
+    static QList<SearchHit> parseHtml(const QString &html);
+    /// Таблица из фонового браузера: [{topicId, title, sizeText, sizeBytes, seeds, leeches, date}].
+    static QList<SearchHit> parseJsonResults(const QString &json);
+    /// Инфо-хеш со страницы get_srv_details.php или details.php.
+    static QString extractInfoHash(const QString &html);
+    static QString buildMagnet(const QString &infoHash, const QString &title);
+    /// Storage.getCookies фонового браузера → заголовок Cookie для трекера (нет pass — пусто).
+    static std::optional<QString> formatTrackerCookies(const QJsonArray &cookies, const QString &baseUrl);
+    /// cookies.sqlite Firefox как байты: uid, pass, cf_clearance.
+    static std::optional<QString> extractFirefoxCookies(const QByteArray &bytes, const QString &domainKeyword, QString *error);
 };
 
 /// windows-1251 (страницы RuTracker и его поиск без браузера).

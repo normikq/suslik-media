@@ -32,8 +32,9 @@ fun Avatar(url: String?, name: String, size: Dp, fontSize: TextUnit, modifier: M
         contentAlignment = Alignment.Center
     ) {
         Text(name.trim().take(1).uppercase(), color = Color.White, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = fontSize)
-        if (!url.isNullOrBlank()) AsyncImage(
-            model = url, imageLoader = Posters.loader(context), contentDescription = null,
+        val resolved = url?.takeIf { it.isNotBlank() }?.let { if (it.startsWith("/")) ru.suslikovanora.media.net.Api.BASE + it else it }
+        if (resolved != null) AsyncImage(
+            model = resolved, imageLoader = Posters.loader(context), contentDescription = null,
             contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
         )
     }

@@ -6,6 +6,8 @@ import QtQuick
 Item {
     id: bar
     property bool shown: true          // в плеере кнопки гаснут вместе с его панелями
+    property bool plate: true          // статичная плашка в цвет фона под кнопками окна (вне плеера)
+    property color plateColor: Theme.backdrop
     property real dragLeft: 0          // слева полоса не заходит на кнопки плеера («Назад», «Поверх окон»)
     signal activity()                  // мышь двигается по заголовку (плеер показывает панели)
     height: 32
@@ -38,6 +40,15 @@ Item {
 
     // сообщить системе, где кнопка «Развернуть» (Snap Layouts), только пока она видна
     Binding { target: windowMode; property: "captionButtons"; value: bar.visible && bar.shown }
+
+    // статичная плашка в цвет фона под кнопками окна
+    Rectangle {
+        id: buttonsPlate
+        anchors.fill: buttons
+        color: bar.plateColor
+        visible: bar.plate && buttons.visible
+        opacity: buttons.opacity
+    }
 
     Row {
         id: buttons

@@ -2,11 +2,26 @@
 #include "Library.h"
 
 #include <QObject>
+#include <QAbstractListModel>
 #include <QVariantList>
 
 /// Страница медиатеки («Главная» или «Моя медиатека»): поиск, категория, сортировка, вид, «только готовые», страницы;
 /// плитки и баннер «Продолжить просмотр» готовыми данными для QML. Логика — LibraryView.kt.
 namespace suslik::app {
+
+class LibraryTiles : public QAbstractListModel {
+public:
+    using QAbstractListModel::QAbstractListModel;
+
+    int rowCount(const QModelIndex &parent = {}) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    void update(QList<QVariantMap> tiles);
+
+private:
+    static constexpr int TileRole = Qt::UserRole + 1;
+    QList<QVariantMap> m_tiles;
+};
 
 class LibraryPage : public QObject {
     Q_OBJECT
@@ -18,14 +33,13 @@ class LibraryPage : public QObject {
     Q_PROPERTY(int sortBy READ sortBy WRITE setSortBy NOTIFY settingsChanged)
     /// 0 — сетка, 1 — список.
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY settingsChanged)
-    Q_PROPERTY(bool onlyReady READ onlyReady WRITE setOnlyReady NOTIFY settingsChanged)
     /// Сколько постеров в ряд помещается (считает QML по ширине).
     Q_PROPERTY(int columns READ columns WRITE setColumns NOTIFY settingsChanged)
     Q_PROPERTY(int page READ page WRITE setPage NOTIFY resultChanged)
     Q_PROPERTY(int pageCount READ pageCount NOTIFY resultChanged)
     Q_PROPERTY(int total READ total NOTIFY resultChanged)
     Q_PROPERTY(bool emptyMine READ emptyMine NOTIFY resultChanged)
-    Q_PROPERTY(QVariantList tiles READ tiles NOTIFY resultChanged)
+    Q_PROPERTY(QAbstractItemModel *tiles READ tiles CONSTANT)
     /// Номера страниц для «‹ 1 2 … 9 ›» (−1 — многоточие).
     Q_PROPERTY(QVariantList pageNumbers READ pageNumbers NOTIFY resultChanged)
     /// «Продолжить просмотр»: до 4 фильмов, первым — смотренный последним.
@@ -46,8 +60,6 @@ public:
     void setSortBy(int v) { if (m_sortBy != v) { m_sortBy = v; m_page = 0; changed(); } }
     int viewMode() const { return m_viewMode; }
     void setViewMode(int v) { if (m_viewMode != v) { m_viewMode = v; changed(); } }
-    bool onlyReady() const { return m_onlyReady; }
-    void setOnlyReady(bool v) { if (m_onlyReady != v) { m_onlyReady = v; m_page = 0; changed(); } }
     int columns() const { return m_columns; }
     void setColumns(int v) { v = std::max(1, v); if (m_columns != v) { m_columns = v; changed(); } }
     int page() const { return m_page; }
@@ -55,7 +67,7 @@ public:
     int pageCount() const { return m_pageCount; }
     int total() const { return m_total; }
     bool emptyMine() const { return m_emptyMine; }
-    QVariantList tiles() const { return m_tiles; }
+    QAbstractItemModel *tiles() { return &m_tiles; }
     QVariantList pageNumbers() const { return m_pageNumbers; }
     QVariantList continueEntries() const { return m_continue; }
 
@@ -99,17 +111,15 @@ private:
     bool m_mine = false;
     QString m_query;
     int m_category = 0, m_sortBy = 0, m_viewMode = 0, m_columns = 6, m_page = 0;
-    bool m_onlyReady = false;
     int m_pageCount = 1, m_total = 0;
     bool m_emptyMine = false;
     bool m_queued = false;
-    QVariantList m_tiles, m_pageNumbers, m_continue;
+    LibraryTiles m_tiles;
+    QVariantList m_pageNumbers, m_continue;
     QHash<qint64, QList<LibraryItem>> m_versionsOf;
     QHash<qint64, std::pair<int, int>> m_season; // id → (сезон, серия), выбранные в меню
 };
 
-/// «2014» из названия раздачи или файлов (как на плитке старой версии; без года — «2024»).
-QString itemYear(const LibraryItem &item);
 /// Строки характеристик плитки: «1080p • H265 • 23.98 fps» и «12 Мбит/с • 8,4 ГБ».
 std::pair<QString, QString> itemSpecs(
     const LibraryItem &item,

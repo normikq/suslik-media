@@ -369,11 +369,11 @@
     return key || plain.replace(NON_WORD, ' ').trim();
   }
 
-  var YEAR_IN_NAME = /\b(19\d{2}|20\d{2})\b/;
+  // Chromium 56 не поддерживает lookbehind: проверяем левую границу перед группой года.
+  var YEAR_IN_NAME = /(?:^|\D)(19\d{2}|20\d{2})(?!\d)/;
   var SEASON_RANGE_REGEX = /(?:season|сезон)[a-zа-яё]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[a-zа-яё]*/i;
 
   var YEAR_BRACKETED = /[\(\[\{](19\d{2}|20\d{2})[\)\]\}]/;
-  var YEARS = /\b(19\d{2}|20\d{2})\b/g;
   var LATEST_YEAR = new Date().getFullYear() + 2;
 
   /** Год выпуска (1900…следующий год + 1): сначала «(2001)», потом отдельный год (extractYear в Model.kt). */
@@ -381,8 +381,8 @@
     if (!name) return null;
     var b = YEAR_BRACKETED.exec(name);
     if (b && +b[1] <= LATEST_YEAR) return +b[1];
-    var all = name.match(YEARS) || [];
-    for (var i = 0; i < all.length; i++) if (+all[i] <= LATEST_YEAR) return +all[i];
+    var years = new RegExp(YEAR_IN_NAME.source, 'g'), y;
+    while ((y = years.exec(name))) if (+y[1] <= LATEST_YEAR) return +y[1];
     return null;
   }
 
@@ -397,7 +397,8 @@
     if (y) return y;
     if (item.m && item.m.files) {
       for (var i = 0; i < item.m.files.length; i++) {
-        y = extractYear(item.m.files[i].path || '');
+        var file = item.m.files[i];
+        y = extractYear((file.name || '').trim() || file.path);
         if (y) return y;
       }
     }
@@ -740,19 +741,20 @@
   function prepareItems(list) {
     return list.map(function (m) {
       // принятое название ИИ (services/aititle.js) — и в плитке, и в поиске постера (titleOf в Model.kt)
-      var ai = m.aiTitle, base = ai && ai.status === 'accepted' && ai.base ? ai.base : cleanTitle(m.name), main = mainVideo(m);
-      // первым — оригинал с годом от ИИ («Dune (2021)»: сервер берёт результат TMDB того же года; posterQueriesOf в Model.kt)
+      var ai = m.aiTitle && m.aiTitle.status === 'accepted' && m.aiTitle.base ? m.aiTitle : null;
+      var base = ai ? ai.base : cleanTitle(m.name), main = mainVideo(m), playable = buildPlayable(m);
+      var mainName = main ? (main.name.trim() || basename(main.path)) : '';
+      var aiQuery = ai && ai.original ? (ai.year ? ai.original + ' (' + ai.year + ')' : ai.original) : null;
+      var year = (!ai || !ai.year) && playable.kind === 'movie' && base.trim() ?
+        extractYear(m.name) || extractYear(mainName) : null;
       var queries = [];
-      if (ai && ai.status === 'accepted' && ai.base && ai.original) queries.push(ai.year ? ai.original + ' (' + ai.year + ')' : ai.original);
-      if (queries.indexOf(base) < 0) queries.push(base);
-      if (main) {
-        var q = cleanTitle(main.name.trim() ? main.name : basename(main.path));
-        if (queries.indexOf(q) < 0) queries.push(q);
-      }
+      [year ? (aiQuery || base) + ' (' + year + ')' : aiQuery, base, aiQuery, main ? cleanTitle(mainName) : null].forEach(function (q) {
+        if (q !== null && queries.indexOf(q) < 0) queries.push(q);
+      });
       return {
-        m: m, playable: buildPlayable(m), baseTitle: base, posterQueries: queries,
+        m: m, playable: playable, baseTitle: base, posterQueries: queries,
         searchText: (m.name + '\n' + m.files.map(function (f) { return f.path; }).join('\n') +
-          (ai && ai.status === 'accepted' && ai.base ? '\n' + ai.base + '\n' + (ai.original || '') : '')).toLowerCase()
+          (ai ? '\n' + ai.base + '\n' + (ai.original || '') : '')).toLowerCase()
       };
     });
   }
@@ -860,13 +862,43 @@
     };
   }
 
+  var SEARCH_SEP = /[._\-–—:;,!?'"«»()[\]{}|/\\\s]+/g;
+  var TRANSLIT_RU = {
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y',
+    'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f',
+    'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya'
+  };
+
+  function searchNorm(s) {
+    return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(SEARCH_SEP, ' ').trim();
+  }
+
+  function translitFold(norm) {
+    var out = '';
+    for (var i = 0; i < norm.length; i++) {
+      var ch = norm[i];
+      out += TRANSLIT_RU[ch] !== undefined ? TRANSLIT_RU[ch] : ch;
+    }
+    return out.replace(/shch/g, 'sch').replace(/kh/g, 'h').replace(/yo/g, 'e');
+  }
+
+  /** Поиск по медиатеке: с нормализацией разделителей/«ё» и транслитом («завод 2018» находит «Zavod_2018_...»). */
+  function matchesLibrarySearch(item, displayTitle, query) {
+    var nq = searchNorm(query);
+    if (!nq) return true;
+    var hay = searchNorm((item && item.searchText ? item.searchText : '') + '\n' + (displayTitle || ''));
+    if (hay.indexOf(nq) >= 0) return true;
+    var tq = translitFold(nq);
+    return !!tq && translitFold(hay).indexOf(tq) >= 0;
+  }
+
   SM.model = {
     parseLibrary: parseLibrary, magnet: magnet, mainVideo: mainVideo, buildPlayable: buildPlayable,
     cleanTitle: cleanTitle, titleKey: titleKey, groupVersions: groupVersions, seriesLine: seriesLine, versionLine: versionLine,
     sortVersions: sortVersions, itemYear: itemYear, itemPart: itemPart, isCollection: isCollection, collectionLabel: collectionLabel,
     qualityScore: qualityScore, smartQualityScore: smartQualityScore, buildPartyVariant: buildPartyVariant, itemSeasons: itemSeasons, nameSeason: nameSeason,
     formatBytes: formatBytes, statusRu: statusRu, episodeLabel: episodeLabel,
-    prepareItems: prepareItems, subtitlesFor: subtitlesFor, externalAudioFor: externalAudioFor,
+    prepareItems: prepareItems, matchesLibrarySearch: matchesLibrarySearch, subtitlesFor: subtitlesFor, externalAudioFor: externalAudioFor,
     isVoiceOverOnly: isVoiceOverOnly, dubLabel: dubLabel, customName: customName, externalChoices: externalChoices, externalIn: externalIn,
     watchKey: watchKey, watchInfo: watchInfo, parseEpisode: parseEpisode, basename: basename, tileTitle: tileTitle
   };

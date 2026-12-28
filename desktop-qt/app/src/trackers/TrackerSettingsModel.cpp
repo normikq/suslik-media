@@ -1,4 +1,5 @@
 #include "TrackerSettingsModel.h"
+#include "KinozalClient.h"
 #include "RuTrackerClient.h"
 #include "../player/PlayerLog.h"
 
@@ -20,8 +21,8 @@ namespace {
 QString S(const char *s) { return QString::fromUtf8(s); }
 
 /// cookies.sqlite Firefox: копия (запущенный Firefox держит файл) и её журнал WAL, затем поиск cookie в байтах.
-std::optional<QString> firefoxCookies(const QString &file, QString *error) {
-    if (!QFile::exists(file)) { *error = S("Файл cookies.sqlite не найден"); return std::nullopt; }
+QByteArray readFirefoxCookieDb(const QString &file, QString *error) {
+    if (!QFile::exists(file)) { *error = S("Файл cookies.sqlite не найден"); return {}; }
     QTemporaryDir tmp;
     QByteArray bytes;
     const QString copy = tmp.filePath(S("cookies.sqlite"));
@@ -37,7 +38,19 @@ std::optional<QString> firefoxCookies(const QString &file, QString *error) {
         QFile f(file);
         if (f.open(QIODevice::ReadOnly)) bytes = f.readAll();
     }
+    return bytes;
+}
+
+std::optional<QString> firefoxCookies(const QString &file, QString *error) {
+    const QByteArray bytes = readFirefoxCookieDb(file, error);
+    if (bytes.isEmpty()) return std::nullopt;
     return RuTracker::extractFirefoxCookies(bytes, S("rutracker"), error);
+}
+
+std::optional<QString> firefoxKinozalCookies(const QString &file, const QString &baseUrl, QString *error) {
+    const QByteArray bytes = readFirefoxCookieDb(file, error);
+    if (bytes.isEmpty()) return std::nullopt;
+    return Kinozal::extractFirefoxCookies(bytes, Kinozal::cookieDomain(baseUrl), error);
 }
 } // namespace
 
@@ -45,6 +58,9 @@ TrackerSettingsModel::TrackerSettingsModel(QObject *parent) : QObject(parent) {
     m_rtEnabled = RuTracker::enabled();
     m_rtUrl = RuTracker::url();
     m_rtCookie = RuTracker::cookie();
+    m_kzEnabled = Kinozal::enabled();
+    m_kzUrl = Kinozal::url();
+    m_kzCookie = Kinozal::cookie();
 }
 
 void TrackerSettingsModel::setRtEnabled(bool on) {
@@ -56,6 +72,18 @@ void TrackerSettingsModel::setRtEnabled(bool on) {
 void TrackerSettingsModel::setRtCookie(const QString &c) {
     m_rtCookie = c;
     RuTracker::setCookieSource({});
+    emit changed();
+}
+
+void TrackerSettingsModel::setKzEnabled(bool on) {
+    m_kzEnabled = on;
+    TrackerSettings::setEnabled(S("kinozal"), on);
+    emit changed();
+}
+
+void TrackerSettingsModel::setKzCookie(const QString &c) {
+    m_kzCookie = c;
+    Kinozal::setCookieSource({});
     emit changed();
 }
 
@@ -203,7 +231,116 @@ void TrackerSettingsModel::saveAll() {
     RuTracker::setEnabled(m_rtEnabled);
     RuTracker::setUrl(m_rtUrl);
     RuTracker::setCookie(m_rtCookie);
+    Kinozal::setEnabled(m_kzEnabled);
+    Kinozal::setUrl(m_kzUrl);
+    Kinozal::setCookie(m_kzCookie);
     Store::flushAll();
+}
+
+void TrackerSettingsModel::capturedKinozal(BrowserType t, const QString &cookie) {
+    m_kzCookie = cookie;
+    m_kzEnabled = true;
+    Kinozal::setCookie(cookie);
+    Kinozal::setEnabled(true);
+    Kinozal::setCookieSource(Browsers::key(t));
+    Store::flushAll();
+    m_kzBrowserStatus = tx(S("trackers.cookies_saved"), {{"browser", Browsers::displayName(t)}});
+    m_kzBrowserStatusKind = 1;
+}
+
+void TrackerSettingsModel::captureKinozal() {
+    if (m_kzBusy || m_selected < 0 || m_selected >= m_browsers.size()) return;
+    const DetectedBrowser target = m_browsers[m_selected];
+    const QString name = Browsers::displayName(target.type);
+    PlayerLog::write(S("[trackers] TrackerSettingsModel::captureKinozal() selected=%1, browser=%2").arg(m_selected).arg(name));
+    m_kzBusy = true;
+    m_kzBrowserStatus.clear();
+    emit changed();
+    QPointer<TrackerSettingsModel> self(this);
+    QString urlError;
+    const QString kzUrl = Kinozal::validateUrl(m_kzUrl, &urlError);
+    if (kzUrl.isEmpty()) {
+        m_kzBusy = false;
+        m_kzBrowserStatus = urlError.isEmpty() ? tx(S("trackers.invalid_url")) : urlError;
+        m_kzBrowserStatusKind = 0;
+        emit changed();
+        return;
+    }
+    if (Browsers::isChromium(target.type) && BrowserBridge::isAvailable(target.type)) {
+        BrowserBridge::instance().loginKinozalAndCapture(target.type, kzUrl, this,
+            [self](const QString &msg) {
+                if (!self) return;
+                self->m_kzBrowserStatus = msg;
+                self->m_kzBrowserStatusKind = 2;
+                emit self->changed();
+            },
+            [self, target, name](bool ok, const QString &result) {
+                if (!self) return;
+                PlayerLog::write(S("[trackers] TrackerSettingsModel::captureKinozal result: ok=%1, %2").arg(ok)
+                                     .arg(ok ? S("cookie %1 chars").arg(result.size()) : result));
+                self->m_kzBusy = false;
+                if (ok) {
+                    BrowserBridge::setPreferredType(target.type);
+                    self->capturedKinozal(target.type, result);
+                } else {
+                    self->m_kzBrowserStatus = result.isEmpty() ? tx(S("trackers.cookies_save_failed"), {{"browser", name}}) : result;
+                    self->m_kzBrowserStatusKind = 0;
+                }
+                emit self->changed();
+            });
+        return;
+    }
+    if (target.type == BrowserType::FIREFOX) {
+        QString err;
+        const auto c = firefoxKinozalCookies(target.cookieFile, kzUrl, &err);
+        m_kzBusy = false;
+        if (c) capturedKinozal(target.type, *c);
+        else {
+            m_kzBrowserStatus = err.isEmpty() ? tx(S("trackers.cookies_extract_failed")) : err;
+            m_kzBrowserStatusKind = 0;
+        }
+        emit changed();
+        return;
+    }
+    BrowserBridge::instance().existingKinozalCookies(target.type, kzUrl, this, [self, target, name](std::optional<QString> c) {
+        if (!self) return;
+        self->m_kzBusy = false;
+        if (c && !c->trimmed().isEmpty()) self->capturedKinozal(target.type, *c);
+        else {
+            self->m_kzBrowserStatus = S("В профиле %1 нет активной сессии: нажмите «🔑 Войти через %1» выше").arg(name);
+            self->m_kzBrowserStatusKind = 0;
+        }
+        emit self->changed();
+    });
+}
+
+void TrackerSettingsModel::pasteKinozal(const QString &clip) {
+    const QString c = clip.trimmed();
+    if (c.isEmpty()) return;
+    m_kzCookie = c;
+    m_kzEnabled = true;
+    Kinozal::setCookie(c);
+    Kinozal::setEnabled(true);
+    Kinozal::setCookieSource({});
+    Store::flushAll();
+    emit changed();
+}
+
+void TrackerSettingsModel::testKinozal() {
+    if (m_kzTesting) return;
+    saveAll();
+    m_kzTesting = true;
+    m_kzTestStatus.clear();
+    emit changed();
+    QPointer<TrackerSettingsModel> self(this);
+    kinozal::testConnection(this, [self](bool ok, const QString &msg) {
+        if (!self) return;
+        self->m_kzTesting = false;
+        self->m_kzTestOk = ok;
+        self->m_kzTestStatus = msg;
+        self->m_kzCookie = Kinozal::cookie();
+        emit self->changed();
+    });
 }
 
 void TrackerSettingsModel::test() {
@@ -227,18 +364,21 @@ void TrackerSettingsModel::toggleSource(const QString &id) {
     const bool next = !TrackerSettings::isEnabled(id);
     TrackerSettings::setEnabled(id, next);
     if (id == S("rutracker")) m_rtEnabled = next;
+    else if (id == S("kinozal")) m_kzEnabled = next;
     emit changed();
 }
 
 void TrackerSettingsModel::enableAll() {
     TrackerSettings::setAll(true);
     m_rtEnabled = true;
+    m_kzEnabled = true;
     emit changed();
 }
 
 void TrackerSettingsModel::onlyRussian() {
     TrackerSettings::setOnlyRussian();
     m_rtEnabled = true;
+    m_kzEnabled = true;
     emit changed();
 }
 
