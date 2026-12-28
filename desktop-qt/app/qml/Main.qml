@@ -107,7 +107,7 @@ Window {
                         onDownloadStatusReceived: (id, status) => downloadQueue.observe(id, status)
                     }
                 }
-                Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => party.guest ? partyFollow.joinCurrent() : dialogs.play_(id, path) } }
+                Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => dialogs.play_(id, path); onWatchTogether: partyFollow.joinCurrent() } }
                 Page { index: 3; AddView { id: addPage; anchors.fill: parent; active: win.tab === 3; onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) } } }
                 Page {
                     index: 5
@@ -159,46 +159,15 @@ Window {
     }
 
     FavFlight { id: flight; anchors.fill: parent; sidebar: sidebar }
-    // гость комнаты «Вместе»: медиатека закрыта (Sidebar), остаётся страница комнаты; при запуске фильма ведущим гостю приходит уведомление
-    readonly property bool partyGuest: party.guest
-    onPartyGuestChanged: if (partyGuest && (tab === 0 || tab === 1 || tab === 5)) select(4)
     PartyFollow { id: partyFollow; anchors.fill: parent; z: 85 }
-    // Вошли по ссылке из Discord Activity: страница комнаты; ведущему — сразу фильм комнаты (гостю придёт уведомление в PartyFollow)
-    // При холодном запуске медиатека ещё грузится: ключ ждёт её в pendingRoomKey и открывается по versionChanged
-    property string pendingRoomKey: ""
-    property string lastTriedPendingKey: ""
-    function playRoomKey() {
-        const key = win.pendingRoomKey
-        if (key === "" || !party.isHost || party.fileKey !== key) { win.pendingRoomKey = ""; win.lastTriedPendingKey = ""; return }
-        const bar = key.indexOf("|")
-        const id = Number(key.substring(0, bar)), path = key.substring(bar + 1)
-        if (!lib.hasFile(id, path)) {
-            if (key !== win.lastTriedPendingKey) {
-                win.lastTriedPendingKey = key
-                lib.refresh()
-            }
-            return
-        }
-        win.pendingRoomKey = ""
-        win.lastTriedPendingKey = ""
-        dialogs.play_(id, path)
-    }
     Connections {
         target: party
-        function onRoomLinkOpened() {
-            win.select(4)
-            win.pendingRoomKey = party.isHost ? party.fileKey : ""
-            win.playRoomKey()
-        }
-    }
-    Connections {
-        target: lib
-        enabled: win.pendingRoomKey !== ""
-        function onVersionChanged() { win.playRoomKey() }
+        function onRoomLinkOpened() { win.select(4) }
     }
     Dialogs {
         id: dialogs
         anchors.fill: parent
+        onRoomFilmSelected: win.select(4)
         defaultPage: win.tab === 1 ? minePage.model : libraryPage.model
         onFindRequested: title => { win.select(2); searchPage.search(title) }
     }
@@ -426,7 +395,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: win.signedIn && win.tab <= 1 && !player.open && !party.guest && !dialogs.modalOpen && !settingsSheet.open && !recapSheet.open && !releases.open
+        enabled: win.signedIn && win.tab <= 1 && !player.open && !dialogs.modalOpen && !settingsSheet.open && !recapSheet.open && !releases.open
         onActivated: (win.tab === 1 ? minePage : libraryPage).focusSearch()
     }
     Shortcut {

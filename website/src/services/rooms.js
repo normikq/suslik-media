@@ -1004,7 +1004,7 @@ function handleRoomAction(roomId, user, action) {
       room.file = file; // { key, name, ad_id }
       if (file && !room.poll && !room.spin) queueChanged = removeCurrentCandidate(room);
       startStatsSegment(room, now);
-      state.pos = 0;
+      state.pos = file && Number.isFinite(action.pos) ? Math.max(0, action.pos) : 0;
       state.playing = false;
       // Новый фильм: прежние загрузки не в счёт
       state.waiting = false;
@@ -1343,6 +1343,18 @@ function suggestFile(roomId, user, file) {
   return addSuggestion(room, user, file);
 }
 
+function sameSuggestion(a, b) {
+  if (a.key === b.key) return true;
+  if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
+  const [aRelease, aPath] = [a.key.slice(0, a.key.indexOf("|")), a.key.slice(a.key.indexOf("|") + 1)];
+  const [bRelease, bPath] = [b.key.slice(0, b.key.indexOf("|")), b.key.slice(b.key.indexOf("|") + 1)];
+  if (aRelease === bRelease) return false;
+  const aEpisode = episodeOf(aPath);
+  const bEpisode = episodeOf(bPath);
+  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:");
+  return !!aEpisode && !!bEpisode && aEpisode.season === bEpisode.season && aEpisode.episode === bEpisode.episode;
+}
+
 function addSuggestion(room, user, file) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
@@ -1354,7 +1366,7 @@ function addSuggestion(room, user, file) {
     ? file.poster : null;
   const year = Number(file.year);
   const validYear = Number.isInteger(year) && year >= 1888 && year <= 2100;
-  const same = room.candidates.find(c => c.key === f.key || (c.canonical_id && f.canonical_id && c.canonical_id === f.canonical_id));
+  const same = room.candidates.find(c => sameSuggestion(c, f));
   if (same) {
     let changed = false;
     if (!same.canonical_id && f.canonical_id) {

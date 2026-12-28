@@ -214,7 +214,6 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
         }
         // «Другой фильм» — also when this film is missing: otherwise the creator would have to make a new room
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // A guest picks nothing: the host's file opens by itself (MainActivity), the button only opens it again
             if (target != null) LampButton(tr("party.smotret_vmeste")) { onOpen(target) }
             if (target == null) OutlineButton(tr("library.obnovit")) { pollRound++; scope.launch { store.refresh() } }
             if (Party.isHost) OutlineButton(tr("party.drugoy_film")) { onLibrary() }

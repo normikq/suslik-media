@@ -414,7 +414,6 @@ Item {
                             required property string modelData
                             text: Ui.tx(modelData)
                             active: lp.category === index
-                            enabled_: !party.guest
                             onClicked: lp.category = index
                         }
                     }

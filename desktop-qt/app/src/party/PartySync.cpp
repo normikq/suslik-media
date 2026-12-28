@@ -181,6 +181,7 @@ void PartySync::onRoom() {
     const auto &f = m_party.file();
     const QString key = m_player.activeWatchKey();
     if (rk == key || (f && f->matches(key, m_player.canonicalId()))) { m_roomKey = rk; return; }
+    if (m_party.guest() && !m_party.playing()) return;
     const int i = f ? m_player.findEpisodeIndex(*f) : int(m_player.watchKeys().indexOf(rk));
     if (i >= 0 && i != m_player.index() && !m_player.closing()) {
         if (m_player.queueState() == PlayerModel::QueueState::Failed || !m_player.roomPlayEntry(i)) {

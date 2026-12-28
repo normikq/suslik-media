@@ -33,6 +33,54 @@ function playbackRoom() {
   };
 }
 
+test("выбор фильма ведущим публикует стартовую позицию в превью и оставляет комнату на паузе", () => {
+  const { room, hostAction, guestAction } = playbackRoom();
+  const events = listen(room.id);
+  hostAction({ type: "buffering", watching: true });
+  hostAction({ type: "play", pos: 10 });
+  const file = { key: "42|Show.S01E02.mkv", name: "Серия 2" };
+  assert.equal(guestAction({ type: "change_file", file, pos: 730.5 }).ok, false);
+
+  const selected = hostAction({ type: "change_file", file, pos: 730.5 });
+  assert.equal(selected.ok, true);
+  const { data: preview } = events.findLast(event => event.event === "state_changed");
+  assert.equal(preview.file.key, file.key);
+  assert.equal(preview.state.current_pos, 730.5);
+  assert.equal(preview.state.playing, false);
+  assert.equal(preview.state.waiting, false);
+
+  const started = hostAction({ type: "play", pos: preview.state.current_pos });
+  assert.equal(started.room.state.playing, true);
+  assert.equal(started.room.state.pos, 730.5);
+  const restarted = hostAction({ type: "change_file", file, pos: 0 });
+  assert.equal(restarted.room.state.playing, false);
+  assert.equal(restarted.room.state.pos, 0);
+});
+
+test("предложения сохраняют выбранную серию и её метаданные в пределах лимита очереди", () => {
+  const { room, guestAction } = playbackRoom();
+  const events = listen(room.id);
+  const suggest = episode => guestAction({
+    type: "suggest",
+    file: {
+      key: `45|Show.S01E${String(episode).padStart(2, "0")}.mkv`, name: `Серия ${episode}`,
+      canonical_id: "s:show", poster: "/api/poster/img/show.jpg", year: 2022
+    }
+  });
+  const first = suggest(1);
+  assert.equal(first.ok, true);
+  const [entry] = events.find(event => event.event === "activity_changed").data.candidates;
+  assert.equal(entry.name, "Серия 1");
+  assert.equal(entry.key, "45|Show.S01E01.mkv");
+  assert.equal(entry.canonical_id, "s:show");
+  assert.equal(entry.poster, "/api/poster/img/show.jpg");
+  assert.equal(entry.year, 2022);
+  for (let episode = 2; episode <= 8; episode++) assert.equal(suggest(episode).ok, true);
+  const full = suggest(9);
+  assert.equal(full.ok, false);
+  assert.match(full.error, /8/);
+});
+
 test("таймер комнаты останавливается на длительности ведущего даже на повышенной скорости", t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

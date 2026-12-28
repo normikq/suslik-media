@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <algorithm>
@@ -94,7 +95,9 @@ struct Fixture {
             if (req.path.contains("/123456/join"))
                 return json({{"room", room(1)}, {"member", QJsonObject{{"id", "guest"}}}});
             if (req.path.contains("/123456/events?")) {
-                const QJsonObject event{{"event", "state_changed"}, {"data", room(hostEpisode)}};
+                auto snapshot = room(hostEpisode);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"seq", 1}});
+                const QJsonObject event{{"event", "state_changed"}, {"data", snapshot}};
                 return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
                     "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n", 50};
             }
@@ -134,6 +137,51 @@ private slots:
         QCOMPARE(party.playbackController(QStringLiteral(" \t\n ")), fallback);
         QCOMPARE(party.playbackController(QStringLiteral("  Анна  ")),
                  tx(QStringLiteral("party.room_controls")) + QStringLiteral(" Анна"));
+    }
+
+    void roomCardSelectsEpisodeWithoutPreparingPlayback() {
+        Fixture f;
+        Party party(f.api);
+        const auto responses = f.server.respond;
+        QJsonArray actions;
+        f.server.respond = [&actions, responses](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path == "/api/file/mirror-urls") return json({{"error", "mirror unavailable"}}, 503);
+            if (req.path.endsWith("/123456/action")) {
+                const auto action = QJsonDocument::fromJson(req.body).object();
+                actions.append(action);
+                auto snapshot = room(2);
+                snapshot.insert("file", action.value("file"));
+                snapshot.insert("state", QJsonObject{{"playing", false}, {"seq", 1}});
+                return json({{"room", snapshot}});
+            }
+            return responses(req);
+        };
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost());
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(2));
+        QTRY_VERIFY(!f.play.loading());
+        QVERIFY(!f.play.canWatch());
+        QVERIFY(f.play.canSelectFilm());
+        QSignalSpy playback(&f.play, &PlayModel::playRequested);
+        QVERIFY(f.play.selectFilm());
+        QTRY_COMPARE(party.fileKey(), key(2));
+        QVERIFY(!party.playing());
+        QCOMPARE(playback.size(), 0);
+        QCOMPARE(actions.size(), 1);
+        const auto action = actions.at(0).toObject();
+        QCOMPARE(action.value("type").toString(), QStringLiteral("change_file"));
+        QCOMPARE(action.value("pos").toDouble(), 0.0);
+        const auto file = action.value("file").toObject();
+        QCOMPARE(file.value("key").toString(), key(2));
+        QCOMPARE(file.value("variants").toArray().at(0).toObject().value("key").toString(), key(2));
+        QVERIFY(!party.takeStartedByMe(key(2)));
+        party.startCurrentFilm();
+        QVERIFY(party.takeStartedByMe(key(2)));
     }
 
     void hostClosesRoomFilm_data() {

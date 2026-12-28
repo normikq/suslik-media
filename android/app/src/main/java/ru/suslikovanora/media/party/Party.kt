@@ -72,7 +72,7 @@ object Party {
         private set
     /** Only the host picks the film, pauses and seeks for everyone (the server checks it too). */
     val isHost get() = room.isHost(myUserId, myKey)
-    /** In a room, not its host: the library is closed, the room's film plays (see MainActivity). */
+    /** A room member who does not control shared playback. */
     val isGuest get() = inRoom && !isHost
     fun isCreator(m: PartyMember) = room.isCreator(m)
     val canControl get() = inRoom && isHost
@@ -200,6 +200,26 @@ object Party {
         action(PartyProtocol.changeFile(f))
     }
 
+    fun selectFilm(file: PartyFileRef, startMs: Long) {
+        if (!canControl) return
+        startedByMe = null
+        action(PartyProtocol.changeFile(file).put("pos", startMs / 1000.0))
+    }
+
+    fun startCurrentFilm(watchKey: String?) {
+        if (canControl && !state.playing) startedByMe = watchKey
+    }
+
+    suspend fun suggest(file: PartyFileRef, poster: String?, year: Int?) {
+        val id = roomId ?: return
+        val entry = PartyProtocol.fileJson(file)
+        if (poster != null) entry.put("poster", poster)
+        if (year != null) entry.put("year", year)
+        val body = PartyProtocol.withClient(JSONObject().put("type", "suggest").put("file", entry), clientId)
+        val result = Api.post(PartyProtocol.actionPath(id), body)
+        if (roomId == id) PartyProtocol.roomOf(result)?.let(::apply)
+    }
+
     /**
      * The host closed the film: the room is left without it, and the guests' players close too. A moment later and only
      * if no player shows it by then: re-creating the player (rotation) or opening the next film is not closing.
@@ -237,7 +257,10 @@ object Party {
                     if (e is Api.HttpError && e.code == 403 && roomId == id) {
                         leave(); notice = tr("party.vhod_bolshe_ne_deystvuet"); kickedTick++
                     }
-                    if (body.optString("type") == "change_file") synchronized(this@Party) { room = room.fileRejected() }
+                    if (body.optString("type") == "change_file" && roomId == id) {
+                        if (body.has("pos")) notice = Api.describe(e)
+                        else synchronized(this@Party) { room = room.fileRejected() }
+                    }
                 }
             }
         }

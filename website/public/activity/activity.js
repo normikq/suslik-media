@@ -1100,11 +1100,12 @@
       var st = r.state || {};
       var waiting = st.waiting, playing = st.playing && !waiting;
       var loaders = (r.members || []).filter(function (m) { return m.buffering; }).map(function (m) { return m.name; });
-      var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'Пауза';
+      var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'На паузе';
       card.classList.add('showing');
       var scene = h('div', { class: 'scene' }, [
         bg,
         h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
+        h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
         h('h1', { class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
         info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
         !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
@@ -1117,7 +1118,7 @@
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
           }) : null,
           host && info && info.next ? btn('', 'next', 'Далее · ' + info.next.short, function () { putEntry(info.it, info.next); }, { title: 'Следующая серия' }) : null,
-          btn(host ? '' : 'lamp', 'devices', 'Открыть в приложении', openInApp)
+          btn(host ? '' : 'lamp', 'devices', 'Смотреть вместе', openInApp, { title: 'Открыть комнату в приложении' })
         ]),
         h('div', { class: 'small muted', text: host
           ? 'Вы ведущий: фильм, пауза и перемотка — у вас. Видео идёт в приложении Suslik Media.'

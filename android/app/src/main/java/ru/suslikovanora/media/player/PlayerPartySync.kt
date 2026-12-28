@@ -23,6 +23,7 @@ private object AndroidPartyLink : PartyLink {
     override fun targetMs() = Party.targetMs()
     override fun othersBuffering() = Party.othersBuffering()
     override fun takeStartedByMe(key: String): Boolean {
+        if (!Party.canControl) return false
         val started = Party.startedByMe ?: return false
         // The engine ticks with the active quality key, putFilm remembers the watch key: both mean the same film
         if (started != key && Party.file?.let { it.key == started && it.variants.any { v -> v.key == key } } != true) return false
@@ -167,7 +168,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         } else if (!Party.inRoom) showedRoomFilm = false
 
         if (rk == null || matchesFilm) switchedTo = null
-        else if (Party.isGuest && switchedTo != rk && cb.ready() && follow == EpisodeFollow.Switch) {
+        else if (Party.isGuest && Party.state.playing && switchedTo != rk && cb.ready() && follow == EpisodeFollow.Switch) {
             switchedTo = rk
             AppLog.write("[party] room episode -> $roomEpIdx")
             cb.playIndex(roomEpIdx, rk)

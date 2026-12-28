@@ -1,9 +1,8 @@
 import QtQuick
 import Suslik.Native
 
-// Гость комнаты: когда ведущий запускает фильм (включает плеер или открывает из Discord Activity),
-// плеер больше не запускается автоматически — один раз на файл показывается уведомление с кнопкой «Смотреть вместе».
-// По нажатию (здесь или на странице комнаты) открывается файл ведущего на месте комнаты. Прогресс гостя сохраняется как обычно.
+// После запуска ведущим участнику приходит приглашение «Смотреть вместе».
+// Эта кнопка и кнопка на странице комнаты открывают выбранный файл на месте комнаты.
 Item {
     id: root
     property string lastTriedKey: ""
@@ -16,19 +15,23 @@ Item {
     PlayModel {
         id: m
         library: lib
-        onPlayRequested: { sheet.open = false; player.start(m) }
+        onPlayRequested: {
+            sheet.open = false
+            party.startCurrentFilm()
+            player.start(m)
+        }
     }
 
     // Ведущий только что включил фильм: место комнаты ещё 0 (он сообщит своё через пару секунд). Открыть сейчас значило бы
     // грузить начало файла и тут же перематывать — ждём место не дольше 2,5 с от начала загрузки
     function go() {
-        if (sheet.open && m.canWatch && party.guest && party.fileKey === root.key)
+        if (sheet.open && m.canWatch && party.inRoom && party.fileKey === root.key)
             m.playAt(party.roomMs())
     }
     function tryGo() {
-        if (!sheet.open || !m.canWatch || !party.guest || party.fileKey !== root.key) return
+        if (!sheet.open || !m.canWatch || !party.inRoom || party.fileKey !== root.key) return
         const remaining = settleUntil - Date.now()
-        if (remaining > 0 && party.roomMs() < 2000) {
+        if (party.guest && party.playing && remaining > 0 && party.roomMs() < 2000) {
             if (!settle.running) {
                 settle.interval = remaining
                 settle.start()
@@ -50,7 +53,7 @@ Item {
 
     function joinCurrent() {
         const k = party.fileKey
-        if (!party.guest || k === "") return
+        if (!party.inRoom || k === "") return
         const bar = k.indexOf("|")
         const id = Number(k.substring(0, bar)), path = k.substring(bar + 1)
         if (!lib.hasFile(id, path)) {
@@ -73,7 +76,7 @@ Item {
 
     function check() {
         const k = party.fileKey
-        if (sheet.open && k !== root.key) {
+        if (sheet.open && (!party.inRoom || k !== root.key)) {
             settle.stop()
             sheet.open = false
         }
@@ -81,8 +84,6 @@ Item {
             toastOpen = false
         }
         if (!party.guest || k === "") {
-            settle.stop()
-            sheet.open = false
             toastOpen = false
             if (k === "") { party.followed = ""; lastTriedKey = ""; toastKey = ""; toastTitle = "" }
             return
@@ -311,7 +312,7 @@ Item {
             Column {
                 id: head
                 width: parent.width - 44
-                Text { text: Ui.tx("party.otkryvaem_film_vedushchego"); color: "#8E96A8"; font.family: Theme.onest; font.pixelSize: 13 }
+                Text { text: Ui.tx("party.card_opening"); color: "#8E96A8"; font.family: Theme.onest; font.pixelSize: 13 }
                 Text {
                     width: parent.width
                     topPadding: 4

@@ -39,11 +39,13 @@ class PlayModel : public QObject {
     Q_PROPERTY(QString episodeValue READ episodeValue NOTIFY changed)
     /// «С 1:02:15» (пусто — места нет: смотреть с начала).
     Q_PROPERTY(QString resumeLabel READ resumeLabel NOTIFY changed)
+    Q_PROPERTY(QString resumeTime READ resumeTime NOTIFY changed)
     Q_PROPERTY(double resumeFraction READ resumeFraction NOTIFY changed)
     Q_PROPERTY(bool fromStart READ fromStart WRITE setFromStart NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool loading READ loading NOTIFY changed)
     Q_PROPERTY(bool canWatch READ canWatch NOTIFY changed)
+    Q_PROPERTY(bool canSelectFilm READ canSelectFilm NOTIFY changed)
     Q_PROPERTY(bool mine READ mine NOTIFY changed)
     Q_PROPERTY(bool favorite READ favorite NOTIFY changed)
     Q_PROPERTY(bool hasMultipleVersions READ hasMultipleVersions NOTIFY changed)
@@ -83,12 +85,14 @@ public:
     void setEpisodeIndex(int i);
     QString episodeValue() const;
     QString resumeLabel() const;
+    QString resumeTime() const;
     double resumeFraction() const;
     bool fromStart() const { return m_fromStart; }
     void setFromStart(bool v) { if (m_fromStart != v) { m_fromStart = v; emit changed(); } }
     QString status() const;
     bool loading() const { return m_loading; }
     bool canWatch() const { return !m_loading && m_mirror.has_value(); }
+    bool canSelectFilm() const;
     bool mine() const;
     bool favorite() const;
     bool hasMultipleVersions() const;
@@ -105,6 +109,8 @@ public:
     Q_INVOKABLE void play();
     /// Гость комнаты «Вместе»: включить с места комнаты (мс), без выбора.
     Q_INVOKABLE void playAt(qint64 startMs);
+    Q_INVOKABLE bool selectFilm();
+    Q_INVOKABLE void suggestFilm();
 
     const PlayRequest &request() const { return m_request; }
 
@@ -115,6 +121,8 @@ signals:
 private:
     const core::LibraryItem *item() const;
     core::MFile currentFile() const;
+    QList<core::PartyVariant> partyVariants(const core::MFile &file) const;
+    QString roomTitle(const core::MFile &file) const;
     QList<core::Episode> filmList() const;
     std::pair<QString, QString> filmInfo(const core::Episode &ep, int index) const;
     QList<core::MFile> queueFiles() const;

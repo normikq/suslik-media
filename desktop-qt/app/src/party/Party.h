@@ -78,10 +78,10 @@ public:
 
     Q_INVOKABLE void create();
     Q_INVOKABLE void join(const QString &code);
-    /// Ссылка suslik://room/<код> (Discord Activity): войти в эту комнату (из другой — выйдя), гостю — сразу фильм
-    /// ведущего, и показать страницу «Вместе» (roomLinkOpened).
+    /// Ссылка suslik://room/<код> (Discord Activity): войти в комнату и показать страницу «Вместе».
     void openLink(const QString &link);
     Q_INVOKABLE void leave();
+    Q_INVOKABLE void startCurrentFilm();
     Q_INVOKABLE void suggest(const QString &key, const QString &name, const QString &canonicalId = {},
                              const QString &poster = {}, int year = 0);
     Q_INVOKABLE void removeSuggestion(const QString &key);
@@ -96,6 +96,7 @@ public:
 
     /// Ведущий ставит фильм в комнату (на паузе в начале, как делает сервер); его плеер её запустит.
     void putFilm(const core::PartyFileRef &f);
+    void selectFilm(const core::PartyFileRef &file, qint64 startMs);
     /// Плееры, показывающие фильм комнаты здесь (PartySync).
     int watching = 0;
     void playerOpened();
@@ -140,6 +141,7 @@ public:
 signals:
     void changed();
     void queueActionFailed(const QString &message);
+    void suggestionAdded();
     /// Вошли по ссылке из Discord: окну — открыть «Вместе» (ведущему — и фильм комнаты, если он уже выбран).
     void roomLinkOpened();
     /// Сервер комнаты сообщил о смене фильма: обновить медиатеку

@@ -1,5 +1,6 @@
 #include "PlayModel.h"
 #include "Library.h"
+#include "party/Party.h"
 #include "player/PlayerLog.h"
 
 #include "suslik/core/ApiClient.h"
@@ -346,9 +347,14 @@ QString PlayModel::episodeValue() const {
 }
 
 QString PlayModel::resumeLabel() const {
+    const auto time = resumeTime();
+    return time.isEmpty() ? QString() : tx(m_collection ? S("library.s_p") : S("library.det_s_p"), {{"p", time}});
+}
+
+QString PlayModel::resumeTime() const {
     const auto w = watch();
     if (!w || w->watched() || w->pos < 5000) return {};
-    return tx(m_collection ? S("library.s_p") : S("library.det_s_p"), {{"p", clockText(w->pos)}});
+    return clockText(w->pos);
 }
 
 double PlayModel::resumeFraction() const {
@@ -596,6 +602,15 @@ void PlayModel::play() {
         r.presence << presenceOf(f);
         r.markerQueries << markerQueryOf(f).value_or(MarkerQuery{});
     }
+    r.variants = partyVariants(cur);
+    r.activeVariantKey = core::watchKey(m_id, cur);
+
+    m_request = r;
+    emit playRequested();
+}
+
+QList<core::PartyVariant> PlayModel::partyVariants(const MFile &cur) const {
+    const LibraryItem *it = item();
     QList<core::PartyVariant> vars;
     if (m_lib) {
         const auto versions = m_lib->versionsOf(m_id);
@@ -603,6 +618,9 @@ void PlayModel::play() {
             core::MFile vFile;
             if (ver.m.id == m_id) {
                 vFile = cur;
+            } else if (m_collection) {
+                const auto colFilms = collectionFilms(ver);
+                if (m_film >= 0 && m_film < colFilms.size()) vFile = colFilms[m_film].file;
             } else if (m_series && it) {
                 int curSeasonNum = -1, curEpNum = -1;
                 if (m_season >= 0 && m_season < it->playable.seasons.size()) {
@@ -618,9 +636,6 @@ void PlayModel::play() {
                     }
                     if (!vFile.path.isEmpty()) break;
                 }
-            } else if (m_collection) {
-                const auto colFilms = collectionFilms(ver);
-                if (m_film >= 0 && m_film < colFilms.size()) vFile = colFilms[m_film].file;
             } else {
                 if (auto mf = ver.playable.movieFile()) vFile = *mf;
                 else if (auto mv = mainVideo(ver.m)) vFile = *mv;
@@ -636,11 +651,50 @@ void PlayModel::play() {
         vars << core::buildPartyVariant(*it, cur, m_lib ? m_lib->serverProfile(m_id) : std::nullopt, w, h);
     }
     std::sort(vars.begin(), vars.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
-    r.variants = vars;
-    r.activeVariantKey = core::watchKey(m_id, cur);
+    return vars;
+}
 
-    m_request = r;
-    emit playRequested();
+bool PlayModel::canSelectFilm() const {
+    return item() && !currentFile().path.isEmpty();
+}
+
+QString PlayModel::roomTitle(const MFile &file) const {
+    const Presence p = presenceOf(file);
+    return p.episode ? p.title + S(" · ") + *p.episode : p.title;
+}
+
+bool PlayModel::selectFilm() {
+    auto *party = Party::instance();
+    if (!party || !party->canControl() || !canSelectFilm()) return false;
+    const auto *it = item();
+    const auto file = currentFile();
+    core::PartyFileRef ref{watchKey(m_id, file), roomTitle(file)};
+    if (it->m.aiTitle) ref.canonicalId = it->m.aiTitle->canonicalId;
+    const auto ai = it->m.acceptedAi();
+    const auto edition = ai && ai->edition && !ai->edition->isEmpty() && *ai->edition != S("default")
+        ? *ai->edition : core::parseEdition(it->m.name);
+    if (!edition.isEmpty() && edition != S("default")) ref.edition = edition;
+    ref.variants = partyVariants(file);
+    const auto progress = m_fromStart ? std::nullopt : watch();
+    party->selectFilm(ref, progress && !progress->watched() && progress->pos >= 5000 ? progress->pos : 0);
+    return true;
+}
+
+void PlayModel::suggestFilm() {
+    auto *party = Party::instance();
+    if (!party || !party->inRoom() || !canSelectFilm()) return;
+    const auto *it = item();
+    const auto file = currentFile();
+    QString image = poster();
+    int year = m_lib->yearOf(*it).toInt();
+    if (m_collection) {
+        const auto choice = films().value(m_film).toMap();
+        const auto filmPoster = choice.value(S("poster")).toString();
+        if (!filmPoster.isEmpty()) image = filmPoster;
+        year = extractYear(fileName(file)).value_or(0);
+    }
+    party->suggest(watchKey(m_id, file), roomTitle(file),
+                   it->m.aiTitle ? it->m.aiTitle->canonicalId.value_or(QString()) : QString(), image, year);
 }
 
 void PlayModel::playAt(qint64 startMs) {

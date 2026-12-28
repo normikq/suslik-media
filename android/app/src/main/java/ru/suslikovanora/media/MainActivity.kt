@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var search: SearchModel
     private var tab by mutableStateOf(Tab.Library)
     private var playTarget by mutableStateOf<PlayTarget?>(null)
-    /** A room's guest: the host's file, opened without the play sheet's choices (another episode would leave the room behind). */
+    /** The file to open after tapping «Смотреть вместе». */
     private var followTarget by mutableStateOf<Pair<String, PlayTarget>?>(null)
     private val uiScope = MainScope() // outlives tab switches: searches and download tracking keep going
     // Remote control (Android TV): Back first brings focus to the tabs below, only then leaves the app.
@@ -273,7 +273,6 @@ class MainActivity : ComponentActivity() {
             Party.openLink(link)?.let { Party.notice = it }
             selectTab(Tab.Together)
         }
-        // A guest of a room stays on the room's page: the library (and «Мои фильмы») are closed until they leave it
         val guest = Party.isGuest
         androidx.compose.runtime.DisposableEffect(Unit) {
             // приходит из потока событий комнаты (не главный поток): обновление — в корутине экрана
@@ -281,12 +280,11 @@ class MainActivity : ComponentActivity() {
             Party.onRefreshLibrary = { if (!Party.isHost) scope.launch { store.refresh() } }
             onDispose { Party.onRefreshLibrary = null }
         }
-        LaunchedEffect(guest) { if (guest && tab in GUEST_LOCKED) tab = Tab.Together }
         val roomFile = Party.file
         val roomKey = roomFile?.key
         val roomTarget = remember(store.items, roomFile) { roomFile?.let { roomPlayTarget(store.items, it) } }
         LaunchedEffect(guest, roomKey) {
-            if (!guest || followTarget?.first != roomKey) followTarget = null
+            if (followTarget?.first != roomKey) followTarget = null
             if (guest && roomKey != null && roomTarget == null) store.refresh()
         }
         val roomBanner: @Composable () -> Unit = {
@@ -317,7 +315,7 @@ class MainActivity : ComponentActivity() {
                         tab = tab, store = store, onSelect = ::selectTab, onSettings = { settingsOpen = true }, onLogout = logout,
                         onRecap = openRecap,
                         focus = navFocus, onFocused = { navFocused = it },
-                        locked = if (guest) GUEST_LOCKED else emptySet(), inRoom = Party.inRoom
+                        locked = emptySet(), inRoom = Party.inRoom
                     )
                     Column(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
                         roomBanner()
@@ -357,7 +355,7 @@ class MainActivity : ComponentActivity() {
                     roomBanner()
                     if (!imeVisible) NavBar(
                         current = tab, onSelect = ::selectTab, focus = navFocus, onFocused = { navFocused = it },
-                        locked = if (guest) GUEST_LOCKED else emptySet(), dot = if (Party.inRoom) setOf(Tab.Together) else emptySet()
+                        dot = if (Party.inRoom) setOf(Tab.Together) else emptySet()
                     )
                 }
             }
@@ -368,7 +366,7 @@ class MainActivity : ComponentActivity() {
             if (recapOpen && recapAvailable) androidx.compose.runtime.key(store.profile?.id) {
                 RecapScreen(store) { recapOpen = false }
             }
-            followTarget?.takeIf { guest && it.first == roomKey }?.let { (key, t) ->
+            followTarget?.takeIf { it.first == roomKey }?.let { (key, t) ->
                 PlaySheet(
                     initial = t,
                     store = store,
@@ -377,7 +375,10 @@ class MainActivity : ComponentActivity() {
                     autoStartMs = { if (Party.file?.matches(key) == true) Party.targetMs() else 0L },
                     onPlay = { request ->
                         followTarget = null
-                        if (Party.isGuest && Party.file?.key == key) handlePlayRequest(request)
+                        if (Party.inRoom && Party.file?.key == key) {
+                            Party.startCurrentFilm(request.watchKey)
+                            handlePlayRequest(request)
+                        }
                     }
                 )
             }
@@ -386,6 +387,7 @@ class MainActivity : ComponentActivity() {
                     initial = t,
                     store = store,
                     onDismiss = { playTarget = null },
+                    onRoomFilmSelected = { playTarget = null; selectTab(Tab.Together) },
                     onPlay = { request -> playTarget = null; handlePlayRequest(request) }
                 )
             }
@@ -393,12 +395,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Where Back leads: the library, or for a guest of a room (the library is closed for them) the room's page. */
+    /** Where Back leads: the library, or the room's page for a guest. */
     private fun homeTab() = if (Party.isGuest) Tab.Together else Tab.Library
 
     private fun selectTab(t: Tab) {
         if (t == tab) return
-        if (Party.isGuest && t in GUEST_LOCKED) return
         tab = t
         // Coming back to the library after a while: refresh in the background (the grid stays on screen).
         if ((t == Tab.Library || t == Tab.Mine || t == Tab.Links) && store.authenticated == true && System.currentTimeMillis() - store.lastRefreshAt > 60_000L) {
@@ -407,12 +408,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openRoomFilm(target: PlayTarget) {
-        if (!Party.isGuest) {
-            playTarget = target
-            return
-        }
         val key = Party.file?.key ?: return
-        Party.acknowledgeFilm(key)
+        if (Party.isGuest) Party.acknowledgeFilm(key)
         playTarget = null
         followTarget = key to target
     }
@@ -437,8 +434,12 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, tr("main.nepodderzhivaemaya_ssylka"), Toast.LENGTH_SHORT).show()
             return
         }
-        // In a room, the host's film becomes the room's film (a guest's other film just plays for them alone)
-        current?.let { key -> if (Party.isHost) Party.putFilm(ru.suslikovanora.media.core.party.PartyFileRef(key, roomTitles.getOrNull(watchKeys.indexOf(key)) ?: title ?: tr("main.video"), canonicalId = canonicalId, variants = variants)) }
+        // Other host playback entry points can still publish their file to the room.
+        current?.let { key ->
+            if (Party.isHost && (startMs == null || Party.file?.matches(key, canonicalId) != true)) {
+                Party.putFilm(ru.suslikovanora.media.core.party.PartyFileRef(key, roomTitles.getOrNull(watchKeys.indexOf(key)) ?: title ?: tr("main.video"), canonicalId = canonicalId, variants = variants))
+            }
+        }
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) // a second tap reuses the running player instead of stacking another
             putExtra(PlayerActivity.EXTRA_URL, uri.toString())
@@ -512,6 +513,5 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_TAB = "tab"
-        private val GUEST_LOCKED = setOf(Tab.Library, Tab.Mine, Tab.History)
     }
 }

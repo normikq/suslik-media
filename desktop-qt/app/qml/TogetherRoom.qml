@@ -7,6 +7,7 @@ Column {
     id: room
     signal library()
     signal playRequested(var magnetId, string path)
+    signal watchTogether()
     spacing: 22
     readonly property bool wide: width >= 780
     readonly property var host: party.members.find(m => m.host)
@@ -319,7 +320,7 @@ Column {
                             Label {
                                 id: statusLabel
                                 x: 29; width: parent.width - 37; anchors.verticalCenter: parent.verticalCenter
-                                text: !party.playing && party.guest ? Ui.tx("party.room_host_pause") : party.playbackStatus
+                                text: party.playbackStatus
                                 font.pixelSize: 14
                                 color: party.playing && party.waiting ? Theme.lamp : Theme.text
                             }
@@ -383,7 +384,7 @@ Column {
                             text: Ui.tx(film.hasFilm ? "party.smotret_vmeste" : "party.room_choose")
                             onClicked: {
                                 if (!film.hasFilm) room.library()
-                                else room.playRequested(film.magnetId, film.path)
+                                else room.watchTogether()
                             }
                         }
                         OutlineButton {

@@ -6,6 +6,7 @@ Item {
     id: v
     signal library()                          // к медиатеке (ведущий выбирает фильм)
     signal playRequested(var magnetId, string path)
+    signal watchTogether()
 
     Flickable {
         id: flick
@@ -97,6 +98,7 @@ Item {
                 width: parent.width
                 onLibrary: v.library()
                 onPlayRequested: (magnetId, path) => v.playRequested(magnetId, path)
+                onWatchTogether: v.watchTogether()
             }
 
             Text {

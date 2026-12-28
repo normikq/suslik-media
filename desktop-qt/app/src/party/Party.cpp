@@ -152,7 +152,7 @@ QString Party::playbackController(const QString &hostName) const {
 }
 
 bool Party::takeStartedByMe(const QString &key) {
-    if (!m_startedByMe) return false;
+    if (!canControl() || !m_startedByMe) return false;
     // Движок тикает с ключом выбранного качества, putFilm помнит ключ просмотра: это один и тот же фильм
     if (*m_startedByMe != key) {
         const auto &f = m_room.file;
@@ -240,7 +240,6 @@ void Party::openLink(const QString &link) {
     const QString code = PartyProtocol::roomFromLink(link);
     if (code.isEmpty() || m_busy) return;
     log(S("link to room %1").arg(code));
-    // Гость по ссылке не ждёт «Смотреть вместе»: фильм ведущего откроется сам (PartyFollow)
     auto opened = [this] {
         m_followed.clear();
         emit changed();
@@ -324,6 +323,18 @@ void Party::putFilm(const PartyFileRef &f) {
     setRoom(m_room.putFile(f));
     m_startedByMe = f.key;
     action(PartyProtocol::changeFile(f));
+}
+
+void Party::selectFilm(const PartyFileRef &file, qint64 startMs) {
+    if (!canControl()) return;
+    m_startedByMe.reset();
+    auto body = PartyProtocol::changeFile(file);
+    body.insert(S("pos"), startMs / 1000.0);
+    action(body);
+}
+
+void Party::startCurrentFilm() {
+    if (canControl() && m_room.file && !playing()) m_startedByMe = m_room.file->key;
 }
 
 void Party::playerOpened() {
@@ -520,7 +531,8 @@ void Party::pump() {
     timedPost(PartyProtocol::actionPath(id), body, [this, id, body](const ApiResult &r) {
         m_sending = false;
         const auto type = body.value(S("type")).toString();
-        if (!r.ok() && m_roomId == id && (type == S("suggest") || type == S("remove_suggestion")))
+        if (!r.ok() && m_roomId == id && (type == S("suggest") || type == S("remove_suggestion") ||
+                                          (type == S("change_file") && body.contains(S("pos")))))
             emit queueActionFailed(ApiClient::describe(r.error));
         if (r.ok()) {
             // своё изменение приходит сразу (поток может опоздать)
@@ -531,6 +543,7 @@ void Party::pump() {
                     update->spinActive.reset();
                     setRoom(m_room.merge(*update));
                 }
+                if (type == S("suggest")) emit suggestionAdded();
             }
         } else {
             log(S("action %1 failed: %2").arg(body.value(S("type")).toString(), ApiClient::describe(r.error)));
@@ -544,7 +557,7 @@ void Party::pump() {
                 pump();
                 return;
             }
-            if (body.value(S("type")).toString() == S("change_file") && m_roomId == id) setRoom(m_room.fileRejected());
+            if (type == S("change_file") && !body.contains(S("pos")) && m_roomId == id) setRoom(m_room.fileRejected());
         }
         pump();
     });

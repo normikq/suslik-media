@@ -46,7 +46,6 @@ Item {
 
     // гость комнаты «Вместе» смотрит фильм комнаты: медиатека закрыта, пока он не выйдет из неё
     readonly property bool guest: party.guest
-    readonly property string lockNote: guest ? Ui.tx("sidebar.vy_v_komnate") : ""
     readonly property bool inLibrary: tab === 0
     readonly property bool inMine: tab === 1
 
@@ -108,14 +107,12 @@ Item {
                     id: homeItem
                     width: parent.width; icon: "home"
                     text: Ui.tx("sidebar.glavnaya"); active: side.inLibrary; glowing: side.glowTab === 0
-                    enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inLibrary) side.chooseCategory(0); side.select(0) }
                 }
                 SideLink {
                     id: mineItem
                     width: parent.width; icon: "bookmark"
                     text: Ui.tx("sidebar.moya_mediateka"); active: side.inMine; glowing: side.glowTab === 1
-                    enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inMine) side.chooseCategory(0); side.select(1) }
                 }
                 SideLink {
@@ -153,7 +150,6 @@ Item {
                     width: parent.width; icon: "download"
                     text: Ui.tx("downloads.title"); active: side.tab === 5
                     badgeCount: side.downloadCount
-                    enabled_: !side.guest; note: side.lockNote
                     onClicked: side.select(5)
                 }
             }
