@@ -1,3 +1,6 @@
+#ifdef SM_UPDATE_KEY
+#include "../app/src/UpdateSignature.h"
+#endif
 #include "suslik/core/ApiClient.h"
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
@@ -21,6 +24,46 @@ private slots:
         Store::setDirectory(dir.path());
         for (const QString &f : QDir(dir.path()).entryList(QDir::Files)) QFile::remove(dir.filePath(f));
         Strings::load(R"j({"api.oshibka_servera_code":"Ошибка сервера ({code})","api.net_svyazi_s_serverom":"Нет связи с сервером"})j");
+    }
+
+#ifdef SM_UPDATE_KEY
+    void updateSignatureFromNode() {
+        using suslik::app::signedInstaller;
+        const QByteArray key("9a0ed20e242328cf039556d4bc433218ce20bdede81572372b0b18763579b7cf");
+        const auto file = QStringLiteral("Suslik Media Setup-3.2.8.exe");
+        const auto version = QStringLiteral("3.2.8");
+        const auto sha = QStringLiteral("9c0d294c05fc1d88d698034609bb81c0c69196327594e4c69d2915c80fd9850c");
+        const auto sig = QStringLiteral("cVMaBkl7qPaChWO34vr75uFaaBHJ19JNfOFqLF4j7X/X24IhlQ+chAGzppujYj1ITFAxacGbgDMpKxMxiU7YBA==");
+        QVERIFY(signedInstaller(key, file, version, sha, sig));
+        QVERIFY(!signedInstaller(key, file, version, sha, {}));
+        QVERIFY(!signedInstaller(key, file, version, sha.left(63), sig));
+        QVERIFY(!signedInstaller(key, file, QStringLiteral("4.0.0"), sha, sig));
+        QVERIFY(!signedInstaller({}, file, version, sha, sig));
+    }
+#endif
+    void protectedSessionAndLogout() {
+        auto &cookies = Store::of(S("cookies"));
+        auto &auth = Store::of(S("auth"));
+        cookies.put(S("sid"), S("old-cookie"));
+        auth.put(S("device_token"), S("old-token"));
+        Store::flushAll();
+        ApiClient api(S("https://example.org"));
+        QCOMPARE(api.cookieHeader(), S("sid=old-cookie"));
+        QCOMPARE(api.deviceToken().value(), S("old-token"));
+        api.storeCookies({"sid=new-cookie"});
+        api.setDeviceToken(S("new-token"));
+        Store::flushAll();
+#ifdef Q_OS_WIN
+        QVERIFY(cookies.get(S("sid"))->startsWith(S("dpapi1:")));
+        QVERIFY(auth.get(S("device_token"))->startsWith(S("dpapi1:")));
+#endif
+        QCOMPARE(api.cookieHeader(), S("sid=new-cookie"));
+        QCOMPARE(api.deviceToken().value(), S("new-token"));
+        api.setDeviceToken(std::nullopt);
+        QVERIFY(api.cookieHeader().isEmpty());
+        QVERIFY(!api.deviceToken());
+        QVERIFY(!QFile::exists(dir.filePath(S("cookies.properties.bak"))));
+        QVERIFY(!QFile::exists(dir.filePath(S("auth.properties.bak"))));
     }
 
     void cookiesAndTokenGoOnlyToOwnServer() {

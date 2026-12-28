@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Выкладка сайта (website/) на сервер по SSH-ключу. Подробно: docs/DEPLOY.md
 #
-#   DEPLOY_HOST=… DEPLOY_USER=… DEPLOY_PATH=/abs/path/website DEPLOY_KEY=~/.ssh/suslik_deploy \
+#   DEPLOY_HOST=… DEPLOY_USER=… DEPLOY_PATH=/abs/path/website DEPLOY_KEY=~/.ssh/suslik_deploy DEPLOY_KNOWN_HOSTS=~/.ssh/known_hosts \
 #     scripts/deploy-website.sh [--dry-run]
 #
 # Выкладывается закоммиченное состояние website/ (DEPLOY_REF, по умолчанию HEAD), а не рабочая папка.
@@ -16,10 +16,10 @@ usage() {
   DEPLOY_HOST          адрес сервера (домен или IP)
   DEPLOY_USER          пользователь SSH
   DEPLOY_PATH          абсолютный путь к папке сайта на сервере (там, где server.js и .env)
+  DEPLOY_KNOWN_HOSTS   файл known_hosts с проверенным ключом сервера
 Необязательные:
   DEPLOY_PORT          порт SSH (22)
   DEPLOY_KEY           путь к закрытому ключу (иначе — ssh-agent и ~/.ssh/config)
-  DEPLOY_KNOWN_HOSTS   файл known_hosts с ключом сервера (иначе — ~/.ssh/known_hosts)
   DEPLOY_REF           что выкладывать: коммит, ветка или тег (HEAD)
   DEPLOY_RESTART_CMD   команда перезапуска на сервере (иначе ищется pm2 или служба systemd по папке)
   DEPLOY_HEALTH_URL    адрес проверки на сервере (http://127.0.0.1:<PORT из .env>/)
@@ -46,6 +46,9 @@ HOST=${DEPLOY_HOST:-}; USER_=${DEPLOY_USER:-}; RPATH=${DEPLOY_PATH:-}
 [ -n "$HOST" ] || die "не задан DEPLOY_HOST"
 [ -n "$USER_" ] || die "не задан DEPLOY_USER"
 [ -n "$RPATH" ] || die "не задан DEPLOY_PATH"
+[ -n "${DEPLOY_KNOWN_HOSTS:-}" ] || die "нужен DEPLOY_KNOWN_HOSTS"
+KH=${DEPLOY_KNOWN_HOSTS/#\~/$HOME}
+[ -f "$KH" ] && [ -r "$KH" ] && [ -s "$KH" ] || die "пустой или недоступный $KH"
 case "$RPATH" in /*) ;; *) die "DEPLOY_PATH должен быть абсолютным путём (сейчас: $RPATH)" ;; esac
 case "$RPATH" in /|/root|/home|/home/*/) die "DEPLOY_PATH=$RPATH похож на ошибку — укажите папку сайта" ;; esac
 RPATH=${RPATH%/}
@@ -86,11 +89,7 @@ if [ -n "${DEPLOY_KEY:-}" ]; then
   [ -r "$KEY" ] || die "не читается ключ $KEY"
   SSH+=(-i "$KEY" -o IdentitiesOnly=yes)
 fi
-if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
-  KH=${DEPLOY_KNOWN_HOSTS/#\~/$HOME}
-  [ -r "$KH" ] || die "не читается $KH"
-  SSH+=(-o "UserKnownHostsFile=$KH" -o StrictHostKeyChecking=yes)
-fi
+SSH+=(-o "UserKnownHostsFile=$KH" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes)
 TARGET="$USER_@$HOST"
 
 q() { printf '%q' "$1"; }

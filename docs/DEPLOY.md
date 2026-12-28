@@ -80,8 +80,7 @@ Node из **nvm** подхватывается сам (`~/.nvm/nvm.sh`).
 ssh-keyscan -p 22 <сервер>          # с ПК; сверьте отпечаток с `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` на сервере
 ```
 
-Вывод целиком — в секрет `DEPLOY_KNOWN_HOSTS`. Без него workflow берёт ключ сервера `ssh-keyscan` при каждом запуске
-и пишет предупреждение.
+Вывод целиком — в секрет `DEPLOY_KNOWN_HOSTS`. Без этого секрета деплой остановится. Для локального запуска задайте DEPLOY_KNOWN_HOSTS путём к проверенному файлу.
 
 ### 5. Секреты GitHub
 
@@ -94,7 +93,7 @@ Settings → Secrets and variables → Actions (или Settings → Environments
 | `DEPLOY_HOST` | да | домен или IP сервера |
 | `DEPLOY_USER` | да | пользователь SSH |
 | `DEPLOY_PATH` | да | абсолютный путь к папке сайта на сервере (где `server.js` и `.env`) |
-| `DEPLOY_KNOWN_HOSTS` | желательно | вывод `ssh-keyscan` (шаг 4) |
+| `DEPLOY_KNOWN_HOSTS` | да | вывод `ssh-keyscan` (шаг 4) |
 | `DEPLOY_PORT` | нет | порт SSH, по умолчанию 22 |
 | `DEPLOY_RESTART_CMD` | нет | команда перезапуска (шаг 3) |
 | `DEPLOY_HEALTH_URL` | нет | адрес проверки на сервере, по умолчанию `http://127.0.0.1:<PORT из .env>/` |
@@ -113,6 +112,7 @@ gh api -X POST repos/normikq/suslik-media/actions/workflows/website-deploy.yml/d
 
 ```bash
 export DEPLOY_HOST=… DEPLOY_USER=… DEPLOY_PATH=/путь/к/website DEPLOY_KEY=~/.ssh/suslik_deploy
+export DEPLOY_KNOWN_HOSTS=~/.ssh/known_hosts
 scripts/deploy-website.sh --dry-run   # посмотреть, что изменится
 scripts/deploy-website.sh
 ```

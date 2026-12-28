@@ -31,7 +31,24 @@ const AI_TITLE_DAILY_MAX = Math.max(0, Number(process.env.AI_TITLE_DAILY_MAX ?? 
 const AI_DISCOVERY_MODEL = process.env.AI_DISCOVERY_MODEL || AI_TITLE_MODEL;
 const AI_DISCOVERY_COOLDOWN_SEC = Math.max(0, Number(process.env.AI_DISCOVERY_COOLDOWN_SEC ?? 5));
 const AI_DISCOVERY_DAILY_MAX = Math.max(0, Number(process.env.AI_DISCOVERY_DAILY_MAX ?? 500));
-const TRUST_PROXY = process.env.TRUST_PROXY;
+const TRUST_PROXY = process.env.TRUST_PROXY?.trim();
+if (process.env.NODE_ENV === "production") {
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (!secret || secret.length < 32 || secret === "replace_with_a_long_random_secret") {
+    throw new Error("SESSION_SECRET: нужен постоянный случайный ключ длиной от 32 символов");
+  }
+  if (!COOKIE_SECURE) throw new Error("В production требуется COOKIE_SECURE=true");
+  const validProxy = value => {
+    if (["loopback", "linklocal", "uniquelocal"].includes(value)) return true;
+    const [ip, bits, ...extra] = value.split("/");
+    const family = require("node:net").isIP(ip);
+    return family && !extra.length && (bits === undefined ||
+      (/^[1-9]\d*$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128)));
+  };
+  if (!TRUST_PROXY || (!/^[1-9]\d?$/.test(TRUST_PROXY) && !TRUST_PROXY.split(",").every(p => validProxy(p.trim())))) {
+    throw new Error("TRUST_PROXY: задайте число прокси (например 1) или список доверенных адресов/CIDR");
+  }
+}
 const BETA_CODE = process.env.BETA_CODE || "";
 const UPDATE_TOKEN = process.env.UPDATE_TOKEN || "";
 const LIBRARY_CACHE_MS = Number(process.env.LIBRARY_CACHE_MS || 20000);

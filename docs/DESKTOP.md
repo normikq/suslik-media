@@ -45,7 +45,7 @@ desktop-qt/
 | `BurstProxy`, `HttpUpstream`, `CatchUp` | запас фильма на диске: локальный HTTP-сервер 127.0.0.1, окна-кольца, рывки, «копим запас» (как на Android, см. `docs/ARCHITECTURE.md` §5) |
 | `PlaybackSupervisor`, `MarkersDetector`, `PlaybackPresets` | сторож воспроизведения; заставки, титры и умные субтитры; варианты настроек |
 | `Model`, `LibraryKeep`, `TorrentInspector`, `CustomAudio` | медиатека (раздачи, сериалы, слияние версий), что хранить после обновления, проверка .torrent/magnet, внешние озвучки |
-| `ApiClient`, `Auth`, `CloudSync`, `WatchSync`, `Store` | запросы к серверу (cookie и токен — только своему), вход и код устройства, прогресс по аккаунту, файлы настроек `.properties` с `.bak` |
+| `ApiClient`, `Auth`, `CloudSync`, `WatchSync`, `Store` | запросы к серверу (cookie и токен — только своему), вход и код устройства, прогресс по аккаунту, файлы настроек `.properties` с резервной копией. Для auth и cookies используется DPAPI без .bak |
 | `Party`, `Search`, `Trackers` | протокол комнат и `PartySyncEngine`; разбор и фильтр раздач; RuTracker (страницы, cookie, cp1251) |
 | `SiteAddress`, `MirrorLink`, `Versions`, `Changelog`, `Strings`, `TimeText`, `UrlCoding` | адрес сервера, подпись адреса зеркала, версии и каналы, «Что нового», строки `tx()`, время |
 

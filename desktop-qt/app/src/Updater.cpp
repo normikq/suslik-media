@@ -24,6 +24,7 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <msi.h>
+#include "UpdateSignature.h"
 #endif
 
 namespace suslik::app {
@@ -115,6 +116,7 @@ void Updater::latest(std::function<void(std::optional<Info>)> done) {
         i.url = r.json.value(S("url")).toString();
         i.file = r.json.value(S("file")).toString();
         i.beta = r.json.value(S("channel")).toString() == S("beta");
+        i.signature = r.json.value(S("signature")).toString();
         i.sha256 = r.json.value(S("sha256")).toString().toLower();
         i.replace = !PlaybackSettings::betaChannel() && m_current != S("0") && Versions::compare(i.version, m_current) < 0;
         done(i);
@@ -208,8 +210,13 @@ void Updater::install() {
         else if (!*saved) err = tx(S("update.fayl_povrezhden"));
         // Обрезанный, битый или подменённый файл не должен дойти до msiexec: размер и SHA-256 обязаны совпасть.
         // Без суммы от сервера не ставим вовсе (сервер отдаёт её с 2.x, routes/updates.js).
-        else if ((total > 0 && *got != total) || !Safety::sha256Matches(info.sha256, QString::fromLatin1(hash->result().toHex())))
+        else if (*got != info.size || (total > 0 && *got != total) ||
+                 !Safety::sha256Matches(info.sha256, QString::fromLatin1(hash->result().toHex())))
             err = tx(S("update.fayl_povrezhden"));
+#ifdef Q_OS_WIN
+        else if (!signedInstaller(SM_UPDATE_KEY, info.file, info.version, info.sha256, info.signature))
+            err = tx(S("update.bad_signature"));
+#endif
         if (!err.isEmpty()) {
             QFile::remove(path);
             m_progress = -1;
@@ -228,6 +235,7 @@ void Updater::installAndExit(const QString &file, bool replace) {
     const auto q = [](QString v) { return v.replace(QLatin1Char('\''), S("''")); };
     const QString exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
     const QString dir = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
+    bool started = false;
     QString script;
     if (file.endsWith(S(".msi"), Qt::CaseInsensitive)) {
         script += S("Wait-Process -Id %1 -Timeout 30 -ErrorAction SilentlyContinue\n").arg(QCoreApplication::applicationPid());
@@ -245,10 +253,16 @@ void Updater::installAndExit(const QString &file, bool replace) {
         script += S("if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) { Start-Process '%1' }\n").arg(q(exe));
         // В base64 (UTF-16LE): командной строке тогда не нужны кавычки.
         const QByteArray utf16(reinterpret_cast<const char *>(script.utf16()), script.size() * 2);
-        QProcess::startDetached(S("powershell"), {S("-NoProfile"), S("-ExecutionPolicy"), S("Bypass"), S("-WindowStyle"), S("Hidden"),
+        started = QProcess::startDetached(S("powershell"), {S("-NoProfile"), S("-ExecutionPolicy"), S("Bypass"), S("-WindowStyle"), S("Hidden"),
                                                    S("-EncodedCommand"), QString::fromLatin1(utf16.toBase64())});
     } else {
-        QProcess::startDetached(file, {S("/update")});
+        started = QProcess::startDetached(file, {S("/update")});
+    }
+    if (!started) {
+        m_progress = -1;
+        m_error = tx(S("update.launch_failed"));
+        emit stateChanged();
+        return;
     }
     QTimer::singleShot(400, qApp, [] { QCoreApplication::quit(); });
 #else

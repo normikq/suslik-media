@@ -2,10 +2,13 @@
 
 const crypto = require("crypto");
 const https = require("https");
+const { promisify } = require("node:util");
+const net = require("node:net");
 const axios = require("axios");
 const config = require("../config");
 const { safeHttpsUrl, contentDisposition, publicOnlyLookup } = require("../utils/helpers");
-const { isSafeRedirect } = require("../utils/net-guard");
+const lookupPublic = promisify(publicOnlyLookup);
+const { isSafeRedirect, isPrivateHost } = require("../utils/net-guard");
 
 const MIRROR_CSP = "sandbox; default-src 'none'";
 
@@ -64,7 +67,7 @@ function isValidPlaylistToken(id, idxStr, expires, token) {
 function mirrorLog(req, msg) {
   if (config.MIRROR_DEBUG) {
     console.log(
-      `[зеркало] ${req.method} ${req.originalUrl.split("?")[0]} range=${req.headers.range || "-"} ua="${req.headers["user-agent"] || "-"}" -> ${msg}`
+      `[зеркало] ${req.method} ${req.originalUrl.split("?")[0]} -> ${msg}`
     );
   }
 }
@@ -90,11 +93,12 @@ function mirrorAuth(req, res, next) {
 const unlockCache = new Map(); // link -> { url, name, until }
 const lastRetry = new Map(); // link -> when X-Mirror-Retry last dropped the cache
 const RETRY_GAP_MS = 30 * 1000;
-const unlockInflight = new Map(); // link -> Promise<entry>
+const unlockInflight = new Map(); // link -> shared request with subscriber count
 
 class UnlockError extends Error {}
 
-async function resolveDirect(key, fresh) {
+async function resolveDirect(key, fresh, signal) {
+  signal?.throwIfAborted();
   if (!fresh) {
     const hit = unlockCache.get(key);
     if (hit && hit.until > Date.now()) return hit;
@@ -102,8 +106,9 @@ async function resolveDirect(key, fresh) {
     unlockCache.delete(key);
   }
   let pending = unlockInflight.get(key);
-  if (!pending) {
-    pending = (async () => {
+  if (!pending || pending.controller.signal.aborted) {
+    pending = { controller: new AbortController(), users: 0 };
+    pending.result = (async () => {
       const unlocked = await axios.post(
         `${config.ALLDEBRID_API_BASE}/v4/link/unlock`,
         new URLSearchParams({ link: key }),
@@ -112,6 +117,7 @@ async function resolveDirect(key, fresh) {
             Authorization: `Bearer ${config.ALLDEBRID_API_KEY}`,
             "Content-Type": "application/x-www-form-urlencoded"
           },
+          signal: pending.controller.signal,
           timeout: 20000,
           validateStatus: () => true
         }
@@ -120,7 +126,7 @@ async function resolveDirect(key, fresh) {
         throw new UnlockError(unlocked.data?.error?.message || "Не удалось получить прямую ссылку на этот файл.");
       }
       const found = safeHttpsUrl(unlocked.data?.data?.link || "");
-      if (!found || (found.hostname.toLowerCase().endsWith("alldebrid.com") && found.pathname.startsWith("/f/"))) {
+      if (!found || found.username || found.password || !isSafeRedirect(found.href) || (found.hostname.toLowerCase().endsWith("alldebrid.com") && found.pathname.startsWith("/f/"))) {
         throw new UnlockError("Не удалось получить прямой URL файла.");
       }
       const apiName = typeof unlocked.data?.data?.filename === "string" ? unlocked.data.data.filename : "";
@@ -138,10 +144,26 @@ async function resolveDirect(key, fresh) {
         while (unlockCache.size > 500) unlockCache.delete(unlockCache.keys().next().value);
       }
       return entry;
-    })().finally(() => unlockInflight.delete(key));
+    })().finally(() => {
+      if (unlockInflight.get(key) === pending) unlockInflight.delete(key);
+    });
     unlockInflight.set(key, pending);
   }
-  return pending;
+  // Отмена одного плеера не должна сорвать общий unlock для остальных.
+  pending.users++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (--pending.users === 0 && unlockInflight.get(key) === pending) pending.controller.abort();
+  };
+  signal?.addEventListener("abort", release, { once: true });
+  try {
+    return await pending.result;
+  } finally {
+    signal?.removeEventListener("abort", release);
+    release();
+  }
 }
 
 // Keep-alive towards the file host: a seek or reconnect does not pay a new TCP+TLS handshake every time.
@@ -155,12 +177,15 @@ function checkMirrorRedirect(options) {
   if (!isSafeRedirect(target)) throw new Error("перенаправление на внутренний адрес");
 }
 
-async function openUpstream(key, rangeHeaders) {
+async function openUpstream(key, rangeHeaders, signal) {
   let lastErr;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const entry = await resolveDirect(key, attempt > 0);
+    const entry = await resolveDirect(key, attempt > 0, signal);
+    signal?.throwIfAborted();
     try {
       const upstream = await axios.get(entry.url, {
+        signal,
+        proxy: false,
         responseType: "stream",
         headers: rangeHeaders,
         timeout: 30000,
@@ -172,6 +197,7 @@ async function openUpstream(key, rangeHeaders) {
       });
       return { entry, upstream };
     } catch (err) {
+      signal?.throwIfAborted();
       lastErr = err;
       unlockCache.delete(key); // expired / rotated direct URL or a flaky host: resolve again once
       if (err && err.response && err.response.data && typeof err.response.data.destroy === "function") {
@@ -182,15 +208,33 @@ async function openUpstream(key, rangeHeaders) {
   throw lastErr;
 }
 
+function clientSignal(res) {
+  const controller = new AbortController();
+  if (res.destroyed) controller.abort();
+  else res.once("close", () => controller.abort());
+  return controller.signal;
+}
+
 async function handleMirrorAccel(req, res, next) {
   if (!config.MIRROR_ACCEL || req.get("X-Mirror-Retry")) return next();
   const parsed = safeHttpsUrl(typeof req.query.link === "string" ? req.query.link.trim() : "");
   if (!isAllDebridFileLink(parsed)) return res.status(400).send("Некорректная ссылка на медиафайл.");
-  let entry;
+  const signal = clientSignal(res);
+  let entry, ip;
   try {
-    entry = await resolveDirect(parsed.toString(), false);
+    entry = await resolveDirect(parsed.toString(), false, signal);
+    const target = new URL(entry.url);
+    if (signal.aborted) return;
+    if (target.port || !/^[a-z0-9.-]+$/i.test(target.hostname)) return next();
+    // nginx подключается к этому IP, исходное имя используется только для Host и TLS.
+    const addresses = await lookupPublic(target.hostname, { all: true });
+    if (signal.aborted) return;
+    if (addresses.some(a => isPrivateHost(a.address))) throw new Error("Non-public address");
+    ip = addresses.find(a => net.isIPv4(a.address))?.address;
+    if (!ip) return next();
   } catch (err) {
-    mirrorLog(req, `502 ${err.message}`);
+    if (signal.aborted) return;
+    mirrorLog(req, "502 upstream error");
     return res.status(502).send(err instanceof UnlockError ? err.message : "Не удалось получить ссылку на файл.");
   }
   const u = new URL(entry.url);
@@ -202,7 +246,7 @@ async function handleMirrorAccel(req, res, next) {
   // nginx unescapes the path of X-Accel-Redirect once and sends the captured path to the file host as it is: a name
   // with %20 / Cyrillic / %3F would go out raw (a space in the request line -> 400). Escaping "%" once more gives the
   // host exactly the original path.
-  res.setHeader("X-Accel-Redirect", `/_alld/${u.protocol.replace(":", "")}/${u.host}${u.pathname.replace(/%/g, "%25")}${u.search}`);
+  res.setHeader("X-Accel-Redirect", `/_alld/v2/${ip}/${u.host}${u.pathname.replace(/%/g, "%25")}${u.search}`);
   res.end();
 }
 
@@ -228,21 +272,21 @@ async function handleMirrorStream(req, res) {
     if (typeof req.headers["if-range"] === "string") headers["If-Range"] = req.headers["if-range"];
 
     // The player may already be gone (it reconnects aggressively): do not start work for a closed socket.
-    let clientGone = false;
-    res.on("close", () => { clientGone = true; });
+    const signal = clientSignal(res);
 
     let entry;
     try {
-      ({ entry, upstream } = await openUpstream(key, headers));
+      ({ entry, upstream } = await openUpstream(key, headers, signal));
     } catch (err) {
+      if (signal.aborted) return;
       if (err instanceof UnlockError) {
-        mirrorLog(req, `502 ${err.message}`);
+        mirrorLog(req, "502 upstream error");
         return res.status(502).send(err.message);
       }
       throw err;
     }
 
-    if (clientGone) {
+    if (signal.aborted) {
       upstream.data.destroy();
       return;
     }
@@ -316,7 +360,7 @@ async function handleMirrorStream(req, res) {
     data.pipe(res);
   } catch (err) {
     stopIdle();
-    mirrorLog(req, `502 ${err.message}`);
+    mirrorLog(req, "502 upstream error");
     if (upstream?.data && !upstream.data.destroyed) upstream.data.destroy();
     if (!res.headersSent) res.status(502).send("Не удалось передать этот файл через сервер. Попробуйте прямую ссылку.");
     else res.destroy();

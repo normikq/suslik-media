@@ -142,7 +142,7 @@ server {
     location = /suslik/link { return 302 /suslik/media/link$is_args$args; }
 
     # Блок _alld из NGINX-MIRROR.md без изменений (internal, адрес /_alld/ — от корня сервера)
-    location ~ ^/_alld/(https?)/([^/]+)/(.*)$ { … }
+    # Вставьте location /_alld/v2/ из website/NGINX-MIRROR.md вместе с map и geo в http.
     location @suslik_mirror_retry {
         proxy_pass http://suslik_node$suslik_uri;   # не $request_uri: в нём /suslik
         … остальное как в NGINX-MIRROR.md …

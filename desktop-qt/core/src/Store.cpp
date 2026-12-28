@@ -47,6 +47,8 @@ void Store::resetForTests() {
 
 Store::Store(const QString &name)
     : m_file(QDir(dirRef()).filePath(name + QStringLiteral(".properties"))), m_bak(m_file + QStringLiteral(".bak")) {
+    m_sensitive = name == QStringLiteral("auth") || name == QStringLiteral("cookies");
+    if (m_sensitive) QFile::remove(m_bak);
     load();
 }
 
@@ -144,7 +146,7 @@ void Store::flush() {
     QSaveFile out(m_file);
     bool ok = out.open(QIODevice::WriteOnly);
     if (ok) ok = out.write(writeProperties(copy)) >= 0;
-    if (ok && QFile::exists(m_file)) {
+    if (ok && !m_sensitive && QFile::exists(m_file)) {
         QFile::remove(m_bak);
         QFile::copy(m_file, m_bak);
     }

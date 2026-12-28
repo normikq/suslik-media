@@ -64,17 +64,17 @@ private slots:
     }
 
     void damagedFileFallsBackToCopy() {
-        Store &s = Store::of(S("cookies"));
+        Store &s = Store::of(S("settings"));
         s.put(S("sid"), S("one"));
         s.flush();
         s.put(S("sid"), S("two"));
-        s.flush(); // теперь cookies.properties.bak — с "one"
+        s.flush(); // теперь settings.properties.bak — с "one"
         Store::resetForTests();
-        QFile f(dir.filePath(S("cookies.properties")));
+        QFile f(dir.filePath(S("settings.properties")));
         QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
         f.write(QByteArray(64, '\0')); // после выключения питания
         f.close();
-        QCOMPARE(Store::of(S("cookies")).get(S("sid")).value(), S("one"));
+        QCOMPARE(Store::of(S("settings")).get(S("sid")).value(), S("one"));
     }
 
     void controlCharactersAreDropped() {

@@ -35,3 +35,7 @@ if(MSVC)
 else()
   target_compile_options(suslik_core PRIVATE -Wall -Wextra)
 endif()
+
+if(WIN32)
+  target_link_libraries(suslik_core PRIVATE crypt32)
+endif()

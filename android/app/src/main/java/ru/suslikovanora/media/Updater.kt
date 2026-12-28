@@ -60,7 +60,7 @@ import java.io.File
  */
 object Updater {
     /** [code] = the APK's build number (from its file name, "-b34.apk"); null for files named without it. */
-    data class Info(val version: String, val size: Long, val notes: String, val url: String, val beta: Boolean = false, val code: Long? = null)
+    data class Info(val version: String, val size: Long, val notes: String, val url: String, val beta: Boolean = false, val code: Long? = null, val sha256: String = "")
 
 
     fun currentVersion(ctx: Context): String =
@@ -113,7 +113,7 @@ object Updater {
         val j = runCatching { Api.get("/api/app/update?platform=android") }.getOrNull() ?: return null
         if (!j.optBoolean("available")) return null
         val code = Regex("""-b(\d+)\.apk$""", RegexOption.IGNORE_CASE).find(j.optString("file"))?.groupValues?.get(1)?.toLongOrNull()
-        return Info(j.optString("version"), j.optLong("size"), j.optString("notes"), j.optString("url"), j.optString("channel") == "beta", code)
+        return Info(j.optString("version"), j.optLong("size"), j.optString("notes"), j.optString("url"), j.optString("channel") == "beta", code, j.optString("sha256"))
     }
 
     fun skip(ctx: Context, version: String) =
@@ -128,28 +128,39 @@ object Updater {
         val out = File(dir, "suslik-media-$name.apk")
         val from = Api.BASE + info.url
         if (!SiteAddress.isOwn(from, Api.BASE)) throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
-        Api.plain.newCall(Request.Builder().url(from).get().build()).execute().use { res ->
-            if (!res.isSuccessful) throw Api.HttpError(res.code, tr("updater.server_ne_otdal_fayl", "code" to res.code))
-            val body = res.body ?: throw Api.HttpError(res.code, tr("updater.pustoy_otvet"))
-            val total = body.contentLength().takeIf { it > 0 } ?: info.size
-            var done = 0L; var lastStep = -1
-            body.byteStream().use { input ->
-                out.outputStream().use { output ->
-                    val buf = ByteArray(256 * 1024)
-                    while (true) {
-                        val n = input.read(buf); if (n < 0) break
-                        output.write(buf, 0, n); done += n
-                        val step = if (total > 0) (done * 100 / total).toInt() else 0
-                        if (step != lastStep) { lastStep = step; withContext(Dispatchers.Main) { onProgress(step / 100f) } }
+        fun invalid(): Nothing = throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
+        try {
+            if (!info.sha256.matches(Regex("[0-9a-fA-F]{64}"))) invalid()
+            Api.plain.newCall(Request.Builder().url(from).get().build()).execute().use { res ->
+                if (!res.isSuccessful) throw Api.HttpError(res.code, tr("updater.server_ne_otdal_fayl", "code" to res.code))
+                val body = res.body ?: throw Api.HttpError(res.code, tr("updater.pustoy_otvet"))
+                val total = info.size
+                if (total <= 0 || (body.contentLength() >= 0 && body.contentLength() != total)) invalid()
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                var done = 0L; var lastStep = -1
+                body.byteStream().use { input ->
+                    out.outputStream().use { output ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = input.read(buf); if (n < 0) break
+                            if (n > total - done) invalid()
+                            digest.update(buf, 0, n)
+                            output.write(buf, 0, n); done += n
+                            val step = (done * 100 / total).toInt()
+                            if (step != lastStep) { lastStep = step; withContext(Dispatchers.Main) { onProgress(step / 100f) } }
+                        }
                     }
                 }
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (done != total || out.length() != total || !actual.equals(info.sha256, ignoreCase = true)) invalid()
             }
+            val pkg = ctx.packageManager.getPackageArchiveInfo(out.path, 0)
+            if (pkg == null || pkg.packageName != ctx.packageName) invalid()
+            out
+        } catch (error: Throwable) {
+            out.delete()
+            throw error
         }
-        // Another app inside (a wrong file on the server) is not handed to the installer. The signature Android checks
-        // itself: an update over the installed app must be signed with the same key. Unreadable — the installer says so.
-        val pkg = runCatching { ctx.packageManager.getPackageArchiveInfo(out.path, 0)?.packageName }.getOrNull()
-        if (pkg != null && pkg != ctx.packageName) { out.delete(); throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0)) }
-        out
     }
 
     /** false = Android first needs "allow installs from this app" (the settings screen was opened). */

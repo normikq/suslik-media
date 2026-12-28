@@ -20,7 +20,7 @@ function isPrivateAddress(ip) {
   if (v4) {
     const [x, y] = [Number(v4[1]), Number(v4[2])];
     return x === 0 || x === 10 || x === 127 || (x === 100 && y >= 64 && y <= 127) || (x === 169 && y === 254) ||
-      (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || x >= 224;
+      (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 198 && (y === 18 || y === 19)) || x >= 224;
   }
   if (!a.includes(":")) return false;
   return a === "::" || a === "::1" || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || /^ff/.test(a);

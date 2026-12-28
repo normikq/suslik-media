@@ -3,6 +3,8 @@ name: Update status
 # Что сервер сейчас раздаёт: версии релиза и беты, файлы в папках, версия server.js (rev).
 on: workflow_dispatch
 
+permissions: {}
+
 jobs:
   status:
     runs-on: ubuntu-latest

@@ -13,11 +13,36 @@
 - «Выпустить всем» (`POST /api/app/promote`, workflow `promote.yml`) переносит бету в стабильный канал.
 
 Версия берётся **из имени файла**: `suslik-media-<V>-b<код>.apk`, `Suslik Media Setup-<V>.exe` (или `.msi`).
-Сайт выбирает файл с самой большой версией и сам удаляет прошлые версии этой платформы. Перезапускать сайт не нужно.
+Сайт выбирает файл с самой большой версией и удаляет прошлые версии этой платформы только при публикации через API или продвижении беты. Перезапускать сайт не нужно.
+
+## Подпись установщика Windows
+
+Один раз создайте пару Ed25519 на доверенной машине вне репозитория. Пример для Node.js
+
+```bash
+node -e "const c=require('node:crypto'),k=c.generateKeyPairSync('ed25519');require('node:fs').writeFileSync('update.pem',k.privateKey.export({format:'pem',type:'pkcs8'}),{mode:0o600,flag:'wx'});console.log(Buffer.from(k.publicKey.export({format:'jwk'}).x,'base64url').toString('hex'))"
+```
+
+В GitHub Actions сохраните содержимое update.pem как секрет UPDATE_SIGNING_KEY, а выведенные
+64 шестнадцатеричные цифры как переменную UPDATE_PUBLIC_KEY. Храните резервную копию закрытого ключа
+в защищённом месте вне сайта. Сначала обновите сайт, затем соберите и опубликуйте клиент с этими ключами.
+Первую доверенную сборку установите из проверенного артефакта CI. Старые клиенты не умеют проверять
+подпись. При смене ключа потребуется переходная сборка, подписанная прежним ключом, или ручная установка.
+
+CMake берёт UPDATE_PUBLIC_KEY из окружения при конфигурации и встраивает его в приложение.
+Без ключа локальная сборка не запускает обновления. Публикация в CI требует совпадающую пару.
+Для x64 MSVC CMake получает статическую libsodium с закреплённой суммой архива.
+
+Скрипт scripts/sign-update.cjs подписывает четыре строки UTF-8, разделённые LF без конечного перевода строки.
+Это suslik-desktop-v1, точное имя файла, версия и SHA-256 в нижнем регистре. Заголовок X-Update-Signature
+содержит подпись в base64. При ручном копировании положите её рядом в `<имя файла>.sig`.
+Промоут переносит подпись без изменения. Проверка выполняется в клиенте до запуска установщика.
 
 ## Как выложить
 
-Обычно — из GitHub Actions: `android.yml` / `desktop.yml` с `publish=true` и `channel=beta`, потом `update-status.yml`
+Каждая загрузка требует заголовок X-Channel со значением beta или stable. Без него сервер вернёт 400.
+
+Обычно — из GitHub Actions: `android.yml` / `desktop-qt.yml` с `publish=true` и `channel=beta`, потом `update-status.yml`
 (что видит сайт), по команде «выпускай всем» — `promote.yml`. Сборки грузятся так:
 
 ```bash
@@ -38,7 +63,7 @@ curl -H "X-Update-Token: ТОКЕН" -H "X-File-Name: suslik-media-2.7.0-b73.apk
 
 ## «Что нового» (тексты для пользователей)
 
-Тексты лежат в самих приложениях: `desktop/src/main/resources/changelog.json`, `android/app/src/main/assets/changelog.json`
+Тексты лежат в самих приложениях: `desktop-qt/resources/changelog.json`, `android/app/src/main/assets/changelog.json`
 (Tizen — `tizen/js/changelog.js`). Каждая сборка показывает «Что нового» сама, без сервера. На сайт эти файлы
 отправляет GitHub Actions: при пуше в `main` с изменённым changelog (`changelog.yml`) и при публикации сборки. Сайт хранит
 их в `DATA_DIR/changelog/` и на вкладке «Приложения» показывает только уже выложенные версии.
