@@ -238,6 +238,7 @@ private:
     int m_auth = -1;
     quint64 m_sessionGeneration = 0;
     bool m_loading = false;
+    bool m_refreshQueued = false;
     QString m_status;
     int m_statusKind = 0;
     QString m_profileName, m_profileNote, m_avatar;
@@ -269,6 +270,7 @@ private:
     bool m_quietDirty = false;
     std::shared_ptr<std::function<void()>> m_classifyStep;
     std::vector<std::function<void()>> m_refreshWaiters;
+    std::vector<std::function<void()>> m_queuedRefreshWaiters;
     int m_tagsRound = 0;
     QHash<qint64, core::PartyVariant> m_serverProfiles;
     struct VersionGroups {

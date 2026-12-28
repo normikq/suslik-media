@@ -17,6 +17,10 @@ QString S(const char *s) { return QString::fromUtf8(s); }
 constexpr int JobRole = Qt::UserRole + 1;
 constexpr int ActiveInterval = 5000;
 constexpr int BackgroundInterval = 30000;
+constexpr int LegacyProbeInterval = 60000;
+constexpr int LibraryRetryInterval = 2500;
+constexpr int FinishedHoldMs = 120000;
+constexpr int AwaitingLibraryMs = 60000;
 constexpr int NoPeers = 15; // AllDebrid: File not available - no peer
 const QLocale Ru(QLocale::Russian);
 
@@ -40,6 +44,9 @@ QString stateOf(const QJsonObject &d) {
 DownloadsModel::DownloadsModel(QObject *parent) : QAbstractListModel(parent) {
     m_timer.setInterval(BackgroundInterval);
     connect(&m_timer, &QTimer::timeout, this, &DownloadsModel::refresh);
+    m_libraryRetryTimer.setSingleShot(true);
+    m_libraryRetryTimer.setInterval(LibraryRetryInterval);
+    connect(&m_libraryRetryTimer, &QTimer::timeout, this, &DownloadsModel::retryAwaitingLibrary);
 }
 
 void DownloadsModel::setLibrary(Library *library) {
@@ -50,7 +57,7 @@ void DownloadsModel::setLibrary(Library *library) {
         connect(m_library, &Library::authenticatedChanged, this, &DownloadsModel::resetSession);
         connect(m_library, &Library::versionChanged, this, [this] {
             if (m_legacy) syncLegacy();
-            else updateDisplay();
+            else renderRows();
         });
     }
     emit libraryChanged();
@@ -60,12 +67,18 @@ void DownloadsModel::setLibrary(Library *library) {
 void DownloadsModel::resetSession() {
     ++m_session;
     m_timer.stop();
+    m_libraryRetryTimer.stop();
     m_actions.clear();
     m_snapshot = {};
     m_recent.clear();
     m_observed.clear();
+    m_finished.clear();
+    m_awaitingLibrary.clear();
+    m_cancelledIds.clear();
+    m_legacyInflight.clear();
     m_titleHints.clear();
     m_legacyPoll.invalidate();
+    m_legacyProbe.invalidate();
     beginResetModel();
     m_rows.clear();
     endResetModel();
@@ -118,7 +131,13 @@ QString DownloadsModel::summary() const {
 
 void DownloadsModel::refresh() {
     if (!m_library || m_library->authenticated() != 1 || m_pending || !m_actions.isEmpty()) return;
-    if (m_legacy && m_legacyPoll.elapsed() < BackgroundInterval) {
+    if (m_legacy && m_legacyProbe.isValid() && m_legacyProbe.elapsed() < LegacyProbeInterval) {
+        pollLegacyItems();
+        const int interval = m_active ? ActiveInterval : BackgroundInterval;
+        if (!m_legacyPoll.isValid() || m_legacyPoll.elapsed() >= interval) {
+            m_legacyPoll.restart();
+            m_library->refresh();
+        }
         renderRows();
         return;
     }
@@ -142,15 +161,35 @@ void DownloadsModel::refresh() {
         } else if (r.code == 404 || r.error.code == 404) {
             self->m_legacy = true;
             self->m_legacyPoll.start();
+            self->m_legacyProbe.start();
             self->m_error.clear();
             self->m_loaded = true;
             self->syncLegacy();
+            self->pollLegacyItems();
             self->m_library->refresh();
         } else {
             self->m_error = r.ok() ? tx(S("downloads.unavailable")) : ApiClient::describe(r.error);
         }
         emit self->statusChanged();
     });
+}
+
+void DownloadsModel::pollLegacyItems() {
+    if (!m_library || m_library->authenticated() != 1) return;
+    const auto session = m_session;
+    QPointer<DownloadsModel> self(this);
+    for (const auto &row : std::as_const(m_rows)) {
+        const int code = row.download.value(S("statusCode")).toInt(-1);
+        if (code >= 4 || m_legacyInflight.contains(row.id)) continue;
+        const qint64 id = row.id;
+        m_legacyInflight.insert(id);
+        m_library->api().get(S("/api/magnets/%1").arg(id), [self, session, id](const ApiResult &r) {
+            if (!self || self->m_session != session) return;
+            self->m_legacyInflight.remove(id);
+            if (!r.ok()) return;
+            self->observe(id, r.json.toVariantMap());
+        });
+    }
 }
 
 QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
@@ -226,6 +265,9 @@ void DownloadsModel::syncLegacy() {
 void DownloadsModel::track(qint64 id, const QString &name) {
     if (!m_library || m_library->authenticated() != 1 || id <= 0) return;
     m_observed.remove(id);
+    m_finished.remove(id);
+    m_awaitingLibrary.remove(id);
+    m_cancelledIds.remove(id);
     if (const auto title = usableName(name); !title.isEmpty()) m_titleHints.insert(id, title);
     const QJsonObject queued{{S("id"), id}, {S("statusCode"), 0}};
     m_recent.insert(id, {queued, QDeadlineTimer(120000)});
@@ -238,22 +280,45 @@ void DownloadsModel::observe(qint64 id, const QVariantMap &status) {
     if (!m_recent.contains(id) && std::none_of(m_rows.cbegin(), m_rows.cend(), [id](const Row &r) { return r.id == id; })) return;
     const auto reported = QJsonObject::fromVariantMap(status);
     if (!reported.value(S("statusCode")).isDouble()) return;
-    if (reported.value(S("statusCode")).toInt() == 4 || reported.value(S("ready")).toBool()) m_recent.remove(id);
-    m_observed.insert(id, {reported, QDeadlineTimer(35000)});
+    if (reported.value(S("statusCode")).toInt() == 4 || reported.value(S("ready")).toBool()) {
+        m_recent.remove(id);
+        m_observed.remove(id);
+        m_finished.insert(id, QDeadlineTimer(FinishedHoldMs));
+        if (const LibraryItem *it = m_library->item(id); !it || !it->m.ready())
+            m_awaitingLibrary.insert(id, QDeadlineTimer(AwaitingLibraryMs));
+    } else {
+        m_observed.insert(id, {reported, QDeadlineTimer(35000)});
+    }
     renderRows();
 }
 
 void DownloadsModel::renderRows() {
+    auto isReadyInLibrary = [this](qint64 id) {
+        const LibraryItem *it = m_library ? m_library->item(id) : nullptr;
+        return it && it->m.ready();
+    };
+    for (auto it = m_finished.begin(); it != m_finished.end();) {
+        if (it->hasExpired() || isReadyInLibrary(it.key())) it = m_finished.erase(it);
+        else ++it;
+    }
     QHash<qint64, QJsonObject> next;
     for (const auto &entry : m_snapshot) {
         const auto d = entry.toObject();
         const auto id = d.value(S("id")).toInteger();
         if (id <= 0 || !d.value(S("statusCode")).isDouble()) continue;
+        if (d.value(S("statusCode")).toInt() == 4 || d.value(S("ready")).toBool()) {
+            m_recent.remove(id);
+            continue;
+        }
+        if (isReadyInLibrary(id) || m_finished.contains(id)) {
+            m_recent.remove(id);
+            continue;
+        }
         next.insert(id, d);
         m_recent.remove(id);
     }
     for (auto it = m_recent.begin(); it != m_recent.end();) {
-        if (it->deadline.hasExpired()) it = m_recent.erase(it);
+        if (it->deadline.hasExpired() || isReadyInLibrary(it.key()) || m_finished.contains(it.key())) it = m_recent.erase(it);
         else { next.insert(it.key(), it->download); ++it; }
     }
     const auto &audio = m_library->voiceOvers();
@@ -287,7 +352,12 @@ void DownloadsModel::renderRows() {
             row.download = d;
             continue;
         }
+        const qint64 removedId = row.id;
         leftQueue = true;
+        if (!m_cancelledIds.remove(removedId) && !isReadyInLibrary(removedId)) {
+            const bool isVoiceOver = std::any_of(audio.cbegin(), audio.cend(), [removedId](const Magnet &m) { return m.id == removedId; });
+            if (!isVoiceOver) m_awaitingLibrary.insert(removedId, QDeadlineTimer(AwaitingLibraryMs));
+        }
         beginRemoveRows({}, i, i);
         m_rows.removeAt(i);
         endRemoveRows();
@@ -304,7 +374,33 @@ void DownloadsModel::renderRows() {
     }
     updateDisplay();
     emit summaryChanged();
-    if (leftQueue) m_library->refresh();
+    syncAwaitingLibrary(leftQueue);
+}
+
+void DownloadsModel::syncAwaitingLibrary(bool immediateRefresh) {
+    if (!m_library) return;
+    const auto &audio = m_library->voiceOvers();
+    for (auto it = m_awaitingLibrary.begin(); it != m_awaitingLibrary.end();) {
+        const LibraryItem *item = m_library->item(it.key());
+        const bool ready = item && item->m.ready();
+        const bool isVoiceOver = std::any_of(audio.cbegin(), audio.cend(), [&](const Magnet &m) { return m.id == it.key(); });
+        if (ready || isVoiceOver || it->hasExpired()) it = m_awaitingLibrary.erase(it);
+        else ++it;
+    }
+    if (immediateRefresh) m_library->refresh();
+    if (m_awaitingLibrary.isEmpty()) m_libraryRetryTimer.stop();
+    else if (!m_libraryRetryTimer.isActive()) m_libraryRetryTimer.start();
+}
+
+void DownloadsModel::retryAwaitingLibrary() {
+    if (!m_library || m_library->authenticated() != 1) {
+        m_awaitingLibrary.clear();
+        return;
+    }
+    syncAwaitingLibrary(false);
+    if (m_awaitingLibrary.isEmpty()) return;
+    m_library->refresh();
+    m_libraryRetryTimer.start();
 }
 
 void DownloadsModel::retry(qint64 id) { change(id, true); }
@@ -320,9 +416,10 @@ void DownloadsModel::change(qint64 id, bool retrying) {
     const auto session = m_session;
     QPointer<DownloadsModel> self(this);
     m_library->api().post(S("/api/downloads/%1/%2").arg(id).arg(retrying ? S("retry") : S("cancel")), {},
-        [self, session, id](const ApiResult &r) {
+        [self, session, id, retrying](const ApiResult &r) {
             if (!self || self->m_session != session) return;
             self->m_actions.remove(id);
+            if (r.ok() && !retrying) self->m_cancelledIds.insert(id);
             self->updateDisplay();
             if (!r.ok()) emit self->actionFailed(ApiClient::describe(r.error));
             self->refresh();

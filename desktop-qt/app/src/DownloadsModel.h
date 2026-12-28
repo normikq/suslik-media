@@ -6,6 +6,7 @@
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QSet>
 
 namespace suslik::app {
 
@@ -52,7 +53,10 @@ private:
     void resetSession();
     void apply(const QJsonArray &downloads);
     void syncLegacy();
+    void pollLegacyItems();
     void renderRows();
+    void syncAwaitingLibrary(bool immediateRefresh);
+    void retryAwaitingLibrary();
     void change(qint64 id, bool retrying);
     QVariantMap fields(const QJsonObject &download) const;
     void updateDisplay();
@@ -68,10 +72,16 @@ private:
     struct Submission { QJsonObject download; QDeadlineTimer deadline; };
     QHash<qint64, Submission> m_recent;
     QHash<qint64, Submission> m_observed;
+    QHash<qint64, QDeadlineTimer> m_finished;
+    QHash<qint64, QDeadlineTimer> m_awaitingLibrary;
+    QSet<qint64> m_cancelledIds;
+    QSet<qint64> m_legacyInflight;
     QHash<qint64, QString> m_titleHints;
     QElapsedTimer m_legacyPoll;
+    QElapsedTimer m_legacyProbe;
     QHash<qint64, bool> m_actions;
     QTimer m_timer;
+    QTimer m_libraryRetryTimer;
     quint64 m_session = 0;
     bool m_active = false;
     bool m_pending = false;

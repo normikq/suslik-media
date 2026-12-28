@@ -17,12 +17,36 @@ const STATUS_CACHE_MS = 4000;
 let statusRequest;
 let statusSnapshot;
 
-// Bumped on every change: an AllDebrid answer asked for before a change is not kept as fresh (it would hide a torrent
-// that was just added for the next 20 s), and a library load after the change does not wait for that old answer.
-function libraryChanged() {
+function invalidateLibraryCache() {
   libraryGen++;
   libraryFresh = null;
   libraryInflight = null;
+}
+
+function libraryNeedsRefreshForStatuses(magnets) {
+  if (!libraryLastGood || !Array.isArray(libraryLastGood.magnets)) return false;
+  const known = new Map(libraryLastGood.magnets.map(m => [Number(m.id), m]));
+  for (const m of magnets) {
+    const id = Number(m?.id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    if (Number(m.statusCode ?? 0) !== 4) continue;
+    const prev = known.get(id);
+    if (!prev || prev.statusCode !== 4) return true;
+  }
+  return false;
+}
+
+function noteMagnetReady(id) {
+  const numId = Number(id);
+  if (!Number.isSafeInteger(numId) || numId <= 0) return;
+  const prev = libraryLastGood?.magnets?.find(m => Number(m.id) === numId);
+  if (!prev || prev.statusCode !== 4) libraryChanged();
+}
+
+// Bumped on every change: an AllDebrid answer asked for before a change is not kept as fresh (it would hide a torrent
+// that was just added for the next 20 s), and a library load after the change does not wait for that old answer.
+function libraryChanged() {
+  invalidateLibraryCache();
   statusRequest = null;
   statusSnapshot = null;
 }
@@ -52,7 +76,7 @@ function getMagnetStatuses(fresh = false) {
   if (!fresh && statusSnapshot && Date.now() - statusSnapshot.at < STATUS_CACHE_MS) {
     return Promise.resolve(statusSnapshot.magnets);
   }
-  if (statusRequest) return statusRequest;
+  if (!fresh && statusRequest) return statusRequest;
   const request = fetchMagnetStatuses().then(raw => {
     if (!raw || typeof raw !== "object") return null;
     const magnets = Array.isArray(raw) ? raw : [raw];
@@ -60,6 +84,7 @@ function getMagnetStatuses(fresh = false) {
       statusSnapshot = { at: Date.now(), magnets };
       const states = new Map(magnets.filter(m => m?.id != null).map(m => [String(m.id), Number(m.statusCode ?? 0)]));
       cleanupFinishedDownloads(states);
+      if (!fresh && libraryNeedsRefreshForStatuses(magnets)) invalidateLibraryCache();
     }
     return magnets;
   }).finally(() => {
@@ -216,6 +241,7 @@ module.exports = {
   watchMagnet,
   magnetTid,
   libraryChanged,
+  noteMagnetReady,
   buildLibrary,
   getLibrary,
   getCachedLibrary,

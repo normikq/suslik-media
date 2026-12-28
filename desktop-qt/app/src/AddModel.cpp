@@ -102,10 +102,13 @@ void AddModel::submit(const QString &text) {
             continue;
         }
         QPointer<AddModel> self(this);
-        m_lib->api().post(S("/api/magnets"), QJsonObject{{S("magnet"), link}}, [self, key](const ApiResult &r) {
+        m_lib->api().post(S("/api/magnets"), QJsonObject{{S("magnet"), link}}, [self, key, dn](const ApiResult &r) {
             if (!self) return;
             if (!r.ok()) { self->update(key, [&](Added &a) { a.note = ApiClient::describe(r.error); a.ok = false; }); return; }
-            self->follow(key, r.json.value(S("id")).toInteger(), r.json.value(S("ready")).toBool());
+            const qint64 id = r.json.value(S("id")).toInteger();
+            const bool ready = r.json.value(S("ready")).toBool();
+            if (id > 0 && !ready) emit self->downloadAccepted(id, dn);
+            self->follow(key, id, ready);
         });
     }
     emit changed();
@@ -125,7 +128,8 @@ void AddModel::addTorrents(const QList<QUrl> &files) {
     else setStatus(QString(), true);
     for (const QString &path : ok) {
         const QString name = QFileInfo(path).fileName();
-        const qint64 key = push(name.left(name.size() - 8));
+        const QString title = name.left(name.size() - 8);
+        const qint64 key = push(title);
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) { update(key, [](Added &a) { a.note = tx(S("add.vyberite_fayl_torrent")); a.ok = false; }); continue; }
         const QByteArray bytes = f.readAll();
@@ -133,10 +137,13 @@ void AddModel::addTorrents(const QList<QUrl> &files) {
         // .torrent без видео не загружаем вовсе
         if (const auto rejected = TorrentInspector::rejectionForTorrent(bytes)) { update(key, [&](Added &a) { a.note = *rejected; a.ok = false; }); continue; }
         QPointer<AddModel> self(this);
-        m_lib->api().postTorrent(bytes, name, [self, key](const ApiResult &r) {
+        m_lib->api().postTorrent(bytes, name, [self, key, title](const ApiResult &r) {
             if (!self) return;
             if (!r.ok()) { self->update(key, [&](Added &a) { a.note = ApiClient::describe(r.error); a.ok = false; }); return; }
-            self->follow(key, r.json.value(S("id")).toInteger(), r.json.value(S("ready")).toBool());
+            const qint64 id = r.json.value(S("id")).toInteger();
+            const bool ready = r.json.value(S("ready")).toBool();
+            if (id > 0 && !ready) emit self->downloadAccepted(id, title);
+            self->follow(key, id, ready);
         });
     }
 }
@@ -186,6 +193,7 @@ void AddModel::follow(qint64 key, qint64 id, bool readyNow, int round, qint64 st
                 return;
             }
             const QJsonObject &st = r.json;
+            emit self->downloadStatusReceived(id, st.toVariantMap());
             const qint64 total = st.value(S("size")).toInteger(), got = st.value(S("downloaded")).toInteger();
             const int code = st.value(S("statusCode")).toInt();
             if (code == 4 || st.value(S("ready")).toBool()) { self->ready(key, id, tx(S("add.gotovo_fayly_v_biblioteke"))); return; }

@@ -10,7 +10,7 @@ const { requireLogin, deviceId } = require("../middleware/auth");
 const { adAuth, adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
 const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy, submittedDownloadName } = require("../services/downloads");
 const { deleteMagnet } = require("../services/cleanup");
-const { getLibrary, libraryChanged, getMagnetStatuses } = require("../services/library");
+const { getLibrary, libraryChanged, noteMagnetReady, getMagnetStatuses } = require("../services/library");
 
 const router = express.Router();
 const downloadOperations = new Set();
@@ -234,6 +234,7 @@ router.get("/api/magnets/:id", requireLogin, apiLimiter, async (req, res) => {
     const statusCode = Number.isFinite(Number(magnet.statusCode)) ? Number(magnet.statusCode) : 0;
     // AllDebrid status 4 is ready; 5+ are terminal errors. Free the IP slot in either case.
     if (statusCode >= 4) releaseTrackedDownload(id);
+    if (statusCode === 4) noteMagnetReady(id);
     res.json({
       id: magnet.id,
       filename: magnet.filename,

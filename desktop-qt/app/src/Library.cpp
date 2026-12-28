@@ -357,17 +357,28 @@ void Library::logout() {
     m_sync.setUserId(std::nullopt);
     cancelDeviceAuth();
     QFile::remove(AppDir::file(S("library.json")));
+    m_refreshQueued = false;
+    m_refreshWaiters.clear();
+    m_queuedRefreshWaiters.clear();
     setAuth(0);
     bump();
 }
 
 void Library::refreshThen(std::function<void()> done) {
+    if (m_loading) {
+        m_queuedRefreshWaiters.push_back(std::move(done));
+        m_refreshQueued = true;
+        return;
+    }
     m_refreshWaiters.push_back(std::move(done));
     refresh();
 }
 
 void Library::refresh() {
-    if (m_loading) return;
+    if (m_loading) {
+        m_refreshQueued = true;
+        return;
+    }
     if (m_auth == -1) {
         const bool hasSnapshot = !m_items.isEmpty();
         if (!hasSnapshot) {
@@ -413,7 +424,18 @@ void Library::loadLibrary() {
         // кто ждал свежего списка — после этого ответа (как бы он ни кончился)
         struct Notify {
             Library *l;
-            ~Notify() { l->notifyRefreshWaiters(); }
+            ~Notify() {
+                l->notifyRefreshWaiters();
+                if (!l->m_refreshQueued) return;
+                l->m_refreshQueued = false;
+                if (l->m_auth == 0) {
+                    l->m_queuedRefreshWaiters.clear();
+                    return;
+                }
+                for (auto &w : l->m_queuedRefreshWaiters) l->m_refreshWaiters.push_back(std::move(w));
+                l->m_queuedRefreshWaiters.clear();
+                l->loadLibrary();
+            }
         } notify{this};
         if (m_auth == 0) return;
         if (!r.ok()) {

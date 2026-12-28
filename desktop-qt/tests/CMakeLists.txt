@@ -50,6 +50,13 @@ if(SM_BUILD_APP)
   target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
   target_link_libraries(LibraryPosterTest PRIVATE Qt6::Gui)
 
+  sm_test(DownloadsModelTest)
+  target_include_directories(DownloadsModelTest PRIVATE ../app/src)
+  target_sources(DownloadsModelTest PRIVATE ../app/src/DownloadsModel.cpp ../app/src/Library.cpp
+                                            ../app/src/LibraryPage.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(DownloadsModelTest PRIVATE Qt6::Gui)
+  set_tests_properties(DownloadsModelTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   find_package(Qt6 REQUIRED COMPONENTS WebSockets)
   sm_test(PlayerPlaylistTest)
   target_include_directories(PlayerPlaylistTest PRIVATE ../app/src ../third_party)
