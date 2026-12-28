@@ -75,17 +75,36 @@ const variantUrlCache = new Map();
 const VARIANT_CACHE_TTL_MS = 15 * 60 * 1000;
 const VARIANT_CACHE_MAX = 1000;
 
-router.get("/api/file/mirror-url", requireLogin, mirrorUrlLimiter, (req, res) => {
-  const parsed = safeHttpsUrl(typeof req.query.link === "string" ? req.query.link.trim() : "");
-  if (!isAllDebridFileLink(parsed)) return res.status(400).json({ error: "Некорректная ссылка на медиафайл." });
+function fileMirrorUrl(file, base, expires) {
+  const parsed = safeHttpsUrl(typeof file?.link === "string" ? file.link.trim() : "");
+  if (!isAllDebridFileLink(parsed)) return null;
   const link = parsed.toString();
   markLinkOpened(link);
-  const name = cleanFileName(typeof req.query.name === "string" ? req.query.name.split(/[\\/]/).pop() : "");
+  const name = cleanFileName(typeof file.name === "string" ? file.name.split(/[\\/]/).pop() : "").toWellFormed();
+  return base + mirrorPath(link, name, expires);
+}
+
+router.get("/api/file/mirror-url", requireLogin, mirrorUrlLimiter, (req, res) => {
   const expires = String(Math.floor(Date.now() / 1000) + config.MIRROR_TTL);
+  const url = fileMirrorUrl(req.query, publicBase(req), expires);
+  if (!url) return res.status(400).json({ error: "Некорректная ссылка на медиафайл." });
   res.setHeader("Cache-Control", "no-store");
-  res.json({
-    url: `${publicBase(req)}/api/file/proxy${name ? "/" + encodeURIComponent(name) : ""}?link=${encodeURIComponent(link)}&exp=${expires}&sig=${makeMirrorToken(link, expires)}`
-  });
+  res.json({ url });
+});
+
+router.post("/api/file/mirror-urls", requireLogin, mirrorUrlLimiter, (req, res) => {
+  const { video, audio = [], subtitles = [] } = req.body || {};
+  if (!Array.isArray(audio) || !Array.isArray(subtitles)) {
+    return res.status(400).json({ error: "Некорректный список озвучек или субтитров." });
+  }
+  const expires = String(Math.floor(Date.now() / 1000) + config.MIRROR_TTL);
+  const base = publicBase(req);
+  const url = fileMirrorUrl(video, base, expires);
+  if (!url) return res.status(400).json({ error: "Некорректная ссылка на медиафайл." });
+  // Пустой элемент сохраняет индекс дорожки, если её ссылку нельзя подписать.
+  const sign = file => fileMirrorUrl(file, base, expires);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ url, audio: audio.map(sign), subtitles: subtitles.map(sign) });
 });
 
 // Подписанный путь зеркала для файла раздачи.

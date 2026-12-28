@@ -17,16 +17,25 @@ Sheet {
     }
     // Ведущий только что включил фильм: место комнаты ещё 0 (он сообщит своё через пару секунд). Открыть сейчас значило бы
     // грузить начало файла и тут же перематывать — ждём место не дольше 2,5 с
-    property double since: 0
+    property double settleUntil: 0
     function go() {
-        if (d.open && m.canWatch) m.playAt(party.fileKey === d.key ? party.roomMs() : 0)
+        if (d.open && m.canWatch && party.guest && party.fileKey === d.key)
+            m.playAt(party.roomMs())
     }
     function tryGo() {
-        if (!d.open || !m.canWatch) return
-        if (party.fileKey === d.key && party.roomMs() < 2000 && Date.now() - since < 2500) settle.start()
-        else { settle.stop(); go() }
+        if (!d.open || !m.canWatch || !party.guest || party.fileKey !== d.key) return
+        const remaining = settleUntil - Date.now()
+        if (remaining > 0 && party.roomMs() < 2000) {
+            if (!settle.running) {
+                settle.interval = remaining
+                settle.start()
+            }
+        } else {
+            settle.stop()
+            go()
+        }
     }
-    Timer { id: settle; interval: 2500; onTriggered: d.go() }
+    Timer { id: settle; onTriggered: d.go() }
     // ссылки готовы — сразу с места комнаты (в момент готовности, а не когда окно появилось)
     Connections {
         target: m
@@ -40,7 +49,12 @@ Sheet {
     property string lastTriedKey: ""
     function check() {
         const key = party.fileKey
+        if (open && key !== d.key) {
+            settle.stop()
+            open = false
+        }
         if (!party.guest || key === "") {
+            settle.stop()
             open = false
             if (key === "") { party.followed = ""; lastTriedKey = "" }
             return
@@ -60,7 +74,7 @@ Sheet {
         party.followed = key
         lastTriedKey = ""
         d.key = key
-        since = Date.now()
+        settleUntil = Date.now() + 2500
         settle.stop()
         m.load(id, path)
         open = true

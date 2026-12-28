@@ -5,13 +5,10 @@
 #include "suslik/core/MarkersDetector.h"
 #include "suslik/core/Strings.h"
 #include "suslik/core/TimeText.h"
-#include "suslik/core/UrlCoding.h"
 
 #include <QJsonArray>
 #include <QPointer>
-#include <QTimer>
 #include <algorithm>
-#include <memory>
 
 namespace suslik::app {
 
@@ -482,68 +479,59 @@ void PlayModel::fetch() {
         emit changed();
         return;
     }
-    ApiClient &api = m_lib->api();
-    auto mirrorPath = [](const MFile &f) {
-        return S("/api/file/mirror-url?link=") + formEncode(*f.link) + S("&name=") + formEncode(fileName(f));
+    auto fileEntry = [](const MFile &f) {
+        return QJsonObject{{S("link"), *f.link}, {S("name"), fileName(f)}};
+    };
+    auto fileEntries = [fileEntry](const QList<MFile> &files) {
+        QJsonArray entries;
+        for (const MFile &f : files) entries.append(fileEntry(f));
+        return entries;
     };
     QList<MFile> subs, audio;
     if (it) { subs = subtitlesFor(it->m, file); audio = externalAudioFor(it->m, file); }
     subs.erase(std::remove_if(subs.begin(), subs.end(), [](const MFile &f) { return !f.link; }), subs.end());
     audio.erase(std::remove_if(audio.begin(), audio.end(), [](const MFile &f) { return !f.link; }), audio.end());
 
-    struct State {
-        int left = 0;
-        bool finished = false;
-        std::optional<QString> mirror;
-        QVector<std::optional<QString>> subs, audio;
-    };
-    auto st = std::make_shared<State>();
-    st->left = 1 + int(subs.size() + audio.size());
-    st->subs.resize(subs.size());
-    st->audio.resize(audio.size());
     QPointer<PlayModel> self(this);
     const QList<MFile> queue = queueFiles();
     const QString title = currentTitle();
-    ApiClient *apiP = &api;
-    auto finish = [self, gen, st, queue, title, apiP, subs, audio]() {
-        if (st->finished || !self || self->m_gen != gen) return;
-        st->finished = true;
-        for (int i = 0; i < st->subs.size(); ++i)
-            if (const auto &u = st->subs[i]) { self->m_subs << *u; self->m_sidePaths.insert(*u, subs[i].path); }
-        for (int i = 0; i < st->audio.size(); ++i)
-            if (const auto &u = st->audio[i]) { self->m_audio << *u; self->m_sidePaths.insert(*u, audio[i].path); }
-        auto done = [self, gen, st](std::optional<QString> pl) {
+    ApiClient *api = &m_lib->api();
+    const QJsonObject body{{S("video"), fileEntry(file)},
+                           {S("audio"), fileEntries(audio)},
+                           {S("subtitles"), fileEntries(subs)}};
+    api->post(S("/api/file/mirror-urls"), body, [self, gen, queue, title, api, subs, audio](const ApiResult &r) {
+        if (!self || self->m_gen != gen) return;
+        const QString url = r.ok() ? r.json.value(S("url")).toString() : QString();
+        const auto mirror = url.isEmpty() ? std::nullopt : std::optional<QString>(url);
+        auto collect = [self](const QJsonArray &urls, const QList<MFile> &files, QStringList &out) {
+            for (qsizetype i = 0; i < files.size() && i < urls.size(); ++i) {
+                const QString u = urls.at(i).toString();
+                if (u.isEmpty()) continue;
+                out << u;
+                self->m_sidePaths.insert(u, files[i].path);
+            }
+        };
+        if (mirror) {
+            collect(r.json.value(S("subtitles")).toArray(), subs, self->m_subs);
+            collect(r.json.value(S("audio")).toArray(), audio, self->m_audio);
+        }
+        auto done = [self, gen, mirror](std::optional<QString> pl) {
             if (!self || self->m_gen != gen) return;
             self->m_playlist = pl;
-            self->m_mirror = st->mirror;
+            self->m_mirror = mirror;
             self->m_loading = false;
-            self->m_status = st->mirror ? tx(S("library.mozhno_smotret")) : tx(S("library.ne_udalos_otkryt"));
+            self->m_status = mirror ? tx(S("library.mozhno_smotret")) : tx(S("library.ne_udalos_otkryt"));
             emit self->changed();
         };
-        if (!st->mirror || queue.size() <= 1) { done(std::nullopt); return; }
+        if (!mirror || queue.size() <= 1) { done(std::nullopt); return; }
         QJsonArray items;
         for (const MFile &f : queue) items.append(QJsonObject{{S("index"), f.index}, {S("link"), *f.link}});
-        apiP->post(S("/api/playlist"), QJsonObject{{S("magnetId"), self->m_id}, {S("title"), title}, {S("items"), items}},
+        api->post(S("/api/playlist"), QJsonObject{{S("magnetId"), self->m_id}, {S("title"), title}, {S("items"), items}},
                  [done](const ApiResult &r) {
                      const QString u = r.ok() ? r.json.value(S("url")).toString() : QString();
                      done(u.isEmpty() ? std::nullopt : std::optional<QString>(u));
                  });
-    };
-    auto step = [st, finish]() { if (--st->left == 0) finish(); };
-    auto urlOf = [](const ApiResult &r) -> std::optional<QString> {
-        const QString u = r.ok() ? r.json.value(S("url")).toString() : QString();
-        return u.isEmpty() ? std::nullopt : std::optional<QString>(u);
-    };
-    api.get(mirrorPath(file), [st, step, urlOf](const ApiResult &r) { st->mirror = urlOf(r); step(); });
-    for (int i = 0; i < subs.size(); ++i)
-        api.get(mirrorPath(subs[i]), [st, step, urlOf, i](const ApiResult &r) { st->subs[i] = urlOf(r); step(); });
-    for (int i = 0; i < audio.size(); ++i)
-        api.get(mirrorPath(audio[i]), [st, step, urlOf, i](const ApiResult &r) { st->audio[i] = urlOf(r); step(); });
-    if (!subs.isEmpty() || !audio.isEmpty()) {
-        QTimer::singleShot(5000, this, [st, finish]() {
-            if (!st->finished && st->mirror) finish();
-        });
-    }
+    });
     m_lib->saveEpisode(m_id, file.path);
 }
 
