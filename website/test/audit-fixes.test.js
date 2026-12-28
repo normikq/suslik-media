@@ -1,6 +1,6 @@
 "use strict";
 
-// Правки по аудиту 16.11: куки, SSRF, испорченные файлы данных, запасной текст tr(), ведущий комнаты.
+// Правки по аудиту 16.11: куки, SSRF, испорченные файлы данных, ведущий комнаты.
 const os = require("os");
 const fs = require("fs");
 const path = require("path");
@@ -10,7 +10,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readCookie, isPrivateAddress, publicOnlyLookup } = require("../src/utils/helpers");
 const { readJsonFile } = require("../src/utils/json-writer");
-const { tr } = require("../public/i18n");
 
 test("readCookie: точка в имени — буква, а не любой символ", () => {
   const req = cookie => ({ headers: { cookie } });
@@ -49,12 +48,6 @@ test("readJsonFile: нет файла — null; испорченный откл�
   const kept = fs.readdirSync(dir).filter(n => n.startsWith("bad.json.corrupt-"));
   assert.equal(kept.length, 1);
   assert.equal(fs.readFileSync(path.join(dir, kept[0]), "utf8"), '{"a":');
-});
-
-test("tr: строка вторым аргументом — запасной текст", () => {
-  assert.equal(tr("no.such.key", "Отменить загрузку?"), "Отменить загрузку?");
-  assert.equal(tr("no.such.key", { n: 2 }, "{n} шт."), "2 шт.");
-  assert.equal(tr("no.such.key"), "no.such.key");
 });
 
 test("sync: ключ дорожек — только для «<id>|<путь>», остальное как есть", () => {

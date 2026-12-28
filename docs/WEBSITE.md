@@ -65,7 +65,7 @@ website/
 │   │   ├── custom-audio.js, audio-duration.js  Внешние озвучки
 │   │   ├── aititle.js      Gemini: название, тип, сезон (ai-titles.json)
 │   │   ├── markers.js      TheIntroDB / AniSkip (markers-cache.json)
-│   │   └── precompressed.js Предварительное сжатие index.html/redesign.css (gzip/br) и CSP
+│   │   └── precompressed.js Предварительное сжатие index.html/portal.css (gzip/br) и CSP
 │   └── utils/              Вспомогательные модули
 │       ├── helpers.js      clientIp, readCookie, safeHttpsUrl, cleanFileName, contentDisposition, basePath/publicBase (путь сервера)
 │       └── json-writer.js  Атомарная отложенная запись JSON с flush по сигналам SIGINT/SIGTERM
@@ -75,13 +75,10 @@ website/
 ├── poster-query.js         Очистка названий релизов для поиска постеров в TMDB
 ├── tmdb-kind.js            Уточнение типов фильмов/сериалов через TMDB
 ├── public/
-│   ├── index.html          Веб-клиент (HTML/CSS/JS в одном файле)
-│   ├── redesign.css        Стили оформления «Проекторная»
-│   ├── redesign.js         Логика интерфейса и анимации сайта
-│   ├── home.js             Боковая панель, баннер «Продолжить просмотр», метки на постерах
-│   ├── searchcore.js       Разбор и фильтр раздач (копия tizen/js/searchcore.js — правим обе)
-│   ├── i18n.js             Клиентский модуль локализации (window.tr, автоподстановка data-i18n)
-│   ├── locales/            Файлы локализации веб-клиента (ru.json)
+│   ├── index.html          Разметка сайта загрузок и сессий
+│   ├── portal.css          Стили загрузок и управления сессиями
+│   ├── portal.js           Вход, загрузки, сессии и подключение по коду
+│   ├── searchcore.js       Поиск раздач в Discord Activity (копия tizen/js/searchcore.js)
 │   └── fonts/              Шрифты Onest и Unbounded
 ├── scripts/
 │   └── check.js            Комплексная проверка синтаксиса всех модулей и страниц (npm run check)
@@ -311,32 +308,23 @@ npm start
 
 ---
 
-## 9. Интерфейс сайта: боковая панель и баннер (24.10)
+## 9. Загрузка приложений и управление сессиями
 
-Файлы: `public/index.html`, `public/redesign.css`, `public/home.js` (подключается после `redesign.js`; оборачивает `renderLibrary` и `setTab`, при отсутствии этих функций ничего не делает).
+- `/` и `/download` — карточки Windows и Android, история версий из `/api/app/changelog` и инструкция для Samsung TV. Ссылки на сборки берутся из `/api/app/update` после входа.
+- `/sessions` — список сессий из `/api/sessions`, завершение отдельных и всех остальных сессий. Сессии аккаунта доступны после входа через Discord.
+- `/link?code=…` — вход по коду устройства. Приложение выдаёт код и ссылку. На сайте пользователь подтверждает подключение через `/api/auth/device/confirm`.
 
-- **Боковая панель** (шире 900 px): «Главная», «Поиск раздач», «Magnet / торрент»; «КОЛЛЕКЦИЯ» — Фильмы, Сериалы, Аниме, Мультфильмы, Другое со счётчиками (`getItemCategory`); «СЕРВИС» — «Приложения». Выбор категории — `libraryCategory`, повторный клик по «Главной» на странице библиотеки сбрасывает её. Чипы категорий на широком экране скрыты, на телефоне остались вместе с нижней панелью.
-- **Баннер «Продолжить просмотр»** (`#continueHero`): до 4 последних начатых фильмов, сменяются каждые 9 с (стоят под курсором). Прогресс — из `/api/sync` (только вход через Discord; приложения и ТВ кладут туда, где остановились). Кадр, логотип, описание, год и рейтинг — из `/api/poster`. «Продолжить» открывает окно выбора плеера на нужной серии с плейлистом. Скрыт при поиске и в категории не «Все»; на телефоне — одной колонкой без постеров.
-- **Метки на постерах** (`getItemTags`, `serverTagMap`): ответ `/api/tags`, пока его нет — по названию раздачи.
-- **Страницы библиотеки** (`libraryPageSize`, `renderLibraryPager` в `public/index.html`): страница — 3 ряда постеров (на телефоне — Android, iOS, ширина ≤ 600 px — 5 рядов), колонок столько, сколько ставит сетка; переключатель под сеткой, фильтры возвращают на первую страницу.
-
-## 10. Слияние версий и поиск как на ПК (26.10, PR #39 влит в `main`; `website/public/` на сервер не выложен)
-- `index.html`: `groupLibraryVersions` (плитка на версии/сезоны, постер из `posterDb`, `fillPosterPaths` докачивает пути в фоне),
-  `openVersionPicker`, `numberedEpisodesOf` (серии «Название - 01» — сериал, не кинофраншиза).
-- Поиск раздач на `searchcore.js` (копия `tizen/js/searchcore.js`, правим обе): понятное название, метки качества/озвучки,
-  пресеты, качество, сортировка («Обычная», «Сначала лёгкие», «По сидам»), «Только с сидами», «Только RU-трекеры».
-- Телефон (до 700 px): выдача и фильтры в одну колонку, кнопки на всю ширину.
+Медиатека, поиск и просмотр доступны в приложениях. Discord Activity открывается отдельно через маршрут с параметрами Discord.
 
 ## 11. «Определить через ИИ» (27.10, PR #45; на сервер не выложен)
 - `src/services/aititle.js` (Gemini, проверка ответа, хранилище `ai-titles.json`, кулдаун и дневной лимит) и `src/routes/aititle.js`:
   `POST /api/library/ai-title`, `POST /api/library/:id/ai-title`, `…/:id/ai-title/decision`, пакетный `POST /api/library/ai-title/decision`,
   `GET /api/ai-title/stats` (админ). В `/api/library` у раздачи `aiTitle` и `canAiTitle`, сверху `aiTitleReadyAt`.
 - `.env`: `GEMINI_API_KEY` (без него кнопки нет), `AI_TITLE_MODEL`, `AI_TITLE_COOLDOWN_MIN` (15), `AI_TITLE_DAILY_MAX` (200).
-- `public/index.html`: блок ИИ в карточке раздачи, «Принять / Отклонить / Принять все», принятое название — в плитке, поиске и слиянии версий.
 - Подробно: `docs/AI-TITLE.md`.
 
 ## 12. Сервер под путём и переезд (30.10, на сервер не выложено)
 - `src/utils/helpers.js`: `basePath(req)` — путь из `X-Forwarded-Prefix` (только при `TRUST_PROXY` и только вида `/слово[/слово]`),
   `publicBase(req)` = `https://<host><путь>`; ими собираются адреса в `routes/mirror.js`, `custom-audio.js`, `tvstream.js`, `auth.js`.
-- Сайт (`public/index.html`, `home.js`): `API_ROOT` — путь страницы без последнего `media/`, `apiUrl()` дописывает его к `/api/…`.
+- Сайт читает путь до API из `portal-config.json`. При размещении за nginx путь берётся из доверенного `X-Forwarded-Prefix`.
 - nginx старого адреса без пути: `proxy_set_header X-Forwarded-Prefix "";`. Новый адрес, пример конфигурации и план — `docs/MIGRATION.md`.

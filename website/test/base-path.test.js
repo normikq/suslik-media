@@ -68,6 +68,23 @@ test("Discord и код устройства: адреса с путём сер�
     };
     assert.match(await device({ Host: "new.test", "X-Forwarded-Prefix": "/suslik" }), /^https:\/\/new\.test\/suslik\/media\/link\?code=/);
     assert.match(await device({ Host: "old.test" }), /^https:\/\/old\.test\/media\/link\?code=/);
+
+    const forwarded = { Host: "new.test", "X-Forwarded-Prefix": "/suslik" };
+    const config = await send("GET", "/portal-config.json", forwarded);
+    assert.equal(config.status, 200);
+    assert.equal(config.headers["cache-control"], "no-store");
+    assert.deepEqual(JSON.parse(config.text), { apiRoot: "/suslik" });
+    const direct = await send("GET", "/media/sessions", { Host: "old.test" });
+    assert.equal(direct.status, 200);
+    assert.match(direct.text, /Управление сессиями/);
+    const link = await send("GET", "/link/?code=ABC123", forwarded);
+    assert.equal(link.headers.location, "../link?code=ABC123");
+
+    const returnTo = "/suslik/media/link?code=ABC123";
+    const oauth = await send("GET", "/api/auth/discord/start?return=" + encodeURIComponent(returnTo), forwarded);
+    const cookies = oauth.headers["set-cookie"].map(cookie => cookie.split(";")[0]).join("; ");
+    const cancelled = await send("GET", "/api/auth/discord/callback?error=access_denied", { ...forwarded, Cookie: cookies });
+    assert.equal(cancelled.headers.location, returnTo + "&auth_error=access_denied");
   } finally {
     server.close();
   }
