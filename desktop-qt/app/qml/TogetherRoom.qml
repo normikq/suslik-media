@@ -13,7 +13,7 @@ Column {
     readonly property var me: party.members.find(m => m.self)
     readonly property bool selectionActive: party.pollActive || party.spinActive
     property int heroRevision: 0
-    onVisibleChanged: if (!visible) { picker.close(); details.close() }
+    onVisibleChanged: if (!visible) picker.close()
 
     function duration(ms) {
         const minutes = Math.floor(ms / 60000)
@@ -391,17 +391,6 @@ Column {
                             text: Ui.tx("library.obnovit")
                             onClicked: film.refreshFilm()
                         }
-                        ActionButton {
-                            visible: film.hasFilm && film.known
-                            height: 43; size: 16; fill: "#440D0E14"; edge: "transparent"
-                            text: Ui.tx("party.room_card")
-                            onClicked: details.open()
-                        }
-                        OutlineButton {
-                            visible: film.hasFilm && party.isHost
-                            text: Ui.tx("party.drugoy_film")
-                            onClicked: room.library()
-                        }
                     }
                 }
             }
@@ -666,32 +655,6 @@ Column {
                 }
             }
             ActionButton { text: Ui.tx("party.room_close"); onClicked: picker.close() }
-        }
-    }
-    RoomPopup {
-        id: details
-        height: Math.min(maxPopupHeight, card.height + padding * 2)
-        contentItem: Flickable {
-            contentHeight: card.height; clip: true
-            Column {
-                id: card
-                width: parent.width; spacing: 14
-                Image {
-                    visible: !!film.info.poster; anchors.horizontalCenter: parent.horizontalCenter
-                    width: 130; height: 195; fillMode: Image.PreserveAspectFit
-                    source: details.visible && film.info.poster ? "image://suslik" + film.info.poster : ""
-                }
-                Label { width: parent.width; text: film.fileTitle; font.pixelSize: 21; font.weight: Font.DemiBold; wrapMode: Text.Wrap }
-                Label { width: parent.width; visible: !!text; text: film.info.overview || ""; wrapMode: Text.Wrap }
-                Label {
-                    width: parent.width; visible: !!text; color: Theme.muted; wrapMode: Text.Wrap
-                    text: ["quality", "audio", "subs"].filter(k => !!film.info[k])
-                          .map(k => Ui.tx("party.room_" + k) + " — " + film.info[k]).join(" · ")
-                }
-                Label { width: parent.width; text: film.info.filename || film.path; color: Theme.muted; wrapMode: Text.Wrap }
-                Label { width: parent.width; visible: !!text; text: party.currentWatchNotes; color: Theme.lamp; wrapMode: Text.Wrap }
-                ActionButton { text: Ui.tx("party.room_close"); onClicked: details.close() }
-            }
         }
     }
 }

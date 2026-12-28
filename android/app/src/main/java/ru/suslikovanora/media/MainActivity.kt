@@ -290,7 +290,7 @@ class MainActivity : ComponentActivity() {
             if (guest && roomKey != null && roomTarget == null) store.refresh()
         }
         val roomBanner: @Composable () -> Unit = {
-            if (guest && roomFile != null && roomFile.key !in Party.acknowledgedFilms && Party.playerHandlingFile != roomFile.key) {
+            if (guest && roomFile != null && Party.state.playing && roomFile.key !in Party.acknowledgedFilms && Party.playerHandlingFile != roomFile.key) {
                 Column(Modifier.fillMaxWidth().background(Sm.sheet).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tr("party.host_started", "who" to Party.hostName.ifBlank { tr("party.sozdatel_komnaty") }), color = Sm.text)
                     Text(roomFile.title.ifBlank { roomFile.key.substringAfterLast('/') }, color = Sm.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

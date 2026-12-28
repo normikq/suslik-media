@@ -90,6 +90,8 @@ Item {
         // ведущий перешёл к серии этой же очереди: плеер идёт за ним сам (PartySync)
         if (player.followsRoomFile()) { toastOpen = false; return }
         if (k === party.followed || player.open) return
+        // Не уведомляем при простом выборе/добавлении фильма: ждём, пока ведущий запустит воспроизведение
+        if (!party.playing) return
         const bar = k.indexOf("|")
         const id = Number(k.substring(0, bar)), path = k.substring(bar + 1)
         if (!lib.hasFile(id, path)) {
