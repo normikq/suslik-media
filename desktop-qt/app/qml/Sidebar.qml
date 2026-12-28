@@ -23,8 +23,8 @@ Item {
     clip: true
 
     component SideLink: NavItem {
-        height: 40 - 4 * side.expansion
-        iconInset: 17 - 5 * side.expansion
+        height: 40 - 2 * side.expansion
+        iconInset: 16 - 5 * side.expansion
         labelOpacity: side.labelOpacity
         expandedWidth: width + side.expandedWidth - side.width
     }
@@ -68,7 +68,7 @@ Item {
                 visible: opacity > 0
                 text: "Suslik Media"
                 color: Theme.text
-                font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 15
+                font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 16
             }
             Btn {
                 id: fold
@@ -81,7 +81,7 @@ Item {
                 Accessible.onPressAction: clicked()
                 Icon {
                     anchors.centerIn: parent
-                    name: "chevronLeft"; size: 13
+                    name: "chevronLeft"; size: 15
                     rotation: 180 * (1 - side.expansion)
                     color: fold.hovered ? "white" : Theme.muted
                 }
@@ -132,7 +132,7 @@ Item {
                         text: Ui.tx("sidebar.torrents")
                         color: Theme.dim
                         font.family: Theme.onest
-                        font.pixelSize: 10
+                        font.pixelSize: 11
                         font.letterSpacing: 0.8
                     }
                 }

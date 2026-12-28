@@ -46,7 +46,7 @@ Item {
             width: parent.width
             text: lib.profileName
             color: Theme.text
-            font.family: Theme.onest; font.pixelSize: 13
+            font.family: Theme.onest; font.pixelSize: 14
             elide: Text.ElideRight
         }
         Text {
@@ -54,7 +54,7 @@ Item {
             text: lib.profileNote
             visible: text.length > 0 && text !== lib.profileName
             color: Theme.muted
-            font.family: Theme.onest; font.pixelSize: 11
+            font.family: Theme.onest; font.pixelSize: 12
             elide: Text.ElideRight
         }
     }
@@ -79,7 +79,7 @@ Item {
         }
         Icon {
             anchors.centerIn: parent
-            name: "logout"; size: 16
+            name: "logout"; size: 18
             color: out.hovered ? "#FF9DA8" : "#B9B9C9"
         }
         onClicked: card.logout()
