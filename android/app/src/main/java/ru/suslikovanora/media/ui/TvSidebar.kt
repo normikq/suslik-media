@@ -75,6 +75,17 @@ private val HomeIcon: @Composable (Color) -> Unit = { col ->
     }
 }
 
+private val RecapIcon: @Composable (Color) -> Unit = { col ->
+    Canvas(Modifier.size(16.dp)) {
+        val stroke = 1.6.dp.toPx()
+        val baseline = size.height * 0.84f
+        listOf(0.55f, 0.37f, 0.16f).forEachIndexed { index, top ->
+            val x = size.width * (0.22f + index * 0.28f)
+            drawLine(col, Offset(x, baseline), Offset(x, size.height * top), strokeWidth = stroke * 1.5f, cap = StrokeCap.Round)
+        }
+    }
+}
+
 private val FilmIcon: @Composable (Color) -> Unit = { col ->
     Canvas(Modifier.size(16.dp)) {
         val w = size.width; val st = 1.5.dp.toPx()
@@ -221,7 +232,7 @@ fun TvSidebar(
                 }
             }
             SectionTitle(tr("sidebar.servis"))
-            if (onRecap != null) SideItem(tr("recap.entry"), false, { HistoryIcon(it) }, onClick = onRecap)
+            if (onRecap != null) SideItem(tr("recap.entry"), false, RecapIcon, onClick = onRecap)
             SideItem(tr("sidebar.nastroyki"), false, GearIcon, onClick = onSettings)
         }
         Spacer(Modifier.height(8.dp))

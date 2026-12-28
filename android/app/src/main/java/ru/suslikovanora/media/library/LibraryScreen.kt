@@ -1056,56 +1056,40 @@ private fun PosterArtwork(
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 14.dp, bottom = 52.dp)
             )
         }
-            val group = versions.ifEmpty { listOf(item) }
-            MineMark(group.any { it.m.mine }, Modifier.align(Alignment.TopStart).padding(8.dp)) { on -> store.setMine(m, on) }
-            FavStar(group.any { it.m.favorite }, Modifier.align(Alignment.TopEnd).padding(8.dp)) { on -> group.map { store.setFavorite(it.m, on) }.firstOrNull { it != null } }
-            // Dolby Vision / HDR / DTS under the star
-            val tags = remember(item.m.id, versions, store.tagsVersion) { collapseTags(group.flatMap { store.tagsOf(it) }) }
-            if (tags.isNotEmpty()) {
-                Column(Modifier.align(Alignment.TopEnd).padding(top = 46.dp, end = 8.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (t in tags) TagChip(t)
-                }
-            }
-
-            // Watch progress along the bottom edge.
-            val watch = remember(m.id, currentFile?.path, watchVersion) { currentFile?.let { store.watchInfo(watchKey(m.id, it)) } }
-            if (m.ready && watch != null && watch.fraction > 0.01f) {
-                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x66000000))) {
-                    Box(Modifier.fillMaxWidth(if (watch.watched) 1f else watch.fraction).height(4.dp).background(Sm.accent))
-                }
-            }
-            // bottom: progress + status badge
-            Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
-                if (m.downloading && m.size > 0) {
-                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x50FFFFFF))) {
-                        Box(Modifier.fillMaxWidth(m.progress).height(5.dp).clip(RoundedCornerShape(5.dp))
-                            .background(Brush.horizontalGradient(listOf(Sm.accent, Sm.accentHover))))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                if (versions.size > 1) {
-                    Text(
-                        versionsWord(versions.size), color = Color.White, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp,
-                        modifier = Modifier.padding(bottom = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x99000000))
-                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-                val label = if (m.downloading) "${(m.progress * 100).toInt()}% · ${statusRu(m)}" else statusRu(m)
-                if (!m.ready) Text(
-                    label, color = Color.White, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color(0xD910131B)).border(1.dp, Sm.glassEdge, RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-            if (canPlay && (focused || pressed)) {
-                Box(
-                    Modifier.align(Alignment.Center).padding(bottom = 20.dp).size(50.dp)
-                        .clip(CircleShape).background(Sm.scrim)
-                        .border(1.dp, Color(0x40FFFFFF), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) { Text("▶", color = Color.White, fontSize = 20.sp, modifier = Modifier.padding(start = 3.dp)) }
+        val group = versions.ifEmpty { listOf(item) }
+        MineMark(group.any { it.m.mine }, Modifier.align(Alignment.TopStart).padding(8.dp)) { on -> store.setMine(m, on) }
+        FavStar(group.any { it.m.favorite }, Modifier.align(Alignment.TopEnd).padding(8.dp)) { on -> group.map { store.setFavorite(it.m, on) }.firstOrNull { it != null } }
+        val tags = remember(item.m.id, versions, store.tagsVersion) { collapseTags(group.flatMap { store.tagsOf(it) }) }
+        if (tags.isNotEmpty()) {
+            Column(Modifier.align(Alignment.TopEnd).padding(top = 46.dp, end = 8.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (t in tags) TagChip(t)
             }
         }
+
+        val watch = remember(m.id, currentFile?.path, watchVersion) { currentFile?.let { store.watchInfo(watchKey(m.id, it)) } }
+        if (watch != null && watch.fraction > 0.01f) {
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x66000000))) {
+                Box(Modifier.fillMaxWidth(if (watch.watched) 1f else watch.fraction).height(4.dp).background(Sm.accent))
+            }
+        }
+        if (versions.size > 1) {
+            Text(
+                versionsWord(versions.size), color = Color.White, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 16.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(Color(0x99000000))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+        if (canPlay && (focused || pressed)) {
+            Box(
+                Modifier.align(Alignment.Center).padding(bottom = 20.dp).size(50.dp)
+                    .clip(CircleShape).background(Sm.scrim)
+                    .border(1.dp, Color(0x40FFFFFF), CircleShape),
+                contentAlignment = Alignment.Center
+            ) { Text("▶", color = Color.White, fontSize = 20.sp, modifier = Modifier.padding(start = 3.dp)) }
+        }
     }
+}
 
 @Composable
 private fun TileDetails(

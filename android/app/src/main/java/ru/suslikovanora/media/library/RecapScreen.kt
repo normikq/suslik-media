@@ -11,7 +11,10 @@ import android.text.TextUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,13 +25,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,12 +53,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import ru.suslikovanora.media.R
+import ru.suslikovanora.media.Tv
 import ru.suslikovanora.media.net.Api
-import ru.suslikovanora.media.party.Party
 import ru.suslikovanora.media.tr
 import ru.suslikovanora.media.ui.Sm
 import ru.suslikovanora.media.ui.ambientBackdrop
+import ru.suslikovanora.media.ui.focusRing
 import ru.suslikovanora.media.ui.glassSheet
+import ru.suslikovanora.media.ui.rememberTvStartFocus
 import java.io.ByteArrayOutputStream
 import java.text.NumberFormat
 import java.util.Locale
@@ -153,6 +165,8 @@ internal fun RecapScreen(store: LibraryStore, onClose: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val closeFocus = rememberTvStartFocus()
+        val tv = Tv.isTv(context)
         Column(
             Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(12.dp).fillMaxHeight(0.94f)
                 .glassSheet(RoundedCornerShape(24.dp)).ambientBackdrop().padding(16.dp),
@@ -163,7 +177,7 @@ internal fun RecapScreen(store: LibraryStore, onClose: () -> Unit) {
                 if (!years.isNullOrEmpty()) YearPicker(years.orEmpty(), year) {
                     if (it != year) { data = null; year = it; page = 0 }
                 }
-                OutlineButton(tr("recap.close"), onClick = onClose)
+                OutlineButton(tr("recap.close"), Modifier.focusRequester(closeFocus), onClick = onClose)
             }
             val story = data
             if (story == null) {
@@ -175,8 +189,10 @@ internal fun RecapScreen(store: LibraryStore, onClose: () -> Unit) {
             } else {
                 Text(tr(recapPages[page]), color = recapGold, style = MaterialTheme.typography.titleMedium)
                 key(year, page) {
+                    val scroll = rememberScrollState()
+                    val dpad = if (tv && page < recapPages.lastIndex) recapDpadScroll(scroll) else Modifier
                     Column(
-                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        Modifier.weight(1f).fillMaxWidth().then(dpad).verticalScroll(scroll),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         when (page) {
@@ -197,7 +213,7 @@ internal fun RecapScreen(store: LibraryStore, onClose: () -> Unit) {
                                             }
                                         }
                                         if (access.shareChannel) OutlineButton(tr("recap.share")) { confirmShare = false }
-                                        if (access.shareVoice && Party.inRoom) OutlineButton(tr("recap.shareVoice")) { confirmShare = true }
+                                        if (access.shareVoice) OutlineButton(tr("recap.shareVoice")) { confirmShare = true }
                                     }
                                 }
                             }
@@ -206,9 +222,13 @@ internal fun RecapScreen(store: LibraryStore, onClose: () -> Unit) {
                 }
                 if (exporting || notice != null) Text(notice ?: tr("recap.drawing"), color = Sm.muted)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { page-- }, enabled = page > 0) { Text(tr("recap.back")) }
+                    TextButton(onClick = { page-- }, enabled = page > 0, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) {
+                        Text(tr("recap.back"))
+                    }
                     Text("${page + 1} / ${recapPages.size}", color = Sm.muted)
-                    TextButton(onClick = { page++ }, enabled = page < recapPages.lastIndex) { Text(tr("recap.forward")) }
+                    TextButton(onClick = { page++ }, enabled = page < recapPages.lastIndex, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) {
+                        Text(tr("recap.forward"))
+                    }
                 }
             }
         }
@@ -229,6 +249,22 @@ internal fun RecapScreen(store: LibraryStore, onClose: () -> Unit) {
             }
         )
     }
+}
+
+@Composable
+private fun recapDpadScroll(scroll: ScrollState): Modifier {
+    val scope = rememberCoroutineScope()
+    val step = with(LocalDensity.current) { 96.dp.toPx() }
+    return Modifier.focusRing(RoundedCornerShape(12.dp)).onKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+        val delta = when {
+            event.key == Key.DirectionDown && scroll.canScrollForward -> step
+            event.key == Key.DirectionUp && scroll.canScrollBackward -> -step
+            else -> return@onKeyEvent false
+        }
+        scope.launch { scroll.scrollBy(delta) }
+        true
+    }.focusable(enabled = scroll.maxValue > 0)
 }
 
 @Composable

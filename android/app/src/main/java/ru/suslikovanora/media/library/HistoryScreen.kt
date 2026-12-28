@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import ru.suslikovanora.media.core.LibraryItem
 import ru.suslikovanora.media.core.Playable
 import ru.suslikovanora.media.core.sync.WatchSync
 import ru.suslikovanora.media.net.Api
@@ -63,16 +64,29 @@ private data class HistoryEntry(
     }
 
     fun target(store: LibraryStore): PlayTarget? {
-        val item = store.items.firstOrNull { it.m.id == magnet } ?: return null
-        if (episode != null) {
-            val series = item.playable as? Playable.Series ?: return null
-            val episodes = series.seasons.filter { season == null || it.season == season }.flatMap { it.items }
-            val file = (episodes.firstOrNull { it.file.path == path } ?: episodes.firstOrNull { it.episode == episode })?.file
-                ?: return null
-            return targetFor(item, file)
-        }
-        return path?.let { targetForKey(store.items, "$magnet|$it") } ?: versionTarget(item, store)
+        val item = store.items.firstOrNull { it.m.id == magnet && it.m.ready } ?: return null
+        val alternatives = if (episode == null) emptyList() else store.versionsOf(magnet).filter { it.m.id != magnet }
+        return historyReleaseTarget(item, alternatives, season, episode, path) ?: versionTarget(item, store)
     }
+}
+
+internal fun historyReleaseTarget(
+    item: LibraryItem, alternatives: List<LibraryItem>, season: Int?, episode: Int?, path: String?
+): PlayTarget? {
+    if (episode != null) {
+        val matches = (listOf(item) + alternatives).asSequence().filter { it.m.ready }.flatMap { release ->
+            val series = release.playable as? Playable.Series
+            series?.seasons.orEmpty().asSequence()
+                .filter { season == null || it.season == season }
+                .flatMap { it.items.asSequence() }
+                .filter { it.episode == episode }
+                .map { release to it.file }
+        }.toList()
+        val match = matches.firstOrNull { it.second.path == path } ?: matches.firstOrNull()
+        if (match != null) return targetFor(match.first, match.second)
+    }
+    // The server can return a fallback path from another season or episode.
+    return item.m.files.firstOrNull { it.path == path }?.let { targetFor(item, it) }
 }
 
 private enum class HistoryFilter(val value: String, val label: String) {
@@ -183,7 +197,7 @@ internal fun HistoryScreen(
                     Text(period, color = Sm.muted, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                 }
                 items(rows, key = { it.id }) { row ->
-                    val target = remember(row, store.items) { row.target(store) }
+                    val target = remember(row, store.items, store.posterVersion) { row.target(store) }
                     HistoryRow(row, target?.let { { onOpen(it) } }) { removal = row.id }
                 }
             }

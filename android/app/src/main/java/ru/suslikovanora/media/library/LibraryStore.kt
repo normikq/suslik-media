@@ -403,8 +403,9 @@ class LibraryStore(context: Context) {
     internal fun preferredVersion(versions: List<LibraryItem>): LibraryItem? {
         val saved = versions.firstNotNullOfOrNull { version ->
             playerPrefs.getString("vmagnet:m${version.m.id}", null)
-                ?: version.m.aiTitle?.canonicalId?.let { playerPrefs.getString("vmagnet:c$it", null) }
-        } ?: versions.firstOrNull()?.let { playerPrefs.getString("vmagnet:${titleKey(it.baseTitle)}", null) }
+                ?: version.m.aiTitle?.canonicalId?.takeIf { it.isNotBlank() }?.let { playerPrefs.getString("vmagnet:c$it", null) }
+        } ?: versions.firstOrNull()?.let { titleKey(it.baseTitle) }?.takeIf { it.isNotBlank() }
+            ?.let { playerPrefs.getString("vmagnet:$it", null) }
         versions.firstOrNull { it.m.id == saved?.toLongOrNull() && it.m.ready }?.let { return it }
         return versions.asSequence().filter { it.m.ready }.mapNotNull { item ->
             val watched = when (val playable = item.playable) {
@@ -419,8 +420,8 @@ class LibraryStore(context: Context) {
     internal fun savePreferredVersion(versions: List<LibraryItem>, item: LibraryItem) {
         val id = item.m.id.toString()
         playerPrefs.edit().apply {
-            versions.firstOrNull()?.let { putString("vmagnet:${titleKey(it.baseTitle)}", id) }
-            item.m.aiTitle?.canonicalId?.let { putString("vmagnet:c$it", id) }
+            versions.firstOrNull()?.let { titleKey(it.baseTitle) }?.takeIf { it.isNotBlank() }?.let { putString("vmagnet:$it", id) }
+            item.m.aiTitle?.canonicalId?.takeIf { it.isNotBlank() }?.let { putString("vmagnet:c$it", id) }
             for (release in versions) putString("vmagnet:m${release.m.id}", id)
         }.apply()
     }
