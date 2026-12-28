@@ -150,19 +150,14 @@ enum class Category(val label: String) {
     Other(tr("library.drugoe"))
 }
 
-fun itemYear(item: LibraryItem): String = releaseYear(item)?.toString() ?: "2024"
+fun itemYear(item: LibraryItem): String = releaseYear(item)?.toString().orEmpty()
 
-fun isAnime(item: LibraryItem): Boolean {
-    val text = (item.m.name + " " + item.baseTitle).lowercase()
-    return text.contains("anime") || text.contains("аниме") ||
-        text.contains("[horriblesubs]") || text.contains("[erai-raws]") ||
-        text.contains("[subsplease]") || text.contains("[judas]") ||
-        text.contains("[anilibria]") || text.contains("anilibria")
-}
+fun isAnime(item: LibraryItem): Boolean = isAnime(item, Animation.of(item))
 
 private val CARTOON = Regex("""мульт(?!сериал)|анимаци|\bcartoons?\b|\banimation\b|\bPixar\b|\bDreamWorks\b|\bDisney\b""", RegexOption.IGNORE_CASE)
 
-fun isCartoon(item: LibraryItem): Boolean = CARTOON.containsMatchIn(item.m.name) || CARTOON.containsMatchIn(item.baseTitle) || Animation.of(item)
+fun isCartoon(item: LibraryItem): Boolean =
+    CARTOON.containsMatchIn(item.m.name) || CARTOON.containsMatchIn(item.baseTitle) || Animation.of(item) != PosterGenre.Other
 
 fun itemCategory(item: LibraryItem): Category = when {
     isAnime(item) -> Category.Anime
@@ -172,6 +167,14 @@ fun itemCategory(item: LibraryItem): Category = when {
     item.playable is Playable.Movie -> Category.Movies
     else -> Category.Other
 }
+
+@Composable
+internal fun groupedCategoryCounts(store: LibraryStore, mine: Boolean): Map<Category, Int> =
+    remember(store.items, mine, Animation.version, store.posterVersion) {
+        store.items.filter { it.m.ready && (!mine || it.m.mine) }.groupBy(::itemCategory).mapValues { (_, releases) ->
+            groupVersions(releases, VersionGrouping.AllMovieEditions, store::posterPathOf).first.size
+        }
+    }
 
 fun itemTypeLabel(item: LibraryItem): String {
     val films = collectionFilms(item)
@@ -358,13 +361,14 @@ fun LibraryScreen(
     gridState: LazyGridState,
     modifier: Modifier = Modifier,
     /** «Мои фильмы»: only the films in this user's own list (the bookmark on a poster). */
-    mineOnly: Boolean = false
+    mineOnly: Boolean = false,
+    onRecap: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val category = LibraryNav.of(mineOnly)
     val tv = Tv.isTv(LocalContext.current)
     val all = store.items
-    val source = if (mineOnly) all.filter { it.m.mine } else all
+    val source = remember(all, mineOnly) { all.filter { it.m.ready && (!mineOnly || it.m.mine) } }
     val filtered = remember(source, query, category, Animation.version, store.titleVersion) {
         val q = query.trim()
         // the Russian title from TMDB and translit are searched too: «дюна» finds «Dune.2021.2160p», «завод» finds «Zavod_2018»
@@ -372,11 +376,13 @@ fun LibraryScreen(
         if (category != Category.All) {
             list = list.filter { itemCategory(it) == category }
         }
-        list.sortedByDescending { it.m.favorite }
+        val titles = list.associate { it.m.id to store.titleOf(it).lowercase(Locale.ROOT) }
+        list.sortedWith(compareByDescending<LibraryItem> { it.m.favorite }.thenBy { titles[it.m.id] })
     }
-    // One tile for the same film or show added several times (other releases, other seasons); a tile with versions asks which one.
-    val (shown, versionsOf) = remember(filtered, store.posterVersion) { groupVersions(filtered) { store.posterPathOf(it) } }
-    var pick by remember { mutableStateOf<List<LibraryItem>?>(null) }
+    val (shown, versionsOf) = remember(filtered, store.posterVersion) {
+        groupVersions(filtered, VersionGrouping.AllMovieEditions, store::posterPathOf)
+    }
+    val counts = if (tv) emptyMap() else groupedCategoryCounts(store, mineOnly)
 
     // A page is 3 rows of posters on a TV and 5 on a phone: as many in a row as the screen fits (the grid's own rule:
     // 152 dp posters, 12 dp apart, 16 dp margins). A new search or category starts from the first page.
@@ -392,7 +398,9 @@ fun LibraryScreen(
     // Worked out here, not inside the grid's item: the item forgets it whenever it scrolls off the screen, and every
     // return read the progress of every file of the library again — scrolling stuttered while the row was there.
     val showContinue = query.isBlank() && category == Category.All && !mineOnly
-    val continueAll = remember(all, store.watchVersion, showContinue) { if (showContinue) continueEntries(all, store) else emptyList() }
+    val continueAll = remember(all, store.watchVersion, store.posterVersion, showContinue) {
+        if (showContinue) continueEntries(all, store) else emptyList()
+    }
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 152.dp),
@@ -408,9 +416,14 @@ fun LibraryScreen(
         if (!tv) item(key = "phonesearch", span = { GridItemSpan(maxLineSpan) }) {
             SearchField(value = query, onValue = onQuery, placeholder = tr("library.poisk_po_nazvaniyu"))
         }
+        if (!tv && showContinue && onRecap != null) item(key = "recap", span = { GridItemSpan(maxLineSpan) }) {
+            OutlineButton(tr("recap.entry"), border = Sm.accentEdge, color = Sm.accent, onClick = onRecap)
+        }
 
         if (showContinue) {
-            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) { TvContinueHero(continueAll, store, onPlay) }
+            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                TvContinueHero(continueAll, store) { onPlay(continueTarget(it, store)) }
+            }
         }
 
         if (tv) item(key = "tvsearch", span = { GridItemSpan(maxLineSpan) }) {
@@ -422,10 +435,18 @@ fun LibraryScreen(
             }
         } else item(key = "phonebar", span = { GridItemSpan(maxLineSpan) }) {
             PhoneBar(
-                selected = category, onSelect = { LibraryNav.set(mineOnly, it) },
+                selected = category, counts = counts, onSelect = { LibraryNav.set(mineOnly, it) },
                 loading = store.loading, status = store.status, kind = store.statusKind,
                 onRefresh = { scope.launch { store.refresh() } }
             )
+        }
+        item(key = "libraryTotal", span = { GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val title = if (category != Category.All) category.label
+                    else tr(if (mineOnly) "sidebar.moya_mediateka" else "navbar.biblioteka")
+                Text(title, fontFamily = Unbounded, fontSize = 17.sp, color = Sm.text)
+                Text(shown.size.toString(), color = Sm.muted, fontFamily = Onest, fontSize = 14.sp)
+            }
         }
 
         // Empty state
@@ -435,7 +456,7 @@ fun LibraryScreen(
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                 Panel {
                     Text(
-                        if (store.magnets.isEmpty()) tr("library.sohranennoy_mediateki_poka_net")
+                        if (source.isEmpty()) tr("library.emptyReady")
                         else tr("library.sovpadeniy_ne_naydeno"),
                         color = Sm.muted, fontFamily = Onest, fontSize = 14.sp
                     )
@@ -445,30 +466,12 @@ fun LibraryScreen(
         itemsIndexed(pageItems, key = { _, it -> it.m.id }, contentType = { _, _ -> "tile" }) { index, item ->
             PosterTile(
                 item = item, store = store, onPlay = onPlay, index = index,
-                versions = versionsOf[item.m.id].orEmpty(), onPick = { pick = it },
+                versions = versionsOf[item.m.id].orEmpty(),
                 modifier = Modifier.animateItem(fadeInSpec = tween(320), fadeOutSpec = tween(220))
             )
         }
         if (pageCount > 1) item(key = "pager", span = { GridItemSpan(maxLineSpan) }, contentType = "pager") {
             PageBar(curPage, pageCount) { n -> page = n; scope.launch { gridState.scrollToItem(0) } }
-        }
-    }
-    val context = LocalContext.current
-    pick?.let { vs ->
-        VersionSheet(vs.first().baseTitle, vs, store, onDismiss = { pick = null }) { v ->
-            pick = null
-            val mag = v.m.id.toString()
-            val sp = context.getSharedPreferences("player_ui", Context.MODE_PRIVATE)
-            val tKey = titleKey(vs.first().baseTitle)
-            val cId = v.m.aiTitle?.canonicalId ?: vs.first().m.aiTitle?.canonicalId
-            sp.edit().apply {
-                if (tKey.isNotBlank()) putString("vmagnet:$tKey", mag)
-                if (!cId.isNullOrBlank()) putString("vmagnet:c$cId", mag)
-                for (ver in vs) {
-                    putString("vmagnet:m${ver.m.id}", mag)
-                }
-            }.apply()
-            versionTarget(v, store)?.let(onPlay)
         }
     }
 }
@@ -640,7 +643,7 @@ private fun PageBar(page: Int, count: Int, onPage: (Int) -> Unit) {
                     .clickable(enabled = enabled && !active, onClick = onClick).padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(label, color = if (!enabled) Color(0xFF5B6272) else Color.White, fontFamily = Onest, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, fontSize = 14.sp)
+                Text(label, color = if (!enabled) Sm.dim else if (active) Sm.accentInk else Sm.text, fontFamily = Onest, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, fontSize = 14.sp)
             }
         }
         cell("‹", enabled = page > 0) { onPage(page - 1) }
@@ -750,13 +753,13 @@ private fun LibraryPanel(
                 val active = cat == selectedCategory
                 Box(
                     Modifier.clip(RoundedCornerShape(14.dp))
-                        .background(if (active) Sm.accent.copy(alpha = 0.85f) else Color(0x14FFFFFF))
+                        .background(if (active) Sm.glassFillHover else Sm.glassFill)
                         .border(1.dp, if (active) Sm.accentEdge else Sm.glassEdge, RoundedCornerShape(14.dp))
                         .focusRing(RoundedCornerShape(14.dp))
                         .clickable { onCategorySelect(cat) }
                         .padding(horizontal = 13.dp, vertical = 7.dp)
                 ) {
-                    Text(cat.label, color = if (active) Color.White else Color(0xFF8E96A8), fontFamily = Onest,
+                    Text(cat.label, color = if (active) Sm.accent else Sm.muted, fontFamily = Onest,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, fontSize = 12.5.sp)
                 }
             }
@@ -773,7 +776,7 @@ private fun LibraryPanel(
 /** Phone, under the banner: the categories (scrolling) and the refresh button; the status line only when there is news. */
 @Composable
 private fun PhoneBar(
-    selected: Category, onSelect: (Category) -> Unit,
+    selected: Category, counts: Map<Category, Int>, onSelect: (Category) -> Unit,
     loading: Boolean, status: String, kind: StatusKind,
     onRefresh: () -> Unit
 ) {
@@ -787,13 +790,14 @@ private fun PhoneBar(
                     val active = cat == selected
                     Box(
                         Modifier.clip(RoundedCornerShape(12.dp))
-                            .background(if (active) Sm.accent else Color(0xFF131A2B))
-                            .border(1.dp, if (active) Sm.accentEdge else Color(0xFF212A40), RoundedCornerShape(12.dp))
+                            .background(if (active) Sm.glassFillHover else Sm.glassSide)
+                            .border(1.dp, if (active) Sm.accentEdge else Sm.line, RoundedCornerShape(12.dp))
                             .focusRing(RoundedCornerShape(12.dp))
                             .clickable { onSelect(cat) }
                             .padding(horizontal = 14.dp, vertical = 9.dp)
                     ) {
-                        Text(cat.label, color = if (active) Color.White else Color(0xFFC4CBD8), fontFamily = Onest,
+                        val label = if (cat == Category.All) cat.label else "${cat.label} · ${counts[cat] ?: 0}"
+                        Text(label, color = if (active) Sm.accent else Sm.muted, fontFamily = Onest,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, fontSize = 13.sp)
                     }
                 }
@@ -811,7 +815,7 @@ private fun PhoneBar(
 }
 
 @Composable
-private fun RefreshButton(loading: Boolean, onClick: () -> Unit) {
+internal fun RefreshButton(loading: Boolean, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val rot = remember { Animatable(0f) }
@@ -870,7 +874,7 @@ fun SearchField(value: String, onValue: (String) -> Unit, placeholder: String, p
                         ev.key == androidx.compose.ui.input.key.Key.NumPadEnter)) keyboard?.show()
                 false
             }
-            .clip(RoundedCornerShape(12.dp)).background(Color(0xFF12151D))
+            .clip(RoundedCornerShape(12.dp)).background(Sm.glassSide)
             .border(if (focused && tv) 2.5.dp else 1.dp, border, RoundedCornerShape(12.dp)),
         decorationBox = { inner ->
             Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -899,7 +903,7 @@ fun LampButton(text: String, enabled: Boolean = true, modifier: Modifier = Modif
             .clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
             .heightIn(min = 40.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = Color.White, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) }
+    ) { Text(text, color = Sm.accentInk, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) }
 }
 
 @Composable
@@ -922,12 +926,10 @@ fun OutlineButton(text: String, modifier: Modifier = Modifier, color: Color = Co
 @Composable
 private fun PosterTile(
     item: LibraryItem, store: LibraryStore, onPlay: (PlayTarget) -> Unit, index: Int = 0,
-    versions: List<LibraryItem> = emptyList(), onPick: (List<LibraryItem>) -> Unit = {}, modifier: Modifier = Modifier
+    versions: List<LibraryItem> = emptyList(), modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val m = item.m
     val playable = item.playable
-    val baseTitle = item.baseTitle
     val queries = item.posterQueries
     var poster by remember(m.id) { mutableStateOf(store.cachedPoster(queries)) }
     LaunchedEffect(m.id) { if (poster == null) poster = store.poster(queries) }
@@ -966,20 +968,6 @@ private fun PosterTile(
         media = store.mediaLine(m.id, currentFile)
     }
 
-    fun target(): PlayTarget? = when (playable) {
-        is Playable.Movie -> PlayTarget(m.id, playable.file, baseTitle, emptyList(), subtitlesFor(m, playable.file), externalAudioFor(m, playable.file))
-        is Playable.Series -> {
-            val s = playable.seasons.getOrNull(seasonIdx) ?: playable.seasons.first()
-            val e = s.items.getOrNull(episodeIdx) ?: s.items.first()
-            store.saveEpisode(m.id, e.file.path)
-            val season = s.items.map { it.file }
-            val sides = season.filter { it.path != e.file.path }.mapNotNull { f -> f.link?.let { it to (subtitlesFor(m, f) to externalAudioFor(m, f)) } }
-                .filter { (_, v) -> v.first.isNotEmpty() || v.second.isNotEmpty() }.toMap()
-            PlayTarget(m.id, e.file, episodeLabel(baseTitle, s, e), season, subtitlesFor(m, e.file), externalAudioFor(m, e.file), sides)
-        }
-        Playable.None -> null
-    }
-
     // Initial entrance animation is only for the first visible batch when the screen opens.
     // Tiles scrolling into view later appear without translation/delay to keep scrolling fluid.
     val shouldAnimate = remember(m.id) { index < 6 && !store.seen(m.id) }
@@ -1010,17 +998,17 @@ private fun PosterTile(
             currentFile = currentFile,
             watchVersion = watchVersion,
             versions = versions,
-            onPlay = { if (versions.size > 1) onPick(versions) else target()?.let(onPlay) }
+            onPlay = {
+                val target = if (series != null && !isCollection(series, m)) groupedSeriesTarget(item, store)
+                else (store.preferredVersion(versions)?.let { versionTarget(it, store) })
+                (target ?: currentFile?.let { targetFor(item, it) })?.let(onPlay)
+            }
         )
         TileDetails(
             item = item,
             media = media,
             last = last,
             series = series,
-            seasonIdx = seasonIdx,
-            episodeIdx = episodeIdx,
-            onSelectSeason = { seasonIdx = it; episodeIdx = 0 },
-            onSelectEpisode = { episodeIdx = it },
             store = store
         )
     }
@@ -1041,13 +1029,16 @@ private fun PosterArtwork(
     val context = LocalContext.current
     val m = item.m
     val baseTitle = remember(item, store.titleVersion) { store.titleOf(item) }
+    var focused by remember { mutableStateOf(false) }
+    val pressed by source.collectIsPressedAsState()
 
     Box(
         Modifier.fillMaxWidth().aspectRatio(2f / 3f)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF13161F))
-            .border(1.dp, Sm.glassEdge, RoundedCornerShape(14.dp))
+            .background(Sm.film)
+            .border(1.dp, Sm.line, RoundedCornerShape(14.dp))
             .focusRing(RoundedCornerShape(14.dp), width = 3.dp)
+            .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = source, indication = null, enabled = canPlay, onClick = onPlay)
     ) {
         if (poster != null) {
@@ -1076,7 +1067,7 @@ private fun PosterArtwork(
                 }
             }
 
-            // watched progress: electric blue line along the poster's bottom edge
+            // Watch progress along the bottom edge.
             val watch = remember(m.id, currentFile?.path, watchVersion) { currentFile?.let { store.watchInfo(watchKey(m.id, it)) } }
             if (m.ready && watch != null && watch.fraction > 0.01f) {
                 Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x66000000))) {
@@ -1088,7 +1079,7 @@ private fun PosterArtwork(
                 if (m.downloading && m.size > 0) {
                     Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x50FFFFFF))) {
                         Box(Modifier.fillMaxWidth(m.progress).height(5.dp).clip(RoundedCornerShape(5.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF60A5FA), Sm.accent))))
+                            .background(Brush.horizontalGradient(listOf(Sm.accent, Sm.accentHover))))
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -1099,23 +1090,17 @@ private fun PosterArtwork(
                             .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-                val label = when {
-                    m.ready -> tr("library.gotovo")
-                    m.downloading -> "${(m.progress * 100).toInt()}% · ${statusRu(m)}"
-                    else -> statusRu(m)
-                }
-                Text(
+                val label = if (m.downloading) "${(m.progress * 100).toInt()}% · ${statusRu(m)}" else statusRu(m)
+                if (!m.ready) Text(
                     label, color = Color.White, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp,
                     modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color(0xD910131B)).border(1.dp, Sm.glassEdge, RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
-            if (canPlay) {
+            if (canPlay && (focused || pressed)) {
                 Box(
                     Modifier.align(Alignment.Center).padding(bottom = 20.dp).size(50.dp)
-                        .clip(CircleShape).background(Color(0xCC0B1020))
-                        .border(1.dp, Color(0x40FFFFFF), CircleShape)
-                        .focusProperties { canFocus = false }
-                        .clickable(onClick = onPlay),
+                        .clip(CircleShape).background(Sm.scrim)
+                        .border(1.dp, Color(0x40FFFFFF), CircleShape),
                     contentAlignment = Alignment.Center
                 ) { Text("▶", color = Color.White, fontSize = 20.sp, modifier = Modifier.padding(start = 3.dp)) }
             }
@@ -1128,10 +1113,6 @@ private fun TileDetails(
     media: String?,
     last: Pair<MFile, WatchInfo>?,
     series: Playable.Series?,
-    seasonIdx: Int,
-    episodeIdx: Int,
-    onSelectSeason: (Int) -> Unit,
-    onSelectEpisode: (Int) -> Unit,
     store: LibraryStore
 ) {
     val m = item.m
@@ -1140,7 +1121,8 @@ private fun TileDetails(
     Column(Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp)) {
         // As on the PC: the plain title (the AI's one once accepted, else TMDB's Russian one), not the release name with its tags
         Text(displayTitle, color = Sm.text, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text("${itemYear(item)} • ${itemTypeLabel(item)} · ${formatBytes(m.size)}", color = Sm.muted, fontFamily = Onest, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+        val meta = listOf(itemYear(item), itemTypeLabel(item), formatBytes(m.size)).filter { it.isNotBlank() }.joinToString(" · ")
+        Text(meta, color = Sm.muted, fontFamily = Onest, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
         if (m.ready && media != null) {
             val specs = remember(item, media, store.tagsVersion) { itemSpecs(item, media, store.serverProfiles[item.m.id]) }
             Text(specs.first, color = Color(0xFFB0B7C6), fontFamily = Onest, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
@@ -1199,7 +1181,7 @@ private fun SelectChip(label: String, options: List<String>, onPick: (Int) -> Un
 
 /** Two-tap confirm, like on the website: the first tap arms the button for 4 s. */
 @Composable
-private fun RemoveButton(downloading: Boolean, onConfirm: suspend () -> String?) {
+internal fun RemoveButton(downloading: Boolean, onConfirm: suspend () -> String?) {
     val scope = rememberCoroutineScope()
     var armed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }

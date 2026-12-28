@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import ru.suslikovanora.media.AppLog
 import ru.suslikovanora.media.core.sync.SyncStore
 import ru.suslikovanora.media.core.sync.TrackEntry
@@ -25,10 +27,18 @@ import ru.suslikovanora.media.net.Api
 object CloudSync {
     /** Пользователь сервера ("u_<id>" — вход через Discord); ставит [LibraryStore]. */
     @Volatile var userId: String? = null
-        set(value) { field = value; kick() }
+        set(value) {
+            synchronized(watchAnchors) {
+                if (field != value) watchAnchors.clear()
+                field = value
+            }
+            kick()
+        }
 
     /** Растёт, когда пришло новое с другого устройства: плитки перечитывают прогресс. */
     val changes = MutableStateFlow(0)
+    internal val historyChanges = MutableStateFlow(0)
+    private val watchAnchors = LinkedHashMap<String, WatchEntry>()
 
     private lateinit var watch: SharedPreferences     // "magnetId|path" -> "pos|len|at" (LibraryStore.watchInfo)
     private lateinit var positions: SharedPreferences // "w:magnetId|path" -> мс, с чего продолжит плеер
@@ -113,6 +123,14 @@ object CloudSync {
         if (started && WatchSync.eligible(userId)) sync.noteWatch(WatchEntry(key, pos, len, at, cid))
     }
 
+    internal fun noteWatchAnchor(key: String, pos: Long, len: Long, cid: String?) {
+        synchronized(watchAnchors) {
+            if (!started || !WatchSync.eligible(userId)) return
+            watchAnchors[key] = WatchEntry(key, pos, len, System.currentTimeMillis(), cid)
+        }
+        kick()
+    }
+
     /** Ищет прогресс просмотра по прямому ключу или по canonicalId (с учётом сезона/серии для сериалов). */
     fun watchFor(ctx: Context, key: String?, cid: String? = null): WatchEntry? {
         val wPrefs = if (started) watch else ctx.applicationContext.getSharedPreferences("watch", Context.MODE_PRIVATE)
@@ -167,17 +185,42 @@ object CloudSync {
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             val user = userId
             val now = System.currentTimeMillis()
+            val hasAnchors = synchronized(watchAnchors) { watchAnchors.isNotEmpty() }
             // По [kick]: своё уходит сразу (закрыли плеер), пустой onResume (бывает часто) — не чаще раза в 30 с;
             // своё во время фильма — раз в 2 минуты
-            val due = (kicked && (sync.hasPending || now - lastPull > 30_000L)) || (sync.hasPending && now - lastPush > 2 * 60_000L)
+            val due = hasAnchors || (kicked && (sync.hasPending || now - lastPull > 30_000L)) ||
+                (sync.hasPending && now - lastPush > 2 * 60_000L)
             if (due && user != null && WatchSync.eligible(user)) {
                 try {
                     var changed = 0
+                    var historyChanged = false
                     var rounds = 0
                     do {
+                        if (userId != user) break
+                        val anchors = synchronized(watchAnchors) {
+                            if (userId == user) watchAnchors.values.take(WatchSync.BATCH) else emptyList()
+                        }
                         val sent = sync.request(user)
-                        changed += sync.onResponse(sent, Api.post(WatchSync.PATH, sent.body))
+                        if (anchors.isNotEmpty()) {
+                            sent.body.put("watchAnchors", JSONArray().apply {
+                                anchors.forEach { entry ->
+                                    put(JSONObject().put("key", entry.key).put("pos", entry.pos).put("len", entry.len)
+                                        .put("at", entry.at).put("cid", entry.cid))
+                                }
+                            })
+                        }
+                        val result = Api.post(WatchSync.PATH, sent.body)
+                        if (userId != user) break
+                        synchronized(watchAnchors) {
+                            if (userId == user) anchors.forEach { entry ->
+                                if (watchAnchors[entry.key] == entry) watchAnchors.remove(entry.key)
+                            }
+                        }
+                        changed += sync.onResponse(sent, result)
+                        historyChanged = historyChanged || (result.optJSONObject("accepted")?.optInt("watch") ?: 0) > 0 ||
+                            (result.optJSONArray("watch")?.length() ?: 0) > 0
                     } while (sent.more && ++rounds < 20 && userId == user)
+                    if (historyChanged && userId == user) historyChanges.value++
                     lastPull = now
                     lastPush = now // только после успеха: при сбое сети очередь не ждёт лишних 2 минут
                     if (changed > 0) {
