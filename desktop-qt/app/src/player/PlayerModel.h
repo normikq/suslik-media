@@ -38,6 +38,7 @@ class PlayerModel : public QObject, private core::PlaybackSupervisor::Actions {
     Q_PROPERTY(int index READ index NOTIFY entryChanged)
     Q_PROPERTY(qint64 magnetId READ magnetId NOTIFY entryChanged)
     Q_PROPERTY(int queueSize READ queueSize NOTIFY entryChanged)
+    Q_PROPERTY(QueueState queueState READ queueState NOTIFY queueStateChanged)
     Q_PROPERTY(QString prevTitle READ prevTitle NOTIFY entryChanged)
     Q_PROPERTY(QString nextEntryTitle READ nextEntryTitle NOTIFY entryChanged)
     /// «Следующая серия: S01E02» для карточки на титрах.
@@ -87,6 +88,9 @@ class PlayerModel : public QObject, private core::PlaybackSupervisor::Actions {
     Q_PROPERTY(QString suggestedDowngradeLabel READ suggestedDowngradeLabel NOTIFY suggestedDowngradeChanged)
 
 public:
+    enum class QueueState { Idle, Loading, Ready, Failed };
+    Q_ENUM(QueueState)
+    QueueState queueState() const { return m_queueState; }
     explicit PlayerModel(QObject *parent = nullptr);
     ~PlayerModel() override;
 
@@ -204,7 +208,8 @@ public:
     std::optional<QString> edition() const;
     int findEpisodeIndex(const core::PartyFileRef &f) const;
     /// Открыт ли этот файл в очереди плеера (гость комнаты: ведущий перешёл к серии, которая уже в ней).
-    Q_INVOKABLE bool hasWatchKey(const QString &key) const { return m_open && !m_closing && m_req.watchKeys.contains(key); }
+    Q_INVOKABLE bool hasWatchKey(const QString &key) const;
+    Q_INVOKABLE bool followsRoomFile() const;
     QStringList watchKeys() const { return m_req.watchKeys; }
     /// Как фильм зовётся в комнате: подпись из медиатеки или название.
     QString entryLabel() const;
@@ -216,7 +221,7 @@ public:
     bool running() const;
     void roomSetPaused(bool paused);
     void roomSeekTo(qint64 t);
-    void roomPlayEntry(int i);
+    bool roomPlayEntry(int i);
     /// Скорость самого движка (подстройка дрейфа); своя скорость плеера — rate().
     void engineRate(double r);
     void showNotice(const QString &text) { flash(text); }
@@ -227,6 +232,7 @@ public:
     QStringList posterQueries() const { return m_req.posterQueries; }
 
 signals:
+    void queueStateChanged();
     void openChanged();
     void entryChanged();
     void stateChanged();
@@ -271,6 +277,11 @@ private:
 
     void begin();
     void loadPlaylist();
+    void setQueueState(QueueState state);
+    bool canOpenEntry(int i) const;
+    bool selectEntry(int i);
+    void openQueueEntry(int i, qint64 startAt);
+    void requestVariant(const QString &variantKey, qint64 position);
     void sidecars(int i, std::function<void(const Sides &)> done);
     void open(const QString &url, qint64 startAt, const Sides &sides);
     void reopenAt(qint64 t);
@@ -331,6 +342,8 @@ private:
     QString m_poster;
     QString m_rateKey, m_rateTitle;
     QList<Entry> m_queue;
+    QueueState m_queueState = QueueState::Idle;
+    Sides m_variantSides;
     QHash<int, Sides> m_sidecars;
     QHash<int, QList<std::function<void(const Sides &)>>> m_sidecarWaiters;
     QHash<QString, QString> m_sidePaths;
@@ -340,6 +353,7 @@ private:
     QString m_title, m_currentUrl;
     QString m_seriesTitle;
     quint64 m_gen = 0;
+    quint64 m_sessionGen = 0;
 
     bool m_open = false, m_closing = false, m_started = false, m_playing = false, m_switching = false;
     qint64 m_pausedAt = 0;

@@ -40,6 +40,7 @@ PartySync::PartySync(PlayerModel &player, Party &party, QObject *parent)
     connect(&m_timer, &QTimer::timeout, this, &PartySync::tick);
     connect(&m_player, &PlayerModel::openChanged, this, &PartySync::onOpen);
     connect(&m_player, &PlayerModel::entryChanged, this, &PartySync::onEntry);
+    connect(&m_player, &PlayerModel::queueStateChanged, this, &PartySync::onRoom);
     connect(&m_party, &Party::changed, this, &PartySync::onRoom);
     // кто-то говорит в Discord — фильм тише (Party::duckFactor)
     connect(&m_party, &Party::duckChanged, this, [this] { m_player.setDuck(m_party.duckFactor()); });
@@ -64,6 +65,26 @@ qint64 PartySync::shiftMs() const {
 
 QString PartySync::myVariantKey() const {
     return m_player.activeVariantKey().isEmpty() ? m_player.activeWatchKey() : m_player.activeVariantKey();
+}
+
+qint64 PartySync::suggestedShiftMs() const {
+    if (!canNudge() || m_player.fileLength() <= 0) return 0;
+    return m_party.suggestedShiftFor(myVariantKey(), m_player.fileLength());
+}
+
+bool PartySync::shiftPromptVisible() const {
+    return canNudge() && m_player.fileLength() > 0 && suggestedShiftMs() != 0 &&
+           !m_party.hasSavedOffset(myVariantKey());
+}
+
+void PartySync::setShift(qint64 offsetMs) {
+    if (!canNudge()) return;
+    const qint64 oldShift = shiftMs();
+    const qint64 t = m_player.syncTimeMs();
+    m_party.setShift(myVariantKey(), offsetMs);
+    const qint64 deltaMs = offsetMs - oldShift;
+    if (deltaMs != 0) m_player.roomSeekTo(std::max<qint64>(0, t + deltaMs));
+    emit shiftChanged();
 }
 
 void PartySync::nudge(qint64 deltaMs) {
@@ -95,9 +116,12 @@ void PartySync::setRate(float r) { m_player.engineRate(r); }
 
 void PartySync::onOpen() {
     const bool showing = m_player.isOpen() && !m_player.closing();
-    if (showing && !m_watching) {
-        m_watching = true;
-        ++m_party.watching;
+    if (showing) {
+        if (!m_watching) {
+            m_watching = true;
+            m_party.playerOpened();
+            m_timer.start();
+        }
         m_showedRoomFilm = false;
         m_episodeNotice.clear();
         // в комнате фильм ведущего становится фильмом комнаты (другой фильм гостя играет только у него)
@@ -113,19 +137,20 @@ void PartySync::onOpen() {
             }
         }
         m_roomKey = S("\x01"); // onRoom — как при первом показе
-        m_timer.start();
+        m_lastKey = key;
+        m_party.reportWatching(m_party.file() && m_party.file()->matches(key, m_player.canonicalId()));
         onRoom();
     } else if (!showing && m_watching) {
         m_watching = false;
         --m_party.watching;
         m_timer.stop();
-        m_engine.idle(*this);
-        // ведущий закрыл фильм: комната остаётся без него (через миг — пересоздание плеера закрытием не считается)
+        // Ведущий закрыл плеер: фильм остаётся в комнате на паузе.
         if (m_party.isHost() && !m_lastKey.isEmpty() && (m_party.fileKey() == m_lastKey || (m_party.file() && m_party.file()->matches(m_lastKey, m_player.canonicalId())))) {
-            m_party.closeIfNobodyWatches();
+            if (m_party.playing()) m_party.pause(timeMs());
         }
+        m_party.reportWatching(false);
+        m_engine.idle(*this);
     }
-    if (showing) m_lastKey = m_player.activeWatchKey();
 }
 
 /// Ведущий перешёл к другой серии этой очереди: комната идёт за ним.
@@ -152,17 +177,26 @@ void PartySync::onRoom() {
     if (!m_watching) return;
     const QString rk = m_party.fileKey();
     if (rk == m_roomKey && !m_roomKey.isEmpty()) return;
-    m_roomKey = rk;
-    if (rk.isEmpty()) return;
+    if (rk.isEmpty()) { m_roomKey.clear(); m_episodeNotice.clear(); return; }
     const auto &f = m_party.file();
     const QString key = m_player.activeWatchKey();
-    if (f && f->matches(key, m_player.canonicalId())) return;
+    if (rk == key || (f && f->matches(key, m_player.canonicalId()))) { m_roomKey = rk; return; }
+    if (m_party.guest() && !m_party.playing()) return;
     const int i = f ? m_player.findEpisodeIndex(*f) : int(m_player.watchKeys().indexOf(rk));
-    if (rk != key && i >= 0 && i != m_player.index() && !m_player.closing()) {
+    if (i >= 0 && i != m_player.index() && !m_player.closing()) {
+        if (m_player.queueState() == PlayerModel::QueueState::Failed || !m_player.roomPlayEntry(i)) {
+            m_episodeNotice.clear();
+            return;
+        }
         PlayerLog::write(S("[party] room episode -> %1").arg(i));
-        m_player.roomPlayEntry(i);
-        if (!m_party.isHost()) m_episodeNotice = tx(S("party.vklyuchaet"), {{"who", m_party.hostWho()}, {"title", m_party.fileTitle()}});
+        m_roomKey = rk;
+        if (m_party.guest()) {
+            m_episodeNotice = tx(S("party.vklyuchaet"), {{"who", m_party.hostWho()}, {"title", m_party.fileTitle()}});
+            m_party.setFollowed(rk);
+        }
+        return;
     }
+    m_roomKey = rk;
 }
 
 void PartySync::tick() {
@@ -171,6 +205,7 @@ void PartySync::tick() {
     const auto &f = m_party.file();
     const QString rk = m_party.fileKey();
     const bool matches = f ? f->matches(key, m_player.canonicalId()) : (!rk.isEmpty() && rk == key);
+    m_party.reportWatching(inRoom && matches);
     // Ведущий закрыл фильм (в комнате его больше нет): гость, смотревший его, тоже закрывает
     if (inRoom && !key.isEmpty() && matches) m_showedRoomFilm = true;
     else if (!inRoom || !rk.isEmpty()) m_showedRoomFilm = false;
@@ -196,7 +231,14 @@ void PartySync::tick() {
         }
         const qint64 shift = shiftMs();
         const bool can = canNudge();
-        if (can != m_shownCanNudge) { m_shownCanNudge = can; emit shiftChanged(); }
+        const qint64 suggested = suggestedShiftMs();
+        const bool prompt = shiftPromptVisible();
+        if (can != m_shownCanNudge || suggested != m_shownSuggested || prompt != m_shownPrompt) {
+            m_shownCanNudge = can;
+            m_shownSuggested = suggested;
+            m_shownPrompt = prompt;
+            emit shiftChanged();
+        }
         if (shift != m_loggedShift) {
             m_loggedShift = shift;
             emit shiftChanged();

@@ -83,6 +83,49 @@ const QString KEY = S("42|a.mkv");
 class PartyTest : public QObject {
     Q_OBJECT
 private slots:
+    void roomSelectionTracksActivityEvents() {
+        const auto init = PartyProtocol::parseEvent(S(R"({
+            "event":"init","room":{"poll":{"ends_at":5000},"spin":null}
+        })"));
+        QVERIFY(init);
+        auto selection = PartyRoom().reduce(*init);
+        QVERIFY(selection.pollActive);
+        QVERIFY(!selection.spinActive);
+
+        const auto clear = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"poll":null,"spin":null}
+        })"));
+        QVERIFY(clear);
+        selection = selection.reduce(*clear);
+        QVERIFY(!selection.pollActive);
+
+        const auto poll = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"candidates":[{"key":"57|Film.mkv"}],"poll":{"ends_at":6000}}
+        })"));
+        QVERIFY(poll);
+        selection = selection.reduce(*poll);
+        QVERIFY(selection.pollActive);
+        const auto result = PartyProtocol::parseEvent(S(R"({"event":"poll_result","data":{"key":null}})"));
+        QVERIFY(result);
+        selection = selection.reduce(*result);
+        QVERIFY(!selection.pollActive);
+        QCOMPARE(selection.watchActivity.candidates.size(), 1);
+
+        const auto spin = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"spin":{"key":"57|Film.mkv","ends_at":8000}}
+        })"));
+        QVERIFY(spin);
+        selection = selection.reduce(*spin);
+        QVERIFY(selection.spinActive);
+        const auto cancelled = PartyProtocol::parseEvent(S(R"({"event":"spin_cancelled","data":{}})"));
+        QVERIFY(cancelled);
+        QVERIFY(!selection.reduce(*cancelled).spinActive);
+        const auto spinResult = PartyProtocol::parseEvent(S(R"({"event":"poll_result","data":{"roulette":true}})"));
+        QVERIFY(spinResult);
+        QVERIFY(!selection.reduce(*spinResult).spinActive);
+        QCOMPARE(selection.watchActivity.candidates.size(), 1);
+    }
+
     void roomWatchActivityDoesNotChangePlaybackState() {
         auto snapshot = room();
         const auto activity = testutil::json(R"json({
@@ -91,9 +134,26 @@ private slots:
             "candidates":[{"key":"57|Film.mkv","name":"Film","viewers":[{"name":"Alice","score":7}]}]
         })json");
         snapshot.insert(S("watch_activity"), activity);
+        snapshot.insert(S("candidates"), testutil::json(R"({"items":[{"key":"57|Film.mkv","by_name":"Alice","by":"u_alice"}]})").value(S("items")));
         const auto entered = PartyRoom{}.merge(PartyProtocol::parseRoom(snapshot));
         QCOMPARE(entered.watchActivity.current.viewers.first().score, 9);
         QCOMPARE(entered.watchActivity.candidates.first().viewers.first().score, 7);
+        QCOMPARE(entered.watchActivity.candidates.first().addedBy, S("Alice"));
+        QCOMPARE(entered.watchActivity.candidates.first().authorId, S("u_alice"));
+        const auto queue = PartyProtocol::parseEvent(S(R"json({
+            "event":"activity_changed","data":{"candidates":[{"key":"58|Next.mkv","name":"Next","by_name":"Bob","by":"shared","by_key":"bob-device"}]}
+        })json"));
+        QVERIFY(queue);
+        const auto updated = entered.reduce(*queue);
+        QCOMPARE(updated.watchActivity.current.viewers.first().score, 9);
+        const auto ratings = PartyProtocol::parseEvent(S(R"json({
+            "event":"watch_activity","data":{"candidates":[{"key":"58|Next.mkv","name":"Next","viewers":[]}]}
+        })json"));
+        QVERIFY(ratings);
+        const auto candidate = updated.reduce(*ratings).watchActivity.candidates.first();
+        QCOMPARE(candidate.addedBy, S("Bob"));
+        QCOMPARE(candidate.authorId, S("shared"));
+        QCOMPARE(candidate.authorKey, S("bob-device"));
         const auto update = PartyProtocol::parseEvent(S(R"json({
             "event":"watch_activity",
             "data":{"current":{"key":"42|Season 1/e01.mkv","viewers":[]},"candidates":[]}

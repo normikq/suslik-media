@@ -17,7 +17,53 @@ const assert = require("node:assert/strict");
 const { findOrCreateUser } = require("../src/services/users");
 const rooms = require("../src/services/rooms");
 const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../src/services/activity");
-const { parseCustomId } = require("../public/activity/activity");
+const { parseCustomId, catalogTiles } = require("../public/activity/activity");
+const model = require("../public/activity/model");
+
+function release(id, baseTitle, name, kind = "movie", flags = {}) {
+  return {
+    baseTitle,
+    searchText: name.toLowerCase(),
+    playable: { kind },
+    m: { id, name, ready: true, favorite: false, size: 1, ...flags }
+  };
+}
+
+test("Activity: монтажи фильма считаются одной карточкой, одноимённый ремейк и сериал отдельно", () => {
+  const releases = [
+    release(1, "Dune", "Dune.2021.Theatrical"),
+    release(2, "Dune", "Dune.2022.Extended", "movie", {
+      aiTitle: { status: "accepted", base: "Dune", year: 2021, edition: "extended" }
+    }),
+    release(3, "Dune", "Dune.1984"),
+    release(4, "Dune S01", "Dune.S01", "series"),
+    release(5, "Dune S02", "Dune.S02", "series"),
+    release(6, "Dune S02", "Dune.S02.Uncut", "series", {
+      aiTitle: { status: "accepted", base: "Dune S02", edition: "default" }
+    })
+  ];
+  assert.deepEqual(catalogTiles(releases, null, () => true, () => 0).map(it => it.m.id), [1, 3, 4, 6]);
+  // Группы вариантов для комнаты продолжают различать монтажи.
+  assert.deepEqual(model.groupVersions(releases.slice(0, 3)).shown.map(it => it.m.id), [1, 2, 3]);
+});
+
+test("Activity: поиск, категория и личная медиатека отбирают раздачи до подсчёта карточек", () => {
+  const releases = [
+    release(1, "千と千尋", "Spirited Away (2001) 1080p"),
+    release(2, "千と千尋", "Spirited Away (2001) 2160p", "movie", { mine: true }),
+    release(3, "猫の恩返し", "The Cat Returns (2001)"),
+    release(4, "Extras", "Extras", "none")
+  ];
+  const tiles = (accept, posterOf = null) =>
+    catalogTiles(releases, posterOf, accept, () => 0).map(it => it.m.id);
+  assert.deepEqual(tiles(() => true), [1, 3, 4]);
+  assert.deepEqual(tiles(it => it.m.mine), [2]);
+  assert.deepEqual(tiles(it => model.matchesLibrarySearch(it, it.baseTitle, "2160p")), [2]);
+  assert.deepEqual(tiles(it => it.playable.kind === "none"), [4]);
+  // После загрузки постеров ключ TMDB связывает и раздачи с разными названиями.
+  releases[1].m.favorite = true;
+  assert.deepEqual(tiles(() => true, it => it.playable.kind === "movie" ? "/shared.jpg" : null), [2, 4]);
+});
 
 const alice = findOrCreateUser({ id: "1001", username: "alice", global_name: "Алиса", avatar: null }, "allow");
 const bob = findOrCreateUser({ id: "1002", username: "bob", global_name: "Боб", avatar: null }, "allow");

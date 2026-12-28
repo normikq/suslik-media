@@ -53,11 +53,33 @@ function variantOffsetsOf(room) {
 }
 
 // Комната ждёт, пока кто-то грузится (waiting): её время стоит на месте
-function getEstimatedPos(state) {
-  if (!state.playing || state.waiting) return state.pos;
-  const now = Date.now();
-  const elapsedSec = ((now - state.anchor_server_ms) / 1000) * state.rate;
-  return Math.max(0, state.pos + elapsedSec);
+function hostDurationSec(room) {
+  if (room.file) {
+    for (const m of room.members.values()) {
+      if (m.duration_ms > 0 && isRoomHost(room, { id: m.id }, m.client_id)) return m.duration_ms / 1000;
+    }
+  }
+  return Infinity;
+}
+
+function getEstimatedPos(room, now = Date.now()) {
+  const state = room.state;
+  const elapsed = state.playing && !state.waiting ? (now - state.anchor_server_ms) / 1000 * state.rate : 0;
+  return Math.min(hostDurationSec(room), Math.max(0, state.pos + elapsed));
+}
+
+function stopAtEnd(room, now = Date.now()) {
+  const end = hostDurationSec(room);
+  if (!Number.isFinite(end) || getEstimatedPos(room, now) < end) return false;
+  const s = room.state;
+  if (!s.playing && !s.waiting && s.pos === end) return false;
+  const endAt = s.playing && !s.waiting ? s.anchor_server_ms + Math.max(0, end - s.pos) / s.rate * 1000 : now;
+  advanceStatsSegment(room, Math.min(now, endAt));
+  s.pos = end;
+  s.playing = s.waiting = false;
+  s.anchor_server_ms = now;
+  s.seq++;
+  return true;
 }
 
 function currentStatsMembers(room) {
@@ -214,7 +236,9 @@ function watchActivity(room) {
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }
-    return { key: file.key, name: file.name, viewers };
+    const author = file.by ? { by: file.by, by_name: file.by_name } : {};
+    if (file.by_key) author.by_key = file.by_key;
+    return { key: file.key, name: file.name, viewers, ...author };
   }
   return { current: movie(room.file), candidates: room.candidates.map(movie) };
 }
@@ -235,6 +259,7 @@ history.onChange(refreshWatchActivity);
 ratings.onChange((tid, uid) => refreshWatchActivity(uid, tid));
 
 function getRoomPublicData(room) {
+  const now = Date.now();
   return {
     id: room.id,
     host_id: room.host_id,
@@ -244,8 +269,8 @@ function getRoomPublicData(room) {
     controls: room.controls,
     state: {
       ...room.state,
-      current_pos: getEstimatedPos(room.state),
-      server_time: Date.now()
+      current_pos: getEstimatedPos(room, now),
+      server_time: now
     },
     members: Array.from(room.members.values()).map(publicMember),
     member_count: room.members.size,
@@ -583,7 +608,6 @@ function previewMember(user, clientId) {
   return memberOf(user, clientId);
 }
 
-// Комната, где никого не осталось, встаёт на паузу: иначе её время «идёт» в пустоте
 // Дольше этого чужая загрузка комнату не держит: сломанный плеер не останавливает всех навсегда
 const BUFFERING_LIMIT_MS = 30 * 1000;
 
@@ -596,20 +620,27 @@ function updateWaiting(room) {
   const s = room.state;
   if (someone === Boolean(s.waiting)) return false;
   advanceStatsSegment(room, now);
-  s.pos = getEstimatedPos(s);
+  s.pos = getEstimatedPos(room, now);
   s.waiting = someone;
   s.anchor_server_ms = now;
   s.seq++;
   return true;
 }
 
-function pauseIfEmpty(room) {
-  if (room.members.size > 0 || !room.state.playing) return;
-  room.state.pos = getEstimatedPos(room.state);
-  room.state.waiting = false;
-  room.state.playing = false;
-  room.state.anchor_server_ms = Date.now();
-  room.state.seq++;
+// Без признака watching считаем, что у старого клиента плеер может быть открыт.
+function nobodyWatches(room) {
+  return [...room.members.values()].every(m => m.watching === false);
+}
+
+function pauseRoom(room, now = Date.now()) {
+  const s = room.state;
+  if (!s.playing && !s.waiting) return false;
+  advanceStatsSegment(room, now);
+  s.pos = getEstimatedPos(room, now);
+  s.playing = s.waiting = false;
+  s.anchor_server_ms = now;
+  s.seq++;
+  return true;
 }
 
 // Ведущий ушёл (закрыл приложение, пропала связь) и не вернулся за минуту: ведущим становится тот, кто в комнате
@@ -710,6 +741,9 @@ function leaveRoom(roomId, clientId, force = false) {
     advanceStatsSegment(room, now);
     member.streams = force ? 0 : Math.max(0, (member.streams || 1) - 1);
     if (member.streams === 0) {
+      const hostLeft = member.watching === true && isRoomHost(room, { id: member.id }, clientId);
+      const lastViewerLeft = [...room.members.values()].every(m => m === member || m.watching === false);
+      const paused = (hostLeft || lastViewerLeft) && pauseRoom(room, now);
       closeMemberStreams(roomId, clientId);
       room.members.delete(clientId);
       syncStatsMembers(room, now);
@@ -727,9 +761,8 @@ function leaveRoom(roomId, clientId, force = false) {
       sendWatchActivity(room);
       if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
       noteHostAbsence(room);
-      pauseIfEmpty(room);
       // Ушёл тот, кого ждали: комната идёт дальше
-      if (updateWaiting(room)) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      if (paused || updateWaiting(room)) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
   }
 }
@@ -738,6 +771,7 @@ function leaveRoom(roomId, clientId, force = false) {
 // живёт меньше: её код и список фильмов никому не нужны, когда в канале никого не осталось
 function sweepRooms(now = Date.now()) {
   for (const [id, room] of rooms) {
+    if (stopAtEnd(room, now)) broadcast(id, "state_changed", getRoomPublicData(room));
     const ttl = room.channel_id ? CHANNEL_ROOM_TTL_MS : EMPTY_ROOM_TTL_MS;
     if (room.members.size === 0 && room.watchers.size === 0 && room.empty_since && now - room.empty_since > ttl) {
       finishStatsSegment(room, now);
@@ -750,7 +784,7 @@ function sweepRooms(now = Date.now()) {
     }
   }
 }
-setInterval(sweepRooms, 30 * 1000).unref?.();
+setInterval(sweepRooms, 1000).unref?.();
 
 const VARIANT_KEY_RE = /^\d{1,20}\|.{1,900}$/s;
 
@@ -796,13 +830,30 @@ function handleRoomAction(roomId, user, action) {
   const room = getRoom(roomId);
   if (!room) return { ok: false, error: "Комната не найдена." };
 
+  if (action.type === "suggest" || action.type === "remove_suggestion") {
+    const { member, error } = actingMember(room, user, action);
+    if (!member) return { ok: false, error: error || "Сначала войдите в комнату." };
+    if (action.type === "suggest") {
+      const result = addSuggestion(room, member, action.file);
+      if (!result.ok) return result;
+    } else {
+      const result = removeSuggestion(room, member, action.key, isRoomHost(room, user, action.client_id));
+      if (!result.ok) return result;
+    }
+    return { ok: true, room: getRoomPublicData(room) };
+  }
+
   // «У меня грузится / готово» — от любого участника, без прав на управление
   if (action.type === "buffering") {
     const { member: m, error } = actingMember(room, user, action);
     if (error) return { ok: false, error };
     if (m) {
-      const b = Boolean(action.buffering);
-      if (Boolean(m.buffering) !== b) {
+      const wasWatching = m.watching;
+      if (typeof action.watching === "boolean") m.watching = action.watching;
+      const watchingChanged = wasWatching !== m.watching;
+      const b = m.watching !== false && Boolean(action.buffering);
+      const bufferingChanged = Boolean(m.buffering) !== b;
+      if (bufferingChanged) {
         m.buffering = b;
         m.buffering_since = b ? Date.now() : 0;
         if (b) {
@@ -811,7 +862,12 @@ function handleRoomAction(roomId, user, action) {
           }, BUFFERING_LIMIT_MS + 100);
           t.unref?.();
         }
-        updateWaiting(room);
+      }
+      const hostClosed = watchingChanged && m.watching === false && isRoomHost(room, user, action.client_id);
+      const paused = (hostClosed || nobodyWatches(room)) && pauseRoom(room);
+      if (watchingChanged || bufferingChanged || paused) {
+        if (!paused && bufferingChanged) updateWaiting(room);
+        stopAtEnd(room);
         broadcast(roomId, "state_changed", getRoomPublicData(room));
       }
     }
@@ -848,7 +904,7 @@ function handleRoomAction(roomId, user, action) {
           const stored = variantOffsets.get(m.timeline_key, vk);
           const shift = stored != null ? stored : timelineShiftMs(d, m.duration_ms);
           if (shift !== 0) {
-            room.state.pos = Math.max(0, getEstimatedPos(room.state) + shift / 1000);
+            room.state.pos = Math.max(0, getEstimatedPos(room) + shift / 1000);
             room.state.anchor_server_ms = Date.now();
             room.state.seq++;
           }
@@ -857,7 +913,7 @@ function handleRoomAction(roomId, user, action) {
         m.timeline_key = vk;
         changed = true;
       }
-      if (changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      if (stopAtEnd(room) || changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
     return { ok: true, room: getRoomPublicData(room) };
   }
@@ -907,31 +963,34 @@ function handleRoomAction(roomId, user, action) {
   const state = room.state;
   const now = Date.now();
 
+  let queueChanged = false;
   advanceStatsSegment(room, now);
   switch (action.type) {
     case "play": {
-      const pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
+      const pos = Number.isFinite(action.pos) ? Math.max(0, action.pos) : getEstimatedPos(room, now);
       state.pos = pos;
       state.playing = true;
       state.anchor_server_ms = now;
       state.seq++;
+      if (room.members.size > 0 && nobodyWatches(room)) pauseRoom(room, now);
       break;
     }
     case "pause": {
-      state.pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
+      state.pos = Number.isFinite(action.pos) ? Math.max(0, action.pos) : getEstimatedPos(room, now);
       state.playing = false;
       state.anchor_server_ms = now;
       state.seq++;
       break;
     }
     case "seek": {
-      state.pos = Math.max(0, Number(action.pos) || 0);
+      const pos = Number(action.pos);
+      state.pos = Number.isFinite(pos) ? Math.max(0, pos) : 0;
       state.anchor_server_ms = now;
       state.seq++;
       break;
     }
     case "rate": {
-      state.pos = getEstimatedPos(state);
+      state.pos = getEstimatedPos(room, now);
       state.rate = Math.max(0.25, Math.min(3.0, Number(action.rate) || 1.0));
       state.anchor_server_ms = now;
       state.seq++;
@@ -943,8 +1002,9 @@ function handleRoomAction(roomId, user, action) {
       if (action.file != null && !file) return { ok: false, error: "Неверный формат файла." };
       finishStatsSegment(room, now);
       room.file = file; // { key, name, ad_id }
+      if (file && !room.poll && !room.spin) queueChanged = removeCurrentCandidate(room);
       startStatsSegment(room, now);
-      state.pos = 0;
+      state.pos = file && Number.isFinite(action.pos) ? Math.max(0, action.pos) : 0;
       state.playing = false;
       // Новый фильм: прежние загрузки не в счёт
       state.waiting = false;
@@ -977,11 +1037,13 @@ function handleRoomAction(roomId, user, action) {
       return { ok: false, error: `Неизвестное действие: ${action.type}` };
   }
 
+  stopAtEnd(room, now);
   const roomData = getRoomPublicData(room);
   broadcast(roomId, "state_changed", roomData);
   if (action.type === "change_file" && room.file) {
     broadcast(roomId, "refresh_library", { file: room.file });
   }
+  if (queueChanged) activityChanged(room);
   return { ok: true, room: roomData };
 }
 
@@ -1278,21 +1340,57 @@ function channelRoomOrError(roomId) {
 function suggestFile(roomId, user, file) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
+  return addSuggestion(room, user, file);
+}
+
+function sameSuggestion(a, b) {
+  if (a.key === b.key) return true;
+  if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
+  const [aRelease, aPath] = [a.key.slice(0, a.key.indexOf("|")), a.key.slice(a.key.indexOf("|") + 1)];
+  const [bRelease, bPath] = [b.key.slice(0, b.key.indexOf("|")), b.key.slice(b.key.indexOf("|") + 1)];
+  if (aRelease === bRelease) return false;
+  const aEpisode = episodeOf(aPath);
+  const bEpisode = episodeOf(bPath);
+  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:");
+  return !!aEpisode && !!bEpisode && aEpisode.season === bEpisode.season && aEpisode.episode === bEpisode.episode;
+}
+
+function addSuggestion(room, user, file) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
   const f = cleanFile(file);
   if (!f) return { ok: false, error: "Не тот файл." };
-  const same = room.candidates.find(c => c.key === f.key || (c.canonical_id && f.canonical_id && c.canonical_id === f.canonical_id));
+  if (room.file?.key === f.key) return { ok: false, error: "Этот фильм уже выбран." };
+  const poster = typeof file.poster === "string" && file.poster.length <= 500 &&
+    /^(?:\/api\/poster\/img\/(?:[\w.-]+|w(?:185|342|500|1280)\/[\w-]+\.(?:jpg|png|webp))|[\w.-]+\.(?:jpg|jpeg|png|webp))$/i.test(file.poster)
+    ? file.poster : null;
+  const year = Number(file.year);
+  const validYear = Number.isInteger(year) && year >= 1888 && year <= 2100;
+  const same = room.candidates.find(c => sameSuggestion(c, f));
   if (same) {
+    let changed = false;
+    if (!same.canonical_id && f.canonical_id) {
+      same.canonical_id = f.canonical_id;
+      changed = true;
+    }
+    if (!same.poster && poster) {
+      same.poster = poster;
+      changed = true;
+    }
+    if (!same.year && validYear) {
+      same.year = year;
+      changed = true;
+    }
     // тот же фильм в другом релизе: пополняем список пресетов, чтобы голосующий мог выбрать любой
     if (f.variants) {
       const have = new Set((same.variants || []).map(v => v.key));
       const extra = f.variants.filter(v => !have.has(v.key));
       if (extra.length) {
         same.variants = [...(same.variants || []), ...extra].slice(0, MAX_VARIANTS);
-        activityChanged(room);
+        changed = true;
       }
     }
+    if (changed) activityChanged(room);
   } else {
     if (room.candidates.length >= MAX_CANDIDATES) return { ok: false, error: `Не больше ${MAX_CANDIDATES} фильмов в списке.` };
     const cand = {
@@ -1302,13 +1400,11 @@ function suggestFile(roomId, user, file) {
       by_name: user.name,
       at: Date.now()
     };
+    if (user.id === "shared" || user.id === "guest") cand.by_key = clientKey(user.client_id);
     if (f.canonical_id) cand.canonical_id = f.canonical_id;
     if (f.edition) cand.edition = f.edition;
-    if (typeof file.poster === "string" && (/^\/api\/poster\/img\/[a-zA-Z0-9_\-\.]+$/.test(file.poster) || /^[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp)$/i.test(file.poster))) {
-      cand.poster = file.poster.slice(0, 500);
-    }
-    const yr = Number(file.year);
-    if (Number.isInteger(yr) && yr >= 1888 && yr <= 2100) cand.year = yr;
+    if (poster) cand.poster = poster;
+    if (validYear) cand.year = year;
     if (typeof file.original === "string" && file.original.trim()) {
       cand.original = file.original.trim().slice(0, 200);
     }
@@ -1323,14 +1419,30 @@ function suggestFile(roomId, user, file) {
 function unsuggestFile(roomId, user, key) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
+  return removeSuggestion(room, user, key, isRoomHost(room, user, null));
+}
+
+function removeSuggestion(room, user, key, isHost) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
-  const c = room.candidates.find(x => x.key === key);
-  if (!c) return { ok: true };
-  if (c.by !== user.id && !isRoomHost(room, user, null)) return { ok: false, error: "Убрать фильм может тот, кто его предложил, или ведущий." };
-  room.candidates = room.candidates.filter(x => x !== c);
+  const index = room.candidates.findIndex(c => c.key === key);
+  if (index < 0) return { ok: true };
+  const candidate = room.candidates[index];
+  const byDevice = candidate.by === "shared" || candidate.by === "guest";
+  const isAuthor = byDevice
+    ? candidate.by_key && candidate.by_key === clientKey(user.client_id)
+    : candidate.by === user.id;
+  if (!isHost && !isAuthor) return { ok: false, error: "Убрать фильм может тот, кто его предложил, или ведущий." };
+  room.candidates.splice(index, 1);
   activityChanged(room);
   return { ok: true };
+}
+
+function removeCurrentCandidate(room) {
+  const index = room.candidates.findIndex(c => c.key === room.file?.key);
+  if (index < 0) return false;
+  room.candidates.splice(index, 1);
+  return true;
 }
 
 function startPoll(roomId, user, ms = POLL_MS) {
@@ -1389,6 +1501,8 @@ function finishPoll(room) {
   if (win) {
     room.candidates = [];
     handleRoomAction(room.id, { id: room.host_id }, { type: "change_file", file: cleanFile(win.candidate), client_id: room.host_client_id });
+  } else {
+    removeCurrentCandidate(room);
   }
   broadcast(room.id, "poll_result", win ? { key: win.candidate.key, name: win.candidate.name, votes: win.votes } : { key: null });
   activityChanged(room);
@@ -1439,7 +1553,7 @@ function finishSpin(room) {
   return win || null;
 }
 
-// Ведущий передумал, пока крутится барабан: фильм не включается, список остаётся. Страницы останавливают барабан
+// Ведущий передумал, пока крутится барабан: рулетка не включает фильм. Страницы останавливают барабан
 // по событию spin_cancelled (просто spin: null приходит и при обычном итоге — его барабан должен доиграть)
 function cancelSpin(roomId, user) {
   const { room, error } = channelRoomOrError(roomId);
@@ -1448,6 +1562,7 @@ function cancelSpin(roomId, user) {
   if (room.spin) {
     clearTimeout(room.spin.timer);
     room.spin = null;
+    removeCurrentCandidate(room);
     broadcast(room.id, "spin_cancelled", {});
     activityChanged(room);
   }
@@ -1461,6 +1576,7 @@ function cancelPoll(roomId, user) {
   if (room.poll) {
     clearTimeout(room.poll.timer);
     room.poll = null;
+    removeCurrentCandidate(room);
     activityChanged(room);
   }
   return { ok: true };

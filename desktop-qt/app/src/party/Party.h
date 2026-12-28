@@ -35,7 +35,9 @@ class Party : public QObject, public core::PartyLink {
     Q_PROPERTY(bool waiting READ waiting NOTIFY changed)
     Q_PROPERTY(QVariantList members READ members NOTIFY changed)
     Q_PROPERTY(QString currentWatchNotes READ currentWatchNotes NOTIFY changed)
-    Q_PROPERTY(QVariantList candidateWatchNotes READ candidateWatchNotes NOTIFY changed)
+    Q_PROPERTY(QVariantList queueEntries READ queueEntries NOTIFY changed)
+    Q_PROPERTY(bool pollActive READ pollActive NOTIFY changed)
+    Q_PROPERTY(bool spinActive READ spinActive NOTIFY changed)
     Q_PROPERTY(int memberCount READ memberCount NOTIFY changed)
     Q_PROPERTY(QString followed READ followed WRITE setFollowed NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -63,7 +65,9 @@ public:
     bool waiting() const { return m_room.state.waiting; }
     QVariantList members() const;
     QString currentWatchNotes() const;
-    QVariantList candidateWatchNotes() const;
+    QVariantList queueEntries() const;
+    bool pollActive() const { return m_room.pollActive; }
+    bool spinActive() const { return m_room.spinActive; }
     int memberCount() const { return int(m_room.members.size()); }
     const QList<core::PartyMember> &memberList() const { return m_room.members; }
     QString myKey() const { return m_myKey; }
@@ -73,24 +77,33 @@ public:
     QString error() const { return m_error; }
 
     Q_INVOKABLE void create();
+    void create(const std::optional<core::PartyFileRef> &file);
     Q_INVOKABLE void join(const QString &code);
-    /// Ссылка suslik://room/<код> (Discord Activity): войти в эту комнату (из другой — выйдя), гостю — сразу фильм
-    /// ведущего, и показать страницу «Вместе» (roomLinkOpened).
+    /// Ссылка suslik://room/<код> (Discord Activity): войти в комнату и показать страницу «Вместе».
     void openLink(const QString &link);
     Q_INVOKABLE void leave();
+    Q_INVOKABLE void startCurrentFilm();
+    Q_INVOKABLE void suggest(const QString &key, const QString &name, const QString &canonicalId = {},
+                             const QString &poster = {}, int year = 0);
+    Q_INVOKABLE void removeSuggestion(const QString &key);
+    Q_INVOKABLE void transferHost(const QString &userId, const QString &key);
     /// Где комната сейчас, мс (по якорю сервера и откалиброванным часам).
     Q_INVOKABLE qint64 roomMs() const { return targetMs(); }
     QString playbackStatus() const;
-    Q_INVOKABLE QString playbackTime() const;
+    Q_INVOKABLE QString playbackTime(qint64 positionMs, qint64 lengthMs) const;
+    Q_INVOKABLE QString playbackController(const QString &hostName) const;
     /// Кто ведущий, для подсказок плеера: имя или «Создатель комнаты».
     QString hostWho() const;
 
     /// Ведущий ставит фильм в комнату (на паузе в начале, как делает сервер); его плеер её запустит.
     void putFilm(const core::PartyFileRef &f);
+    void selectFilm(const core::PartyFileRef &file, qint64 startMs);
     /// Плееры, показывающие фильм комнаты здесь (PartySync).
     int watching = 0;
+    void playerOpened();
     /// Ведущий закрыл фильм: через 1,5 с, если никто его здесь не показывает, комната остаётся без фильма.
     void closeIfNobodyWatches();
+    void finishPlaybackOnQuit();
 
     // core::PartyLink
     core::PartyState state() const override { return m_room.state; }
@@ -103,6 +116,7 @@ public:
     void pause(qint64 posMs) override { action(core::PartyProtocol::pause(posMs)); }
     void seek(qint64 posMs) override { if (canSeek()) action(core::PartyProtocol::seek(posMs)); }
     void reportBuffering(bool loading) override;
+    void reportWatching(bool open);
     void sendVariantChange(const QString &variantKey);
     /// Свой вариант и длина его раздачи, когда плеер её узнал (PartySync): тот же ключ и длина повторно не шлются.
     /// variant — описание раздачи, которой нет в списке комнаты (гость добавил свою).
@@ -111,9 +125,15 @@ public:
     qint64 hostDurationMs() const;
     /// Раздача, которую сейчас смотрит ведущий (иначе — фильм комнаты).
     QString hostVariantKey() const;
-    /// Насколько своя раздача myKey (длиной myDurationMs) сдвинута от раздачи ведущего: сохранённая подстройка пары,
-    /// иначе разница длин. Ведущему — 0.
+    /// Есть ли сохранённая (или ожидающая отправки) подстройка времени для пары (ведущий, myKey).
+    bool hasSavedOffset(const QString &myKey) const;
+    /// Предлагаемый сдвиг по разнице длин раздач, мс (0 — не отличается или мы ведущий).
+    qint64 suggestedShiftFor(const QString &myKey, qint64 myDurationMs) const;
+    /// Насколько своя раздача myKey (длиной myDurationMs) сдвинута от раздачи ведущего: только сохранённая
+    /// подстройка пары (иначе 0 — без автоскачка). Ведущему — 0.
     qint64 shiftFor(const QString &myKey, qint64 myDurationMs) const;
+    /// Гость задаёт точный сдвиг своей раздачи относительно ведущего: сразу здесь, на сервере — для пары раздач.
+    void setShift(const QString &myKey, qint64 offsetMs);
     /// Гость двигает свою раздачу относительно ведущего на deltaMs: сразу здесь, на сервере — для пары раздач.
     void nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs);
     /// Приглушение, когда говорят в Discord: множитель громкости фильма (1 — как есть). Вне комнаты — 1.
@@ -121,6 +141,8 @@ public:
 
 signals:
     void changed();
+    void queueActionFailed(const QString &message);
+    void suggestionAdded();
     /// Вошли по ссылке из Discord: окну — открыть «Вместе» (ведущему — и фильм комнаты, если он уже выбран).
     void roomLinkOpened();
     /// Сервер комнаты сообщил о смене фильма: обновить медиатеку
@@ -131,11 +153,14 @@ signals:
     void kicked();
 
 private:
-    using Done = std::function<void(const core::ApiResult &)>;
-    void timedGet(const QString &path, Done done);
-    void timedPost(const QString &path, const QJsonObject &body, Done done);
-    void sample(qint64 t0, const core::ApiResult &r);
-    void enter(const core::RoomUpdate &u);
+    Q_SIGNAL void outboxDrained();
+    void closeUnwatchedFilm();
+    void sendPlayerStatus();
+    using TimedDone = std::function<void(const core::ApiResult &, qint64)>;
+    void timedPost(const QString &path, const QJsonObject &body, TimedDone done);
+    void sampleRoomClock(int remaining);
+    void stopClockSync();
+    void enter(const core::RoomUpdate &u, qint64 t0);
     void startStream(const QString &id);
     void stopStream();
     void retryStream(const QString &id);
@@ -149,6 +174,7 @@ private:
     void noteDuck();
     void scheduleVoice();
     void action(const QJsonObject &body);
+    void enqueueAction(const QJsonObject &body);
     void pump();
     void setRoom(const core::PartyRoom &r) { m_room = r; emit changed(); }
     void finishRun(const QString &error);
@@ -170,6 +196,9 @@ private:
     QString m_notice, m_followed;
     std::optional<QString> m_startedByMe;
     bool m_reportedBuffering = false;
+    bool m_playerWatching = false;
+    QTimer m_closeFilmTimer;
+    QString m_closingFilm;
     /// Что уже сообщили комнате о своём варианте: ключ, длина и фильм комнаты в тот момент.
     QString m_sentVariant, m_sentVariantFile;
     qint64 m_sentDuration = 0;
@@ -187,6 +216,7 @@ private:
     int m_failures = 0;
     int m_streamGen = 0;
     QTimer m_clockTimer;
+    int m_clockGen = 0;
     /// Запросы участников к RuTracker через этот ПК (с его cookie): поиск и .torrent — не чаще, чем живой человек.
     core::Safety::RateLimit m_remoteSearches{10, 10 * 60 * 1000};
     core::Safety::RateLimit m_remoteTorrents{5, 10 * 60 * 1000};

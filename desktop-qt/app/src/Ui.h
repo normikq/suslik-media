@@ -32,6 +32,7 @@ public:
     Q_INVOKABLE void openUrl(const QString &url) const;
     Q_INVOKABLE void copy(const QString &text) const;
     Q_INVOKABLE QString paste() const;
+    Q_INVOKABLE void setPartyNotificationSound(bool playing) const;
     /// Хранилище "ui" (вид, свёрнутая панель и др.) для QML.
     Q_INVOKABLE QString setting(const QString &key, const QString &def = {}) const;
     Q_INVOKABLE void setSetting(const QString &key, const QString &value) const;

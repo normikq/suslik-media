@@ -15,8 +15,7 @@ Item {
     readonly property alias model: lp
     signal versionsRequested(string title, var ids)
 
-    // меню фильма по правой кнопке — одно на страницу: плитка или строка подставляет свой фильм перед показом
-    signal togetherRequested()
+    signal togetherRequested(var magnetId, string path)
     function focusSearch() {
         if (mine && mineTab === 1) { historySection.focusSearch(); return }
         if (mine && mineTab === 2) { ratingsSection.focusSearch(); return }
@@ -346,7 +345,7 @@ Item {
                 page: lp
                 visible: !v.mine && lp.query.trim() === "" && lp.category === 0 && shown
                 compact: v.height < 870
-                onTogetherRequested: v.togetherRequested()
+                onTogetherRequested: (id, path) => v.togetherRequested(id, path)
             }
 
             // вид, сортировка, «только готовые» — одним меню справа
@@ -414,7 +413,6 @@ Item {
                             required property string modelData
                             text: Ui.tx(modelData)
                             active: lp.category === index
-                            enabled_: !party.guest
                             onClicked: lp.category = index
                         }
                     }

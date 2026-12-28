@@ -5,7 +5,7 @@ import QtQuick
 Item {
     id: b
     property var page
-    signal togetherRequested()
+    signal togetherRequested(var magnetId, string path)
     readonly property var entries: page ? page.continueEntries : []
     property var chosen: null
     property var lastShown: null
@@ -211,7 +211,8 @@ Item {
                         height: 46
                         text: Ui.tx("party.smotret_vmeste")
                         visible: frame.textW >= 394
-                        onClicked: b.togetherRequested()
+                        enabled_: b.shown && !!b.e && !party.busy
+                        onClicked: b.togetherRequested(b.e.id, b.e.path)
                     }
                 }
             }

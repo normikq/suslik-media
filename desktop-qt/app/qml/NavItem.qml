@@ -42,7 +42,7 @@ Btn {
         id: ic
         x: n.iconInset
         anchors.verticalCenter: parent.verticalCenter
-        name: n.icon; size: 18
+        name: n.icon; size: 20
         color: n.active && n.enabled_ ? Theme.accentHover : n.fg
     }
     Item {
@@ -63,7 +63,7 @@ Btn {
                 color: n.fg
                 font.family: Theme.onest
                 font.weight: Font.Normal
-                font.pixelSize: 13
+                font.pixelSize: 14
                 elide: Text.ElideRight
             }
             Text {
@@ -71,7 +71,7 @@ Btn {
                 width: parent.width
                 text: n.note
                 color: n.active ? "#C7FFFFFF" : Theme.dim
-                font.family: Theme.onest; font.pixelSize: 11
+                font.family: Theme.onest; font.pixelSize: 12
                 elide: Text.ElideRight
             }
         }
@@ -89,7 +89,7 @@ Btn {
             anchors.centerIn: parent
             text: n.badgeCount
             color: n.fg
-            font.family: Theme.onest; font.pixelSize: 11; font.weight: Font.DemiBold
+            font.family: Theme.onest; font.pixelSize: 12; font.weight: Font.DemiBold
         }
     }
 }

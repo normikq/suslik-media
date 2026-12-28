@@ -8,7 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +51,7 @@ object Party {
     val file get() = room.file
     val state get() = room.state
     val members get() = room.members
+    val activity get() = room.activity
     var connected by mutableStateOf(false)
         private set
     /** Why the app left the room by itself (shown on the room page until the next create / join). */
@@ -71,7 +74,7 @@ object Party {
         private set
     /** Only the host picks the film, pauses and seeks for everyone (the server checks it too). */
     val isHost get() = room.isHost(myUserId, myKey)
-    /** In a room, not its host: the library is closed, the room's film plays (see MainActivity). */
+    /** A room member who does not control shared playback. */
     val isGuest get() = inRoom && !isHost
     fun isCreator(m: PartyMember) = room.isCreator(m)
     val canControl get() = inRoom && isHost
@@ -95,13 +98,27 @@ object Party {
     /** I have just put this film into the room: my player starts the room from its own place (PartySyncEngine). */
     @Volatile var startedByMe: String? = null
 
-    /** The room's file a guest's app has already opened by itself (MainActivity): closed by the guest — not opened again. */
-    var followed by mutableStateOf<String?>(null)
-    /** Watch keys of the open player's playlist (PlayerPartySync; empty — no player): the host's next episode there needs no new player. */
-    var playingKeys by mutableStateOf<List<String>>(emptyList())
+    var acknowledgedFilms by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var playerHandlingFile by mutableStateOf<String?>(null)
+
+    @Synchronized fun acknowledgeFilm(key: String) {
+        if (file?.key == key && key !in acknowledgedFilms) acknowledgedFilms = acknowledgedFilms + key
+    }
+
+    private fun resetFilmNotices() {
+        acknowledgedFilms = emptySet()
+        playerHandlingFile = null
+    }
 
     /** Players showing the room's film here (PlayerActivity): when the host closes the last one, the room pauses. */
     @Volatile var watching = 0
+    private var closeFilmJob: Job? = null
+
+    fun playerOpened() {
+        watching++
+        closeFilmJob?.cancel()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var stream: Job? = null
@@ -126,9 +143,10 @@ object Party {
 
     suspend fun create(): String? = entering.withLock {
         try {
-            val res = timed { Api.post(PartyProtocol.ROOMS, PartyProtocol.createBody(clientId), repeatable = false) }
+            val t0 = mono()
+            val res = Api.post(PartyProtocol.ROOMS, PartyProtocol.createBody(clientId), repeatable = false)
             myUserId = PartyProtocol.hostIdOf(res) // the creator is the host
-            enter(roomOf(res))
+            enter(roomOf(res), t0)
             null
         } catch (e: Exception) { Api.describe(e) }
     }
@@ -139,40 +157,39 @@ object Party {
         val id = PartyProtocol.normalizeCode(code)
         if (id.isEmpty()) return tr("party.vvedite_kod")
         return try {
-            val res = timed { Api.post(PartyProtocol.joinPath(id), PartyProtocol.joinBody(clientId)) }
+            val t0 = mono()
+            val res = Api.post(PartyProtocol.joinPath(id), PartyProtocol.joinBody(clientId))
             PartyProtocol.memberIdOf(res)?.let { myUserId = it }
-            enter(roomOf(res))
+            enter(roomOf(res), t0)
             null
         } catch (e: Exception) { Api.describe(e) }
     }
 
     /**
      * suslik://room/<код> из Discord Activity: в эту комнату (из прежней — сначала выйдя: сервер не пускает одно устройство
-     * в две). Гостю фильм ведущего откроется сам (без «Смотреть вместе»). null — получилось, иначе текст ошибки.
+     * в две). Гость получает приглашение посмотреть фильм ведущего. null — получилось, иначе текст ошибки.
      */
     suspend fun openLink(link: String): String? = entering.withLock { openLinkNow(link) }
 
     private suspend fun openLinkNow(link: String): String? {
         val id = PartyProtocol.roomFromLink(link) ?: return null
         AppLog.write("[party] link to room $id")
-        if (roomId == id) { followed = null; return null }
+        if (roomId == id) return null
         roomId?.let { old ->
             stopStream()
-            roomId = null; startedByMe = null; followed = null
+            roomId = null; startedByMe = null; resetFilmNotices()
             synchronized(this) { room = PartyRoom() }
             reportedBuffering = false
             sentVariant = null
             runCatching { Api.post(PartyProtocol.leavePath(old), PartyProtocol.leaveBody(clientId)) }
         }
-        val error = joinNow(id)
-        if (error == null) followed = null
-        return error
+        return joinNow(id)
     }
 
     fun leave() {
         val id = roomId ?: return
         stopStream()
-        roomId = null; startedByMe = null; followed = null
+        roomId = null; startedByMe = null; resetFilmNotices()
         synchronized(this) { room = PartyRoom(); voice.clearSpeakers(); voiceTimer?.cancel(); noteDuck() }
         reportedBuffering = false
         sentVariant = null
@@ -187,14 +204,37 @@ object Party {
         action(PartyProtocol.changeFile(f))
     }
 
+    fun selectFilm(file: PartyFileRef, startMs: Long) {
+        if (!canControl) return
+        startedByMe = null
+        action(PartyProtocol.changeFile(file).put("pos", startMs / 1000.0))
+    }
+
+    fun startCurrentFilm(watchKey: String?) {
+        if (canControl && !state.playing) startedByMe = watchKey
+    }
+
+    suspend fun suggest(file: PartyFileRef, poster: String?, year: Int?) {
+        val id = roomId ?: return
+        val entry = PartyProtocol.fileJson(file)
+        if (poster != null) entry.put("poster", poster)
+        if (year != null) entry.put("year", year)
+        val body = PartyProtocol.withClient(JSONObject().put("type", "suggest").put("file", entry), clientId)
+        val result = Api.post(PartyProtocol.actionPath(id), body)
+        if (roomId == id) PartyProtocol.roomOf(result)?.let(::apply)
+    }
+
     /**
      * The host closed the film: the room is left without it, and the guests' players close too. A moment later and only
      * if no player shows it by then: re-creating the player (rotation) or opening the next film is not closing.
      */
     fun closeIfNobodyWatches() {
-        scope.launch {
+        val id = roomId ?: return
+        val key = file?.key ?: return
+        closeFilmJob?.cancel()
+        closeFilmJob = scope.launch(Dispatchers.Main.immediate) {
             delay(1500)
-            if (watching != 0 || !inRoom || !isHost || file == null) return@launch
+            if (watching != 0 || roomId != id || !isHost || file?.key != key) return@launch
             AppLog.write("[party] host closed the film: the room has none now")
             synchronized(this@Party) { room = room.clearFile() }
             action(PartyProtocol.closeFile())
@@ -214,26 +254,46 @@ object Party {
                     // My own change comes back at once (the stream may be a moment later)
                     if (roomId == id) PartyProtocol.roomOf(res)?.let { apply(it) }
                 } catch (e: Exception) {
-                    AppLog.write("[party] action ${body.optString("type")} failed: ${Api.describe(e)}")
+                    AppLog.write(ru.suslikovanora.media.core.playbackError(
+                        "room action ${body.optString("type")}", (e as? Api.HttpError)?.code, e.message ?: Api.describe(e)
+                    ))
                     // The account went to another device: this one is out, its commands must not move the room
                     if (e is Api.HttpError && e.code == 403 && roomId == id) {
                         leave(); notice = tr("party.vhod_bolshe_ne_deystvuet"); kickedTick++
                     }
-                    if (body.optString("type") == "change_file") synchronized(this@Party) { room = room.fileRejected() }
+                    if (body.optString("type") == "change_file" && roomId == id) {
+                        if (body.has("pos")) notice = Api.describe(e)
+                        else synchronized(this@Party) { room = room.fileRejected() }
+                    }
                 }
             }
         }
     }
 
     @Volatile private var reportedBuffering = false
+    private var playerWatching = false
+
+    @Synchronized fun reportWatching(open: Boolean) {
+        if (playerWatching == open) return
+        playerWatching = open
+        if (!open) reportedBuffering = false
+        sendPlayerStatus()
+    }
+
+    private fun sendPlayerStatus() {
+        val id = roomId ?: return
+        if (!connected) return
+        val body = PartyProtocol.buffering(reportedBuffering).put("watching", playerWatching)
+        outbox.trySend(id to PartyProtocol.withClient(body, clientId))
+    }
 
     /** «My player is loading» / «ready»: while anyone is loading the room waits (any member may say it). */
-    fun reportBuffering(loading: Boolean) {
-        val id = roomId ?: return
+    @Synchronized fun reportBuffering(loading: Boolean) {
+        if (roomId == null) return
         if (loading == reportedBuffering) return
         reportedBuffering = loading
         AppLog.write("[party] ${if (loading) "loading: the room waits" else "ready"}")
-        outbox.trySend(id to PartyProtocol.withClient(PartyProtocol.buffering(loading), clientId))
+        sendPlayerStatus()
     }
 
     fun sendVariantChange(variantKey: String) {
@@ -277,44 +337,50 @@ object Party {
 
     /** A request whose answer carries `server_time`: one more sample for the clock. */
     private suspend fun timed(call: suspend () -> JSONObject): JSONObject {
+        val context = currentCoroutineContext()
+        context.ensureActive()
         val t0 = mono()
         val res = call()
-        val t1 = mono()
         val st = PartyProtocol.roomOf(res)?.serverTime ?: 0L
-        if (st > 0L) clock.addSample(t0, t1, st)
+        synchronized(this) {
+            context.ensureActive()
+            if (st > 0L) clock.addSample(t0, mono(), st)
+        }
         return res
     }
 
     private fun roomOf(res: JSONObject): RoomUpdate =
         PartyProtocol.roomOf(res)?.takeIf { it.id != null } ?: throw java.io.IOException(tr("party.server_ne_prislal_komnatu"))
 
-    private suspend fun enter(update: RoomUpdate) {
+    @Synchronized private fun enter(update: RoomUpdate, t0: Long) {
         stopStream()
-        notice = null; followed = null
+        notice = null; resetFilmNotices()
         clock.reset()
+        if (update.serverTime > 0L) clock.addSample(t0, mono(), update.serverTime)
         reportedBuffering = false
         sentVariant = null
         // A fresh snapshot: another room's seq must not hide this one's state
-        synchronized(this) { room = PartyRoom().merge(update) }
-        // Joining by code does not start the film already in the room: «Смотреть вместе» opens it; the host's next one opens by itself
-        followed = room.file?.key
+        playerWatching = false
+        room = PartyRoom().merge(update)
         val id = update.id!!
         roomId = id
-        // A few more clock samples: the shortest round trip wins
-        repeat(3) { runCatching { timed { Api.get(PartyProtocol.roomPath(id)) } } }
         startStream(id)
-        // While in the room, a clock sample once a minute: a guest sends nothing, and clocks drift over hours of watching
-        clockJob?.cancel()
+        val path = PartyProtocol.roomPath(id)
         clockJob = scope.launch {
-            while (isActive && roomId == id) {
+            // Refine the clock in the background, then keep it in sync during playback.
+            repeat(3) { runCatching { timed { Api.get(path) } } }
+            while (isActive) {
                 delay(PartyClock.RESAMPLE_MS)
-                if (roomId == id) runCatching { timed { Api.get(PartyProtocol.roomPath(id)) } }
+                runCatching { timed { Api.get(path) } }
             }
         }
     }
     private var clockJob: Job? = null
 
-    @Synchronized private fun apply(update: RoomUpdate) { room = room.merge(update) }
+    @Synchronized private fun apply(update: RoomUpdate) {
+        room = room.merge(update)
+        if (room.file == null) resetFilmNotices()
+    }
 
     private fun startStream(id: String) {
         stream = scope.launch {
@@ -336,7 +402,7 @@ object Party {
                                 leave(); notice = tr("party.vhod_bolshe_ne_deystvuet"); kickedTick++; return@launch
                             }
                         }
-                        if (!res.isSuccessful) throw java.io.IOException("HTTP ${res.code}")
+                        if (!res.isSuccessful) throw Api.HttpError(res.code, res.body?.string().orEmpty())
                         connected = true; failures = 0
                         val src = res.body?.source() ?: throw java.io.IOException("no body")
                         while (isActive && roomId == id) {
@@ -348,7 +414,7 @@ object Party {
                     }
                 } catch (e: Exception) {
                     if (!isActive || roomId != id) break
-                    AppLog.write("[party] stream: ${e.message}")
+                    AppLog.write(ru.suslikovanora.media.core.playbackError("room SSE", (e as? Api.HttpError)?.code, e.message))
                 }
                 connected = false
                 delay((1000L shl failures.coerceAtMost(4)).coerceAtMost(15_000L)); failures++
@@ -356,7 +422,8 @@ object Party {
         }
     }
 
-    private fun stopStream() {
+    @Synchronized private fun stopStream() {
+        clockJob?.cancel(); clockJob = null
         stream?.cancel(); stream = null
         runCatching { streamCall?.cancel() }; streamCall = null
         connected = false
@@ -377,6 +444,8 @@ object Party {
             return
         }
         room = room.reduce(e)
+        if (e is PartyEvent.Init) sendPlayerStatus()
+        if (room.file == null) resetFilmNotices()
     }
 
     @Synchronized private fun onVoice(u: VoiceUpdate) {

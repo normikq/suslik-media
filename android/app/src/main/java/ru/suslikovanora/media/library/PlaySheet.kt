@@ -4,6 +4,7 @@ import ru.suslikovanora.media.ui.focusRing
 import ru.suslikovanora.media.core.*
 
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -33,6 +34,7 @@ import ru.suslikovanora.media.ui.ChevronDownIcon
 import ru.suslikovanora.media.ui.CloseCrossIcon
 import ru.suslikovanora.media.ui.HeartIcon
 import ru.suslikovanora.media.ui.PlayTriangle
+import ru.suslikovanora.media.ui.PeopleIcon
 import ru.suslikovanora.media.ui.ReplayIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,24 +65,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
-import ru.suslikovanora.media.core.audio.CustomAudio
-import ru.suslikovanora.media.core.audio.CustomTrack
 import ru.suslikovanora.media.net.Api
+import ru.suslikovanora.media.net.PlaybackApi
+import ru.suslikovanora.media.core.PlaybackLinks
+import ru.suslikovanora.media.core.party.PartyFileRef
+import ru.suslikovanora.media.party.Party
+import kotlinx.coroutines.CancellationException
 import ru.suslikovanora.media.ui.Onest
 import ru.suslikovanora.media.ui.Sm
 import ru.suslikovanora.media.ui.Unbounded
-import java.net.URLEncoder
 import ru.suslikovanora.media.tr
 
 /** Everything the player needs: stream, title, optional season playlist, sidecar subtitles, progress keys. */
 data class PlayRequest(
     val url: String,
     val title: String,
-    val playlist: String?,
+    val playlistRequest: String?,
     val subUrls: List<String>,
     val watchKeys: List<String>,
     val audioUrls: List<String> = emptyList(),
@@ -88,8 +90,6 @@ data class PlayRequest(
     val fromStart: Boolean = false,
     /** The playlist's other episodes' subtitles and voice-overs (JSON, see [episodeSidesJson]); the player signs them. */
     val episodeSides: String? = null,
-    /** Uploaded voice-overs: `{"<signed url>": {"title", "offsetMs"}}` (see player's CustomAudioInfo). */
-    val customAudio: String? = null,
     /** Watch key of the chosen episode ([watchKeys] is the whole season); null — the first of [watchKeys]. */
     val watchKey: String? = null,
     /** The playlist is the films of a collection (shared isCollection): the player says «Фильмы», not «Серии». */
@@ -102,7 +102,8 @@ data class PlayRequest(
     val roomTitles: List<String> = emptyList(),
     /** Варианты качества фильма/серии */
     val variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
-    val canonicalId: String? = null
+    val canonicalId: String? = null,
+    val series: Boolean = false
 )
 
 /**
@@ -142,13 +143,23 @@ fun PlaySheet(
     initial: PlayTarget,
     store: LibraryStore,
     onDismiss: () -> Unit,
-    /** Set: no choice at all — a room's guest opens the host's file at the host's place as soon as the links are ready. */
+    /** After «Смотреть вместе», start at the room's position once the links are ready. */
     autoStartMs: (() -> Long)? = null,
+    onRoomFilmSelected: () -> Unit = onDismiss,
     onPlay: (PlayRequest) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val roomCard = autoStartMs == null && Party.inRoom
+    val hostCard = roomCard && Party.isHost
+    val guestCard = roomCard && Party.isGuest
+    val queueLock = when {
+        Party.activity.poll != null -> tr("party.room_poll_active")
+        Party.activity.spin != null -> tr("party.room_spin_active")
+        else -> null
+    }
+    var suggesting by remember { mutableStateOf(false) }
 
     val initialItem = store.items.firstOrNull { it.m.id == initial.magnetId }
     val releases = remember(initial.magnetId, initialItem, store.items, store.posterVersion, autoStartMs != null) {
@@ -193,13 +204,9 @@ fun PlaySheet(
 
     var sub by remember(target) { mutableStateOf(tr("play.gotovim")) }
     var mirror by remember(target) { mutableStateOf<String?>(null) }
-    var playlist by remember(target) { mutableStateOf<String?>(null) }
-    var preparingPlaylist by remember(target) { mutableStateOf(false) }
-    var preparingExtras by remember(target) { mutableStateOf(false) }
     var subUrls by remember(target) { mutableStateOf<List<String>>(emptyList()) }
     var audioUrls by remember(target) { mutableStateOf<List<String>>(emptyList()) }
-    var customByPath by remember(target) { mutableStateOf<Map<String, List<CustomTrack>>>(emptyMap()) }
-    // Links, side files and the playlist are all fetched (or failed): what «Смотреть» waits for
+    val isSeries = series != null && !isColl || item?.m?.aiTitle?.canonicalId?.startsWith("s:") == true
     var prepared by remember(target) { mutableStateOf(false) }
     fun matchingFileInVersion(ver: LibraryItem, targetEp: Pair<Int, Int>?): MFile? {
         if (targetEp != null) {
@@ -209,6 +216,7 @@ fun PlaySheet(
             }
             return ver.m.files.find { !it.isFolder && episodePair(it.path) == targetEp }
         }
+        if (isSeries || isColl || ver.playable is Playable.Series) return null
         return (ver.playable as? Playable.Movie)?.file ?: mainVideo(ver.m)
     }
     // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
@@ -219,10 +227,7 @@ fun PlaySheet(
         if (direct != null) direct
         else {
             val versions = store.versionsOf(target.magnetId)
-            val targetEp = if (series != null && !isColl) {
-                series.seasons.firstNotNullOfOrNull { s -> s.items.find { it.file.path == target.file.path }?.let { s.season to it.episode } }
-                    ?: episodePair(target.file.path)
-            } else episodePair(target.file.path)
+            val targetEp = episodePair(target.file.path)
             var sibPos: Long? = null
             for (ver in versions) {
                 if (ver.m.id == target.magnetId) continue
@@ -232,7 +237,7 @@ fun PlaySheet(
                     if (p >= 5_000L) { sibPos = p; break }
                 }
             }
-            sibPos ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId)
+            sibPos ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId, isSeries || isColl)
                 ?.takeIf { it.pos >= 5_000L && !(it.len > 0L && it.pos > it.len - 15_000L) }?.pos
         }
     }
@@ -240,10 +245,7 @@ fun PlaySheet(
         val wk = watchKey(target.magnetId, target.file)
         store.watchInfo(wk) ?: run {
             val versions = store.versionsOf(target.magnetId)
-            val targetEp = if (series != null && !isColl) {
-                series.seasons.firstNotNullOfOrNull { s -> s.items.find { it.file.path == target.file.path }?.let { s.season to it.episode } }
-                    ?: episodePair(target.file.path)
-            } else episodePair(target.file.path)
+            val targetEp = episodePair(target.file.path)
             var best: WatchInfo? = null
             for (ver in versions) {
                 if (ver.m.id == target.magnetId) continue
@@ -253,10 +255,11 @@ fun PlaySheet(
                     if (w != null && (best == null || w.at > best.at)) best = w
                 }
             }
-            best ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId)?.let { WatchInfo(it.pos, it.len, it.at) }
+            best ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId, isSeries || isColl)?.let { WatchInfo(it.pos, it.len, it.at) }
         }
     }
     var fromStart by remember(target) { mutableStateOf(false) }
+    var personalResume by remember(target, guestCard) { mutableStateOf(false) }
 
     val sheetQueries = remember(item, target.file.path, isColl) {
         if (item != null && isColl) continueItemPosterQueries(item, target.file) else item?.posterQueries.orEmpty()
@@ -266,49 +269,25 @@ fun PlaySheet(
     LaunchedEffect(target.magnetId, target.file.path) {
         if (item == null) return@LaunchedEffect
         if (poster == null) poster = store.poster(sheetQueries)
-        if (hero == null) hero = store.hero(sheetQueries)
+        if (hero?.hasCurrentSchema != true) store.hero(sheetQueries)?.let { hero = it }
     }
 
-    LaunchedEffect(target) {
+    val needMirror = !hostCard
+    LaunchedEffect(target, needMirror) {
+        if (!needMirror || prepared) return@LaunchedEffect
         val link = target.file.link
         if (link == null) { sub = tr("play.ssylka_na_fayl_esche"); prepared = true; return@LaunchedEffect }
-        val name = target.file.name.ifBlank { target.file.path.substringAfterLast('/') }
-        val enc = { v: String -> URLEncoder.encode(v, "UTF-8") }
-        coroutineScope {
-            val mr = runCatching { Api.get("/api/file/mirror-url?link=${enc(link)}&name=${enc(name)}").optString("url").ifBlank { null } }
-            mirror = mr.getOrNull()
-            if (mirror != null) {
-                sub = tr("play.gotovo")
-                // Subtitle files and voice-overs next to the video: the player adds them as extra tracks (signed mirror
-                // links, no login needed). «Смотреть» waits for them so the film does not start without them.
-                preparingExtras = true
-                // Voice-overs uploaded by users from other torrents (/api/custom-audio): already signed mirror links.
-                val custom = customAudio(target.magnetId)
-                customByPath = custom
-                if (target.subs.isNotEmpty()) {
-                    subUrls = mirrorUrls(target.subs, enc)
-                    if (subUrls.isNotEmpty()) sub = tr("play.gotovo_subtitrov", "size" to subUrls.size)
-                }
-                if (target.audio.isNotEmpty()) {
-                    audioUrls = mirrorUrls(target.audio, enc)
-                }
-                audioUrls = audioUrls + custom[target.file.path].orEmpty().map { it.url }
-                if (audioUrls.isNotEmpty()) sub = tr("play.sub_ozvuchek_iz_razdachi", "sub" to sub, "size" to audioUrls.size)
-                preparingExtras = false
-                // Series via the mirror: the whole season, the player starts at this episode.
-                val season = target.season.filter { it.link != null }
-                if (season.size > 1) {
-                    preparingPlaylist = true
-                    runCatching {
-                        val items = JSONArray()
-                        season.forEach { items.put(JSONObject().put("index", it.index).put("link", it.link)) }
-                        Api.post("/api/playlist", JSONObject().put("magnetId", target.magnetId).put("title", target.label).put("items", items))
-                            .optString("url").ifBlank { null }
-                    }.onSuccess { playlist = it }
-                    preparingPlaylist = false
-                }
-            }
-            if (mirror == null) sub = mr.exceptionOrNull()?.let { Api.describe(it) } ?: tr("play.ne_udalos_otkryt")
+        try {
+            val signed = PlaybackApi.sign(target.file.mirrorSource(), target.audio.map(MFile::mirrorSource), target.subs.map(MFile::mirrorSource))
+            subUrls = signed.subtitles.filterNotNull()
+            audioUrls = signed.audio.filterNotNull()
+            mirror = signed.url
+            sub = if (subUrls.isEmpty()) tr("play.gotovo") else tr("play.gotovo_subtitrov", "size" to subUrls.size)
+            if (audioUrls.isNotEmpty()) sub = tr("play.sub_ozvuchek_iz_razdachi", "sub" to sub, "size" to audioUrls.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sub = Api.describe(e)
         }
         prepared = true
     }
@@ -325,30 +304,14 @@ fun PlaySheet(
         return "$base · " + if (s.season == 0) tr("library.specvypusk_n", "episode" to e.episode)
             else tr("library.sezon_seriya", "season" to s.season, "episode" to e.episode)
     }
-    fun requestFor(url: String): PlayRequest {
-        store.saveEpisode(target.magnetId, target.file.path)
-        val keys = if (playlist != null) target.season.filter { f -> f.link != null }.map { f -> watchKey(target.magnetId, f) }
-        else listOf(watchKey(target.magnetId, target.file))
-        val files = if (playlist != null) target.season.filter { f -> f.link != null } else listOf(target.file)
-
+    fun partyVariants(): List<ru.suslikovanora.media.core.party.PartyVariant> {
         val versions = store.versionsOf(target.magnetId)
         val vars = ArrayList<ru.suslikovanora.media.core.party.PartyVariant>()
         for (ver in versions) {
             val vFile = if (ver.m.id == target.magnetId) {
                 target.file
-            } else if (ver.playable is ru.suslikovanora.media.core.Playable.Series && target.season.isNotEmpty()) {
-                val sNum = series?.seasons?.firstNotNullOfOrNull { s ->
-                    s.items.find { it.file.path == target.file.path }?.let { s.season to it.episode }
-                }
-                if (sNum != null) {
-                    (ver.playable as ru.suslikovanora.media.core.Playable.Series).seasons
-                        .find { it.season == sNum.first }
-                        ?.items?.find { it.episode == sNum.second }?.file
-                } else null
-            } else if (ver.playable is ru.suslikovanora.media.core.Playable.Movie) {
-                (ver.playable as ru.suslikovanora.media.core.Playable.Movie).file
             } else {
-                ru.suslikovanora.media.core.mainVideo(ver.m)
+                matchingFileInVersion(ver, episodePair(target.file.path))
             }
             if (vFile != null) {
                 vars += ru.suslikovanora.media.core.buildPartyVariant(ver, vFile, store.serverProfiles[ver.m.id])
@@ -358,15 +321,99 @@ fun PlaySheet(
             vars += ru.suslikovanora.media.core.buildPartyVariant(item, target.file, store.serverProfiles[target.magnetId])
         }
         vars.sortByDescending { it.score }
+        return vars
+    }
 
-        return PlayRequest(url, target.label, playlist, subUrls, keys, audioUrls, fromStart, if (playlist != null) episodeSidesJson(target, customByPath) else null, customJson(customByPath), watchKey(target.magnetId, target.file), isColl,
-            if (item == null) null else markersJson(item, series, files, isColl), roomTitles = files.map(::roomTitleOf), variants = vars,
-            canonicalId = item?.m?.aiTitle?.canonicalId)
+    fun requestFor(url: String): PlayRequest {
+        store.saveEpisode(target.magnetId, target.file.path)
+        val season = target.season
+        val files = season.takeIf { it.size > 1 && it.any { f -> f.path == target.file.path } } ?: listOf(target.file)
+        val keys = files.map { watchKey(target.magnetId, it) }
+        val playlistRequest = if (files.size > 1) JSONObject()
+            .put("magnetId", target.magnetId).put("title", target.label)
+            .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
+            .toString() else null
+        return PlayRequest(url, target.label, playlistRequest, subUrls, keys, audioUrls, fromStart, episodeSidesJson(target), watchKey(target.magnetId, target.file), isColl,
+            if (item == null) null else markersJson(item, series, files, isColl), roomTitles = files.map(::roomTitleOf), variants = partyVariants(),
+            canonicalId = item?.m?.aiTitle?.canonicalId, series = isSeries)
+    }
+
+    fun roomRef(): PartyFileRef {
+        val edition = item?.m?.let { magnet ->
+            magnet.aiTitle?.takeIf { it.accepted }?.edition?.takeUnless { it.isBlank() || it == "default" }
+                ?: parseEdition(magnet.name).takeUnless { it.isBlank() || it == "default" }
+        }
+        return PartyFileRef(watchKey(target.magnetId, target.file), roomTitleOf(target.file),
+            item?.m?.aiTitle?.canonicalId, edition)
+    }
+
+    fun suggestFilm() {
+        if (!Party.inRoom || queueLock != null || suggesting) return
+        val ref = roomRef()
+        val posterPath = poster?.removePrefix(Api.BASE)
+        val year = (hero?.year ?: item?.let { itemYear(it) })?.toIntOrNull()
+        suggesting = true
+        scope.launch {
+            try {
+                Party.suggest(ref, posterPath, year)
+                Toast.makeText(context, tr("party.card_added"), Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, Api.describe(e), Toast.LENGTH_LONG).show()
+            } finally {
+                suggesting = false
+            }
+        }
     }
     LaunchedEffect(prepared) {
         val at = autoStartMs ?: return@LaunchedEffect
         val url = mirror
         if (prepared && url != null) onPlay(requestFor(url).copy(startMs = at()))
+    }
+
+    @Composable
+    fun Pickers() {
+        if (isColl && films.isNotEmpty()) {
+            val filmItems = filmNames.mapIndexed { idx, name -> "${idx + 1}. $name" to fun() {
+                item?.let { targetFor(it, films[idx].file) }?.let { selectedTarget = it }
+            } }
+            val episodeIdx = films.indexOfFirst { it.file.path == target.file.path }.coerceAtLeast(0)
+            val currentName = filmNames[episodeIdx]
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                SheetSelector(tr("library.film"), "${episodeIdx + 1}. $currentName", Modifier.fillMaxWidth(), filmItems)
+            }
+        } else if (currentSeason != null && currentEpisode != null) {
+            val seasonItems = seasons.map { s ->
+                (if (s.number == 0) tr("library.spec_materialy") else tr("library.season_sezon", "season" to s.number)) to {
+                    val id = store.seasonVersion(s)
+                    val release = releases.firstOrNull { it.m.id == id }
+                    val episode = s.episodeFor(id, null)
+                    if (release != null && episode != null) targetFor(release, episode.file)?.let { selectedTarget = it }
+                }
+            }
+            val episodeItems = currentSeason.items.map { ep ->
+                (if (ep.title != null) "${ep.episode}. ${ep.title}" else tr("library.episode_seriya", "episode" to ep.episode)) to fun() {
+                    targetFor(item, ep.file)?.let { selectedTarget = it }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SheetSelector(tr("library.sezon"), if (currentSeason.season == 0) tr("library.spec") else tr("library.season_sezon", "season" to currentSeason.season), Modifier.weight(1f), seasonItems)
+                SheetSelector(tr("library.seriya"), tr("library.episode_seriya", "episode" to currentEpisode.episode), Modifier.weight(1f), episodeItems)
+            }
+        }
+        if (roomCard && item != null) {
+            val label = buildPartyVariant(item, target.file, store.serverProfiles[item.m.id]).label
+            val quality = tr("player.kachestvo")
+            if (versionChoices.size > 1) {
+                OutlineButton("$quality · $label", Modifier.fillMaxWidth().padding(top = 12.dp)) { pickingVersion = true }
+            } else {
+                Text("$quality · $label", color = Sm.muted, fontFamily = Onest, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 12.dp))
+            }
+        } else if (versionChoices.size > 1) {
+            OutlineButton(tr("library.vybrat_versiyu"), Modifier.fillMaxWidth().padding(top = 12.dp)) { pickingVersion = true }
+        }
     }
 
     ModalBottomSheet(
@@ -382,8 +429,7 @@ fun PlaySheet(
                 .padding(horizontal = 18.dp).padding(bottom = 18.dp).navigationBarsPadding()
         ) {
             if (autoStartMs != null) {
-                // A room's guest: nothing to choose, the host's file opens by itself
-                Text(tr("party.otkryvaem_film_vedushchego"), color = Sm.muted, fontFamily = Onest, fontSize = 13.sp)
+                Text(tr("party.card_opening"), color = Sm.muted, fontFamily = Onest, fontSize = 13.sp)
                 Text(item?.let(store::titleOf) ?: target.label, fontFamily = Unbounded, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp,
                     color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                 Text(if (!prepared || mirror != null) tr("play.gotovim") else sub, fontFamily = Onest, fontSize = 13.sp, color = Sm.muted,
@@ -421,6 +467,20 @@ fun PlaySheet(
                         }
                     }
                     Column(Modifier.weight(1f).padding(end = 36.dp)) {
+                        if (roomCard) {
+                            val ink = if (hostCard) Color(0xFF33200A) else Color.White
+                            Row(
+                                Modifier.padding(bottom = 7.dp).clip(RoundedCornerShape(12.dp))
+                                    .background(if (hostCard) Color(0xFFECC277) else Color(0xFF345CA5))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (hostCard) Text("♛", color = ink, fontSize = 12.sp)
+                                else PeopleIcon(color = ink, size = 12.dp)
+                                Text(tr(if (hostCard) "party.card_host_badge" else "party.card_guest_badge", "code" to Party.roomId.orEmpty()),
+                                    color = ink, fontFamily = Onest, fontWeight = FontWeight.Bold, fontSize = 10.sp, lineHeight = 12.sp)
+                            }
+                        }
                         Text(item?.let(store::titleOf) ?: target.label, fontFamily = Unbounded, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp, color = Sm.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             @Composable fun chip(t: String) = Text(t, color = Color(0xFFD6DBE4), fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.5.sp, maxLines = 1, softWrap = false,
@@ -430,8 +490,14 @@ fun PlaySheet(
                             if (isColl && films.isNotEmpty()) {
                                 chip(filmCountRu(films.size))
                             }
-                            info?.len?.takeIf { it > 0 }?.let { chip(durationText(it)) }
+                            (info?.len?.takeIf { it > 0 } ?: hero?.details?.runtime?.times(60_000L))?.let { chip(durationText(it)) }
                             hero?.rating?.let { r -> Text("TMDB ★ " + "%.1f".format(java.util.Locale.US, r), color = Sm.warn, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp) }
+                        }
+                        hero?.details?.let { details ->
+                            listOfNotNull(details.country, details.genres.takeIf { it.isNotEmpty() }?.joinToString(", "))
+                                .takeIf { it.isNotEmpty() }?.let {
+                                    Text(it.joinToString(" · "), fontFamily = Onest, color = Sm.muted, fontSize = 12.sp)
+                                }
                         }
                         hero?.overview?.let {
                             Text(it, color = Sm.text, fontFamily = Onest, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
@@ -445,13 +511,38 @@ fun PlaySheet(
                 ) { CloseCrossIcon(color = Color(0xFFB0B9C9), size = 11.dp) }
             }
 
-            if (prepared && mirror != null && subUrls.isEmpty() && audioUrls.isEmpty()) Spacer(Modifier.height(12.dp))
+            if (roomCard) {
+                Pickers()
+                Text(tr(if (hostCard) "party.card_host_choice" else "party.card_guest_choice"),
+                    color = Sm.muted, fontFamily = Onest, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
+            } else if (prepared && mirror != null && subUrls.isEmpty() && audioUrls.isEmpty()) Spacer(Modifier.height(12.dp))
             else Text(sub, fontFamily = Onest, fontSize = 13.sp, color = Sm.muted, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
-            resumeAt?.let { at ->
+
+            if (guestCard) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StartOption(
+                        title = if (isSeries && currentEpisode != null) tr("library.episode_seriya", "episode" to currentEpisode.episode) else tr("party.card_propose"),
+                        hint = if (isSeries && currentEpisode != null) tr("party.card_propose") else "",
+                        on = !personalResume,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        progress = null,
+                        icon = { Text("+", color = Sm.text, fontSize = 17.sp) }
+                    ) { personalResume = false }
+                    if (resumeAt != null) StartOption(
+                        title = tr("party.card_continue_at", "time" to clock(resumeAt)),
+                        hint = tr("party.card_for_self"),
+                        on = personalResume,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        progress = info?.fraction,
+                        icon = { PlayTriangle(size = 14.dp) }
+                    ) { personalResume = true }
+                }
+            } else resumeAt?.let { at ->
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StartOption(
                         title = tr("play.det_s_p", "p" to clock(at)),
-                        hint = tr("play.prodolzhit"),
+                        hint = tr(if (hostCard) "party.card_resume_all" else "play.prodolzhit"),
                         on = !fromStart,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         progress = info?.fraction,
@@ -459,7 +550,7 @@ fun PlaySheet(
                     ) { fromStart = false }
                     StartOption(
                         title = tr("play.det_s_nachala"),
-                        hint = tr("play.zanovo"),
+                        hint = tr(if (hostCard) "party.card_restart" else "play.zanovo"),
                         on = fromStart,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         progress = null,
@@ -467,45 +558,55 @@ fun PlaySheet(
                     ) { fromStart = true }
                 }
             }
-            val busy = preparingPlaylist || preparingExtras
-            LampButton(
-                when { preparingPlaylist -> tr("play.gotovim_pleylist"); busy -> tr("play.gotovim_dorozhki"); else -> tr("add.smotret") },
-                enabled = mirror != null && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
-            ) {
-                mirror?.let { onPlay(requestFor(it)) }
+            if (roomCard) {
+                val canSuggest = item != null && queueLock == null && !suggesting
+                LampButton(
+                    if (hostCard) "▶  " + tr("party.card_select") else "+  " + tr("party.card_suggest"),
+                    enabled = if (hostCard) item != null else canSuggest,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                ) {
+                    if (hostCard) {
+                        if (!Party.canControl) return@LampButton
+                        Party.selectFilm(roomRef().copy(variants = partyVariants()), if (fromStart) 0L else resumeAt ?: 0L)
+                        store.saveEpisode(target.magnetId, target.file.path)
+                        onRoomFilmSelected()
+                    } else if (Party.isGuest) suggestFilm()
+                }
+                val actionHint = if (hostCard) {
+                    val count = Party.members.size
+                    if (isSeries && currentEpisode != null) tr("party.card_select_episode_hint", "episode" to currentEpisode.episode, "count" to count)
+                    else tr("party.card_select_hint", "count" to count)
+                } else queueLock ?: tr("party.card_suggest_hint")
+                Text(actionHint, color = Sm.muted, fontFamily = Onest, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 5.dp, bottom = 8.dp))
+                if (hostCard) {
+                    ShelfButton("+  " + tr("party.card_queue"), false, Modifier.fillMaxWidth(),
+                        icon = {}, enabled = canSuggest, onClick = ::suggestFilm)
+                    queueLock?.let { Text(it, color = Sm.muted, fontFamily = Onest, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
+                } else {
+                    ShelfButton(tr(if (prepared) "party.card_watch_personally" else "play.gotovim"), false, Modifier.fillMaxWidth(),
+                        icon = { PlayTriangle(size = 12.dp) }, enabled = mirror != null) {
+                        val url = mirror ?: return@ShelfButton
+                        if (!Party.isGuest) return@ShelfButton
+                        val start = if (personalResume) resumeAt ?: 0L else 0L
+                        val request = requestFor(url).copy(startMs = start, fromStart = start == 0L)
+                        Party.leave()
+                        Toast.makeText(context, tr("party.card_left"), Toast.LENGTH_SHORT).show()
+                        onPlay(request)
+                    }
+                    if (prepared && mirror == null) {
+                        Text(sub, color = Sm.muted, fontFamily = Onest, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                    }
+                }
+            } else {
+                LampButton(
+                    tr("add.smotret"), enabled = mirror != null, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                ) {
+                    mirror?.let { onPlay(requestFor(it)) }
+                }
             }
 
-            if (isColl && films.isNotEmpty()) {
-                val filmItems = filmNames.mapIndexed { idx, name -> "${idx + 1}. $name" to fun() {
-                    item?.let { targetFor(it, films[idx].file) }?.let { selectedTarget = it }
-                } }
-                val episodeIdx = films.indexOfFirst { it.file.path == target.file.path }.coerceAtLeast(0)
-                val currentName = filmNames[episodeIdx]
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
-                    SheetSelector(tr("library.film"), "${episodeIdx + 1}. $currentName", Modifier.fillMaxWidth(), filmItems)
-                }
-            } else if (currentSeason != null && currentEpisode != null) {
-                val seasonItems = seasons.map { s ->
-                    (if (s.number == 0) tr("library.spec_materialy") else tr("library.season_sezon", "season" to s.number)) to {
-                        val id = store.seasonVersion(s)
-                        val release = releases.firstOrNull { it.m.id == id }
-                        val episode = s.episodeFor(id, null)
-                        if (release != null && episode != null) targetFor(release, episode.file)?.let { selectedTarget = it }
-                    }
-                }
-                val episodeItems = currentSeason.items.map { ep ->
-                    (if (ep.title != null) "${ep.episode}. ${ep.title}" else tr("library.episode_seriya", "episode" to ep.episode)) to fun() {
-                        targetFor(item, ep.file)?.let { selectedTarget = it }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SheetSelector(tr("library.sezon"), if (currentSeason.season == 0) tr("library.spec") else tr("library.season_sezon", "season" to currentSeason.season), Modifier.weight(1f), seasonItems)
-                    SheetSelector(tr("library.seriya"), tr("library.episode_seriya", "episode" to currentEpisode.episode), Modifier.weight(1f), episodeItems)
-                }
-            }
-            if (versionChoices.size > 1) {
-                OutlineButton(tr("library.vybrat_versiyu"), Modifier.fillMaxWidth().padding(top = 12.dp)) { pickingVersion = true }
-            }
+            if (!roomCard) Pickers()
 
             if (item != null) {
                 val isMine = item.m.mine
@@ -621,18 +722,19 @@ private fun StartOption(
 }
 
 @Composable
-private fun ShelfButton(text: String, on: Boolean, modifier: Modifier, icon: @Composable () -> Unit, onClick: () -> Unit) {
+private fun ShelfButton(text: String, on: Boolean, modifier: Modifier, icon: @Composable () -> Unit, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
         modifier.height(48.dp).clip(RoundedCornerShape(12.dp))
             .background(if (on) Color(0xFF16203A) else Color(0xFF141824))
             .border(1.dp, if (on) Color(0x553B82F6) else Color(0xFF242A3A), RoundedCornerShape(12.dp))
             .focusRing(RoundedCornerShape(12.dp), color = Color.White)
-            .clickable(onClick = onClick).padding(horizontal = 8.dp),
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
     ) {
         icon()
         Spacer(Modifier.width(7.dp))
-        Text(text, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = if (enabled) Color.White else Sm.muted,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -663,39 +765,17 @@ private fun SheetSelector(label: String, value: String, modifier: Modifier, item
 
 private fun clock(ms: Long): String = ru.suslikovanora.media.core.clockText(ms)
 
-/** `{"<episode link>": {"subs": [{"link", "name"}], "audio": [...]}}` for the playlist's other episodes; null if none. */
-private fun episodeSidesJson(target: PlayTarget, custom: Map<String, List<CustomTrack>>): String? {
-    val customFor = target.season.filter { it.link != null && it.path != target.file.path && custom[it.path] != null }
-    if (target.episodeSides.isEmpty() && customFor.isEmpty()) return null
-    fun files(list: List<MFile>) = JSONArray().apply {
-        list.forEach { f -> f.link?.let { put(JSONObject().put("link", it).put("name", f.name.ifBlank { f.path.substringAfterLast('/') })) } }
-    }
-    val out = JSONObject()
-    target.episodeSides.forEach { (link, sides) -> out.put(link, JSONObject().put("subs", files(sides.first)).put("audio", files(sides.second))) }
-    // Uploaded voice-overs come signed already: "signed" is used as is.
-    customFor.forEach { f ->
-        val o = out.optJSONObject(f.link!!) ?: JSONObject().also { out.put(f.link!!, it) }
-        o.put("signed", JSONArray(custom[f.path]!!.map { it.url }))
-    }
-    return out.toString()
-}
+private fun MFile.mirrorSource() = PlaybackLinks.Source(link, name.ifBlank { path.substringAfterLast('/') })
 
-/** Signed mirror links for the files next to the video (subtitles, voice-overs); the ones that fail are left out. */
-private suspend fun mirrorUrls(files: List<MFile>, enc: (String) -> String): List<String> = coroutineScope {
-    files.map { f ->
-        async {
-            runCatching {
-                Api.get("/api/file/mirror-url?link=${enc(f.link!!)}&name=${enc(f.name.ifBlank { f.path.substringAfterLast('/') })}")
-                    .optString("url").ifBlank { null }
-            }.getOrNull()
+/** Unsigned sources indexed by the episode's original link. */
+private fun episodeSidesJson(target: PlayTarget): String? {
+    val sidesByLink = target.episodeSides.toMutableMap()
+    target.file.link?.let { sidesByLink[it] = target.subs to target.audio }
+    if (sidesByLink.isEmpty()) return null
+    fun files(list: List<MFile>) = JSONArray(list.map { it.mirrorSource().json() })
+    return JSONObject().apply {
+        sidesByLink.forEach { (link, sides) ->
+            put(link, JSONObject().put("subs", files(sides.first)).put("audio", files(sides.second)))
         }
-    }.mapNotNull { it.await() }
+    }.toString()
 }
-
-/** Uploaded voice-overs of the film by its video path; empty on any error. */
-private suspend fun customAudio(magnetId: Long): Map<String, List<CustomTrack>> = runCatching {
-    CustomAudio.parseTracks(Api.get(CustomAudio.tracksPath(magnetId))).filter { it.url.startsWith("https://") }.groupBy { it.videoPath }
-}.getOrDefault(emptyMap())
-
-/** Name and delay of every uploaded voice-over by its signed link; null if there are none. */
-private fun customJson(custom: Map<String, List<CustomTrack>>): String? = CustomAudio.infoJson(custom.values.flatten())

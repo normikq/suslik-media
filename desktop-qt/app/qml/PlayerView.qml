@@ -378,6 +378,42 @@ Item {
         }
     }
 
+    // ---- выбор сдвига при разной длине раздач в комнате (без автоскачка) ----
+    Rectangle {
+        id: shiftPrompt
+        z: 52
+        visible: partySync.shiftPromptVisible && !pv.mini
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: pv.barsShown ? col.height + 28 : 48
+        readonly property real absMs: Math.abs(partySync.suggestedShift)
+        readonly property string diffText: (absMs / 1000).toFixed(1) + " с"
+        width: Math.min(parent.width - 48, shiftPromptInner.implicitWidth + 32)
+        height: shiftPromptInner.implicitHeight + 24
+        radius: 14
+        color: "#EC1A1D24"
+        border.color: "#33FFFFFF"
+        Column {
+            id: shiftPromptInner
+            anchors.centerIn: parent
+            spacing: 8
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: Ui.tx("player.raznica_dlin", { diff: shiftPrompt.diffText })
+                color: "white"
+                font.family: Theme.onest
+                font.pixelSize: 13
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 6
+                Chip_ { label: Ui.tx("player.sdvinut_vpered", { diff: shiftPrompt.diffText }); onClicked: partySync.setShift(shiftPrompt.absMs) }
+                Chip_ { label: Ui.tx("player.sdvinut_nazad", { diff: shiftPrompt.diffText }); onClicked: partySync.setShift(-shiftPrompt.absMs) }
+                Chip_ { label: Ui.tx("player.ostavit_nol"); onClicked: partySync.setShift(0) }
+            }
+        }
+    }
+
     // ---- короткая подсказка поверх таймлайна (flash: «паузу снимает создатель» и др.) ----
     Rectangle {
         id: flashToast
@@ -580,6 +616,16 @@ Item {
                                 return Ui.tx("player.sdvig_k_vedushchemu", { shift: (s > 0 ? "+" : s < 0 ? "−" : "") + Math.abs(s).toFixed(1) + " с" })
                             }
                             color: "white"; font.family: Theme.onest; font.pixelSize: 13
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+                            visible: partySync.suggestedShift !== 0
+                            readonly property real absMs: Math.abs(partySync.suggestedShift)
+                            readonly property string diffText: (absMs / 1000).toFixed(1) + " с"
+                            Chip_ { label: Ui.tx("player.sdvinut_vpered", { diff: parent.diffText }); onClicked: partySync.setShift(parent.absMs) }
+                            Chip_ { label: Ui.tx("player.sdvinut_nazad", { diff: parent.diffText }); onClicked: partySync.setShift(-parent.absMs) }
+                            Chip_ { label: Ui.tx("player.ostavit_nol"); onClicked: partySync.setShift(0) }
                         }
                         Flow {
                             width: parent.width

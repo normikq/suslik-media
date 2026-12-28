@@ -300,6 +300,22 @@ fun targetForKey(items: List<LibraryItem>, key: String): PlayTarget? {
     return targetFor(item, file)
 }
 
+internal fun roomPlayTarget(items: List<LibraryItem>, file: ru.suslikovanora.media.core.party.PartyFileRef): PlayTarget? {
+    targetForKey(items, file.key)?.let { return it }
+    file.variants.firstNotNullOfOrNull { targetForKey(items, it.key) }?.let { return it }
+    return items.firstNotNullOfOrNull { item ->
+        if (!item.m.ready) return@firstNotNullOfOrNull null
+        val playable = item.playable
+        val candidates = when (playable) {
+            is Playable.Movie -> listOf(playable.file)
+            is Playable.Series -> playable.seasons.flatMap { season -> season.items.map { it.file } }
+            else -> emptyList()
+        }
+        candidates.firstOrNull { candidate -> file.matches(watchKey(item.m.id, candidate), item.m.aiTitle?.canonicalId) }
+            ?.let { targetFor(item, it) }
+    }
+}
+
 /** «Фильм 2 · Властелин колец: Две крепости» — which film of a collection the banner continues. */
 private fun filmSub(item: LibraryItem, file: MFile): String {
     val films = collectionFilms(item)

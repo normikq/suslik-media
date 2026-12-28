@@ -1,9 +1,11 @@
+#include "AppDir.h"
 #include "FakeServer.h"
 #include "Library.h"
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 
@@ -14,7 +16,14 @@ using testutil::FakeServer;
 class LibraryPosterTest : public QObject {
     Q_OBJECT
 
+    QTemporaryDir m_appDir;
+
 private slots:
+    void initTestCase() {
+        QVERIFY(m_appDir.isValid());
+        qputenv("SUSLIK_APPDIR", m_appDir.path().toUtf8());
+    }
+
     void fillsInYearForCachedPoster() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -48,6 +57,39 @@ private slots:
         }
         Store::resetForTests();
     }
+    void refreshesPartialRoomMetadataWithoutLosingArtwork() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        LibraryItem movie;
+        movie.m.tid = QStringLiteral("tmdb:movie:42");
+        Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("id:tmdb:movie:42|s0"),
+            QString::number(QDateTime::currentMSecsSinceEpoch()) +
+            QStringLiteral(R"(|{"title":"Film","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","directors":"","genres":["Drama"]}})"));
+        FakeServer server;
+        server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                          R"({"tid":"tmdb:movie:42","title":"Film","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":2})";
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            QCOMPARE(library.heroFor(movie)->backdrop, QStringLiteral("/api/poster/img/w1280/a.jpg"));
+            QTRY_COMPARE(library.heroFor(movie)->details.value("cast").toString(), QStringLiteral("Actor"));
+            QCOMPARE(library.heroFor(movie)->details.value("country").toString(), QStringLiteral("France"));
+            QCOMPARE(library.heroFor(movie)->details.value("directors").toString(), QStringLiteral("Director"));
+            QCOMPARE(library.heroFor(movie)->details.value("genres").toStringList(), QStringList{"Drama"});
+            QCOMPARE(server.requests.size(), 1);
+        }
+        Store::resetForTests();
+        {
+            Library library(api, sync);
+            QCOMPARE(library.heroFor(movie)->details.value("cast").toString(), QStringLiteral("Actor"));
+            QTest::qWait(50);
+            QCOMPARE(server.requests.size(), 1);
+        }
+        Store::resetForTests();
+    }
+
     void canonicalHeroBypassesCachedRemakeAndPreservesSeason() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -98,6 +140,50 @@ private slots:
         Store::resetForTests();
     }
 
+    void roomFilmUsesTheSeasonOfTheFile() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
+        QVERIFY(snapshot.open(QIODevice::WriteOnly));
+        const QByteArray libraryJson = R"({"magnets":[{
+            "id":42,"name":"Series","statusCode":4,"tid":"tmdb:tv:871","files":[
+                {"name":"Series.S01E01.mkv","path":"Series/Series.S01E01.mkv"},
+                {"name":"Series.S02E01.mkv","path":"Series/Series.S02E01.mkv"}
+            ]
+        }]})";
+        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
+        snapshot.close();
+
+        const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
+        auto &heroes = Store::of(QStringLiteral("hero_cache"));
+        for (int season = 0; season <= 2; ++season) {
+            heroes.put(QStringLiteral("id:tmdb:tv:871|s%1").arg(season), stamp +
+                QStringLiteral(R"({"title":"Series","year":"%1","details":{"cast":"","country":"","directors":"","details_version":2}})")
+                    .arg(2020 + season));
+        }
+        const QString poster = QStringLiteral("/api/poster/img/w500/series.jpg");
+        Store::of(QStringLiteral("posters")).put(QStringLiteral("series"), stamp + poster + QStringLiteral("|2020"));
+        FakeServer server;
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            library.start();
+            QCOMPARE(library.roomFilm(QStringLiteral("42|Series/Series.S01E01.mkv")).value("year").toString(), QStringLiteral("2021"));
+            QCOMPARE(library.roomFilm(QStringLiteral("42|Series/Series.S02E01.mkv")).value("year").toString(), QStringLiteral("2022"));
+            QCOMPARE(library.roomFilm(QStringLiteral("42|missing.mkv")).value("year").toString(), QStringLiteral("2020"));
+
+            const auto choices = library.roomChoices();
+            QCOMPARE(choices.size(), 2);
+            const auto first = choices.at(0).toMap();
+            QCOMPARE(first.value("canonical_id").toString(), QStringLiteral("tmdb:tv:871:S1E1"));
+            QCOMPARE(first.value("poster").toString(), poster);
+            QCOMPARE(first.value("year").toInt(), 2020);
+            QCOMPARE(choices.at(1).toMap().value("canonical_id").toString(), QStringLiteral("tmdb:tv:871:S2E1"));
+        }
+        Store::resetForTests();
+    }
 };
 
 QTEST_GUILESS_MAIN(LibraryPosterTest)

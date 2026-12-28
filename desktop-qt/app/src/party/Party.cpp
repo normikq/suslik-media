@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <algorithm>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QPointer>
 #include <QRegularExpression>
@@ -45,11 +46,14 @@ QString savedClientId() {
 Party::Party(ApiClient &api, QObject *parent)
     : QObject(parent), m_api(api), m_clientId(savedClientId()), m_myKey(PartyProtocol::clientKey(m_clientId)) {
     s_instance = this;
+    m_closeFilmTimer.setSingleShot(true);
+    m_closeFilmTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_closeFilmTimer, &QTimer::timeout, this, &Party::closeUnwatchedFilm);
     // Пока в комнате — точка для часов раз в минуту: гость сам ничего не шлёт, а часы за часы просмотра уплывают
+    m_clockTimer.setSingleShot(true);
     m_clockTimer.setInterval(int(PartyClock::RESAMPLE_MS));
     connect(&m_clockTimer, &QTimer::timeout, this, [this] {
-        if (!m_roomId) { m_clockTimer.stop(); return; }
-        timedGet(PartyProtocol::roomPath(*m_roomId), [](const ApiResult &) {});
+        sampleRoomClock(1);
     });
 }
 
@@ -71,7 +75,22 @@ QVariantList Party::members() const {
         if (m.key == m_myKey) role << tx(S("party.room_you"));
         role << tx(m_room.isCreator(m) ? S("party.room_host") : S("party.room_member"));
         if (m.buffering) role << tx(S("party.room_buffering"));
-        out << QVariantMap{{S("name"), name.trimmed()}, {S("displayName"), displayName},
+        int score = 0;
+        bool watched = false;
+        const auto &current = m_room.watchActivity.current;
+        if (m_room.file && m_room.file->key == current.key && !m.userId.isEmpty()) {
+            for (const auto &viewer : current.viewers) {
+                if (viewer.userId != m.userId) continue;
+                score = viewer.score;
+                watched = viewer.watched;
+                break;
+            }
+        }
+        const bool canMakeHost = isHost() && !m_room.isCreator(m) && m.key != m_myKey && m.userId != S("guest");
+        out << QVariantMap{{S("host"), m_room.isCreator(m)}, {S("self"), m.key == m_myKey},
+                           {S("userId"), m.userId}, {S("key"), m.key}, {S("canMakeHost"), canMakeHost},
+                           {S("score"), score}, {S("watched"), watched}, {S("buffering"), m.buffering},
+                           {S("duration"), m.durationMs.value_or(0)}, {S("name"), name.trimmed()}, {S("displayName"), displayName},
                            {S("role"), role.join(S(" · "))}, {S("avatar"), m.avatar.value_or(QString())}};
     }
     return out;
@@ -95,10 +114,14 @@ QString Party::currentWatchNotes() const {
     return m_room.file && m_room.file->key == title.key ? watchNotes(title) : QString();
 }
 
-QVariantList Party::candidateWatchNotes() const {
+QVariantList Party::queueEntries() const {
     QVariantList result;
     for (const auto &title : m_room.watchActivity.candidates) {
-        result << QVariantMap{{S("name"), title.name}, {S("notes"), watchNotes(title)}};
+        const bool byDevice = title.authorId == S("shared") || title.authorId == S("guest");
+        const bool isAuthor = byDevice ? title.authorKey == m_myKey
+                                       : !title.authorId.isEmpty() && m_myUserId == title.authorId;
+        result << QVariantMap{{S("name"), title.name}, {S("key"), title.key}, {S("addedBy"), title.addedBy},
+                              {S("canRemove"), isHost() || isAuthor}};
     }
     return result;
 }
@@ -121,10 +144,15 @@ QString Party::playbackStatus() const {
     return tx(S("party.idyot"));
 }
 
-QString Party::playbackTime() const { return clockText(targetMs()); }
+QString Party::playbackTime(qint64 positionMs, qint64 lengthMs) const { return roomTimeText(positionMs, lengthMs); }
+
+QString Party::playbackController(const QString &hostName) const {
+    const QString host = hostName.trimmed();
+    return host.isEmpty() ? tx(S("party.room_host_only")) : tx(S("party.room_controls")) + S(" ") + host;
+}
 
 bool Party::takeStartedByMe(const QString &key) {
-    if (!m_startedByMe) return false;
+    if (!canControl() || !m_startedByMe) return false;
     // Движок тикает с ключом выбранного качества, putFilm помнит ключ просмотра: это один и тот же фильм
     if (*m_startedByMe != key) {
         const auto &f = m_room.file;
@@ -139,29 +167,33 @@ bool Party::takeStartedByMe(const QString &key) {
 
 // ---- запросы с часами ----
 
-void Party::sample(qint64 t0, const ApiResult &r) {
-    if (!r.ok()) return;
-    const auto u = PartyProtocol::roomOf(r.json);
-    if (u && u->serverTime > 0) m_clock.addSample(t0, nowMs(), u->serverTime);
-}
-
-void Party::timedGet(const QString &path, Done done) {
+void Party::sampleRoomClock(int remaining) {
+    if (!m_roomId) return;
     const qint64 t0 = nowMs();
+    const int gen = m_clockGen;
     QPointer<Party> self(this);
-    m_api.get(path, [self, t0, done](const ApiResult &r) {
-        if (!self) return;
-        self->sample(t0, r);
-        done(r);
+    m_api.get(PartyProtocol::roomPath(*m_roomId), [self, t0, gen, remaining](const ApiResult &r) {
+        if (!self || gen != self->m_clockGen) return;
+        if (r.ok()) {
+            const auto update = PartyProtocol::roomOf(r.json);
+            if (update && update->serverTime > 0) self->m_clock.addSample(t0, nowMs(), update->serverTime);
+        }
+        if (remaining > 1) self->sampleRoomClock(remaining - 1);
+        else self->m_clockTimer.start();
     });
 }
 
-void Party::timedPost(const QString &path, const QJsonObject &body, Done done) {
+void Party::stopClockSync() {
+    ++m_clockGen;
+    m_clockTimer.stop();
+}
+
+void Party::timedPost(const QString &path, const QJsonObject &body, TimedDone done) {
     const qint64 t0 = nowMs();
     QPointer<Party> self(this);
     m_api.post(path, body, [self, t0, done](const ApiResult &r) {
         if (!self) return;
-        self->sample(t0, r);
-        done(r);
+        done(r, t0);
     });
 }
 
@@ -173,17 +205,21 @@ void Party::finishRun(const QString &error) {
     emit changed();
 }
 
-void Party::create() {
-    if (m_busy) return;
+void Party::create() { create(std::nullopt); }
+
+void Party::create(const std::optional<PartyFileRef> &file) {
+    if (m_busy || inRoom()) return;
     m_busy = true;
     m_error.clear();
     emit changed();
-    timedPost(PartyProtocol::roomsPath(), PartyProtocol::createBody(m_clientId), [this](const ApiResult &r) {
+    auto body = PartyProtocol::createBody(m_clientId);
+    if (file) body.insert(S("file"), PartyProtocol::fileJson(*file));
+    timedPost(PartyProtocol::roomsPath(), body, [this](const ApiResult &r, qint64 t0) {
         if (!r.ok()) { finishRun(ApiClient::describe(r.error)); return; }
         const auto u = PartyProtocol::roomOf(r.json);
         if (!u || !u->id) { finishRun(tx(S("party.server_ne_prislal_komnatu"))); return; }
         m_myUserId = PartyProtocol::hostIdOf(r.json); // создатель — ведущий
-        enter(*u);
+        enter(*u, t0);
         finishRun({});
     });
 }
@@ -197,12 +233,12 @@ void Party::joinThen(const QString &code, std::function<void()> after) {
     m_busy = true;
     m_error.clear();
     emit changed();
-    timedPost(PartyProtocol::joinPath(id), PartyProtocol::joinBody(m_clientId), [this, after](const ApiResult &r) {
+    timedPost(PartyProtocol::joinPath(id), PartyProtocol::joinBody(m_clientId), [this, after](const ApiResult &r, qint64 t0) {
         if (!r.ok()) { finishRun(ApiClient::describe(r.error)); return; }
         const auto u = PartyProtocol::roomOf(r.json);
         if (!u || !u->id) { finishRun(tx(S("party.server_ne_prislal_komnatu"))); return; }
         if (const auto m = PartyProtocol::memberIdOf(r.json)) m_myUserId = m;
-        enter(*u);
+        enter(*u, t0);
         finishRun({});
         if (after) after();
     });
@@ -212,7 +248,6 @@ void Party::openLink(const QString &link) {
     const QString code = PartyProtocol::roomFromLink(link);
     if (code.isEmpty() || m_busy) return;
     log(S("link to room %1").arg(code));
-    // Гость по ссылке не ждёт «Смотреть вместе»: фильм ведущего откроется сам (PartyFollow)
     auto opened = [this] {
         m_followed.clear();
         emit changed();
@@ -222,6 +257,7 @@ void Party::openLink(const QString &link) {
     if (!m_roomId) { joinThen(code, opened); return; }
     // Сначала выйти из прежней комнаты (сервер не пустит одно устройство в две), потом войти
     const QString old = *m_roomId;
+    stopClockSync();
     stopStream();
     m_roomId.reset();
     m_startedByMe.reset();
@@ -230,6 +266,7 @@ void Party::openLink(const QString &link) {
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
+    m_closeFilmTimer.stop();
     m_outbox.clear();
     resetVoice();
     emit changed();
@@ -239,13 +276,17 @@ void Party::openLink(const QString &link) {
     });
 }
 
-void Party::enter(const RoomUpdate &u) {
+void Party::enter(const RoomUpdate &u, qint64 t0) {
+    stopClockSync();
     stopStream();
     m_notice.clear();
     m_clock.reset();
+    if (u.serverTime > 0) m_clock.addSample(t0, nowMs(), u.serverTime);
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
+    m_closeFilmTimer.stop();
+    m_playerWatching = false;
     m_outbox.clear();
     // Свежий снимок: seq другой комнаты не должен прятать состояние этой
     m_room = PartyRoom().merge(u);
@@ -256,20 +297,16 @@ void Party::enter(const RoomUpdate &u) {
     m_roomId = id;
     log(S("in room %1 (%2)").arg(id, isHost() ? S("host") : S("guest")));
     emit changed();
-    // Ещё несколько точек для часов: побеждает самый короткий круг
-    QPointer<Party> self(this);
-    auto more = std::make_shared<std::function<void(int)>>();
-    *more = [self, id, more](int left) {
-        if (!self || self->m_roomId != id) return;
-        if (left == 0) { self->startStream(id); self->m_clockTimer.start(); return; }
-        self->timedGet(PartyProtocol::roomPath(id), [more, left](const ApiResult &) { (*more)(left - 1); });
-    };
-    (*more)(3);
+    if (m_roomId != id) return;
+    startStream(id);
+    // Уточняем часы в фоне: побеждает самый короткий круг запроса.
+    sampleRoomClock(3);
 }
 
 void Party::leave() {
     if (!m_roomId) return;
     const QString id = *m_roomId;
+    stopClockSync();
     stopStream();
     m_roomId.reset();
     m_startedByMe.reset();
@@ -278,6 +315,7 @@ void Party::leave() {
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
+    m_closeFilmTimer.stop();
     m_outbox.clear();
     resetVoice();
     log(S("left room %1").arg(id));
@@ -294,22 +332,65 @@ void Party::putFilm(const PartyFileRef &f) {
     action(PartyProtocol::changeFile(f));
 }
 
+void Party::selectFilm(const PartyFileRef &file, qint64 startMs) {
+    if (!canControl()) return;
+    m_startedByMe.reset();
+    auto body = PartyProtocol::changeFile(file);
+    body.insert(S("pos"), startMs / 1000.0);
+    action(body);
+}
+
+void Party::startCurrentFilm() {
+    if (canControl() && m_room.file && !playing()) m_startedByMe = m_room.file->key;
+}
+
+void Party::playerOpened() {
+    ++watching;
+    m_closeFilmTimer.stop();
+}
+
 void Party::closeIfNobodyWatches() {
-    QPointer<Party> self(this);
-    QTimer::singleShot(1500, this, [self] {
-        if (!self || self->watching != 0 || !self->inRoom() || !self->isHost() || !self->m_room.file) return;
-        log(S("host closed the film: the room has none now"));
-        self->setRoom(self->m_room.clearFile());
-        self->action(PartyProtocol::closeFile());
-    });
+    m_closingFilm = fileKey();
+    m_closeFilmTimer.start(1500);
+}
+
+void Party::closeUnwatchedFilm() {
+    if (watching != 0 || !canControl() || !m_room.file || fileKey() != m_closingFilm) return;
+    log(S("host closed the film: the room has none now"));
+    setRoom(m_room.clearFile());
+    action(PartyProtocol::closeFile());
+}
+
+void Party::finishPlaybackOnQuit() {
+    m_closeFilmTimer.stop();
+    if (!m_sending && m_outbox.isEmpty()) return;
+    // Keep the stream and the ordered action queue alive while the last requests leave.
+    QEventLoop loop;
+    connect(this, &Party::outboxDrained, &loop, &QEventLoop::quit);
+    QTimer::singleShot(1500, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+}
+
+void Party::reportWatching(bool open) {
+    if (m_playerWatching == open) return;
+    m_playerWatching = open;
+    if (!open) m_reportedBuffering = false;
+    sendPlayerStatus();
+}
+
+void Party::sendPlayerStatus() {
+    if (!m_roomId || !m_connected) return;
+    auto body = PartyProtocol::buffering(m_reportedBuffering);
+    body.insert(S("watching"), m_playerWatching);
+    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
+    pump();
 }
 
 void Party::reportBuffering(bool loading) {
     if (!m_roomId || loading == m_reportedBuffering) return;
     m_reportedBuffering = loading;
     log(loading ? S("loading: the room waits") : S("ready"));
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::buffering(loading), m_clientId));
-    pump();
+    sendPlayerStatus();
 }
 
 void Party::sendVariantChange(const QString &variantKey) {
@@ -345,18 +426,42 @@ QString Party::hostVariantKey() const {
     return fileKey();
 }
 
-qint64 Party::shiftFor(const QString &myKey, qint64 myDurationMs) const {
-    if (!inRoom() || isHost()) return 0;
-    // Ещё не отправленная подстройка важнее снимка комнаты (поток мог прийти без неё)
-    if (m_pendingOffset && m_pendingOffset->from == hostVariantKey() && m_pendingOffset->to == myKey) return m_pendingOffset->offsetMs;
-    return core::roomShiftMs(m_room.variantOffsets, hostVariantKey(), hostDurationMs(), myKey, myDurationMs);
+bool Party::hasSavedOffset(const QString &myKey) const {
+    if (!inRoom() || isHost() || myKey.isEmpty()) return false;
+    const QString host = hostVariantKey();
+    if (host.isEmpty() || host == myKey) return false;
+    if (m_pendingOffset && m_pendingOffset->from == host && m_pendingOffset->to == myKey) return true;
+    for (const auto &o : m_room.variantOffsets) {
+        if ((o.from == host && o.to == myKey) || (o.from == myKey && o.to == host)) return true;
+    }
+    return false;
 }
 
-void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs) {
+qint64 Party::suggestedShiftFor(const QString &myKey, qint64 myDurationMs) const {
+    if (!inRoom() || isHost() || myKey.isEmpty()) return 0;
+    const QString host = hostVariantKey();
+    if (host.isEmpty() || host == myKey) return 0;
+    return core::timelineShiftMs(myDurationMs, hostDurationMs());
+}
+
+qint64 Party::shiftFor(const QString &myKey, qint64 /*myDurationMs*/) const {
+    if (!inRoom() || isHost()) return 0;
+    const QString host = hostVariantKey();
+    // Ещё не отправленная подстройка важнее снимка комнаты (поток мог прийти без неё)
+    if (m_pendingOffset && m_pendingOffset->from == host && m_pendingOffset->to == myKey) return m_pendingOffset->offsetMs;
+    for (const auto &o : m_room.variantOffsets) {
+        if (o.from == host && o.to == myKey) return o.offsetMs;
+        if (o.from == myKey && o.to == host) return -o.offsetMs;
+    }
+    // Без явного выбора пользователя не сдвигаем автоматически по разнице длин
+    return 0;
+}
+
+void Party::setShift(const QString &myKey, qint64 offsetMs) {
     if (!m_roomId || isHost() || myKey.isEmpty()) return;
     const QString host = hostVariantKey();
     if (host.isEmpty() || host == myKey) return;
-    const core::VariantOffset o{host, myKey, shiftFor(myKey, myDurationMs) + deltaMs};
+    const core::VariantOffset o{host, myKey, offsetMs};
     // Здесь — сразу (плеер перемотается сам), не дожидаясь сервера
     core::PartyRoom r = m_room;
     r.variantOffsets.erase(std::remove_if(r.variantOffsets.begin(), r.variantOffsets.end(), [&](const core::VariantOffset &v) {
@@ -381,23 +486,74 @@ void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs
     m_offsetTimer.start();
 }
 
+void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs) {
+    setShift(myKey, shiftFor(myKey, myDurationMs) + deltaMs);
+}
+
+void Party::suggest(const QString &key, const QString &name, const QString &canonicalId, const QString &poster, int year) {
+    if (pollActive() || spinActive()) return;
+    QJsonObject file{{S("key"), key}, {S("name"), name}};
+    if (!canonicalId.isEmpty()) file.insert(S("canonical_id"), canonicalId);
+    if (!poster.isEmpty()) file.insert(S("poster"), poster);
+    if (year > 0) file.insert(S("year"), year);
+    enqueueAction({{S("type"), S("suggest")}, {S("file"), file}});
+}
+
+void Party::removeSuggestion(const QString &key) {
+    if (pollActive() || spinActive()) return;
+    enqueueAction({{S("type"), S("remove_suggestion")}, {S("key"), key}});
+}
+
+void Party::transferHost(const QString &userId, const QString &key) {
+    if (!m_roomId || !isHost()) return;
+    if (userId == S("guest") || (userId.isEmpty() && key.isEmpty())) return;
+    QJsonObject body{{S("client_id"), m_clientId}};
+    if (!userId.isEmpty()) body.insert(S("user_id"), userId);
+    if (!key.isEmpty()) body.insert(S("key"), key);
+    const QString id = *m_roomId;
+    QPointer<Party> self(this);
+    m_api.post(PartyProtocol::roomPath(id) + S("/host"), body, [self, id](const ApiResult &r) {
+        if (!self || self->m_roomId != id) return;
+        self->m_error = r.ok() ? QString() : ApiClient::describe(r.error);
+        emit self->changed();
+    });
+}
+
 void Party::action(const QJsonObject &body) {
-    if (!m_roomId || !canControl()) return;
+    if (canControl()) enqueueAction(body);
+}
+
+void Party::enqueueAction(const QJsonObject &body) {
+    if (!m_roomId) return;
     m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
     pump();
 }
 
 /// По одному и по порядку: «поставить фильм» должно дойти до сервера раньше «пуск отсюда».
 void Party::pump() {
-    if (m_sending || m_outbox.isEmpty()) return;
+    if (m_sending) return;
+    if (m_outbox.isEmpty()) { emit outboxDrained(); return; }
     m_sending = true;
     const auto [id, body] = m_outbox.takeFirst();
-    timedPost(PartyProtocol::actionPath(id), body, [this, id, body](const ApiResult &r) {
+    const int gen = m_clockGen;
+    timedPost(PartyProtocol::actionPath(id), body, [this, id, body, gen](const ApiResult &r, qint64 t0) {
         m_sending = false;
+        const auto type = body.value(S("type")).toString();
+        if (!r.ok() && m_roomId == id && (type == S("suggest") || type == S("remove_suggestion") ||
+                                          (type == S("change_file") && body.contains(S("pos")))))
+            emit queueActionFailed(ApiClient::describe(r.error));
         if (r.ok()) {
             // своё изменение приходит сразу (поток может опоздать)
-            if (m_roomId == id)
-                if (const auto u = PartyProtocol::roomOf(r.json)) setRoom(m_room.merge(*u));
+            if (m_roomId == id) {
+                if (auto update = PartyProtocol::roomOf(r.json)) {
+                    if (gen == m_clockGen && update->serverTime > 0) m_clock.addSample(t0, nowMs(), update->serverTime);
+                    // События выбора приходят по потоку и могут опередить HTTP-ответ.
+                    update->pollActive.reset();
+                    update->spinActive.reset();
+                    setRoom(m_room.merge(*update));
+                }
+                if (type == S("suggest")) emit suggestionAdded();
+            }
         } else {
             log(S("action %1 failed: %2").arg(body.value(S("type")).toString(), ApiClient::describe(r.error)));
             // Аккаунт перешёл на другое устройство: это — старое, его команды комната не принимает
@@ -407,9 +563,10 @@ void Party::pump() {
                 emit changed();
                 emit kicked();
                 m_sending = false;
+                pump();
                 return;
             }
-            if (body.value(S("type")).toString() == S("change_file") && m_roomId == id) setRoom(m_room.fileRejected());
+            if (type == S("change_file") && !body.contains(S("pos")) && m_roomId == id) setRoom(m_room.fileRejected());
         }
         pump();
     });
@@ -604,6 +761,7 @@ void Party::onEvent(const PartyEvent &e) {
         return;
     }
     setRoom(m_room.reduce(e));
+    if (e.kind == PartyEvent::Kind::Init) sendPlayerStatus();
 }
 
 } // namespace suslik::app

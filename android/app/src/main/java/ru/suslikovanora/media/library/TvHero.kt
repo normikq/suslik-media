@@ -90,7 +90,7 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
     val queries = e.posterQueries
     val heroSeason = watchedSeason(e.item, e.target.file.path)?.season ?: 0
     var hero by remember(e.item.m.id, e.target.file.path) { mutableStateOf(store.cachedHero(queries, heroSeason)) }
-    LaunchedEffect(e.item.m.id, e.target.file.path) { if (hero == null) hero = store.hero(queries, heroSeason) }
+    LaunchedEffect(e.item.m.id, e.target.file.path) { if (hero?.hasCurrentSchema != true) store.hero(queries, heroSeason)?.let { hero = it } }
 
     // The banners change by themselves, one after another (not while the remote is on the banner)
     LaunchedEffect(entries.map { it.item.m.id }, chosen, focused) {

@@ -126,11 +126,13 @@ struct PartyViewer {
     QString name;
     bool watched = false;
     int score = 0;
+    QString userId;
 };
 
 struct PartyWatchTitle {
     QString key, name;
     QList<PartyViewer> viewers;
+    QString addedBy, authorId, authorKey;
 };
 
 struct PartyWatchActivity {
@@ -148,16 +150,17 @@ struct RoomUpdate {
     std::optional<QList<PartyMember>> members;
     std::optional<QList<VariantOffset>> variantOffsets;
     std::optional<PartyWatchActivity> watchActivity;
+    std::optional<bool> pollActive, spinActive;
     /// state.server_time: ещё одна точка для часов. 0 — нет.
     qint64 serverTime = 0;
 };
 
 /// Событие потока комнаты (`/api/rooms/<id>/events`).
 struct PartyEvent {
-    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity };
+    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity, ActivityChanged };
     Kind kind = Kind::Init;
     std::optional<QString> myUserId;   ///< Init
-    std::optional<RoomUpdate> room;    ///< Init (может не быть), StateChanged
+    std::optional<RoomUpdate> room;    ///< Init (может не быть), StateChanged, WatchActivity, ActivityChanged
     PartyMember member;                ///< MemberJoined
     QString key;                       ///< MemberLeft
     std::optional<PartyFileRef> file;  ///< RefreshLibrary
@@ -226,6 +229,8 @@ struct PartyRoom {
     QList<PartyMember> members;
     QList<VariantOffset> variantOffsets;
     PartyWatchActivity watchActivity;
+    bool pollActive = false;
+    bool spinActive = false;
     /// Ведущий поставил этот фильм, сервер ещё не подтвердил: ответы на прежние действия со старым фильмом его не возвращают.
     std::optional<QString> pendingFileKey;
 

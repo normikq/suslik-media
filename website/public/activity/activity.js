@@ -14,20 +14,62 @@
     match = /^room:([A-Za-z0-9_-]{4,32})$/.exec(value);
     return match ? { type: 'room', roomId: match[1] } : null;
   }
+
+  // Ключи LibraryPage на ПК: один фильм для всех монтажей, у сериалов учитывается версия.
+  var SEASON_NOISE = /(?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}])/giu;
+  var EDITIONS = [
+    ['extended', /(?<![\p{L}\p{N}])(?:extended|ext[\s._-]?cut|расширенн\p{L}*)(?![\p{L}\p{N}])/iu, 'Расширенная'],
+    ['directors_cut', /(?<![\p{L}\p{N}])(?:director'?s?[\s._-]?cut|dc|режиссерск\p{L}*)(?![\p{L}\p{N}])/iu, 'Режиссёрская'],
+    ['unrated', /(?<![\p{L}\p{N}])(?:unrated|uncut|без[\s._-]?цензур\p{L}*)(?![\p{L}\p{N}])/iu, 'Без цензуры'],
+    ['remastered', /(?<![\p{L}\p{N}])(?:remaster(?:ed)?|ремастер\p{L}*)(?![\p{L}\p{N}])/iu, 'Ремастер'],
+    ['theatrical', /(?<![\p{L}\p{N}])(?:theatrical|театральн\p{L}*)(?![\p{L}\p{N}])/iu, 'Театральная']
+  ];
+  function acceptedAi(it) {
+    var ai = it.m.aiTitle;
+    return ai && ai.status === 'accepted' && ai.base ? ai : null;
+  }
+  function editionOf(it) {
+    var ai = acceptedAi(it);
+    return (ai && EDITIONS.find(function (ed) { return ed[0] === ai.edition; })) ||
+      EDITIONS.find(function (ed) { return ed[1].test(it.m.name); });
+  }
+  function catalogKeys(it, poster) {
+    var movie = it.playable.kind === 'movie', kind = movie ? 'm' : 's';
+    var plain = it.baseTitle.toLowerCase().replace(/ё/g, 'е');
+    var words = /[^\p{L}\p{N}]+/gu;
+    var title = plain.replace(SEASON_NOISE, ' ').replace(words, ' ').trim() || plain.replace(words, ' ').trim();
+    if (movie) {
+      var ai = acceptedAi(it), year = /(?<!\d)(19\d{2}|20\d{2})(?!\d)/.exec(it.m.name);
+      title += '|' + (ai && ai.year || (year ? year[1] : ''));
+    }
+    var edition = !movie && editionOf(it), suffix = edition ? '|' + edition[0] : '';
+    var keys = poster ? [kind + '|poster|' + poster + suffix] : [];
+    keys.push(kind + '|' + title + suffix);
+    return keys;
+  }
+  function catalogTiles(items, posterOf, accept, compare) {
+    var list = items.filter(accept);
+    list.sort(function (a, b) { return Number(b.m.favorite) - Number(a.m.favorite) || compare(a, b); });
+    return model.groupVersions(list, posterOf, catalogKeys).shown;
+  }
+
+  var model;
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseCustomId: parseCustomId };
+    model = require('./model');
+    module.exports = { parseCustomId: parseCustomId, catalogTiles: catalogTiles };
     return;
   }
 
-  var D = window.SMDiscord, model = window.SM.model, SC = window.SM.searchcore;
+  model = window.SM.model;
+  var D = window.SMDiscord, SC = window.SM.searchcore;
   var app = document.getElementById('app');
-  var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме']];
+  var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме'], ['other', 'Другое']];
   var SORTS = [['new', 'Сначала новые'], ['name', 'По названию (А–Я)'], ['year', 'По году (сначала свежие)'], ['rating', 'По рейтингу']];
 
   var S = {
     clientId: '', token: '', site: '', me: null, recapLinkId: null, roomLinkId: null,
     room: null, linkedRoom: false, roomVoice: false, rpcVoice: null, offset: 0,
-    items: [], shown: [], versions: {}, byId: {},
+    items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {},
     tab: 'now', query: '', sheet: null,
     // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
     find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: null, busy: 0, notes: {},
@@ -251,13 +293,15 @@
   function roomPos() {
     var st = S.room && S.room.state;
     if (!st) return 0;
-    if (!st.playing || st.waiting) return st.pos || 0;
-    return Math.max(0, (st.pos || 0) + (serverNow() - st.anchor_server_ms) / 1000 * (st.rate || 1));
+    var elapsed = st.playing && !st.waiting ? (serverNow() - st.anchor_server_ms) / 1000 * (st.rate || 1) : 0;
+    var duration = S.room.host_duration_ms / 1000;
+    var pos = Math.max(0, (st.pos || 0) + elapsed);
+    return duration > 0 ? Math.min(pos, duration) : pos;
   }
-  function clockText(sec) {
+  function clockText(sec, showHours) {
     sec = Math.floor(sec);
     var hh = Math.floor(sec / 3600), mm = Math.floor(sec % 3600 / 60), ss = sec % 60;
-    return (hh ? hh + ':' + (mm < 10 ? '0' : '') : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+    return (hh || showHours ? hh + ':' : '') + pad2(mm) + ':' + pad2(ss);
   }
   function prettyCode(id) { return /^\d{6}$/.test(id) ? id.slice(0, 3) + '-' + id.slice(3) : id; }
   function isHost() { return !!(S.room && S.me && S.room.host_id === S.me.id); }
@@ -267,10 +311,10 @@
   function loadLibrary() {
     return api('api/library').then(function (j) {
       var list = model.parseLibrary(j).filter(function (m) { return m.ready && !model.isVoiceOverOnly(m); });
-      S.items = model.prepareItems(list).filter(function (it) { return it.playable.kind !== 'none'; });
+      S.items = model.prepareItems(list);
       S.byId = {};
       S.items.forEach(function (it) {
-        S.byId[it.m.id] = it;
+        if (it.playable.kind !== 'none') S.byId[it.m.id] = it;
         if (it.playable.kind !== 'series' || model.isCollection(it.playable, it.m)) return;
         it.posterType = 'tv';
         var year = model.itemYear(it);
@@ -280,15 +324,23 @@
         });
         it.posterQueries = Array.from(new Set(qualified.concat(it.posterQueries)));
       });
-      var g = model.groupVersions(S.items, posters.pathOf);
-      S.shown = g.shown;
-      S.versions = g.versions;
-      // любая раздача фильма -> первая в группе (её плитка на экране): список предложений считает фильмы, а не раздачи
-      S.headOf = {};
-      Object.keys(g.versions).forEach(function (head) { g.versions[head].forEach(function (v) { S.headOf[v.m.id] = Number(head); }); });
+      rebuildLibraryGroups();
       syncSearchNotes();
       classifyLibrary();
     });
+  }
+  function versionsById(groups) {
+    var byId = {};
+    Object.values(groups).forEach(function (versions) {
+      versions.forEach(function (it) { byId[it.m.id] = versions; });
+    });
+    return byId;
+  }
+  function rebuildLibraryGroups() {
+    var catalog = model.groupVersions(S.items, posters.pathOf, catalogKeys);
+    S.shown = catalog.shown;
+    S.catalogGroups = versionsById(catalog.versions);
+    S.playbackGroups = versionsById(model.groupVersions(S.items, posters.pathOf).versions);
   }
   function titleOf(it) { return model.tileTitle(it, function (q) { return posters.title(it, q); }); }
 
@@ -623,17 +675,18 @@
   }
 
   // ---- категории и сортировка медиатеки (как на ПК: LibraryView.itemCategory) ----
-  var ANIME_RE = /(^|[^a-zа-яё])(?:anime|аниме|anilibria)(?![a-zа-яё])|\[(?:horriblesubs|erai-raws|subsplease|judas)\]/i;
+  var ANIME_RE = /anime|аниме|anilibria|\[(?:horriblesubs|erai-raws|subsplease|judas)\]/i;
   // То же правило, что у сайта и ПК (website/classify.js): название раздачи, плюс жанр «Анимация» по TMDB
   var CARTOON_RE = /мульт(?!сериал)|анимаци|\bcartoons?\b|\banimation\b|\bPixar\b|\bDreamWorks\b|\bDisney\b/i;
   function categoryOf(it) {
     var text = it.m.name + ' ' + it.baseTitle, mt = posters.meta(it) || {};
-    if (ANIME_RE.test(text) || (mt.a && mt.l === 'ja')) return 'anime';
+    if (mt.a && mt.l === 'ja') return 'anime';
+    if (!(mt.a && mt.l) && ANIME_RE.test(text)) return 'anime';
     if (CARTOON_RE.test(text) || mt.a) return 'cartoon';
     if (model.isCollection(it.playable, it.m)) return 'movie';
-    return it.playable.kind === 'series' ? 'series' : 'movie';
+    return it.playable.kind === 'none' ? 'other' : it.playable.kind;
   }
-  var CAT_LABEL = { movie: 'Фильм', series: 'Сериал', cartoon: 'Мультфильм', anime: 'Аниме' };
+  var CAT_LABEL = { movie: 'Фильм', series: 'Сериал', cartoon: 'Мультфильм', anime: 'Аниме', other: 'Другое' };
   function typeLabel(it) {
     if (model.isCollection(it.playable, it.m)) return 'Сборник';
     var c = categoryOf(it);
@@ -657,32 +710,32 @@
     var q = (mineOnly ? S.mineQuery : S.query).trim(),
         cat = mineOnly ? S.mineLib.cat : S.lib.cat,
         sort = mineOnly ? S.mineLib.sort : S.lib.sort;
-    var source = mineOnly ? S.shown.filter(function (it) { return it.m.mine; }) : S.shown;
-    var list = source.filter(function (it) {
-      if (q && !model.matchesLibrarySearch(it, titleOf(it), q)) return false;
-      return cat === 'all' || categoryOf(it) === cat;
-    });
-    if (sort === 'new') return list;
-    var order = new Map(list.map(function (it, i) { return [it, i]; }));
-    var byOrder = function (a, b) { return order.get(a) - order.get(b); };
-    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru') || byOrder(a, b); }
-      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a) || byOrder(a, b); }
-      : function (a, b) { return ratingOf(b) - ratingOf(a) || byOrder(a, b); };
-    return list.slice().sort(cmp);
+    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru'); }
+      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a); }
+      : sort === 'rating' ? function (a, b) { return ratingOf(b) - ratingOf(a); }
+      : function () { return 0; };
+    return catalogTiles(S.items, posters.pathOf, function (it) {
+      return (!mineOnly || it.m.mine) && (!q || model.matchesLibrarySearch(it, titleOf(it), q)) &&
+        (cat === 'all' || categoryOf(it) === cat);
+    }, cmp);
   }
   /** Сведения TMDB нужны всей медиатеке (категории, рейтинг): спрашиваем в фоне, по готовности — перерисовка. */
   function classifyLibrary() {
-    posters.classify(S.shown, function () {
+    posters.classify(S.items, function () {
+      rebuildLibraryGroups();
       presence.update();
-      var el = document.activeElement;
-      if ((S.tab !== 'library' && S.tab !== 'mine') || S.find.mode !== 'library' || (el && el.tagName === 'SELECT')) return;
       // Пришли жанры и рейтинг: перерисовать только плитки, поле поиска и фокус в нём не трогаем
-      if (S.tab === 'mine') {
-        var box = document.getElementById('mine-results');
-        if (box && !S.sheet) box.replaceWith(mineResults()); else render();
-      } else {
-        var box = document.getElementById('lib-results');
-        if (box && !S.sheet) box.replaceWith(libResults()); else render();
+      var mine = document.getElementById('mine-results'), lib = document.getElementById('lib-results');
+      if (mine) mine.replaceWith(mineResults());
+      if (lib) lib.replaceWith(libResults());
+      var fresh = document.getElementById('library-fresh');
+      if (fresh) {
+        var updated = viewFresh();
+        if (updated) {
+          var scroll = fresh.querySelector('.rail').scrollLeft;
+          fresh.replaceWith(updated);
+          updated.querySelector('.rail').scrollLeft = scroll;
+        } else fresh.remove();
       }
     });
   }
@@ -692,7 +745,7 @@
   }
   /** «Случайный фильм»: из того, что видно в библиотеке или моей медиатеке (поиск и категория). */
   function rollRandom(not, mineOnly) {
-    var list = libraryList(mineOnly);
+    var list = libraryList(mineOnly).filter(function (it) { return it.playable.kind !== 'none'; });
     if (!list.length) {
       toast(mineOnly ? 'В вашей медиатеке нечего выбрать: смените категорию или поиск.' : 'В библиотеке нечего выбрать: смените категорию или поиск.', true);
       return;
@@ -878,7 +931,9 @@
     });
   }
   /** Все раздачи этого фильма (другие релизы, озвучки): одна плитка, один вариант в списке. */
-  function groupOf(it) { return S.versions && S.versions[S.headOf && S.headOf[it.m.id] || it.m.id] || [it]; }
+  function groupOf(it) { return S.playbackGroups[it.m.id] || [it]; }
+  function catalogGroupOf(it) { return S.catalogGroups[it.m.id] || [it]; }
+  function onShelf(it) { return catalogGroupOf(it).some(function (v) { return v.m.mine; }); }
   function isMovie(it) { return it.playable.kind === 'movie'; }
   /** Канонический id фильма: от ИИ сервера, иначе m:<название>_<год>:<версия монтажа> (как на сервере и в приложениях). */
   function canonicalOf(it) {
@@ -1051,8 +1106,9 @@
   }
 
   function timeline(r, host) {
-    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos()) });
     var duration = Math.floor(r.host_duration_ms / 1000);
+    var showHours = duration >= 3600;
+    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos(), showHours) });
     function seek(pos) { action({ type: 'seek', pos: Math.max(0, pos) }); }
     if (!(duration > 0)) {
       return h('div', { class: 'timeline' }, [
@@ -1063,7 +1119,7 @@
     }
     var slider = h('input', { id: 'seek', type: 'range', min: 0, max: duration, value: Math.floor(roomPos()),
       disabled: !host, 'aria-label': 'Позиция просмотра в комнате', on: {
-        input: function () { clock.textContent = clockText(Number(slider.value)); },
+        input: function () { clock.textContent = clockText(Number(slider.value), showHours); },
         change: function () { if (host) seek(Number(slider.value)); }
       } });
     return h('div', { class: 'timeline' }, [clock, slider, h('span', { text: clockText(duration) })]);
@@ -1089,6 +1145,7 @@
 
   function viewNow() {
     var r = S.room, f = r.file, info = f ? resolve(f.key) : null, host = isHost();
+    var hostName = (r.host_name || '').trim();
     var card = h('div', { class: 'panel' });
     if (f) {
       var bg = h('div', { class: 'now-bg' });
@@ -1096,11 +1153,12 @@
       var st = r.state || {};
       var waiting = st.waiting, playing = st.playing && !waiting;
       var loaders = (r.members || []).filter(function (m) { return m.buffering; }).map(function (m) { return m.name; });
-      var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'Пауза';
+      var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'На паузе';
       card.classList.add('showing');
       var scene = h('div', { class: 'scene' }, [
         bg,
         h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
+        h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
         h('h1', { class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
         info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
         !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
@@ -1113,11 +1171,11 @@
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
           }) : null,
           host && info && info.next ? btn('', 'next', 'Далее · ' + info.next.short, function () { putEntry(info.it, info.next); }, { title: 'Следующая серия' }) : null,
-          btn(host ? '' : 'lamp', 'devices', 'Открыть в приложении', openInApp)
+          btn(host ? '' : 'lamp', 'devices', 'Смотреть вместе', openInApp, { title: 'Открыть комнату в приложении' })
         ]),
         h('div', { class: 'small muted', text: host
           ? 'Вы ведущий: фильм, пауза и перемотка — у вас. Видео идёт в приложении Suslik Media.'
-          : 'Фильм выбирает ведущий — ' + (r.host_name || 'ведущий') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
+          : 'Фильм выбирает ведущий' + (hostName ? ' — ' + hostName : '') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
       ]);
       card.appendChild(scene);
       card.appendChild(body);
@@ -1127,7 +1185,7 @@
         h('h1', { class: 'now-title', text: 'Фильм ещё не выбран' }),
         h('div', { class: 'now-sub', text: host
           ? 'Выберите фильм в библиотеке и нажмите «Включить в комнате» — или соберите варианты и устройте голосование.'
-          : 'Ведущий — ' + (r.host_name || 'ведущий') + '. Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
+          : (hostName ? 'Ведущий — ' + hostName + '. ' : '') + 'Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
         h('div', { class: 'spacer' }),
         h('div', { class: 'row' }, [
           btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { goSearch('library'); }),
@@ -1576,6 +1634,7 @@
   /** Плитка фильма: постер, название, год или сезоны; ведущему у фильма — «Включить» в один клик. */
   function tileOf(it) {
     var name = titleOf(it), poster = h('div', { class: 'poster' }, [h('span', { class: 'poster-title', text: name })]);
+    var mine = onShelf(it);
     var cand = isMovie(it) ? inCandidates(it, '') : (S.room.candidates || []).some(function (c) { return Number(c.key.split('|')[0]) === it.m.id; });
     if (cand) poster.appendChild(h('span', { class: 'mark tag lamp' }, [icon('vote'), 'В списке']));
     var rating = ratingOf(it);
@@ -1586,7 +1645,7 @@
     var warmTimer;
     function warm() {
       clearTimeout(warmTimer);
-      warmTimer = setTimeout(function () { posters.details((S.versions[it.m.id] || [it])[0]); }, 180);
+      warmTimer = setTimeout(function () { posters.details(catalogGroupOf(it)[0]); }, 180);
     }
     function stopWarm() { clearTimeout(warmTimer); }
     return h('div', { class: 'tile' }, [
@@ -1597,8 +1656,8 @@
         poster, h('div', { class: 'tname', text: name }), sub ? h('div', { class: 'tsub', text: String(sub) }) : null
       ]),
       btn('mark-mine', 'bookmark', null, function () { toggleMine(it); }, {
-        title: it.m.mine ? 'Из моей медиатеки' : 'В мою медиатеку',
-        'aria-label': 'Закладка · ' + name, 'aria-pressed': String(!!it.m.mine)
+        title: mine ? 'Из моей медиатеки' : 'В мою медиатеку',
+        'aria-label': 'Закладка · ' + name, 'aria-pressed': String(mine)
       }),
       entries.length === 1 ? btn('quick', 'play', null, function () { putEntry(it, entries[0]); },
         { title: 'Включить в комнате', 'aria-label': 'Включить в комнате · ' + name }) : null
@@ -1607,9 +1666,9 @@
 
   /** «Сейчас», пока фильм не выбран: последние добавленные — включить или открыть в один клик. */
   function viewFresh() {
-    var list = S.shown.slice(0, 8);
+    var list = S.shown.filter(function (it) { return it.playable.kind !== 'none'; }).slice(0, 8);
     if (!list.length) return null;
-    return h('div', { class: 'panel' }, [
+    return h('div', { class: 'panel', id: 'library-fresh' }, [
       h('div', { class: 'row', style: 'margin-bottom:12px' }, [
         h('div', { class: 'h', style: 'margin:0', text: 'Новое в библиотеке' }), h('div', { class: 'spacer' }),
         btn('small', 'grid', 'Вся библиотека', function () { S.tab = 'library'; S.find.mode = 'library'; render(); })
@@ -1668,11 +1727,11 @@
   }
   function mineResults() {
     var list = libraryList(true), cat = S.mineLib.cat;
-    var totalMine = S.shown.filter(function (it) { return it.m.mine; }).length;
+    var hasMine = S.items.some(function (it) { return it.m.mine; });
     var tiles = list.slice(0, 240).map(tileOf);
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.mineLib.sort === 'rating';
     var emptyEl;
-    if (!totalMine) {
+    if (!hasMine) {
       emptyEl = h('div', { class: 'empty empty-mine' }, [
         h('div', { class: 'empty-mine-icon' }, [icon('bookmark')]),
         h('div', { class: 'empty-mine-title', text: 'В «Моей медиатеке» пока пусто' }),
@@ -1738,7 +1797,7 @@
   function fileName(p) { return p ? String(p).slice(String(p).lastIndexOf('/') + 1) : ''; }
   /** Ключи медиатеки для сверки (как SearchModel::libraryKeys на ПК): постер TMDB, названия, год, имя раздачи. */
   function libraryKeys() {
-    return S.shown.map(function (it) {
+    return S.items.filter(function (it) { return it.playable.kind !== 'none'; }).map(function (it) {
       var ai = it.m.aiTitle, names = {};
       [it.baseTitle, titleOf(it), ai && ai.status === 'accepted' ? ai.original : ''].forEach(function (n) { var k = normTitle(n); if (k) names[k] = 1; });
       return { it: it, poster: fileName(posters.pathOf(it)), names: names, year: model.itemYear(it), text: ' ' + normTitle(it.m.name) + ' ' };
@@ -1844,7 +1903,7 @@
   app.addEventListener('input', cancelSheetLoad, true);
 
   function openSheet(it, opts) {
-    var versions = S.versions[it.m.id] || [it];
+    var versions = catalogGroupOf(it);
     loadSheetDetails({ versions: versions, v: 0, season: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine) });
   }
 
@@ -1875,8 +1934,8 @@
   }
 
   function toggleMine(it) {
-    var next = !it.m.mine;
-    var versions = S.versions[S.headOf[it.m.id] || it.m.id] || [it];
+    var next = !onShelf(it);
+    var versions = catalogGroupOf(it);
     api('api/shelf', { id: it.m.id, ids: versions.map(function (v) { return v.m.id; }), mine: next }).then(function (result) {
       var ids = new Set((result.ids || [it.m.id]).map(String));
       S.items.forEach(function (x) { if (ids.has(String(x.m.id))) x.m.mine = next; });
@@ -1890,6 +1949,7 @@
 
   function viewSheet() {
     var sh = S.sheet, it = sh.versions[sh.v], host = isHost(), entries = entriesOf(it), series = it.playable.kind === 'series';
+    var mine = onShelf(it);
     var seasons = [];
     entries.forEach(function (e) { if (e.season != null && seasons.indexOf(e.season) < 0) seasons.push(e.season); });
     var curKey = S.room.file ? S.room.file.key : '';
@@ -1925,7 +1985,7 @@
           one && host && oneKey !== curKey ? btn('lamp', 'play', 'Включить в комнате', function () { putEntry(it, one); }) : null,
           one && !busy && !oneIn ? btn('', 'vote', 'Предложить', function () { suggest(it, one); }) : null,
           oneIn ? h('span', { class: 'tag', text: 'В списке' }) : null,
-          btn(it.m.mine ? 'blue' : '', 'bookmark', it.m.mine ? 'Из моей медиатеки' : 'В мою медиатеку', function () { toggleMine(it); }),
+          btn(mine ? 'blue' : '', 'bookmark', mine ? 'Из моей медиатеки' : 'В мою медиатеку', function () { toggleMine(it); }),
           sh.random ? btn('', 'dice', 'Крутить ещё', function () { rollRandom(it, sh.mine); }) : null
         ])
       ]), btn('icon close', 'close', null, close, { title: 'Закрыть' })])
@@ -1933,12 +1993,15 @@
     if (sh.versions.length > 1) {
       kids.push(h('div', { class: 'h', text: 'Версия' }));
       kids.push(h('div', { class: 'chips' }, sh.versions.map(function (v, i) {
-        var line = model.versionLine(v) || model.formatBytes(v.m.size);
+        var edition = isMovie(v) && editionOf(v);
+        var line = [model.versionLine(v), edition && edition[2], model.formatBytes(v.m.size)].filter(Boolean).join(' · ');
         return h('button', { class: 'chip' + (i === sh.v ? ' on' : ''), type: 'button', title: v.m.name,
-          on: { click: function () { if (sh.v !== i) loadSheetDetails(Object.assign({}, sh, { v: i, season: null })); } } }, [line + ' · ' + model.formatBytes(v.m.size)]);
+          on: { click: function () { if (sh.v !== i) loadSheetDetails(Object.assign({}, sh, { v: i, season: null })); } } }, [line]);
       })));
     }
-    kids.push(h('div', { class: 'h', style: 'margin-top:6px', text: series ? 'Серии' : 'Файл' }));
+    kids.push(entries.length
+      ? h('div', { class: 'h', style: 'margin-top:6px', text: series ? 'Серии' : 'Файл' })
+      : h('div', { class: 'small muted', text: 'Нет доступных видеофайлов.' }));
     if (seasons.length > 1) {
       kids.push(h('div', { class: 'chips' }, seasons.map(function (s) {
         return h('button', { class: 'chip' + (s === sh.season ? ' on' : ''), type: 'button', on: { click: function () { sh.season = s; render(); } } },
@@ -2254,8 +2317,9 @@
   function tick() {
     var c = document.getElementById('clock'), slider = document.getElementById('seek');
     if (c && !(slider && slider.matches(':active'))) {
-      c.textContent = clockText(roomPos());
-      if (slider) slider.value = Math.floor(roomPos());
+      var pos = roomPos();
+      c.textContent = clockText(pos, S.room && S.room.host_duration_ms >= 3600000);
+      if (slider) slider.value = Math.floor(pos);
     }
     var t = document.getElementById('timer');
     if (t) t.textContent = pollLeft();

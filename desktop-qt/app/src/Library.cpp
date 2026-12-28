@@ -31,6 +31,7 @@ constexpr qint64 DAY = 86400000LL;
 constexpr qint64 POSTER_CAP = 100LL << 20;
 constexpr qint64 POSTER_UNUSED_DAYS = 30;
 constexpr qint64 HERO_TTL_DAYS = 14;
+constexpr int HERO_DETAILS_VERSION = 2;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
@@ -1045,8 +1046,18 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
             h.rating = j.value(S("rating")).toDouble();
+            h.details = j.value(S("details")).toObject().toVariantMap();
             if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty() || h.rating > 0) {
                 m_heroes.insert(key, h);
+                // Keep the existing artwork visible while upgrading an older cached record.
+                const auto details = j.value(S("details")).toObject();
+                const bool complete = details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
+                    && details.value(S("cast")).isString() && details.value(S("country")).isString()
+                    && details.value(S("directors")).isString();
+                if (!complete && !m_heroAsked.contains(key)) {
+                    m_heroAsked.insert(key);
+                    requestHero(queries, heroSeason, series, key, 0, tid);
+                }
                 return h;
             }
         }
@@ -1056,6 +1067,85 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
         requestHero(queries, heroSeason, series, key, 0, tid);
     }
     return std::nullopt;
+}
+
+QVariantList Library::roomChoices() const {
+    QVariantList choices;
+    for (const auto &entry : m_items) {
+        if (!entry.m.ready()) continue;
+        const bool collection = isCollection(entry.playable, &entry.m);
+        const auto *ai = entry.m.acceptedAi();
+        const QString canonical = ai && ai->canonicalId ? *ai->canonicalId : entry.m.tid;
+        const QString poster = collection ? QString() : posterPathOf(entry).value_or(QString());
+        const int year = collection ? 0 : yearOf(entry).toInt();
+        auto append = [&](const MFile &file, const QString &name, const QString &canonicalId) {
+            if (file.path.isEmpty()) return;
+            QVariantMap choice{{S("key"), watchKey(entry.m.id, file)}, {S("name"), name}, {S("file"), file.name}};
+            if (!collection && !canonicalId.isEmpty()) choice.insert(S("canonical_id"), canonicalId);
+            QString filePoster = poster;
+            int fileYear = year;
+            if (collection) {
+                for (const auto &query : continueItemPosterQueries(entry, file)) {
+                    const auto cached = m_posters.constFind(query.toLower());
+                    if (cached == m_posters.cend()) continue;
+                    filePoster = cached->path;
+                    fileYear = cached->year.value_or(QString()).toInt();
+                    break;
+                }
+            }
+            if (filePoster.startsWith(QLatin1String("/api/poster/img/"))) choice.insert(S("poster"), filePoster);
+            if (fileYear > 0) choice.insert(S("year"), fileYear);
+            choices << choice;
+        };
+        if (entry.playable.isMovie()) append(entry.playable.file, entry.baseTitle, canonical);
+        for (const auto &season : entry.playable.seasons)
+            for (const auto &episode : season.items) {
+                const QString number = S("S%1E%2").arg(episode.season).arg(episode.episode);
+                const QString episodeId = canonical.isEmpty() ? QString() : canonical + S(":") + number;
+                append(episode.file, episode.title.value_or(entry.baseTitle + S(" · ") + number), episodeId);
+            }
+    }
+    return choices;
+}
+
+QVariantMap Library::roomFilm(const QString &key) {
+    const auto *entry = item(key.section(u'|', 0, 0).toLongLong());
+    if (!entry) return {};
+    const auto path = key.section(u'|', 1);
+    const MFile *file = nullptr;
+    for (const auto &f : entry->m.files)
+        if (f.path == path) { file = &f; break; }
+    const bool collection = isCollection(entry->playable, &entry->m);
+    int season = 0;
+    if (file && entry->playable.isSeries() && !collection) {
+        for (const auto &candidate : entry->playable.seasons) {
+            if (std::ranges::any_of(candidate.items, [&](const Episode &episode) { return episode.file.path == path; })) {
+                season = candidate.season;
+                break;
+            }
+        }
+    }
+    const auto hero = heroFor(*entry, season, collection ? file : nullptr);
+    QVariantMap data;
+    if (hero) {
+        data = hero->details;
+        data[S("year")] = hero->year;
+        data[S("rating")] = hero->rating;
+        data[S("overview")] = hero->overview;
+        data[S("backdrop")] = hero->backdrop;
+        data[S("poster")] = hero->poster;
+    }
+    if (data.value(S("poster")).toString().isEmpty()) data[S("poster")] = posterPath(entry->posterQueries);
+    if (auto w = watchInfo(key); w && w->len > 0) data[S("duration")] = w->len;
+    if (auto profile = serverProfile(entry->m.id)) {
+        data[S("audio")] = profile->audio;
+        data[S("quality")] = profile->quality;
+    }
+    if (file) {
+        data[S("filename")] = file->name;
+        data[S("subs")] = subtitlesFor(entry->m, *file).size();
+    }
+    return data;
 }
 
 QString Library::backdropFor(qint64 magnetId) {
@@ -1070,7 +1160,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
     if (tid.isEmpty() && index >= queries.size()) return;
     const QString q = tid.isEmpty() ? queries[index] : QString();
     const QString identity = tid.isEmpty() ? S("&q=") + formEncode(q) : S("&tid=") + formEncode(tid);
-    const QString url = S("/api/poster?hero=1") + identity + (season > 0 ? S("&season=%1").arg(season) : QString());
+    const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString());
     getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid](const ApiResult &r) {
         const auto tryNextQuery = [&] {
             if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid);
@@ -1092,6 +1182,8 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         h.overview = r.json.value(S("overview")).toString();
         h.year = r.json.value(S("year")).toVariant().toString();
         h.rating = r.json.value(S("rating")).toDouble();
+        for (const auto field : {"cast", "country", "directors", "creators", "runtime", "genres", "details_version"})
+            h.details.insert(S(field), r.json.value(S(field)).toVariant());
         h.title = r.json.value(S("title")).toString();
         if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty() && h.rating <= 0) {
             tryNextQuery();
@@ -1099,7 +1191,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         }
         if (tid.isEmpty() && !r.json.value(S("title_ru")).toString().trimmed().isEmpty()) recordTitle(q.toLower(), r.json);
         m_heroes.insert(key, h);
-        const QJsonObject saved{{S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
+        const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
                                 {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating}};
         m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
         emit heroReady();
@@ -1205,13 +1297,15 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     const qint64 magId = bar > 0 ? key.left(bar).toLongLong() : 0;
     const QString path = bar >= 0 ? key.mid(bar + 1) : QString();
     const auto targetEp = path.isEmpty() ? std::nullopt : core::episodePair(path);
+    const LibraryItem *target = magId > 0 ? item(magId) : nullptr;
 
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
-    if (!effCid && magId > 0) {
-        if (const LibraryItem *it = item(magId)) {
-            if (const auto ai = it->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
-        }
+    if (!effCid && target) {
+        if (const auto ai = target->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
     }
+    // У сериала без распознанного номера серии подходит только прогресс самого файла.
+    if (!targetEp && ((target && target->playable.isSeries()) || (effCid && effCid->startsWith(QLatin1String("s:")))))
+        return std::nullopt;
 
     std::optional<WatchInfo> best;
     // 1. Поиск среди других версий (groupVersions) того же фильма/сериала
@@ -1239,10 +1333,13 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
 
     // 2. Поиск по canonicalId (cid) в m_watch (в т.ч. пришедшее с других устройств)
     if (effCid && !effCid->isEmpty()) {
+        const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
         const QString cidSuffix = QLatin1Char('|') + *effCid;
         const QHash<QString, QString> all = m_watch.all();
         for (auto it = all.cbegin(); it != all.cend(); ++it) {
             if (it.key() == key || !it.value().endsWith(cidSuffix)) continue;
+            // Соседний файл в раздаче — другая серия или часть сборника.
+            if (!sameMagPrefix.isEmpty() && it.key().startsWith(sameMagPrefix)) continue;
             const QStringList p = it.value().split(QLatin1Char('|'));
             if (p.size() < 4 || p[3] != *effCid) continue;
             const QString kPath = after(it.key(), QLatin1Char('|'));

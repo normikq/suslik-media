@@ -49,6 +49,21 @@ if(SM_BUILD_APP)
   target_include_directories(LibraryPosterTest PRIVATE ../app/src)
   target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
   target_link_libraries(LibraryPosterTest PRIVATE Qt6::Gui)
+
+  find_package(Qt6 REQUIRED COMPONENTS WebSockets)
+  sm_test(PlayerPlaylistTest)
+  target_include_directories(PlayerPlaylistTest PRIVATE ../app/src ../third_party)
+  target_sources(PlayerPlaylistTest PRIVATE
+    ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp ../app/src/Library.cpp
+    ../app/src/PlayModel.cpp ../app/src/Settings.cpp ../app/src/Updater.cpp
+    ../app/src/party/Party.cpp ../app/src/party/PartySync.cpp
+    ../app/src/player/Mpv.cpp ../app/src/player/MpvEngine.cpp ../app/src/player/PlayerLog.cpp
+    ../app/src/player/PlayerModel.cpp ../app/src/player/PlayerParty.cpp ../app/src/player/Reserve.cpp
+    ../app/src/trackers/BrowserBridge.cpp ../app/src/trackers/RuTrackerClient.cpp)
+  target_link_libraries(PlayerPlaylistTest PRIVATE Qt6::Gui Qt6::WebSockets)
+  if(WIN32)
+    target_link_libraries(PlayerPlaylistTest PRIVATE msi)
+  endif()
 endif()
 
 if(WIN32 AND SM_BUILD_APP)

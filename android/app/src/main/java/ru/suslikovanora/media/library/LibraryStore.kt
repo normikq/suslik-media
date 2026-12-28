@@ -547,64 +547,75 @@ class LibraryStore(context: Context) {
 
     // ---- the TV banner «Продолжить просмотр»: wide picture, title logo, description, year, rating (from /api/poster) ----
     /** Urls are absolute (Coil loads them with the API's HTTP client). */
-    class HeroInfo(val backdrop: String?, val logo: String?, val overview: String?, val year: String?, val rating: Double?, val title: String? = null)
-    private val heroes = java.util.concurrent.ConcurrentHashMap<String, HeroInfo>()
+    class HeroInfo(
+        val backdrop: String?, val logo: String?, val overview: String?, val year: String?,
+        val rating: Double?, val title: String?,
+        val details: ru.suslikovanora.media.core.PosterDetails, val hasCurrentSchema: Boolean
+    )
+
+    private data class CachedHero(val at: Long, val info: HeroInfo)
+    private val heroes = java.util.concurrent.ConcurrentHashMap<String, CachedHero>()
+    private val heroRefreshAfter = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val heroCacheSchema = 1
+
+    private fun parseHero(json: JSONObject): HeroInfo? {
+        fun image(key: String) = (json.opt(key) as? String)?.takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it }
+        fun text(key: String) = (json.opt(key) as? String)?.ifBlank { null }
+        val details = ru.suslikovanora.media.core.PosterDetails.parse(json)
+        val info = HeroInfo(image("backdrop"), image("logo"), text("overview"), text("year") ?: (json.opt("year") as? Number)?.toString(),
+            json.optDouble("rating", 0.0).takeIf { it.isFinite() && it > 0.0 }, text("title"), details,
+            json.optInt("_android_hero_schema") == heroCacheSchema)
+        return info.takeIf {
+            it.backdrop != null || it.logo != null || it.overview != null || it.title != null || it.rating != null ||
+                details.cast != null || details.directors != null || details.creators != null || details.country != null ||
+                details.runtime != null || details.genres.isNotEmpty()
+        }
+    }
+
+    private fun readHero(key: String): CachedHero? {
+        val now = System.currentTimeMillis()
+        heroes[key]?.takeIf { now - it.at < HERO_TTL_MS }?.let { return it }
+        val stored = heroPrefs.getString(key, null) ?: return null
+        val at = stored.substringBefore('|').toLongOrNull() ?: return null
+        if (now - at >= HERO_TTL_MS) return null
+        val info = runCatching { parseHero(JSONObject(stored.substringAfter('|', ""))) }.getOrNull() ?: return null
+        return CachedHero(at, info).also { heroes[key] = it }
+    }
 
     /** [season] > 0: that season's year, description and rating (the server asks TMDB for the season). */
-    fun cachedHero(queries: List<String>, season: Int = 0): HeroInfo? {
-        for (q in queries) {
-            val k = heroKey(q, season)
-            heroes[k]?.let { return it }
-            val stored = heroPrefs.getString(k, null) ?: continue
-            val at = stored.substringBefore('|').toLongOrNull() ?: 0L
-            if (System.currentTimeMillis() - at >= HERO_TTL_MS) continue
-            val j = runCatching { JSONObject(stored.substringAfter('|', "")) }.getOrNull() ?: continue
-            val abs = { key: String -> j.optString(key).takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it } }
-            val bd = abs("backdrop")
-            val ov = j.optString("overview").ifBlank { null }
-            val title = j.optString("title").ifBlank { null }
-            val rt = j.optDouble("rating", 0.0).takeIf { it > 0 }
-            if (bd == null && ov == null && title == null && rt == null) continue
-            val info = HeroInfo(bd, abs("logo"), ov, j.optString("year").ifBlank { null }, rt, title)
-            heroes[k] = info
-            return info
-        }
-        return null
-    }
+    fun cachedHero(queries: List<String>, season: Int = 0): HeroInfo? =
+        queries.firstNotNullOfOrNull { readHero(heroKey(it, season))?.info }
+
     private fun heroKey(q: String, season: Int) = if (season > 0) q.lowercase() + "|s" + season else q.lowercase()
 
-    /** Null while the server cannot say (offline, an old server without these fields): the banner then stays plain. */
+    /** Upgrade old entries while callers keep showing any artwork already in the cache. */
     suspend fun hero(queries: List<String>, season: Int = 0): HeroInfo? {
-        cachedHero(queries, season)?.let { return it }
+        var fallback: HeroInfo? = null
         for (q in queries) {
+            val key = heroKey(q, season)
+            val cached = readHero(key)?.info
+            if (cached?.hasCurrentSchema == true) return cached
+            if (fallback == null) fallback = cached
+            val now = System.currentTimeMillis()
+            if (now < (heroRefreshAfter[key] ?: 0L)) continue
+            heroRefreshAfter[key] = now + 60_000L
             try {
-                val j = posterGate.withPermit { Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") + (if (season > 0) "&season=$season" else "")) }
-                if (j.has("animation")) recordAnimation(q.lowercase(), j)
-                val rel = { k: String -> j.optString(k).takeIf { it.startsWith("/api/poster/img/") } }
-                val bdRel = rel("backdrop")
-                val logoRel = rel("logo")
-                val bd = bdRel?.let { Api.BASE + it } // only a wide frame: a portrait poster across the banner looks broken
-                val ov = j.optString("overview").ifBlank { null }
-                val title = j.optString("title").ifBlank { null }
-                val rt = j.optDouble("rating", 0.0).takeIf { it > 0 }
-
-                if (bd == null && ov == null && title == null && rt == null) continue
-
-                val info = HeroInfo(bd, logoRel?.let { Api.BASE + it }, ov, j.optString("year").ifBlank { null }, rt, title)
-                val k = heroKey(q, season)
-                heroes[k] = info
-                val saved = JSONObject()
-                bdRel?.let { saved.put("backdrop", it) }
-                logoRel?.let { saved.put("logo", it) }
-                ov?.let { saved.put("overview", it) }
-                info.year?.let { saved.put("year", it) }
-                rt?.let { saved.put("rating", it) }
-                title?.let { saved.put("title", it) }
-                heroPrefs.edit().putString(k, "${System.currentTimeMillis()}|$saved").apply()
+                val json = posterGate.withPermit {
+                    Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") + (if (season > 0) "&season=$season" else ""))
+                }
+                if (json.has("animation")) recordAnimation(q.lowercase(), json)
+                json.put("_android_hero_schema", heroCacheSchema)
+                val info = parseHero(json) ?: continue
+                val at = System.currentTimeMillis()
+                heroes[key] = CachedHero(at, info)
+                heroPrefs.edit().putString(key, "$at|$json").apply()
                 return info
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            } catch (e: CancellationException) {
+                heroRefreshAfter.remove(key)
+                throw e
+            } catch (_: Exception) { }
         }
-        return null
+        return fallback
     }
 
     // ---- Dolby Vision / HDR / DTS marks: the server looks into the file (ffprobe, kept until the film is deleted) ----

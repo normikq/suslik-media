@@ -23,10 +23,32 @@ axios.get = async (url, opts) => {
   }
   if (/translations/.test(url)) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { name: "Провожающая в последний путь Фрирен" } }] } };
   if (/images/.test(url)) return { data: images };
-  return { data: { overview: "Эльфийка-маг…", genres: [{ name: "Мультфильм" }, { name: "Драма" }], episode_run_time: [24], number_of_seasons: 2 } };
+  if (/movie\/42$/.test(url)) {
+    assert.equal(opts.params.append_to_response, "credits");
+    return { data: { id: 42, title: "Film", runtime: 112, production_countries: [{ iso_3166_1: "FR", name: "France" }],
+      credits: { cast: [{ name: "Actor" }], crew: [{ name: "Producer", job: "Producer" }, { name: "Director", job: "Director" }] } } };
+  }
+  return { data: { id: 7, name: "Frieren", overview: "Эльфийка-маг…", genres: [{ name: "Мультфильм" }, { name: "Драма" }],
+    episode_run_time: [24], number_of_seasons: 2, production_countries: [], origin_country: ["US", "XX"],
+    created_by: [{ name: "Creator" }], credits: { cast: [], crew: [{ name: "Producer", job: "Producer" }] } } };
 };
 
+// Fresh entries from older versions lack credits or the corrected TV metadata.
+fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
+  hero: [
+    ["id:tmdb:movie:42", { at: Date.now(), body: { title: "Film", genres: ["драма"], cast: null, country: null, directors: null } }],
+    ["id:tmdb:tv:7", { at: Date.now(), body: { title: "Frieren", cast: "", country: "", directors: "" } }]
+  ]
+}));
 const { searchPoster } = require("../src/services/posters");
+
+test("карточка по TMDB ID содержит длительность, страну, актёров и режиссёров", async () => {
+  const film = await searchPoster("", { hero: true, tid: "tmdb:movie:42" });
+  assert.equal(film.runtime, 112);
+  assert.equal(film.country, "Франция");
+  assert.equal(film.cast, "Actor");
+  assert.equal(film.directors, "Director");
+});
 
 test("баннер: логотип русский, иначе на языке оригинала; английский к японскому — нет", async () => {
   const logo = (lang, file, votes = 5) => ({ iso_639_1: lang, file_path: `/${file}.png`, vote_average: votes, vote_count: 10 });
@@ -53,4 +75,13 @@ test("posters: оригинал, язык и жанры по-русски; с he
   assert.deepEqual(hero.genres, ["мультфильм", "драма"]);
   assert.equal(hero.runtime, 24);
   assert.equal(hero.seasons, 2);
+  assert.equal(hero.directors, "Creator");
+  assert.equal(hero.country, "Соединенные Штаты, XX");
+});
+
+test("карточка сериала по TMDB ID использует создателей и сохраняет неизвестный код страны", async () => {
+  const series = await searchPoster("", { hero: true, tid: "tmdb:tv:7" });
+  assert.equal(series.directors, "Creator");
+  assert.equal(series.creators, "Creator");
+  assert.equal(series.country, "Соединенные Штаты, XX");
 });

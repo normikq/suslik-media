@@ -32,7 +32,9 @@ object MirrorLink {
 
     /** The file name in the path (what the server puts in Content-Disposition). */
     fun fileName(url: String): String =
-        url.substringBefore('?').substringAfterLast('/').let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        url.substringBefore('?').substringAfterLast('/').let {
+            runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it)
+        }
 
     /** The site's API path that signs [url]'s file again (`/api/file/mirror-url`, needs the login); null without `link`. */
     fun renewPath(url: String): String? {
