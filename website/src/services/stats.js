@@ -169,11 +169,12 @@ function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
   const titleId = resolveTid(tid);
   const knownMovie = episode.e === null && /^(?:tmdb:movie:|cid:m:)/.test(titleId);
   const knownEpisode = episode.s !== null && episode.e !== null;
-  const unlinkedRelease = titleId.startsWith("magnet:") && next.l > 0 && (knownEpisode || episode.e === null);
-  if (!knownMovie && !knownEpisode && !unlinkedRelease) return false;
+  const canMatchReleaseName = next.l > 0;
+  if (!knownMovie && !knownEpisode && !canMatchReleaseName) return false;
 
   // Android reuses the timestamp. Desktop can stamp the two copies separately.
   const tolerance = dev === "desktop-qt" ? VARIANT_TIMESTAMP_TOLERANCE_MS : 0;
+  const unlinkedTitle = titleId.startsWith("magnet:");
   let releaseNameId;
   for (const other of sessions.values()) {
     if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev
@@ -184,7 +185,7 @@ function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
 
     const otherTitle = resolveTid(other.tid);
     if (otherTitle === titleId && (knownMovie || knownEpisode)) return true;
-    if (!unlinkedRelease || otherTitle === titleId || !otherTitle.startsWith("magnet:")) continue;
+    if (!canMatchReleaseName || otherTitle === titleId || (!unlinkedTitle && !otherTitle.startsWith("magnet:"))) continue;
 
     // Keep the year so releases of different films with the same title stay distinct.
     releaseNameId ??= rawTid(path.win32.basename(watchFilePath(fileKey)), true);

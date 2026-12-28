@@ -217,6 +217,55 @@ test("зеркальный прогресс без общего cid не скр�
   }
 });
 
+test("зеркальный прогресс с cid только у одной раздачи учитывается один раз", t => {
+  const year = 2038;
+  const start = Date.UTC(year, 1, 1);
+  const hd = { key: "36840|Mirror.River.2025.1080p.mkv", cid: "m:mirror_river:default" };
+  const uhd = { key: "36841|Mirror.River.2025.2160p.mkv" };
+  const library = require("../src/services/library");
+  const watchMagnet = library.watchMagnet;
+  // У раздач разные названия в медиатеке, поэтому они ещё не связаны алиасом.
+  t.mock.method(library, "watchMagnet", id => id === "36840" ? { name: "Зеркальная река.2025.1080p" } : watchMagnet(id));
+  const progress = (uid, dev, release, elapsed, offset = 0) => {
+    const at = start + elapsed + offset;
+    const pos = 10_000 + elapsed;
+    sync.apply(uid, { watch: [{ ...release, pos, len: 5_400_000, at }] }, at, { dev });
+  };
+
+  for (const [uid, dev, offset] of [["u_850", "desktop-qt", 3], ["u_851", "android", 0]]) {
+    for (const elapsed of [0, 60_000]) {
+      progress(uid, dev, hd, elapsed);
+      progress(uid, dev, uhd, elapsed, offset);
+    }
+    assert.deepEqual(sync.changesSince(uid).watch.map(({ key, pos, cid }) => [key, pos, cid]),
+      [[hd.key, 70_000, hd.cid], [uhd.key, 70_000, undefined]]);
+    progress(uid, dev, uhd, 90_000);
+    progress(uid, dev, uhd, 120_000);
+  }
+
+  const otherHd = { key: "36842|Mirror.Harbor.2025.1080p.mkv", cid: "m:a:default" };
+  const otherUhd = { key: "36843|Mirror.Harbor.2025.2160p.mkv", cid: "m:b:default" };
+  for (const elapsed of [0, 60_000]) {
+    progress("u_852", "android", uhd, elapsed);
+    progress("u_852", "android", hd, elapsed);
+    progress("u_853", "android", otherHd, elapsed);
+    progress("u_853", "android", otherUhd, elapsed);
+  }
+
+  stats.expireSessions(start + 1_020_000);
+  stats.flushStatsSync();
+  const written = events(year);
+  assert.equal(stats.resolveTid("magnet:36840"), "cid:" + hd.cid);
+  assert.equal(stats.resolveTid("magnet:36841"), "magnet:36841");
+  const views = uid => written.filter(event => event.uid === uid)
+    .map(({ tid, watchedSec, qual }) => [tid, watchedSec, qual]);
+  for (const uid of ["u_850", "u_851"]) {
+    assert.deepEqual(views(uid), [["cid:" + hd.cid, 60, "1080p"], ["magnet:36841", 60, "4k"]]);
+  }
+  assert.deepEqual(views("u_852"), [["magnet:36841", 60, "4k"]]);
+  assert.deepEqual(views("u_853"), [["cid:" + otherHd.cid, 60, "1080p"], ["cid:" + otherUhd.cid, 60, "4k"]]);
+});
+
 test("алиасы объединяют избранное, просмотр и карточку TMDB", () => {
   const magnet = "magnet:48120";
   const cid = "cid:m:dune_2024:default";
