@@ -66,23 +66,19 @@ import ru.suslikovanora.media.library.LibraryStore
 import ru.suslikovanora.media.library.LoginScreen
 import ru.suslikovanora.media.library.PlaySheet
 import ru.suslikovanora.media.library.PlayTarget
-import ru.suslikovanora.media.library.HistoryScreen
-import ru.suslikovanora.media.library.RecapScreen
 import ru.suslikovanora.media.library.SearchModel
 import ru.suslikovanora.media.library.SearchScreen
 import ru.suslikovanora.media.library.TogetherScreen
 import ru.suslikovanora.media.party.Party
-import ru.suslikovanora.media.ui.AddSectionTabs
 import ru.suslikovanora.media.ui.NavBar
 import ru.suslikovanora.media.ui.Sm
 import ru.suslikovanora.media.ui.ambientBackdrop
-import ru.suslikovanora.media.ui.bottomDestination
 import ru.suslikovanora.media.ui.SuslikTheme
 import ru.suslikovanora.media.ui.Tab
 
 /**
  * Host screen, fully native (Compose): «Ссылка» (magnet / file link / .torrent), «Библиотека», «Мои фильмы»,
- * «История», «Вместе» (shared viewing, party/Party.kt), «Поиск».
+ * «Вместе» (shared viewing, party/Party.kt), «Поиск».
  * No WebView any more: nothing of the website runs in the background, the session cookie is shared through
  * CookieManager (same as before, so an existing login keeps working).
  */
@@ -98,7 +94,6 @@ class MainActivity : ComponentActivity() {
     // Remote control (Android TV): Back first brings focus to the tabs below, only then leaves the app.
     private val navFocus = FocusRequester()
     private var navFocused = false
-    private var stoppedAt = 0L
     private var settingsOpen by mutableStateOf(false)
     /** suslik://room/<код> (Discord Activity), ждёт входа в аккаунт: потом — в комнату и на её страницу. */
     private var pendingRoomLink by mutableStateOf<String?>(null)
@@ -108,7 +103,7 @@ class MainActivity : ComponentActivity() {
         ru.suslikovanora.media.net.Api.init(this)
         CrashReports.init(this)
         CrashReports.sendPending() // a crash or a player that died last time → report
-        val bg = android.graphics.Color.rgb(13, 14, 20)
+        val bg = android.graphics.Color.rgb(6, 9, 17)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(bg), navigationBarStyle = SystemBarStyle.dark(bg))
         CookieManager.getInstance().setAcceptCookie(true)
         store = LibraryStore(this)
@@ -181,10 +176,8 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(store.items.size, store.authenticated) {
             if (store.authenticated != true || store.items.isEmpty()) return@LaunchedEffect
             launch { store.refreshTags() }
+            launch { store.classifyAnimation() }
             if (Tv.isTv(this@MainActivity)) launch { ru.suslikovanora.media.library.warmHero(store, this@MainActivity) }
-        }
-        LaunchedEffect(store.metadataVersion, store.authenticated) {
-            if (store.authenticated == true && store.items.isNotEmpty()) store.classifyAnimation()
         }
         // Read inside derivedStateOf: the root is recomposed when the keyboard appears or goes, not at every frame of its animation
         val imeDensity = LocalDensity.current
@@ -196,14 +189,6 @@ class MainActivity : ComponentActivity() {
         val togetherList = rememberLazyListState()
         val addList = rememberLazyListState()
         val searchList = rememberLazyListState()
-        val historyList = rememberLazyListState()
-        val tvUi = Tv.isTv(this@MainActivity)
-        var recapOpen by remember { mutableStateOf(false) }
-        val recapAvailable = store.recap.available && !Party.isGuest && store.authenticated == true
-        val openRecap: (() -> Unit)? = if (recapAvailable) ({ recapOpen = true }) else null
-        LaunchedEffect(store.profile?.id, recapAvailable) {
-            if (!recapAvailable) recapOpen = false
-        }
         var query by rememberSaveable { mutableStateOf("") }
         val logout: () -> Unit = { scope.launch { store.logout() } }
         val density = LocalDensity.current
@@ -218,43 +203,25 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = tab,
                         transitionSpec = {
-                            val from = if (tvUi) initialState else initialState.bottomDestination
-                            val to = if (tvUi) targetState else targetState.bottomDestination
-                            val dir = if (to.ordinal > from.ordinal) 1 else -1
+                            val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
                             (fadeIn(tween(260, delayMillis = 50)) + slideInHorizontally(tween(380, easing = Sm.ease)) { dir * it / 12 }) togetherWith
                                 (fadeOut(tween(150)) + slideOutHorizontally(tween(380, easing = Sm.ease)) { -dir * it / 12 })
                         },
                         modifier = Modifier.fillMaxSize(),
-                        contentKey = { if (tvUi) it else it.bottomDestination },
                         label = "tabs"
                     ) { t ->
                         when (t) {
-                            Tab.Links, Tab.Search -> {
-                                if (tvUi) {
-                                    if (t == Tab.Links) AddScreen(add, addList, onLogout = logout)
-                                    else SearchScreen(search, searchList, onLogout = logout)
-                                } else {
-                                    Column(Modifier.fillMaxSize().padding(top = LocalHeaderHeight.current + 14.dp)) {
-                                        AddSectionTabs(t, ::selectTab, Modifier.padding(horizontal = 16.dp))
-                                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                                            if (t == Tab.Links) AddScreen(add, addList, onLogout = logout, showHeader = false)
-                                            else SearchScreen(search, searchList, onLogout = logout, showHeader = false)
-                                        }
-                                    }
-                                }
-                            }
+                            Tab.Links -> AddScreen(add, addList, onLogout = logout)
                             Tab.Library -> LibraryScreen(
                                 store = store, onPlay = { playTarget = it },
-                                query = query, onQuery = { query = it }, gridState = gridState, onLogout = logout, onRecap = openRecap
+                                query = query, onQuery = { query = it }, gridState = gridState, onLogout = logout
                             )
                             Tab.Mine -> LibraryScreen(
                                 store = store, onPlay = { playTarget = it },
                                 query = query, onQuery = { query = it }, gridState = mineGrid, onLogout = logout, mineOnly = true
                             )
                             Tab.Together -> TogetherScreen(store, togetherList, onLibrary = { selectTab(Tab.Library) }, onOpen = { playTarget = it })
-                            Tab.History -> androidx.compose.runtime.key(store.profile?.id) {
-                                HistoryScreen(store, historyList, onOpen = { playTarget = it }, onRecap = openRecap)
-                            }
+                            Tab.Search -> SearchScreen(search, searchList, onLogout = logout)
                         }
                     }
         }
@@ -268,6 +235,7 @@ class MainActivity : ComponentActivity() {
         }
         // A guest of a room stays on the room's page: the library (and «Мои фильмы») are closed until they leave it
         val guest = Party.isGuest
+        val tvUi = Tv.isTv(this@MainActivity)
         androidx.compose.runtime.DisposableEffect(Unit) {
             // приходит из потока событий комнаты (не главный поток): обновление — в корутине экрана
             // Сервер шлёт refresh_library всем в комнате: ведущий фильм выбрал из своей медиатеки — ему не нужно
@@ -320,7 +288,6 @@ class MainActivity : ComponentActivity() {
             if (store.authenticated == false) {
                 LoginScreen(store) {
                     scope.launch { store.refresh() }
-                    if (store.profile != null) scope.launch { store.checkSession() }
                     add.resume()
                 }
             } else if (tvUi) {
@@ -328,7 +295,6 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.fillMaxSize()) {
                     ru.suslikovanora.media.ui.TvSidebar(
                         tab = tab, store = store, onSelect = ::selectTab, onSettings = { settingsOpen = true }, onLogout = logout,
-                        onRecap = openRecap,
                         focus = navFocus, onFocused = { navFocused = it },
                         locked = if (guest) GUEST_LOCKED else emptySet(), inRoom = Party.inRoom
                     )
@@ -344,11 +310,11 @@ class MainActivity : ComponentActivity() {
                         val headerHidePx = with(LocalDensity.current) { (headerHeight + 14.dp).toPx() }
                         fun offsetOf(t: Tab): Float {
                             val (i, o) = when (t) {
-                                Tab.Links, Tab.Search -> 0 to 0
+                                Tab.Links -> addList.firstVisibleItemIndex to addList.firstVisibleItemScrollOffset
                                 Tab.Library -> gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
                                 Tab.Mine -> mineGrid.firstVisibleItemIndex to mineGrid.firstVisibleItemScrollOffset
                                 Tab.Together -> togetherList.firstVisibleItemIndex to togetherList.firstVisibleItemScrollOffset
-                                Tab.History -> historyList.firstVisibleItemIndex to historyList.firstVisibleItemScrollOffset
+                                Tab.Search -> searchList.firstVisibleItemIndex to searchList.firstVisibleItemScrollOffset
                             }
                             return if (i == 0) o.toFloat().coerceAtMost(headerHidePx) else headerHidePx
                         }
@@ -373,10 +339,7 @@ class MainActivity : ComponentActivity() {
             // Once after an update: what changed, in plain words (not on top of the update offer).
             WhatsNew(enabled = store.authenticated == true && update == null)
             update?.let { u -> UpdateDialog(u) { update = null } }
-            if (settingsOpen) SettingsSheet(store = store) { settingsOpen = false }
-            if (recapOpen && recapAvailable) androidx.compose.runtime.key(store.profile?.id) {
-                RecapScreen(store) { recapOpen = false }
-            }
+            if (settingsOpen) SettingsSheet { settingsOpen = false }
             followTarget?.let { t ->
                 val key = roomKey
                 PlaySheet(
@@ -408,7 +371,7 @@ class MainActivity : ComponentActivity() {
         if (Party.isGuest && t in GUEST_LOCKED) return
         tab = t
         // Coming back to the library after a while: refresh in the background (the grid stays on screen).
-        if ((t == Tab.Library || t == Tab.Mine || t == Tab.Links) && store.authenticated == true && System.currentTimeMillis() - store.lastRefreshAt > 60_000L) {
+        if ((t == Tab.Library || t == Tab.Mine) && store.authenticated == true && System.currentTimeMillis() - store.lastRefreshAt > 60_000L) {
             uiScope.launch { store.refresh() }
         }
     }
@@ -474,7 +437,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() { super.onStart(); Foreground.visible.value = true }
     override fun onStop() {
-        stoppedAt = android.os.SystemClock.elapsedRealtime()
         Foreground.visible.value = false
         runCatching { CookieManager.getInstance().flush() } // login saved for sure before the app may be killed
         super.onStop()
@@ -482,10 +444,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (stoppedAt > 0L && android.os.SystemClock.elapsedRealtime() - stoppedAt > 5 * 60_000L &&
-            store.authenticated == true && store.profile != null
-        ) uiScope.launch { store.checkSession() }
-        stoppedAt = 0L
         store.bumpWatch() // the player may have saved new progress
         ru.suslikovanora.media.library.CloudSync.kick() // and it goes to the account; others' progress comes back
     }
@@ -502,6 +460,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_TAB = "tab"
-        private val GUEST_LOCKED = setOf(Tab.Library, Tab.Mine, Tab.History)
+        private val GUEST_LOCKED = setOf(Tab.Library, Tab.Mine)
     }
 }

@@ -34,7 +34,6 @@ class PlayerWatchProgress(
 
     private var watchKeys: List<String> = emptyList()
     private var lastPersistAt = 0L
-    private var anchoredKey: String? = null
 
     /** The playlist's watch keys, in its order. */
     val keys: List<String> get() = watchKeys
@@ -44,7 +43,6 @@ class PlayerWatchProgress(
     }
 
     fun readIntent(intent: Intent?) {
-        anchoredKey = null
         watchKeys = intent?.getStringArrayListExtra(PlayerExtras.WATCH_KEYS).orEmpty()
         startKey = intent?.getStringExtra(PlayerExtras.WATCH_KEY)
     }
@@ -89,19 +87,6 @@ class PlayerWatchProgress(
         val tid = callback.getWatchTitleId(magnetId)
         val variantTid = callback.getWatchTitleId(variantId)
         return variantKey.takeIf { WatchSync.canMirrorTitle(tid, variantTid, cid) }
-    }
-
-    fun noteAnchor(time: Long, length: Long, seek: Boolean = false) {
-        val key = currentWatchKey() ?: return
-        if (!seek && key == anchoredKey) return
-        anchoredKey = key
-        val cid = callback.getCanonicalId()
-        val pos = time.coerceAtLeast(0L)
-        val len = length.coerceAtLeast(0L)
-        CloudSync.noteWatchAnchor(key, pos, len, cid)
-        mirroredWatchKey(key, callback.getActiveVariantKey(), cid)?.let {
-            CloudSync.noteWatchAnchor(it, pos, len, cid)
-        }
     }
 
     fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {

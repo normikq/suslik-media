@@ -502,17 +502,18 @@ private fun collectionOf(vids: List<MFile>): Playable.Series? {
     return Playable.Series(listOf(Season(1, items)))
 }
 
-private val EXT = Regex("""\.(?!\d{4}$)[a-z0-9]{2,5}$""", RegexOption.IGNORE_CASE)
+private val EXT = Regex("""\.[a-z0-9]{2,5}$""", RegexOption.IGNORE_CASE)
 private val TAGS = Regex(
     """\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$""",
     RegexOption.IGNORE_CASE
 )
+private val YEAR_TAIL = Regex("""\b(19|20)\d{2}\b.*$""")
+
 /** Release name -> plain title for the poster search (same as the site's escapeTitle). */
 fun cleanTitle(value: String): String {
     var s = value.ifBlank { "Untitled" }.replace(EXT, "").replace(DOTS, " ")
     s = s.replace(TAGS, "")
-    releaseYearMatch(s)?.let { s = s.take(it.range.first) }
-    s = s.replace(BRACKETS, " ").replace(SPACES, " ").trim()
+    s = s.replace(YEAR_TAIL, " ").replace(BRACKETS, " ").replace(SPACES, " ").trim()
     return s.ifBlank { value.replace(DOTS, " ").trim() }
 }
 
@@ -582,15 +583,16 @@ data class LibraryItem(
     internal val groupKind: String = if (playable is Playable.Movie) "m" else "s"
     internal val groupEdKey: String = run {
         val aiEd = m.aiTitle?.takeIf { a -> a.accepted }?.edition.orEmpty()
-        val ed = aiEd.takeIf { e ->
+        val rawEd = if (aiEd.isNotEmpty()) (if (aiEd != "default") aiEd else "") else parseEdition(m.name)
+        val ed = rawEd.takeIf { e ->
             e == "theatrical" || e == "extended" || e == "directors_cut" || e == "unrated" || e == "remastered"
-        } ?: parseEdition(m.name)
+        }.orEmpty()
         if (ed.isNotEmpty()) "|$ed" else ""
     }
     internal val groupFallbackKey: String = if (baseTitle.isBlank()) "" else if (groupKind == "m") {
-        "m|" + titleKey(baseTitle) + "|" + (m.aiTitle?.takeIf { a -> a.accepted }?.year?.toString() ?: YEAR_IN_NAME.find(m.name)?.value ?: "")
+        "m|" + titleKey(baseTitle) + "|" + (m.aiTitle?.takeIf { a -> a.accepted }?.year?.toString() ?: YEAR_IN_NAME.find(m.name)?.value ?: "") + groupEdKey
     } else {
-        "s|" + titleKey(baseTitle)
+        "s|" + titleKey(baseTitle) + groupEdKey
     }
     internal val versionKey: VersionKey by lazy(LazyThreadSafetyMode.PUBLICATION) { VersionKey(this) }
 
@@ -707,7 +709,6 @@ fun seriesLine(p: Playable.Series): String {
 
 private val YEAR_IN_NAME = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
 private val YEAR_BRACKETED = Regex("""[(\[{](19\d{2}|20\d{2})[)\]}]""")
-private val YEAR_TOKEN = Regex("""(?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?![\p{L}\p{N}])""")
 private val SEASON_RANGE_REGEX = Regex(
     """(?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*""",
     IC
@@ -723,14 +724,11 @@ data class VersionSection(
     val items: List<LibraryItem>
 )
 
-private fun releaseYearMatch(name: String): MatchResult? =
-    YEAR_BRACKETED.findAll(name).firstOrNull { it.groupValues[1].toInt() <= LATEST_YEAR }
-        ?: YEAR_TOKEN.findAll(name).firstOrNull {
-            it.groupValues[1].toInt() <= LATEST_YEAR && name.take(it.range.first).isNotBlank()
-        }
-
-/** A bracketed year takes priority. A year at the start can be the film's title. */
-fun extractYear(name: String): Int? = releaseYearMatch(name)?.groupValues?.get(1)?.toInt()
+/** The release year (1900..next year + 1) from text or a file name: «(2001)» first, then a standalone year. */
+fun extractYear(name: String): Int? {
+    YEAR_BRACKETED.find(name)?.let { m -> m.groupValues[1].toInt().takeIf { it <= LATEST_YEAR }?.let { return it } }
+    return YEAR_IN_NAME.findAll(name).map { it.groupValues[1].toInt() }.firstOrNull { it <= LATEST_YEAR }
+}
 
 fun releaseYear(item: LibraryItem): Int? {
     item.m.aiTitle?.takeIf { it.accepted }?.year?.let { return it }
@@ -1105,16 +1103,7 @@ fun parseEdition(name: String): String {
     }
 }
 
-enum class VersionGrouping { SameEdition, AllMovieEditions }
-
-fun groupVersions(list: List<LibraryItem>, posterOf: (LibraryItem) -> String? = { null }): Pair<List<LibraryItem>, Map<Long, List<LibraryItem>>> =
-    groupVersions(list, VersionGrouping.SameEdition, posterOf)
-
-fun groupVersions(
-    list: List<LibraryItem>,
-    grouping: VersionGrouping,
-    posterOf: (LibraryItem) -> String? = { null }
-): Pair<List<LibraryItem>, Map<Long, List<LibraryItem>>> {
+fun groupVersions(list: List<LibraryItem>, posterOf: (LibraryItem) -> String? = { null }): Pair<List<LibraryItem>, Map<Long, List<LibraryItem>>> {
     val byKey = HashMap<String, MutableList<LibraryItem>>()
     val groups = ArrayList<MutableList<LibraryItem>>()
     val shown = ArrayList<LibraryItem>(list.size)
@@ -1122,10 +1111,10 @@ fun groupVersions(
         val base = it.baseTitle
         if (it.playable is Playable.None || !it.m.ready || base.isBlank()) { shown += it; continue }
         val kind = it.groupKind
-        val edKey = if (grouping == VersionGrouping.AllMovieEditions && it.playable is Playable.Movie) "" else it.groupEdKey
+        val edKey = it.groupEdKey
         val p = posterOf(it)
         val k1 = if (p != null) "$kind|poster|$p$edKey" else null
-        val k2 = it.groupFallbackKey + edKey
+        val k2 = it.groupFallbackKey
         val group = (if (k1 != null) byKey[k1] else null) ?: byKey[k2]
         if (group == null) {
             val g = mutableListOf(it)
@@ -1142,26 +1131,6 @@ fun groupVersions(
     val versions = HashMap<Long, List<LibraryItem>>()
     for (g in groups) if (g.size > 1) versions[g.first().m.id] = sortVersions(g)
     return shown to versions
-}
-
-/** Releases that contain a given season, in the order from the version list. */
-data class SeasonOptions(val number: Int, val sources: Map<Long, Season>) {
-    fun episodeFor(id: Long, number: Int?): Episode? {
-        val episodes = sources[id]?.items ?: return null
-        return episodes.firstOrNull { it.episode == number } ?: episodes.firstOrNull()
-    }
-}
-
-fun seriesSeasons(versions: List<LibraryItem>): List<SeasonOptions> {
-    val bySeason = LinkedHashMap<Int, MutableMap<Long, Season>>()
-    for (item in versions) {
-        val series = item.playable as? Playable.Series ?: continue
-        if (isCollection(series, item.m)) continue
-        for (season in series.seasons) {
-            if (season.items.isNotEmpty()) bySeason.getOrPut(season.season) { LinkedHashMap() }[item.m.id] = season
-        }
-    }
-    return bySeason.entries.sortedBy { if (it.key == 0) Int.MAX_VALUE else it.key }.map { SeasonOptions(it.key, it.value) }
 }
 
 /**

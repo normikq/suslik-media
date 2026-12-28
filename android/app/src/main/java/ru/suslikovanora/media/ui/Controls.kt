@@ -45,8 +45,8 @@ fun Chip(label: String, on: Boolean, modifier: Modifier = Modifier, onClick: () 
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(160, easing = Sm.ease), label = "chip")
-    val bg by animateColorAsState(if (on) Sm.glassFillHover else Sm.glassFill, tween(200), label = "chipbg")
-    val fg by animateColorAsState(if (on) Sm.accent else Sm.muted, tween(200), label = "chipfg")
+    val bg by animateColorAsState(if (on) Sm.accent.copy(alpha = 0.85f) else Sm.glassFill, tween(200), label = "chipbg")
+    val fg by animateColorAsState(if (on) Color.White else Color(0xFF8E96A8), tween(200), label = "chipfg")
     val edge by animateColorAsState(if (on) Sm.accentEdge else Sm.glassEdge, tween(200), label = "chipedge")
     Text(
         label, color = fg, fontFamily = Onest, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, fontSize = 13.sp, maxLines = 1,

@@ -2,7 +2,6 @@ package ru.suslikovanora.media.library
 
 import ru.suslikovanora.media.core.*
 import ru.suslikovanora.media.core.auth.*
-import ru.suslikovanora.media.core.sync.WatchSync
 
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -87,26 +86,28 @@ class LibraryStore(context: Context) {
     }
 
     private fun loadCachedAnimationFlags() {
+        val now = System.currentTimeMillis()
         for ((k, v) in animPrefs.all) {
             val s = v as? String ?: continue
-            Animation.record(k, s.substringAfter('|', ""), bump = false)
+            val at = s.substringBefore('|').toLongOrNull() ?: 0L
+            if (now - at < 60L * 86_400_000L) {
+                Animation.flags[k] = s.substringAfter('|') == "1"
+            }
         }
         Animation.version++
     }
 
-    private fun recordAnimation(key: String, j: JSONObject, bump: Boolean = true) {
-        val animation = j.opt("animation") as? Boolean ?: return
-        val code = posterGenreCode(animation, j.opt("lang") as? String)
-        animPrefs.edit().putString(key, "${System.currentTimeMillis()}|$code").apply()
-        Animation.record(key, code, bump)
+    private fun recordAnimation(key: String, j: JSONObject) {
+        if (!j.has("animation")) return
+        val a = j.optBoolean("animation")
+        animPrefs.edit().putString(key, "${System.currentTimeMillis()}|${if (a) 1 else 0}").apply()
+        Animation.flags[key] = a
     }
 
     var magnets by mutableStateOf<List<Magnet>>(emptyList())
         private set
     /** Tiles with playlists/titles already worked out (prepared on a background thread). */
     var items by mutableStateOf<List<LibraryItem>>(emptyList())
-        private set
-    var metadataVersion by mutableStateOf(0)
         private set
 
     private suspend fun publish(all: List<Magnet>) {
@@ -117,7 +118,6 @@ class LibraryStore(context: Context) {
         items = prepared
         sharedMagnets = list
         sharedItems = prepared
-        metadataVersion++
     }
 
     // A torrent of only .mka is an uploaded voice-over (/api/custom-audio): it plays inside its film, not as a tile (as on the PC).
@@ -180,8 +180,7 @@ class LibraryStore(context: Context) {
     /** «Мои фильмы» on/off: only this user's list; the torrent stays in the shared library. */
     suspend fun setMine(m: Magnet, on: Boolean): String? {
         val body = Shelf.body(m.id, on)
-        val versions = versionsOf(m.id, VersionGrouping.AllMovieEditions).map { it.m.id.toString() }.filter { it != m.id.toString() }
-        if (versions.isNotEmpty()) body.put("ids", org.json.JSONArray(versions))
+        body.put("ids", org.json.JSONArray(versionsOf(m.id).map { it.m.id }))
         showMine(setOf(m.id), on)
         return try {
             val result = withContext(kotlinx.coroutines.NonCancellable) { Api.post(Shelf.PATH, body) }
@@ -229,28 +228,20 @@ class LibraryStore(context: Context) {
     /** Who is signed in (core/auth/Auth.kt); null — the shared password or not known yet. */
     var profile by mutableStateOf<UserProfile?>(null)
         private set
-    internal var recap by mutableStateOf(RecapAccess())
-        private set
-
-    internal fun setRecapOptOut(optOut: Boolean) {
-        recap = recap.copy(optOut = optOut)
-    }
     /** Discord sign-in by code: the code on the screen while the browser confirms it. */
     var pairing by mutableStateOf<DevicePairing?>(null)
         private set
 
     // The profile is set BEFORE [authenticated]: flipping it closes the login screen (and the coroutine that called us).
     suspend fun checkSession(): Boolean? = try {
-        val response = Api.get(SessionInfo.PATH)
-        val s = SessionInfo.parse(response)
+        val s = SessionInfo.parse(Api.get(SessionInfo.PATH))
         val u = s.user?.takeIf { !it.isShared }
         profile = u
-        recap = if (s.authenticated && WatchSync.eligible(u?.id)) RecapAccess.parse(response) else RecapAccess()
         if (s.authenticated) saveCachedProfile(u) else saveCachedProfile(null)
         CloudSync.userId = if (s.authenticated) profile?.id else null
         authenticated = s.authenticated
         s.authenticated
-    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+    } catch (e: Exception) {
         null // offline: keep whatever we know
     }
 
@@ -301,7 +292,6 @@ class LibraryStore(context: Context) {
         runCatching { Api.post("/api/logout") }
         Api.deviceToken = null
         profile = null
-        recap = RecapAccess()
         saveCachedProfile(null)
         CloudSync.userId = null
         pairing = null
@@ -325,7 +315,8 @@ class LibraryStore(context: Context) {
             loadedOnce = true
             lastRefreshAt = System.currentTimeMillis()
             withContext(Dispatchers.IO) { snapshotLock.withLock { runCatching { snapshotFile.writeText(json.toString()) } } }
-            status = if (json.optBoolean("stale")) tr("library.pokazana_sohranennaya_kopiya_o") else ""
+            status = if (json.optBoolean("stale")) tr("library.alldebrid_ne_otvetil_pokazana", "size" to list.size)
+            else tr("library.zagruzheno_size_torrent_ov", "size" to list.size)
             statusKind = if (json.optBoolean("stale")) StatusKind.Info else StatusKind.Ok
         } catch (e: Exception) {
             if (e is Api.HttpError && e.code == 401) authenticated = false
@@ -364,65 +355,29 @@ class LibraryStore(context: Context) {
 
     fun posterPathOf(item: LibraryItem): String? = item.posterQueries.firstNotNullOfOrNull { posterPaths[it.lowercase()] }
 
-    private data class CachedVersions(
-        val items: List<LibraryItem>, val posterVersion: Int, val byId: Map<Long, List<LibraryItem>>
-    )
-    private val cachedVersions = java.util.concurrent.ConcurrentHashMap<VersionGrouping, CachedVersions>()
+    @Volatile private var cachedVersionsItems: List<LibraryItem>? = null
+    @Volatile private var cachedVersionsPosterVer: Int = -1
+    @Volatile private var cachedVersionsById: Map<Long, List<LibraryItem>> = emptyMap()
 
-    fun versionsOf(magnetId: Long, grouping: VersionGrouping = VersionGrouping.SameEdition): List<LibraryItem> {
+    fun versionsOf(magnetId: Long): List<LibraryItem> {
         if (items.isEmpty()) ensureLoadedSync()
         val all = items
         if (all.isEmpty()) return emptyList()
         val pVer = posterVersion
-        val cached = cachedVersions[grouping]?.takeIf { it.items === all && it.posterVersion == pVer }
-        if (cached != null) return cached.byId[magnetId].orEmpty()
-        val (_, versionsMap) = groupVersions(all, grouping, ::posterPathOf)
-        val byId = all.associateTo(HashMap(all.size)) { it.m.id to listOf(it) }
-        for (group in versionsMap.values) for (version in group) byId[version.m.id] = group
-        cachedVersions[grouping] = CachedVersions(all, pVer, byId)
-        return byId[magnetId].orEmpty()
-    }
-
-    private val playerPrefs = app.getSharedPreferences("player_ui", Context.MODE_PRIVATE)
-
-    internal fun seasonVersion(season: SeasonOptions, fallback: Long? = null): Long {
-        for (id in season.sources.keys) {
-            val saved = playerPrefs.getString("vmagnet:m$id:s${season.number}", null)?.toLongOrNull()
-            if (saved != null && saved in season.sources) return saved
-        }
-        return fallback?.takeIf { it in season.sources } ?: season.sources.keys.first()
-    }
-
-    internal fun saveSeasonVersion(season: SeasonOptions, id: Long) {
-        if (id !in season.sources) return
-        playerPrefs.edit().apply {
-            for (source in season.sources.keys) putString("vmagnet:m$source:s${season.number}", id.toString())
-        }.apply()
-    }
-
-    internal fun preferredVersion(versions: List<LibraryItem>): LibraryItem? {
-        val saved = versions.firstNotNullOfOrNull { version ->
-            playerPrefs.getString("vmagnet:m${version.m.id}", null)
-                ?: version.m.aiTitle?.canonicalId?.let { playerPrefs.getString("vmagnet:c$it", null) }
-        } ?: versions.firstOrNull()?.let { playerPrefs.getString("vmagnet:${titleKey(it.baseTitle)}", null) }
-        versions.firstOrNull { it.m.id == saved?.toLongOrNull() && it.m.ready }?.let { return it }
-        return versions.asSequence().filter { it.m.ready }.mapNotNull { item ->
-            val watched = when (val playable = item.playable) {
-                is Playable.Movie -> watchInfo(watchKey(item.m.id, playable.file))
-                is Playable.Series -> lastWatched(item.m)?.second
-                Playable.None -> null
+        var byId = cachedVersionsById
+        if (cachedVersionsItems !== all || cachedVersionsPosterVer != pVer) {
+            val (_, versionsMap) = groupVersions(all) { posterPathOf(it) }
+            val map = HashMap<Long, List<LibraryItem>>(all.size * 2)
+            for (item in all) map[item.m.id] = listOf(item)
+            for ((_, list) in versionsMap) {
+                for (ver in list) map[ver.m.id] = list
             }
-            watched?.let { item to it.at }
-        }.maxByOrNull { it.second }?.first
-    }
-
-    internal fun savePreferredVersion(versions: List<LibraryItem>, item: LibraryItem) {
-        val id = item.m.id.toString()
-        playerPrefs.edit().apply {
-            versions.firstOrNull()?.let { putString("vmagnet:${titleKey(it.baseTitle)}", id) }
-            item.m.aiTitle?.canonicalId?.let { putString("vmagnet:c$it", id) }
-            for (release in versions) putString("vmagnet:m${release.m.id}", id)
-        }.apply()
+            byId = map
+            cachedVersionsById = map
+            cachedVersionsItems = all
+            cachedVersionsPosterVer = pVer
+        }
+        return byId[magnetId] ?: emptyList()
     }
 
     private fun notePoster(key: String, path: String, bump: Boolean = true): Boolean {
@@ -661,13 +616,12 @@ class LibraryStore(context: Context) {
      */
     suspend fun classifyAnimation() {
         val todo = ArrayList<String>()
-        val refreshGenres = ArrayList<String>()
         val now = System.currentTimeMillis()
         var postersChanged = false
         var titlesChanged = false
         for (item in items) {
-            if (!item.m.ready) continue
-            var genreKnown = isCartoon(item) || isAnime(item)
+            val needGenre = !(isCartoon(item) || isAnime(item))
+            var genreKnown = !needGenre
             var posterKnown = false
             var titleFresh = false
             for (q in item.posterQueries) {
@@ -681,11 +635,10 @@ class LibraryStore(context: Context) {
                 }
                 animPrefs.getString(key, null)?.let { v ->
                     val at = v.substringBefore('|').toLongOrNull() ?: 0L
-                    val code = v.substringAfter('|', "")
-                    Animation.record(key, code, bump = false)
-                    val ttlDays = if (code == "1|") 3L else 60L
-                    if (code == "1" || now - at >= ttlDays * 86_400_000L) refreshGenres += q
-                    genreKnown = true
+                    if (now - at < 60L * 86_400_000L) {
+                        Animation.flags[key] = v.substringAfter('|') == "1"
+                        genreKnown = true
+                    }
                 }
             }
             if (!genreKnown || !posterKnown || !titleFresh) item.posterQueries.firstOrNull()?.let { todo += it }
@@ -693,7 +646,7 @@ class LibraryStore(context: Context) {
         if (postersChanged) { posterVersion++; postersChanged = false }
         if (titlesChanged) { titleVersion++; titlesChanged = false }
         Animation.version++
-        val pending = (refreshGenres + todo).distinct().take(80)
+        val pending = todo.distinct().take(80)
         if (pending.isEmpty()) return
         // Give visible tiles and hero banners 2.5 s of uncontested posterGate / HTTP/1.1 sockets on startup
         kotlinx.coroutines.delay(2_500)
@@ -703,12 +656,12 @@ class LibraryStore(context: Context) {
                 val j = posterGate.withPermit { Api.get("/api/poster?q=" + URLEncoder.encode(q, "UTF-8")) }
                 val key = q.lowercase()
                 val url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
-                if (url != null) {
+                if (url != null && !posterPrefs.contains(key)) {
                     posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|$url").apply()
                     posterMemory[key] = url
                 }
                 if (url != null && notePoster(key, url, bump = false)) postersChanged = true
-                recordAnimation(key, j, bump = false)
+                if (j.has("animation")) recordAnimation(key, j)
                 if (recordTitle(key, j, bump = false)) titlesChanged = true
             } catch (e: CancellationException) {
                 throw e

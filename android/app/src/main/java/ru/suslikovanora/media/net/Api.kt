@@ -46,9 +46,6 @@ object Api {
             val ours = SiteAddress.isOwn(req.url.toString(), BASE)
             val builder = req.newBuilder()
             if (ours) {
-                builder.header("X-Suslik-Tz", java.util.TimeZone.getDefault().id)
-                val tv = appCtx?.let { ru.suslikovanora.media.Tv.isTv(it) } == true
-                builder.header("X-Suslik-Client", if (tv) "android-tv" else "android")
                 CookieManager.getInstance().getCookie(BASE)?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
                 betaCode()?.let { builder.header("X-Beta-Code", it) }
                 // Discord sign-in by code: the device token outlives the cookie session (only to our own server)
@@ -77,8 +74,7 @@ object Api {
      * request that really goes out, so they are taken off there.
      */
     private object OwnHeadersOnly : Interceptor {
-        private val ours = listOf("Cookie", "X-Beta-Code", "X-Suslik-Tz", "X-Suslik-Client",
-            ru.suslikovanora.media.core.auth.DeviceAuth.TOKEN_HEADER)
+        private val ours = listOf("Cookie", "X-Beta-Code", ru.suslikovanora.media.core.auth.DeviceAuth.TOKEN_HEADER)
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
             if (ours.none { req.header(it) != null } || SiteAddress.isOwn(req.url.toString(), BASE)) return chain.proceed(req)
@@ -153,12 +149,6 @@ object Api {
     private val jsonType = "application/json".toMediaType()
 
     suspend fun get(path: String): JSONObject = call(Request.Builder().url(BASE + path).get().build())
-
-    suspend fun delete(path: String): JSONObject =
-        call(Request.Builder().url(BASE + path).delete().build(), hedged = false)
-
-    suspend fun postPng(path: String, bytes: ByteArray): JSONObject =
-        call(Request.Builder().url(BASE + path).post(bytes.toRequestBody("image/png".toMediaType())).build(), hedged = false)
 
     /** Upload a .torrent file the way the site does (raw body, name in a header). */
     suspend fun postTorrent(bytes: ByteArray, filename: String): JSONObject =

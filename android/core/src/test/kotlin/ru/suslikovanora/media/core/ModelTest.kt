@@ -12,58 +12,6 @@ import kotlin.test.assertTrue
 
 class ModelTest {
 
-    @Test
-    fun desktopGroupingCombinesMovieCutsButKeepsPlaybackEditionsAndRemakesDistinct() {
-        fun release(id: Long, name: String, year: Int, edition: String, kind: String = "movie"): Magnet {
-            val files = if (kind == "series") listOf(file(0, "Echo.Show.S01E01.mkv"), file(1, "Echo.Show.S01E02.mkv"))
-                else listOf(file(0, "$name.mkv"))
-            return Magnet(id, name, "Ready", 4, 0, 0, files, true,
-                aiTitle = AiTitle("Echo Title", null, "", 0, "accepted", kind = kind, year = year, edition = edition))
-        }
-        val items = prepareItems(listOf(
-            release(1, "Echo Title 1982 Directors Cut", 1982, "default"),
-            release(2, "Echo Title 1982 1080p", 1982, "default"),
-            release(3, "Echo Title 2049 2017", 2017, "default"),
-            release(4, "Echo Show S01", 2017, "extended", "series"),
-            release(5, "Echo Show S01", 2017, "theatrical", "series")
-        ))
-        val poster: (LibraryItem) -> String? = { if (it.m.id == 3L) "/remake.jpg" else "/shared.jpg" }
-        val (shown, groups) = groupVersions(items, VersionGrouping.AllMovieEditions, poster)
-        assertEquals(listOf(1L, 3L, 4L, 5L), shown.map { it.m.id })
-        assertEquals(setOf(1L, 2L), groups.getValue(1L).map { it.m.id }.toSet())
-        assertEquals(shown, groupVersions(items, VersionGrouping.AllMovieEditions).first)
-        assertEquals(items, groupVersions(items, poster).first)
-    }
-
-    @Test
-    fun desktopTitleCleanupDistinguishesFranchiseNumbersFromReleaseYears() {
-        assertEquals("Blade Runner 2049", cleanTitle("Blade.Runner.2049.2017.2160p.mkv"))
-        assertEquals(2017, extractYear("Blade.Runner.2049.2017.2160p.mkv"))
-        assertEquals("Blade Runner 2099", cleanTitle("Blade.Runner.2099"))
-        assertNull(extractYear("Blade.Runner.2099"))
-        assertEquals("2012", cleanTitle("2012 (2009)"))
-        assertNull(extractYear("2012.mkv"))
-    }
-
-    @Test
-    fun desktopAnimeUsesTheFirstKnownLanguageBeforeReleaseNameHints() {
-        val magnet = Magnet(1, "[SubsPlease] Example", "Ready", 4, 0, 0, emptyList(), true)
-        val item = prepareItems(listOf(magnet)).single().copy(posterQueries = listOf("Exact title", "General title"))
-        val legacy = posterGenre("1")
-        val anime = posterGenre(posterGenreCode(true, " JA "))
-        val cartoon = posterGenre(posterGenreCode(true, "en"))
-        assertEquals(PosterGenre.Animation, legacy)
-        assertEquals(PosterGenre.Animation, posterGenre(posterGenreCode(true, null)))
-        assertEquals(PosterGenre.Anime, anime)
-        assertEquals(PosterGenre.Cartoon, cartoon)
-        assertEquals(PosterGenre.Other, posterGenre(posterGenreCode(false, "ja")))
-        assertEquals(anime, itemGenre(item) { if (it == "exact title") legacy else anime })
-        assertEquals(cartoon, itemGenre(item) { if (it == "exact title") cartoon else anime })
-        assertTrue(isAnime(item, legacy))
-        assertFalse(isAnime(item, cartoon))
-        assertTrue(isAnime(item.copy(m = magnet.copy(name = "Example"), baseTitle = "Example"), anime))
-    }
-
     // -------------------------------------------------------------------------
     // 1. parseLibrary & Magnet model
     // -------------------------------------------------------------------------

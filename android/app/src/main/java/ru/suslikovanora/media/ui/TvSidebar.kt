@@ -45,11 +45,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.suslikovanora.media.library.Animation
 import ru.suslikovanora.media.library.Category
 import ru.suslikovanora.media.library.LibraryNav
 import ru.suslikovanora.media.library.LibraryStore
 import ru.suslikovanora.media.tr
-import ru.suslikovanora.media.library.groupedCategoryCounts
+import ru.suslikovanora.media.library.itemCategory
 
 private val GearIcon: @Composable (Color) -> Unit = { col ->
     Canvas(Modifier.size(16.dp)) {
@@ -120,8 +121,8 @@ private fun SideItem(
     label: String, active: Boolean, icon: @Composable (Color) -> Unit, modifier: Modifier = Modifier,
     enabled: Boolean = true, note: String? = null, count: Int? = null, onClick: () -> Unit
 ) {
-    val bg by animateColorAsState(if (active) Sm.accentSoft else Color.Transparent, label = "bg")
-    val fg = when { !enabled -> Sm.dim; active -> Sm.accent; else -> Sm.text }
+    val bg by animateColorAsState(if (active) Sm.accent.copy(alpha = 0.78f) else Color.Transparent, label = "bg")
+    val fg = when { !enabled -> Color(0xFF5B6272); active -> Color.White; else -> Color(0xFFCBD2E0) }
     Row(
         modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg)
             .border(1.dp, if (active) Sm.accentEdge else Color.Transparent, RoundedCornerShape(12.dp))
@@ -135,7 +136,7 @@ private fun SideItem(
             Text(label, color = fg, fontFamily = Onest, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (note != null) Text(note, color = Color(0xFF5B6272), fontFamily = Onest, fontSize = 10.5.sp, maxLines = 1, lineHeight = 11.sp)
         }
-        if (count != null) Text(count.toString(), color = if (active) Sm.accent else Sm.muted, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
+        if (count != null) Text(count.toString(), color = if (active) Color.White else Sm.muted, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
     }
 }
 
@@ -153,13 +154,13 @@ private fun SectionTitle(text: String) {
 @Composable
 fun TvSidebar(
     tab: Tab, store: LibraryStore, onSelect: (Tab) -> Unit, onSettings: () -> Unit, onLogout: () -> Unit,
-    onRecap: (() -> Unit)?, focus: FocusRequester, onFocused: (Boolean) -> Unit,
-    locked: Set<Tab>, inRoom: Boolean, modifier: Modifier = Modifier
+    focus: FocusRequester, onFocused: (Boolean) -> Unit, locked: Set<Tab>, inRoom: Boolean, modifier: Modifier = Modifier
 ) {
     val inMine = tab == Tab.Mine
     val inLibrary = tab == Tab.Library
     val current = LibraryNav.of(inMine)
-    val counts = groupedCategoryCounts(store, inMine)
+    // films per category, among the ones of the page that is open («Моя медиатека» — only the user's own)
+    val counts = remember(store.items, inMine, Animation.version) { (if (inMine) store.items.filter { it.m.mine } else store.items).groupingBy { itemCategory(it) }.eachCount() }
     val lockNote = if (locked.isNotEmpty()) tr("sidebar.vy_v_komnate") else null
     // the item the remote returns to: the open page's own entry
     val home = inLibrary && current == Category.All
@@ -170,7 +171,6 @@ fun TvSidebar(
         tab == Tab.Search -> 2
         tab == Tab.Links -> 3
         tab == Tab.Together -> 4
-        tab == Tab.History -> 5
         else -> 10 + Category.entries.indexOf(current) // a collection of the open page
     }
 
@@ -204,7 +204,6 @@ fun TvSidebar(
                 if (inMine) LibraryNav.mineCategory = Category.All
                 onSelect(Tab.Mine)
             }
-            SideItem(tr("history.tab"), tab == Tab.History, { HistoryIcon(it) }, mod(focusOn == 5), enabled = Tab.History !in locked) { onSelect(Tab.History) }
             SideItem(tr("sidebar.poisk_razdach"), tab == Tab.Search, { SearchIcon(color = it, size = 16.dp) }, mod(focusOn == 2)) { onSelect(Tab.Search) }
             SideItem(tr("sidebar.magnet_torrent"), tab == Tab.Links, { LinkChainIcon(color = it, size = 16.dp) }, mod(focusOn == 3)) { onSelect(Tab.Links) }
             SideItem(tr("sidebar.sovmestnyy_prosmotr"), tab == Tab.Together, { PeopleIcon(color = it, size = 16.dp) }, mod(focusOn == 4),
@@ -221,7 +220,6 @@ fun TvSidebar(
                 }
             }
             SectionTitle(tr("sidebar.servis"))
-            if (onRecap != null) SideItem(tr("recap.entry"), false, { HistoryIcon(it) }, onClick = onRecap)
             SideItem(tr("sidebar.nastroyki"), false, GearIcon, onClick = onSettings)
         }
         Spacer(Modifier.height(8.dp))

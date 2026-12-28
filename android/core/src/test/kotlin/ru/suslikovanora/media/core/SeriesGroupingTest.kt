@@ -18,23 +18,6 @@ class SeriesGroupingTest {
     )
 
     @Test
-    fun groupedSeriesCollectsSeparatedSeasonsAndListsSpecialsLast() {
-        fun release(id: Long, season: Int, episodes: List<Int>): LibraryItem {
-            val files = episodes.map { "Example.S${season.toString().padStart(2, '0')}E${it.toString().padStart(2, '0')}.mkv" to 600 * MB }
-            return prepareItems(listOf(magnet("Example S$season", *files.toTypedArray()).copy(id = id))).single()
-        }
-        val releases = sortVersions(listOf(
-            release(4, 0, listOf(1, 2)), release(3, 2, listOf(1, 2)), release(1, 1, listOf(1, 2)), release(2, 1, listOf(1, 3))
-        ))
-        val seasons = seriesSeasons(releases)
-        assertEquals(listOf(1, 2, 0), seasons.map { it.number })
-        assertEquals(setOf(1L, 2L), seasons.first().sources.keys)
-        assertEquals(2, seasons.first().episodeFor(1L, 2)?.episode)
-        assertEquals(1, seasons.first().episodeFor(2L, 2)?.episode)
-        assertEquals(null, seasons.first().episodeFor(3L, 2))
-    }
-
-    @Test
     fun seasonMarksDoNotSplitTheTitle() {
         val a = titleKey(cleanTitle("Breaking.Bad.S01.1080p.BluRay"))
         val b = titleKey(cleanTitle("Breaking Bad Season 2 1080p"))
