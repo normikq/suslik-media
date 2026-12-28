@@ -398,12 +398,17 @@ void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs
     m_offsetTimer.start();
 }
 
-void Party::suggest(const QString &key, const QString &name) {
-    const QJsonObject file{{S("key"), key}, {S("name"), name}};
+void Party::suggest(const QString &key, const QString &name, const QString &canonicalId, const QString &poster, int year) {
+    if (pollActive() || spinActive()) return;
+    QJsonObject file{{S("key"), key}, {S("name"), name}};
+    if (!canonicalId.isEmpty()) file.insert(S("canonical_id"), canonicalId);
+    if (!poster.isEmpty()) file.insert(S("poster"), poster);
+    if (year > 0) file.insert(S("year"), year);
     enqueueAction({{S("type"), S("suggest")}, {S("file"), file}});
 }
 
 void Party::removeSuggestion(const QString &key) {
+    if (pollActive() || spinActive()) return;
     enqueueAction({{S("type"), S("remove_suggestion")}, {S("key"), key}});
 }
 
@@ -429,8 +434,14 @@ void Party::pump() {
             emit queueActionFailed(ApiClient::describe(r.error));
         if (r.ok()) {
             // своё изменение приходит сразу (поток может опоздать)
-            if (m_roomId == id)
-                if (const auto u = PartyProtocol::roomOf(r.json)) setRoom(m_room.merge(*u));
+            if (m_roomId == id) {
+                if (auto update = PartyProtocol::roomOf(r.json)) {
+                    // События выбора приходят по потоку и могут опередить HTTP-ответ.
+                    update->pollActive.reset();
+                    update->spinActive.reset();
+                    setRoom(m_room.merge(*update));
+                }
+            }
         } else {
             log(S("action %1 failed: %2").arg(body.value(S("type")).toString(), ApiClient::describe(r.error)));
             // Аккаунт перешёл на другое устройство: это — старое, его команды комната не принимает

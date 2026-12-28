@@ -1073,14 +1073,37 @@ QVariantList Library::roomChoices() const {
     QVariantList choices;
     for (const auto &entry : m_items) {
         if (!entry.m.ready()) continue;
-        auto append = [&](const MFile &file, const QString &name) {
-            if (!file.path.isEmpty())
-                choices << QVariantMap{{S("key"), watchKey(entry.m.id, file)}, {S("name"), name}, {S("file"), file.name}};
+        const bool collection = isCollection(entry.playable, &entry.m);
+        const auto *ai = entry.m.acceptedAi();
+        const QString canonical = ai && ai->canonicalId ? *ai->canonicalId : entry.m.tid;
+        const QString poster = collection ? QString() : posterPathOf(entry).value_or(QString());
+        const int year = collection ? 0 : yearOf(entry).toInt();
+        auto append = [&](const MFile &file, const QString &name, const QString &canonicalId) {
+            if (file.path.isEmpty()) return;
+            QVariantMap choice{{S("key"), watchKey(entry.m.id, file)}, {S("name"), name}, {S("file"), file.name}};
+            if (!collection && !canonicalId.isEmpty()) choice.insert(S("canonical_id"), canonicalId);
+            QString filePoster = poster;
+            int fileYear = year;
+            if (collection) {
+                for (const auto &query : continueItemPosterQueries(entry, file)) {
+                    const auto cached = m_posters.constFind(query.toLower());
+                    if (cached == m_posters.cend()) continue;
+                    filePoster = cached->path;
+                    fileYear = cached->year.value_or(QString()).toInt();
+                    break;
+                }
+            }
+            if (filePoster.startsWith(QLatin1String("/api/poster/img/"))) choice.insert(S("poster"), filePoster);
+            if (fileYear > 0) choice.insert(S("year"), fileYear);
+            choices << choice;
         };
-        if (entry.playable.isMovie()) append(entry.playable.file, entry.baseTitle);
+        if (entry.playable.isMovie()) append(entry.playable.file, entry.baseTitle, canonical);
         for (const auto &season : entry.playable.seasons)
-            for (const auto &episode : season.items)
-                append(episode.file, episode.title.value_or(entry.baseTitle + S(" · S%1E%2").arg(episode.season).arg(episode.episode)));
+            for (const auto &episode : season.items) {
+                const QString number = S("S%1E%2").arg(episode.season).arg(episode.episode);
+                const QString episodeId = canonical.isEmpty() ? QString() : canonical + S(":") + number;
+                append(episode.file, episode.title.value_or(entry.baseTitle + S(" · ") + number), episodeId);
+            }
     }
     return choices;
 }
@@ -1088,10 +1111,21 @@ QVariantList Library::roomChoices() const {
 QVariantMap Library::roomFilm(const QString &key) {
     const auto *entry = item(key.section(u'|', 0, 0).toLongLong());
     if (!entry) return {};
+    const auto path = key.section(u'|', 1);
     const MFile *file = nullptr;
     for (const auto &f : entry->m.files)
-        if (f.path == key.section(u'|', 1)) { file = &f; break; }
-    const auto hero = heroFor(*entry, 0, isCollection(entry->playable, &entry->m) ? file : nullptr);
+        if (f.path == path) { file = &f; break; }
+    const bool collection = isCollection(entry->playable, &entry->m);
+    int season = 0;
+    if (file && entry->playable.isSeries() && !collection) {
+        for (const auto &candidate : entry->playable.seasons) {
+            if (std::ranges::any_of(candidate.items, [&](const Episode &episode) { return episode.file.path == path; })) {
+                season = candidate.season;
+                break;
+            }
+        }
+    }
+    const auto hero = heroFor(*entry, season, collection ? file : nullptr);
     QVariantMap data;
     if (hero) {
         data = hero->details;

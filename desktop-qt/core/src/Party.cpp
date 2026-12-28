@@ -176,6 +176,8 @@ PartyRoom PartyRoom::merge(const RoomUpdate &u) const {
     if (u.members) r.members = *u.members;
     if (u.variantOffsets) r.variantOffsets = *u.variantOffsets;
     if (u.watchActivity) r.watchActivity = *u.watchActivity;
+    if (u.pollActive) r.pollActive = *u.pollActive;
+    if (u.spinActive) r.spinActive = *u.spinActive;
     r.pendingFileKey.reset();
     return r;
 }
@@ -190,9 +192,13 @@ PartyRoom PartyRoom::reduce(const PartyEvent &e) const {
         r.members.append(e.member);
         return r;
     }
-    case PartyEvent::Kind::Candidates: {
+    case PartyEvent::Kind::ActivityChanged: {
         PartyRoom r = *this;
-        if (e.room && e.room->watchActivity) r.watchActivity.candidates = e.room->watchActivity->candidates;
+        if (e.room) {
+            if (e.room->watchActivity) r.watchActivity.candidates = e.room->watchActivity->candidates;
+            if (e.room->pollActive) r.pollActive = *e.room->pollActive;
+            if (e.room->spinActive) r.spinActive = *e.room->spinActive;
+        }
         return r;
     }
     case PartyEvent::Kind::WatchActivity: {
@@ -391,6 +397,8 @@ RoomUpdate PartyProtocol::parseRoom(const QJsonObject &room) {
     u.hostKey = nonBlank(json::str(room, S("host_key")));
     u.hostName = json::str(room, S("host_name"));
     u.hostOnly = json::str(room, S("controls")) == S("host");
+    if (room.contains(S("poll"))) u.pollActive = room.value(S("poll")).isObject();
+    if (room.contains(S("spin"))) u.spinActive = room.value(S("spin")).isObject();
     if (room.value(S("watch_activity")).isObject()) u.watchActivity = readWatchActivity(room.value(S("watch_activity")).toObject());
     // Older Activity servers only put the author in the room's candidate list.
     if (room.value(S("candidates")).isArray()) {
@@ -588,9 +596,20 @@ std::optional<PartyEvent> PartyProtocol::parseEvent(const QString &text) {
         e.room = parseRoom(data);
         return e;
     }
-    const bool candidates = event == S("activity_changed") && data.value(S("candidates")).isArray();
-    if (candidates || (event == S("watch_activity") && msg.value(S("data")).isObject())) {
-        e.kind = candidates ? PartyEvent::Kind::Candidates : PartyEvent::Kind::WatchActivity;
+    if (event == S("activity_changed") && msg.value(S("data")).isObject()) {
+        e.kind = PartyEvent::Kind::ActivityChanged;
+        e.room = parseRoom(data);
+        return e;
+    }
+    if (event == S("poll_result") || event == S("spin_cancelled")) {
+        e.kind = PartyEvent::Kind::ActivityChanged;
+        e.room.emplace();
+        if (event == S("spin_cancelled") || data.value(S("roulette")).toBool()) e.room->spinActive = false;
+        else e.room->pollActive = false;
+        return e;
+    }
+    if (event == S("watch_activity") && msg.value(S("data")).isObject()) {
+        e.kind = PartyEvent::Kind::WatchActivity;
         e.room.emplace();
         e.room->watchActivity = readWatchActivity(data);
         return e;

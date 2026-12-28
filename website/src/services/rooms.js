@@ -1305,17 +1305,36 @@ function addSuggestion(room, user, file) {
   const f = cleanFile(file);
   if (!f) return { ok: false, error: "Не тот файл." };
   if (room.file?.key === f.key) return { ok: false, error: "Этот фильм уже выбран." };
+  const poster = typeof file.poster === "string" && file.poster.length <= 500 &&
+    /^(?:\/api\/poster\/img\/(?:[\w.-]+|w(?:185|342|500|1280)\/[\w-]+\.(?:jpg|png|webp))|[\w.-]+\.(?:jpg|jpeg|png|webp))$/i.test(file.poster)
+    ? file.poster : null;
+  const year = Number(file.year);
+  const validYear = Number.isInteger(year) && year >= 1888 && year <= 2100;
   const same = room.candidates.find(c => c.key === f.key || (c.canonical_id && f.canonical_id && c.canonical_id === f.canonical_id));
   if (same) {
+    let changed = false;
+    if (!same.canonical_id && f.canonical_id) {
+      same.canonical_id = f.canonical_id;
+      changed = true;
+    }
+    if (!same.poster && poster) {
+      same.poster = poster;
+      changed = true;
+    }
+    if (!same.year && validYear) {
+      same.year = year;
+      changed = true;
+    }
     // тот же фильм в другом релизе: пополняем список пресетов, чтобы голосующий мог выбрать любой
     if (f.variants) {
       const have = new Set((same.variants || []).map(v => v.key));
       const extra = f.variants.filter(v => !have.has(v.key));
       if (extra.length) {
         same.variants = [...(same.variants || []), ...extra].slice(0, MAX_VARIANTS);
-        activityChanged(room);
+        changed = true;
       }
     }
+    if (changed) activityChanged(room);
   } else {
     if (room.candidates.length >= MAX_CANDIDATES) return { ok: false, error: `Не больше ${MAX_CANDIDATES} фильмов в списке.` };
     const cand = {
@@ -1328,11 +1347,8 @@ function addSuggestion(room, user, file) {
     if (user.id === "shared" || user.id === "guest") cand.by_key = clientKey(user.client_id);
     if (f.canonical_id) cand.canonical_id = f.canonical_id;
     if (f.edition) cand.edition = f.edition;
-    if (typeof file.poster === "string" && (/^\/api\/poster\/img\/[a-zA-Z0-9_\-\.]+$/.test(file.poster) || /^[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp)$/i.test(file.poster))) {
-      cand.poster = file.poster.slice(0, 500);
-    }
-    const yr = Number(file.year);
-    if (Number.isInteger(yr) && yr >= 1888 && yr <= 2100) cand.year = yr;
+    if (poster) cand.poster = poster;
+    if (validYear) cand.year = year;
     if (typeof file.original === "string" && file.original.trim()) {
       cand.original = file.original.trim().slice(0, 200);
     }

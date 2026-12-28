@@ -11,6 +11,7 @@ Column {
     readonly property bool wide: width >= 780
     readonly property var host: party.members.find(m => m.host)
     readonly property var me: party.members.find(m => m.self)
+    readonly property bool selectionActive: party.pollActive || party.spinActive
     property int heroRevision: 0
     onVisibleChanged: if (!visible) { picker.close(); details.close() }
 
@@ -71,7 +72,7 @@ Column {
         implicitWidth: row.implicitWidth + 24
         Accessible.role: Accessible.Button
         Accessible.name: text
-        Accessible.onPressAction: clicked()
+        Accessible.onPressAction: if (enabled) clicked()
         Rectangle {
             anchors.fill: parent; radius: 9
             color: button.hovered ? Qt.lighter(button.fill, 1.3) : button.fill
@@ -81,7 +82,7 @@ Column {
             id: row
             anchors.centerIn: parent; spacing: 8
             Icon { visible: !!button.icon; name: button.icon; size: 15; color: button.ink; anchors.verticalCenter: parent.verticalCenter }
-            Label { id: title; color: button.ink; font.pixelSize: button.size; font.weight: Font.Medium }
+            Label { id: title; visible: !!text; color: button.ink; font.pixelSize: button.size; font.weight: Font.Medium }
         }
     }
     component PanelHeader: Item {
@@ -531,6 +532,12 @@ Column {
                     width: parent.width; spacing: 16
                     PanelHeader { title: Ui.tx("party.room_queue"); count: party.queueEntries.length }
                     Label {
+                        visible: room.selectionActive
+                        x: 17; width: parent.width - 34; wrapMode: Text.Wrap
+                        text: party.pollActive ? Ui.tx("party.room_poll_active") : Ui.tx("party.room_spin_active")
+                        color: Theme.muted
+                    }
+                    Label {
                         visible: !party.queueEntries.length
                         x: 17; text: Ui.tx("party.room_empty_queue"); color: Theme.muted
                     }
@@ -577,7 +584,16 @@ Column {
                                     }
                                     Badge { visible: !entry.modelData.canRemove; text: Ui.tx("party.room_queued"); Layout.alignment: Qt.AlignTop }
                                     ActionButton {
+                                        visible: entry.canOpen
+                                        icon: "play"; implicitWidth: 25; implicitHeight: 25
+                                        Accessible.name: Ui.tx("party.room_play_queue")
+                                        Controls.ToolTip.visible: hovered
+                                        Controls.ToolTip.text: Accessible.name
+                                        onClicked: room.playRequested(entry.magnetId, entry.path)
+                                    }
+                                    ActionButton {
                                         visible: entry.modelData.canRemove
+                                        enabled: !room.selectionActive; opacity: enabled ? 1 : 0.5
                                         text: "×"; implicitWidth: 25; implicitHeight: 25
                                         Accessible.name: Ui.tx("party.room_remove")
                                         Controls.ToolTip.visible: hovered
@@ -596,6 +612,7 @@ Column {
                     }
                     ActionButton {
                         x: 17; width: parent.width - 34
+                        enabled: !room.selectionActive; opacity: enabled ? 1 : 0.5
                         text: "+  " + Ui.tx("party.room_suggest")
                         onClicked: picker.open()
                     }
@@ -616,6 +633,7 @@ Column {
         id: picker
         height: Math.min(550, maxPopupHeight)
         property var choices: []
+        readonly property string query: search.text.trim().toLowerCase()
         onOpened: { choices = lib.roomChoices(); search.clear(); search.forceActiveFocus() }
         onClosed: choices = []
         contentItem: ColumnLayout {
@@ -633,10 +651,12 @@ Column {
                 id: results
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
                 model: picker.choices.filter(c => c.key !== party.fileKey && !party.queueEntries.some(e => e.key === c.key)
-                                             && c.name.toLowerCase().includes(search.text.trim().toLowerCase()))
+                                             && (c.name.toLowerCase().includes(picker.query)
+                                                 || c.file.toLowerCase().includes(picker.query)))
                 Label { visible: !results.count; text: Ui.tx("party.room_no_results"); color: Theme.muted }
                 delegate: Btn {
                     required property var modelData
+                    enabled: !room.selectionActive; opacity: enabled ? 1 : 0.5
                     width: results.width; height: 57; hoverUp: 1
                     Rectangle { anchors.fill: parent; radius: 8; color: parent.hovered ? Theme.glassFillHover : Theme.glassFill }
                     Column {
@@ -644,7 +664,11 @@ Column {
                         Label { width: parent.width; text: modelData.name }
                         Label { width: parent.width; text: modelData.file; color: Theme.muted; font.pixelSize: 12 }
                     }
-                    onClicked: { party.suggest(modelData.key, modelData.name); picker.close() }
+                    onClicked: {
+                        party.suggest(modelData.key, modelData.name, modelData.canonical_id || "",
+                                      modelData.poster || "", modelData.year || 0)
+                        picker.close()
+                    }
                 }
             }
             ActionButton { text: Ui.tx("party.room_close"); onClicked: picker.close() }

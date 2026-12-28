@@ -201,6 +201,40 @@ test("room members can suggest a film without changing playback, and the author 
   assert.equal(rooms.handleRoomAction(room.id, guest, suggest).error, "Этот фильм уже выбран.");
 });
 
+test("desktop suggestions deduplicate by canonical ID and publish poster and year to Activity", () => {
+  const pcUser = { id: "u_suggest_metadata", name: "Участник с ПК" };
+  const room = rooms.getOrCreateChannelRoom("123456791", pcUser);
+  const client_id = "pc_suggest_metadata";
+  assert.equal(rooms.joinRoom(room.id, pcUser, client_id).ok, true);
+  const events = listen(room.id);
+  const file = {
+    key: "42|Film.1080p.mkv",
+    name: "Film",
+    canonical_id: "m:film_2020:default",
+    poster: "/api/poster/img/w500/film.jpg",
+    year: 2020
+  };
+  const suggest = file => rooms.handleRoomAction(room.id, pcUser, { type: "suggest", client_id, file });
+  assert.equal(rooms.suggestFile(room.id, guest, {
+    key: "41|Film.mkv", name: file.name, canonical_id: file.canonical_id
+  }).ok, true);
+  assert.equal(suggest(file).ok, true);
+  assert.equal(suggest({ ...file, key: "43|Film.2160p.mkv" }).ok, true);
+  assert.equal(room.candidates.length, 1);
+  const [candidate] = room.candidates;
+  assert.equal(candidate.key, "41|Film.mkv");
+  assert.equal(candidate.by, guest.id);
+  assert.equal(candidate.canonical_id, file.canonical_id);
+  assert.equal(candidate.poster, file.poster);
+  assert.equal(candidate.year, file.year);
+  assert.deepEqual(events.filter(e => e.event === "activity_changed").at(-1).data.candidates, [candidate]);
+
+  assert.equal(suggest({ ...file, canonical_id: "tmdb:movie:123" }).ok, true);
+  assert.equal(room.candidates.length, 2);
+  assert.equal(room.candidates[1].poster, file.poster);
+  assert.equal(room.candidates[1].year, file.year);
+});
+
 test("desktop playback updates the Activity queue and compares cleaned keys", () => {
   const room = rooms.getOrCreateChannelRoom("123456789", host);
   rooms.joinRoom(room.id, host, "pc_channel_host");

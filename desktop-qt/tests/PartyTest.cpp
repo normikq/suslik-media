@@ -83,6 +83,49 @@ const QString KEY = S("42|a.mkv");
 class PartyTest : public QObject {
     Q_OBJECT
 private slots:
+    void roomSelectionTracksActivityEvents() {
+        const auto init = PartyProtocol::parseEvent(S(R"({
+            "event":"init","room":{"poll":{"ends_at":5000},"spin":null}
+        })"));
+        QVERIFY(init);
+        auto selection = PartyRoom().reduce(*init);
+        QVERIFY(selection.pollActive);
+        QVERIFY(!selection.spinActive);
+
+        const auto clear = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"poll":null,"spin":null}
+        })"));
+        QVERIFY(clear);
+        selection = selection.reduce(*clear);
+        QVERIFY(!selection.pollActive);
+
+        const auto poll = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"candidates":[{"key":"57|Film.mkv"}],"poll":{"ends_at":6000}}
+        })"));
+        QVERIFY(poll);
+        selection = selection.reduce(*poll);
+        QVERIFY(selection.pollActive);
+        const auto result = PartyProtocol::parseEvent(S(R"({"event":"poll_result","data":{"key":null}})"));
+        QVERIFY(result);
+        selection = selection.reduce(*result);
+        QVERIFY(!selection.pollActive);
+        QCOMPARE(selection.watchActivity.candidates.size(), 1);
+
+        const auto spin = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"spin":{"key":"57|Film.mkv","ends_at":8000}}
+        })"));
+        QVERIFY(spin);
+        selection = selection.reduce(*spin);
+        QVERIFY(selection.spinActive);
+        const auto cancelled = PartyProtocol::parseEvent(S(R"({"event":"spin_cancelled","data":{}})"));
+        QVERIFY(cancelled);
+        QVERIFY(!selection.reduce(*cancelled).spinActive);
+        const auto spinResult = PartyProtocol::parseEvent(S(R"({"event":"poll_result","data":{"roulette":true}})"));
+        QVERIFY(spinResult);
+        QVERIFY(!selection.reduce(*spinResult).spinActive);
+        QCOMPARE(selection.watchActivity.candidates.size(), 1);
+    }
+
     void roomWatchActivityDoesNotChangePlaybackState() {
         auto snapshot = room();
         const auto activity = testutil::json(R"json({
