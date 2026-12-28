@@ -140,6 +140,83 @@ test("копии прогресса сохраняются в sync, а журн�
     [fileKey, watchedSec]), [[file, 60], [variant, 60]]);
 });
 
+test("качество текущего файла важнее сохранённого качества другой версии", () => {
+  const year = 2036;
+  const start = Date.UTC(year, 1, 1);
+  const uid = "u_820";
+  const cases = [
+    ["36820|Quality.Lake.2160p.HDR10.mkv", "1080p SDR", "4k-hdr"],
+    ["36821|Quality.Collection.2160p/Quality.Forest.1080p.mkv", "2160p HDR10", "1080p"],
+    ["36822|Quality.Hill.mkv", "2160p HDR10", "4k-hdr"],
+    ["36823|Quality.Island.2160p.HDR10.mkv", "2160p SDR", "4k"]
+  ];
+  for (const [fileKey, quality] of cases) {
+    const magnetId = fileKey.split("|")[0];
+    tick(uid, fileKey, start, 10_000, { tracks: [{ key: "m" + magnetId, at: start, quality }] });
+    tick(uid, fileKey, start + 60_000, 70_000);
+  }
+
+  stats.expireSessions(start + 960_000);
+  stats.flushStatsSync();
+  assert.deepEqual(events(year).filter(event => event.uid === uid).map(({ fileKey, qual }) => [fileKey, qual]),
+    cases.map(([fileKey, , qual]) => [fileKey, qual]));
+});
+
+test("зеркальный прогресс без общего cid не скрывает реальную смену раздачи", () => {
+  const year = 2037;
+  const start = Date.UTC(year, 1, 1);
+  const hd = "36830|Signal.2099.S01.1080p/Signal.2099.S01E01.1080p.mkv";
+  const uhd = "36831|Signal.2099.S01.2160p/Signal.2099.S01E01.2160p.HDR10.mkv";
+  const progress = (uid, key, elapsed, pos = 10_000 + elapsed) => {
+    const at = start + elapsed;
+    sync.apply(uid, { watch: [{ key, pos, len: 3_750_000, at }] }, at, { dev: "desktop-qt" });
+  };
+
+  for (const uid of ["u_830", "u_831"]) {
+    for (const elapsed of [0, 60_000]) {
+      progress(uid, hd, elapsed);
+      progress(uid, uhd, elapsed + 3, 10_000 + elapsed);
+    }
+    assert.deepEqual(sync.changesSince(uid).watch.map(({ key, pos, cid }) => [key, pos, cid]),
+      [[hd, 70_000, undefined], [uhd, 70_000, undefined]]);
+  }
+  // После смены качества прогресс поступает от новой раздачи.
+  progress("u_831", uhd, 90_000);
+  progress("u_831", uhd, 120_000);
+
+  // Порядок прихода зеркальных записей может измениться между обновлениями.
+  for (const [elapsed, first, second] of [[0, hd, uhd], [60_000, hd, uhd], [90_000, uhd, hd], [120_000, hd, uhd]]) {
+    progress("u_835", first, elapsed);
+    progress("u_835", second, elapsed);
+  }
+
+  const independent = [
+    ["u_832", uhd, 30_000],
+    ["u_833", uhd.replaceAll("2099", "2098"), 0],
+    ["u_834", uhd.replace("E01", "E02"), 0]
+  ];
+  for (const [uid, key, posOffset] of independent) {
+    for (const elapsed of [0, 60_000]) {
+      progress(uid, hd, elapsed);
+      progress(uid, key, elapsed, 10_000 + elapsed + posOffset);
+    }
+  }
+
+  stats.expireSessions(start + 1_020_000);
+  stats.flushStatsSync();
+  const written = events(year);
+  const views = uid => written.filter(event => event.uid === uid)
+    .map(({ fileKey, watchedSec, qual }) => [fileKey, watchedSec, qual]);
+  assert.deepEqual(views("u_830"), [[hd, 60, "1080p"]]);
+  assert.deepEqual(views("u_831"), [[hd, 60, "1080p"], [uhd, 60, "4k-hdr"]]);
+  assert.deepEqual(views("u_835"), [[hd, 60, "1080p"], [uhd, 30, "4k-hdr"], [hd, 30, "1080p"]]);
+  assert.equal(stats.resolveTid("magnet:36830"), "magnet:36830");
+  assert.equal(stats.resolveTid("magnet:36831"), "magnet:36831");
+  for (const [uid, key] of independent) {
+    assert.deepEqual(views(uid), [[hd, 60, "1080p"], [key, 60, "4k-hdr"]]);
+  }
+});
+
 test("алиасы объединяют избранное, просмотр и карточку TMDB", () => {
   const magnet = "magnet:48120";
   const cid = "cid:m:dune_2024:default";

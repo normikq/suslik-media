@@ -104,12 +104,16 @@ function requestMeta(req) {
   return { dev: deviceOf(req), tz: validateTz(req.get("X-Suslik-Tz")) };
 }
 
+function watchFilePath(fileKey) {
+  return fileKey.slice(fileKey.indexOf("|") + 1);
+}
+
 function trackMeta(tracks, fileKey, magnetId) {
   const { parseResolution, parseVideoTech, store } = require("./mediatags");
   const au = tracks?.audio || "";
   const sp = tracks?.spu;
-  const path = fileKey.slice(fileKey.indexOf("|") + 1);
-  const external = au && require("./custom-audio").isCustomTrack(magnetId, path, au);
+  const filePath = watchFilePath(fileKey);
+  const external = au && require("./custom-audio").isCustomTrack(magnetId, filePath, au);
   const audio = tracks?.sidecar || /^(?:custom:|внешняя озвучка)/i.test(au)
     || external
     ? "custom" : /дубляж|\bdub\b/i.test(au) ? "dub"
@@ -123,10 +127,13 @@ function trackMeta(tracks, fileKey, magnetId) {
   const dimensions = profile?.meta;
   const streams = dimensions?.w > 0 && dimensions?.h > 0
     ? [{ codec_type: "video", width: dimensions.w, height: dimensions.h }] : [];
-  const resolution = parseResolution(tracks?.quality) || parseResolution(path, streams);
-  const trackTech = parseVideoTech(tracks?.quality);
-  const tech = /\bSDR\b/i.test(tracks?.quality || "") || trackTech !== "SDR" ? trackTech
-    : parseVideoTech(path, [], profile?.t || []);
+  const trackQuality = tracks?.quality || "";
+  const trackResolution = parseResolution(trackQuality);
+  const resolution = parseResolution(path.win32.basename(filePath)) || parseResolution(filePath, streams) || trackResolution;
+  const trackTech = parseVideoTech(trackQuality);
+  const useTrackTech = (!trackResolution || trackResolution === resolution)
+    && (/\bSDR\b/i.test(trackQuality) || trackTech !== "SDR");
+  const tech = useTrackTech ? trackTech : parseVideoTech(filePath, [], profile?.t || []);
   const qual = resolution === "4K" ? (/^(?:DV|HDR10\+?)$/.test(tech) ? "4k-hdr" : "4k")
     : resolution === "1080p" ? "1080p" : ["720p", "480p"].includes(resolution) ? "720p-sd" : null;
   return { audio, sub, qual };
@@ -149,8 +156,7 @@ function onAction(uid, act, tid, ts = Date.now()) {
 }
 
 function episodeOf(fileKey) {
-  const path = fileKey.slice(fileKey.indexOf("|") + 1);
-  const episode = require("./custom-audio").videoEpisode(path);
+  const episode = require("./custom-audio").videoEpisode(watchFilePath(fileKey));
   return { s: episode?.season ?? null, e: episode?.episode ?? null };
 }
 
@@ -162,17 +168,27 @@ function saveSession(session) {
 function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
   const titleId = resolveTid(tid);
   const knownMovie = episode.e === null && /^(?:tmdb:movie:|cid:m:)/.test(titleId);
-  if (!knownMovie && (episode.s === null || episode.e === null)) return false;
+  const knownEpisode = episode.s !== null && episode.e !== null;
+  const unlinkedRelease = titleId.startsWith("magnet:") && next.l > 0 && (knownEpisode || episode.e === null);
+  if (!knownMovie && !knownEpisode && !unlinkedRelease) return false;
 
   // Android reuses the timestamp. Desktop can stamp the two copies separately.
   const tolerance = dev === "desktop-qt" ? VARIANT_TIMESTAMP_TOLERANCE_MS : 0;
+  let releaseNameId;
   for (const other of sessions.values()) {
-    if (other.uid === uid && other.fileKey !== fileKey && other.dev === dev
-      && other.s === episode.s && other.e === episode.e
-      && Math.abs(other.prevAtMs - next.a) <= tolerance
-      && Math.abs(other.receivedAt - receivedAt) < 900_000
-      && other.lastProgress.p === next.p && other.lastProgress.l === next.l
-      && resolveTid(other.tid) === titleId) return true;
+    if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev
+      || other.s !== episode.s || other.e !== episode.e
+      || Math.abs(other.prevAtMs - next.a) > tolerance
+      || Math.abs(other.receivedAt - receivedAt) >= 900_000
+      || other.lastProgress.p !== next.p || other.lastProgress.l !== next.l) continue;
+
+    const otherTitle = resolveTid(other.tid);
+    if (otherTitle === titleId && (knownMovie || knownEpisode)) return true;
+    if (!unlinkedRelease || otherTitle === titleId || !otherTitle.startsWith("magnet:")) continue;
+
+    // Keep the year so releases of different films with the same title stay distinct.
+    releaseNameId ??= rawTid(path.win32.basename(watchFilePath(fileKey)), true);
+    if (releaseNameId && releaseNameId === rawTid(path.win32.basename(watchFilePath(other.fileKey)), true)) return true;
   }
   return false;
 }
@@ -190,7 +206,14 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const key = uid + ":" + fileKey;
   let session = sessions.get(key);
   if (session && next.a < session.prevAtMs) return;
-  if (isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) return;
+  if (isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) {
+    // Close the old interval so the next update can use the mirrored sync entry as its anchor.
+    if (session && next.a > session.prevAtMs) {
+      saveSession(session);
+      sessions.delete(key);
+    }
+    return;
+  }
   if (session && (next.a - session.prevAtMs > 1800_000 || resolveTid(session.tid) !== resolveTid(tid)
     || receivedAt - session.receivedAt >= 900_000)) {
     saveSession(session);
