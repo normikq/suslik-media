@@ -50,10 +50,10 @@ Party::Party(ApiClient &api, QObject *parent)
     m_closeFilmTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_closeFilmTimer, &QTimer::timeout, this, &Party::closeUnwatchedFilm);
     // Пока в комнате — точка для часов раз в минуту: гость сам ничего не шлёт, а часы за часы просмотра уплывают
+    m_clockTimer.setSingleShot(true);
     m_clockTimer.setInterval(int(PartyClock::RESAMPLE_MS));
     connect(&m_clockTimer, &QTimer::timeout, this, [this] {
-        if (!m_roomId) { m_clockTimer.stop(); return; }
-        timedGet(PartyProtocol::roomPath(*m_roomId), [](const ApiResult &) {});
+        sampleRoomClock(1);
     });
 }
 
@@ -167,29 +167,33 @@ bool Party::takeStartedByMe(const QString &key) {
 
 // ---- запросы с часами ----
 
-void Party::sample(qint64 t0, const ApiResult &r) {
-    if (!r.ok()) return;
-    const auto u = PartyProtocol::roomOf(r.json);
-    if (u && u->serverTime > 0) m_clock.addSample(t0, nowMs(), u->serverTime);
-}
-
-void Party::timedGet(const QString &path, Done done) {
+void Party::sampleRoomClock(int remaining) {
+    if (!m_roomId) return;
     const qint64 t0 = nowMs();
+    const int gen = m_clockGen;
     QPointer<Party> self(this);
-    m_api.get(path, [self, t0, done](const ApiResult &r) {
-        if (!self) return;
-        self->sample(t0, r);
-        done(r);
+    m_api.get(PartyProtocol::roomPath(*m_roomId), [self, t0, gen, remaining](const ApiResult &r) {
+        if (!self || gen != self->m_clockGen) return;
+        if (r.ok()) {
+            const auto update = PartyProtocol::roomOf(r.json);
+            if (update && update->serverTime > 0) self->m_clock.addSample(t0, nowMs(), update->serverTime);
+        }
+        if (remaining > 1) self->sampleRoomClock(remaining - 1);
+        else self->m_clockTimer.start();
     });
 }
 
-void Party::timedPost(const QString &path, const QJsonObject &body, Done done) {
+void Party::stopClockSync() {
+    ++m_clockGen;
+    m_clockTimer.stop();
+}
+
+void Party::timedPost(const QString &path, const QJsonObject &body, TimedDone done) {
     const qint64 t0 = nowMs();
     QPointer<Party> self(this);
     m_api.post(path, body, [self, t0, done](const ApiResult &r) {
         if (!self) return;
-        self->sample(t0, r);
-        done(r);
+        done(r, t0);
     });
 }
 
@@ -206,12 +210,12 @@ void Party::create() {
     m_busy = true;
     m_error.clear();
     emit changed();
-    timedPost(PartyProtocol::roomsPath(), PartyProtocol::createBody(m_clientId), [this](const ApiResult &r) {
+    timedPost(PartyProtocol::roomsPath(), PartyProtocol::createBody(m_clientId), [this](const ApiResult &r, qint64 t0) {
         if (!r.ok()) { finishRun(ApiClient::describe(r.error)); return; }
         const auto u = PartyProtocol::roomOf(r.json);
         if (!u || !u->id) { finishRun(tx(S("party.server_ne_prislal_komnatu"))); return; }
         m_myUserId = PartyProtocol::hostIdOf(r.json); // создатель — ведущий
-        enter(*u);
+        enter(*u, t0);
         finishRun({});
     });
 }
@@ -225,12 +229,12 @@ void Party::joinThen(const QString &code, std::function<void()> after) {
     m_busy = true;
     m_error.clear();
     emit changed();
-    timedPost(PartyProtocol::joinPath(id), PartyProtocol::joinBody(m_clientId), [this, after](const ApiResult &r) {
+    timedPost(PartyProtocol::joinPath(id), PartyProtocol::joinBody(m_clientId), [this, after](const ApiResult &r, qint64 t0) {
         if (!r.ok()) { finishRun(ApiClient::describe(r.error)); return; }
         const auto u = PartyProtocol::roomOf(r.json);
         if (!u || !u->id) { finishRun(tx(S("party.server_ne_prislal_komnatu"))); return; }
         if (const auto m = PartyProtocol::memberIdOf(r.json)) m_myUserId = m;
-        enter(*u);
+        enter(*u, t0);
         finishRun({});
         if (after) after();
     });
@@ -249,6 +253,7 @@ void Party::openLink(const QString &link) {
     if (!m_roomId) { joinThen(code, opened); return; }
     // Сначала выйти из прежней комнаты (сервер не пустит одно устройство в две), потом войти
     const QString old = *m_roomId;
+    stopClockSync();
     stopStream();
     m_roomId.reset();
     m_startedByMe.reset();
@@ -267,10 +272,12 @@ void Party::openLink(const QString &link) {
     });
 }
 
-void Party::enter(const RoomUpdate &u) {
+void Party::enter(const RoomUpdate &u, qint64 t0) {
+    stopClockSync();
     stopStream();
     m_notice.clear();
     m_clock.reset();
+    if (u.serverTime > 0) m_clock.addSample(t0, nowMs(), u.serverTime);
     m_reportedBuffering = false;
     m_sentVariant.clear();
     m_sentDuration = 0;
@@ -286,20 +293,16 @@ void Party::enter(const RoomUpdate &u) {
     m_roomId = id;
     log(S("in room %1 (%2)").arg(id, isHost() ? S("host") : S("guest")));
     emit changed();
-    // Ещё несколько точек для часов: побеждает самый короткий круг
-    QPointer<Party> self(this);
-    auto more = std::make_shared<std::function<void(int)>>();
-    *more = [self, id, more](int left) {
-        if (!self || self->m_roomId != id) return;
-        if (left == 0) { self->startStream(id); self->m_clockTimer.start(); return; }
-        self->timedGet(PartyProtocol::roomPath(id), [more, left](const ApiResult &) { (*more)(left - 1); });
-    };
-    (*more)(3);
+    if (m_roomId != id) return;
+    startStream(id);
+    // Уточняем часы в фоне: побеждает самый короткий круг запроса.
+    sampleRoomClock(3);
 }
 
 void Party::leave() {
     if (!m_roomId) return;
     const QString id = *m_roomId;
+    stopClockSync();
     stopStream();
     m_roomId.reset();
     m_startedByMe.reset();
@@ -528,7 +531,8 @@ void Party::pump() {
     if (m_outbox.isEmpty()) { emit outboxDrained(); return; }
     m_sending = true;
     const auto [id, body] = m_outbox.takeFirst();
-    timedPost(PartyProtocol::actionPath(id), body, [this, id, body](const ApiResult &r) {
+    const int gen = m_clockGen;
+    timedPost(PartyProtocol::actionPath(id), body, [this, id, body, gen](const ApiResult &r, qint64 t0) {
         m_sending = false;
         const auto type = body.value(S("type")).toString();
         if (!r.ok() && m_roomId == id && (type == S("suggest") || type == S("remove_suggestion") ||
@@ -538,6 +542,7 @@ void Party::pump() {
             // своё изменение приходит сразу (поток может опоздать)
             if (m_roomId == id) {
                 if (auto update = PartyProtocol::roomOf(r.json)) {
+                    if (gen == m_clockGen && update->serverTime > 0) m_clock.addSample(t0, nowMs(), update->serverTime);
                     // События выбора приходят по потоку и могут опередить HTTP-ответ.
                     update->pollActive.reset();
                     update->spinActive.reset();

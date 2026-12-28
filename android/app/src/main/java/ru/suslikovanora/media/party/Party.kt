@@ -8,7 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -141,9 +143,10 @@ object Party {
 
     suspend fun create(): String? = entering.withLock {
         try {
-            val res = timed { Api.post(PartyProtocol.ROOMS, PartyProtocol.createBody(clientId), repeatable = false) }
+            val t0 = mono()
+            val res = Api.post(PartyProtocol.ROOMS, PartyProtocol.createBody(clientId), repeatable = false)
             myUserId = PartyProtocol.hostIdOf(res) // the creator is the host
-            enter(roomOf(res))
+            enter(roomOf(res), t0)
             null
         } catch (e: Exception) { Api.describe(e) }
     }
@@ -154,9 +157,10 @@ object Party {
         val id = PartyProtocol.normalizeCode(code)
         if (id.isEmpty()) return tr("party.vvedite_kod")
         return try {
-            val res = timed { Api.post(PartyProtocol.joinPath(id), PartyProtocol.joinBody(clientId)) }
+            val t0 = mono()
+            val res = Api.post(PartyProtocol.joinPath(id), PartyProtocol.joinBody(clientId))
             PartyProtocol.memberIdOf(res)?.let { myUserId = it }
-            enter(roomOf(res))
+            enter(roomOf(res), t0)
             null
         } catch (e: Exception) { Api.describe(e) }
     }
@@ -333,39 +337,41 @@ object Party {
 
     /** A request whose answer carries `server_time`: one more sample for the clock. */
     private suspend fun timed(call: suspend () -> JSONObject): JSONObject {
+        val context = currentCoroutineContext()
+        context.ensureActive()
         val t0 = mono()
         val res = call()
-        val t1 = mono()
         val st = PartyProtocol.roomOf(res)?.serverTime ?: 0L
-        if (st > 0L) clock.addSample(t0, t1, st)
+        synchronized(this) {
+            context.ensureActive()
+            if (st > 0L) clock.addSample(t0, mono(), st)
+        }
         return res
     }
 
     private fun roomOf(res: JSONObject): RoomUpdate =
         PartyProtocol.roomOf(res)?.takeIf { it.id != null } ?: throw java.io.IOException(tr("party.server_ne_prislal_komnatu"))
 
-    private suspend fun enter(update: RoomUpdate) {
+    @Synchronized private fun enter(update: RoomUpdate, t0: Long) {
         stopStream()
         notice = null; resetFilmNotices()
         clock.reset()
+        if (update.serverTime > 0L) clock.addSample(t0, mono(), update.serverTime)
         reportedBuffering = false
         sentVariant = null
         // A fresh snapshot: another room's seq must not hide this one's state
-        synchronized(this) {
-            playerWatching = false
-            room = PartyRoom().merge(update)
-        }
+        playerWatching = false
+        room = PartyRoom().merge(update)
         val id = update.id!!
         roomId = id
-        // A few more clock samples: the shortest round trip wins
-        repeat(3) { runCatching { timed { Api.get(PartyProtocol.roomPath(id)) } } }
         startStream(id)
-        // While in the room, a clock sample once a minute: a guest sends nothing, and clocks drift over hours of watching
-        clockJob?.cancel()
+        val path = PartyProtocol.roomPath(id)
         clockJob = scope.launch {
-            while (isActive && roomId == id) {
+            // Refine the clock in the background, then keep it in sync during playback.
+            repeat(3) { runCatching { timed { Api.get(path) } } }
+            while (isActive) {
                 delay(PartyClock.RESAMPLE_MS)
-                if (roomId == id) runCatching { timed { Api.get(PartyProtocol.roomPath(id)) } }
+                runCatching { timed { Api.get(path) } }
             }
         }
     }
@@ -416,7 +422,8 @@ object Party {
         }
     }
 
-    private fun stopStream() {
+    @Synchronized private fun stopStream() {
+        clockJob?.cancel(); clockJob = null
         stream?.cancel(); stream = null
         runCatching { streamCall?.cancel() }; streamCall = null
         connected = false

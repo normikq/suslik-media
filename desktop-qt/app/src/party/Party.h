@@ -155,11 +155,11 @@ private:
     Q_SIGNAL void outboxDrained();
     void closeUnwatchedFilm();
     void sendPlayerStatus();
-    using Done = std::function<void(const core::ApiResult &)>;
-    void timedGet(const QString &path, Done done);
-    void timedPost(const QString &path, const QJsonObject &body, Done done);
-    void sample(qint64 t0, const core::ApiResult &r);
-    void enter(const core::RoomUpdate &u);
+    using TimedDone = std::function<void(const core::ApiResult &, qint64)>;
+    void timedPost(const QString &path, const QJsonObject &body, TimedDone done);
+    void sampleRoomClock(int remaining);
+    void stopClockSync();
+    void enter(const core::RoomUpdate &u, qint64 t0);
     void startStream(const QString &id);
     void stopStream();
     void retryStream(const QString &id);
@@ -215,6 +215,7 @@ private:
     int m_failures = 0;
     int m_streamGen = 0;
     QTimer m_clockTimer;
+    int m_clockGen = 0;
     /// Запросы участников к RuTracker через этот ПК (с его cookie): поиск и .torrent — не чаще, чем живой человек.
     core::Safety::RateLimit m_remoteSearches{10, 10 * 60 * 1000};
     core::Safety::RateLimit m_remoteTorrents{5, 10 * 60 * 1000};
