@@ -672,28 +672,32 @@
     return y ? y + ' год' : '';
   }
 
+  function versionKeys(it, poster) {
+    var kind = it.playable.kind === 'movie' ? 'm' : 's';
+    var ai = it.m.aiTitle && it.m.aiTitle.status === 'accepted' ? it.m.aiTitle : null;
+    var y = ai && ai.base && ai.year ? [null, String(ai.year)] : YEAR_IN_NAME.exec(it.m.name);
+    var aiEd = ai && ai.edition || '';
+    var rawEd = aiEd ? (aiEd !== 'default' ? aiEd : '') : parseEdition(it.m.name);
+    var ed = (rawEd === 'theatrical' || rawEd === 'extended' || rawEd === 'directors_cut' || rawEd === 'unrated' || rawEd === 'remastered') ? rawEd : '';
+    var edKey = ed ? '|' + ed : '';
+    var keys = [];
+    if (poster) keys.push(kind + '|poster|' + poster + edKey);
+    keys.push(kind === 'm' ? 'm|' + titleKey(it.baseTitle) + '|' + (y ? y[1] : '') + edKey : 's|' + titleKey(it.baseTitle) + edKey);
+    return keys;
+  }
+
   /**
    * Один фильм или сериал, добавленный несколько раз (другие релизы, озвучки, сезоны): одна плитка на всех
    * (groupVersions в Model.kt). Только готовые; фильмы с фильмами, сериалы и сборники — с сериалами; по названию без
    * пометок сезона (фильм — ещё и по году). Первый по порядку остаётся на экране; versions — id первого → все версии (умно отсортированы).
    */
-  function groupVersions(list, posterOf) {
+  function groupVersions(list, posterOf, keysOf) {
     var byKey = {}, groups = [], shown = [];
     list.forEach(function (it) {
       var base = it.baseTitle; // принятое название ИИ уже в baseTitle (prepareItems)
       if (it.playable.kind === 'none' || !it.m.ready || !base.trim()) { shown.push(it); return; }
-      var kind = it.playable.kind === 'movie' ? 'm' : 's';
-      // год принятого ответа ИИ важнее года в имени раздачи (groupVersions в Model.kt)
-      var aiy = it.m.aiTitle && it.m.aiTitle.status === 'accepted' && it.m.aiTitle.base ? it.m.aiTitle.year : null;
-      var y = aiy ? [null, String(aiy)] : YEAR_IN_NAME.exec(it.m.name);
-      var aiEd = it.m.aiTitle && it.m.aiTitle.status === 'accepted' && it.m.aiTitle.edition ? it.m.aiTitle.edition : '';
-      var rawEd = aiEd ? (aiEd !== 'default' ? aiEd : '') : parseEdition(it.m.name);
-      var ed = (rawEd === 'theatrical' || rawEd === 'extended' || rawEd === 'directors_cut' || rawEd === 'unrated' || rawEd === 'remastered') ? rawEd : '';
-      var edKey = ed ? '|' + ed : '';
-      var keys = [];
       var poster = posterOf ? posterOf(it) : null;
-      if (poster) keys.push(kind + '|poster|' + poster + edKey);
-      keys.push(kind === 'm' ? 'm|' + titleKey(base) + '|' + (y ? y[1] : '') + edKey : 's|' + titleKey(base) + edKey);
+      var keys = (keysOf || versionKeys)(it, poster);
       var group = null;
       for (var i = 0; i < keys.length && !group; i++) group = byKey[keys[i]] || null;
       if (!group) { group = [it]; groups.push(group); shown.push(it); keys.forEach(function (k) { byKey[k] = group; }); }
