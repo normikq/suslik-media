@@ -567,11 +567,14 @@ void Library::remove(qint64 id) {
 }
 
 // ---- ИИ ----
-void Library::setAi(const QHash<qint64, std::optional<AiTitle>> &answers) {
+void Library::setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids) {
     if (answers.isEmpty()) return;
     for (auto &i : m_items) {
         const auto a = answers.constFind(i.m.id);
-        if (a != answers.cend()) i = i.withAiTitle(*a);
+        if (a == answers.cend()) continue;
+        i = i.withAiTitle(*a);
+        const auto tid = tids.constFind(i.m.id);
+        if (tid != tids.cend()) i.m.tid = *tid;
     }
     bump();
 }
@@ -630,12 +633,16 @@ void Library::saveAi(const QHash<qint64, bool> &decisions) {
         m_api.post(S("/api/library/ai-title/decision"), QJsonObject{{S("decisions"), chunk}}, [this](const ApiResult &r) {
             if (!r.ok()) { setStatus(ApiClient::describe(r.error), 2); return; }
             QHash<qint64, std::optional<AiTitle>> done;
+            QHash<qint64, QString> tids;
             for (const auto &v : r.json.value(S("results")).toArray()) {
                 const QJsonObject o = v.toObject();
+                const qint64 id = o.value(S("id")).toInteger();
                 const QJsonObject ai = o.value(S("aiTitle")).toObject();
-                done.insert(o.value(S("id")).toInteger(), parseAiTitle(o.value(S("aiTitle")).isObject() ? &ai : nullptr));
+                done.insert(id, parseAiTitle(o.value(S("aiTitle")).isObject() ? &ai : nullptr));
+                const QString tid = o.value(S("tid")).toString();
+                if (!tid.isEmpty()) tids.insert(id, tid);
             }
-            setAi(done);
+            setAi(done, tids);
         });
     }
 }

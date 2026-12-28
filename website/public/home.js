@@ -369,7 +369,9 @@
     var entries = hero.raw ? buildEntries() : [];
     var show = libraryVisible() && libraryCategory === "all" && !query && entries.length > 0;
     box.classList.toggle("hidden", !show);
-    var sig = entries.map(function (x) { return x.magnet.id + "|" + x.path; }).join(",");
+    var sig = JSON.stringify(entries.map(function (x) {
+      return [x.magnet.id, x.path, x.magnet.tid, x.baseTitle, x.queries];
+    }));
     if (show && (sig !== hero.sig || !box.firstChild)) {
       hero.entries = entries; hero.sig = sig; hero.idx = 0;
       renderHero(); armTimer();

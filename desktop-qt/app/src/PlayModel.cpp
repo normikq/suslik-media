@@ -34,7 +34,10 @@ void PlayModel::setLibrary(Library *l) {
     if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
     m_lib = l;
     if (m_lib) {
-        connect(m_lib, &Library::versionChanged, this, &PlayModel::changed);
+        connect(m_lib, &Library::versionChanged, this, [this] {
+            fetchTid();
+            emit changed();
+        });
         connect(m_lib, &Library::heroReady, this, &PlayModel::changed);
     }
 }

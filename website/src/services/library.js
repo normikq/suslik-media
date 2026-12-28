@@ -204,8 +204,17 @@ function watchMagnet(id) {
     || (treeCache.has(id) ? { id, files: treeCache.get(id) } : null);
 }
 
+function magnetTid(magnet, ai) {
+  const key = "magnet:" + magnet.id;
+  const resolved = resolveTid(key);
+  // An accepted title can replace an alias after the library snapshot was built.
+  if (resolved !== key || (ai?.status === "accepted" && ai.canonical_id && ai.kind !== "collection")) return resolved;
+  return resolveTid(magnet.tid || key);
+}
+
 module.exports = {
   watchMagnet,
+  magnetTid,
   libraryChanged,
   buildLibrary,
   getLibrary,

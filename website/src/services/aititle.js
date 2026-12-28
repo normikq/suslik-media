@@ -347,6 +347,7 @@ function statsView(id, result) {
     titles.identify({
       magnetId: id, cid: view.canonical_id,
       kind: view.kind === "series" ? "tv" : view.kind === "movie" ? "movie" : null, year: view.year,
+      trustedYear: view.kind === "movie" && Number.isInteger(view.year) ? view.year : null,
       name: query && (view.year ? `${query} (${view.year})` : query)
     });
   }

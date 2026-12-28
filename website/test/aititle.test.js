@@ -233,6 +233,75 @@ test("aititle: owner accepts or rejects, totals follow", async () => {
   assert.equal(ai.resultFor(show.id), null);
 });
 
+test("aititle: decision responses replace a conflicting movie alias immediately and preserve series aliases", async t => {
+  reset();
+  const express = require("express");
+  const titles = require("../src/services/titles");
+  const library = require("../src/services/library");
+  const { withRemovable } = require("../src/services/favorites");
+  const { findOrCreateUser } = require("../src/services/users");
+  const remake = { id: 9201, name: "Resident Evil (2026)", files: [{ path: "Resident.Evil.2026.mkv" }] };
+  const season = { ...show, id: 9202 };
+  const movieMagnet = "magnet:" + remake.id;
+  const seriesMagnet = "magnet:" + season.id;
+  const movieTid = titles.upsertTitleFromTmdb("Resident Evil (2002)", {}, { year: 2002 },
+    { id: 2002, media_type: "movie" }, { magnetId: remake.id }, NOW);
+  const seriesTid = titles.upsertTitleFromTmdb("Ted Lasso (2020)", {}, { year: 2020 },
+    { id: 2020, media_type: "tv" }, { magnetId: season.id }, NOW);
+  replies.push(gemini([
+    { n: 1, base: "Обитель зла", original: "Resident Evil", kind: "movie", year: 2026 },
+    { n: 2, base: "Тед Лассо", original: "Ted Lasso", kind: "series", season: 2, year: 2023 }
+  ]));
+  await ai.suggestMany([remake, season], "u_1", NOW);
+  assert.equal(titles.resolveTid(movieMagnet), movieTid);
+  assert.equal(titles.resolveTid(seriesMagnet), seriesTid);
+
+  const data = { magnets: [
+    { ...remake, tid: movieTid, statusCode: 4 },
+    { ...season, tid: seriesTid, statusCode: 4 }
+  ] };
+  t.mock.method(library, "getLibrary", async () => ({ data }));
+  const admin = findOrCreateUser({ id: "9200", username: "admin" }, "admin");
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.user = admin;
+    req.session = { authenticated: true, uid: admin.id };
+    next();
+  });
+  app.use(require("../src/routes/aititle"));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  async function decide(url, body) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/library${url}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  const { aiTitle: movie, tid } = await decide(`/${remake.id}/ai-title/decision`, { accept: true });
+  assert.equal(movie.status, "accepted");
+  assert.equal(movie.year, 2026);
+  assert.notEqual(titles.titles.aliases[movieMagnet], movieTid);
+  assert.equal(tid, "cid:" + movie.canonical_id);
+  assert.equal(titles.resolveTid(movieMagnet), tid);
+  assert.equal(ai.resultFor(remake.id).status, "accepted");
+  assert.equal(withRemovable(data, { user: admin, headers: {} }).magnets[0].tid, tid);
+
+  const { results: [decision] } = await decide("/ai-title/decision", { decisions: [{ id: season.id, accept: true }] });
+  const series = decision.aiTitle;
+  assert.equal(series.status, "accepted");
+  assert.equal(series.kind, "series");
+  assert.equal(series.year, 2023);
+  assert.equal(decision.tid, seriesTid);
+  assert.equal(titles.titles.aliases[seriesMagnet], seriesTid);
+  assert.equal(titles.resolveTid(seriesMagnet), seriesTid);
+});
+
 test("aititle: versions of one tile go in one call, each gets its own season, one cooldown", async () => {
   reset();
   const s1 = { id: 11, name: "Тед Лассо [S01] 1080p", files: [{ path: "S1/Ted.Lasso.S01E01.mkv", type: "file" }] };

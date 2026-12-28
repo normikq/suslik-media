@@ -519,7 +519,10 @@ private slots:
         QVERIFY(!item.posterQueries.contains(S("Dune (2021)")));
         AiTitle ai = *item.m.aiTitle;
         ai.status = S("accepted");
-        QCOMPARE(item.withAiTitle(ai).posterQueries.mid(0, 2), (QStringList{S("Dune (2021)"), S("Дюна")}));
+        QCOMPARE(item.withAiTitle(ai).posterQueries, (QStringList{S("Dune (2021)"), S("Дюна (2021)")}));
+        AiTitle localized = ai;
+        localized.original.reset();
+        QCOMPARE(item.withAiTitle(localized).posterQueries, QStringList{S("Дюна (2021)")});
         ai.year.reset();
         QCOMPARE(item.withAiTitle(ai).posterQueries.mid(0, 2), (QStringList{S("Dune (2021)"), S("Дюна")}));
         const QJsonObject n = json("{\"base\":\"X\",\"original\":null,\"year\":null,\"status\":\"accepted\"}");

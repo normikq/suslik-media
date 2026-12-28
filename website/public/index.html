@@ -2205,8 +2205,12 @@ function psSyncAi(s){
     box.append(b);
   }
 }
-function psSetAi(id,ai){
-  for(const x of cachedLibrary) if(x.id===id){ x.aiTitle=ai; playableKindCache.delete(x); playlistCache.delete(x); } // тип раздачи мог смениться
+function psSetAi(id,ai,tid){
+  for(const x of cachedLibrary) if(x.id===id){
+    x.aiTitle=ai;
+    if(tid) x.tid=tid;
+    playableKindCache.delete(x); playlistCache.delete(x);
+  }
 }
 function psSaveAi(){
   try{ localStorage.setItem(LIBRARY_SNAPSHOT_KEY, JSON.stringify({ savedAt: Date.now(), magnets: cachedLibrary })); }catch{}
@@ -2235,21 +2239,27 @@ async function psAskAi(s,b,list){
 async function psDecideAi(s,x,accept){
   try{
     const d=await api("/api/library/"+x.id+"/ai-title/decision",{method:"POST",body:JSON.stringify({accept})});
-    psSetAi(x.id,d.aiTitle); psSaveAi(); psFillTitle(s);
+    const previousTid=s._magnet?.tid;
+    psSetAi(x.id,d.aiTitle,d.tid); psSaveAi(); psFillTitle(s,previousTid);
   }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
   psSyncAi(s);
 }
 async function psDecideAll(s,list){
   try{
     const d=await api("/api/library/ai-title/decision",{method:"POST",body:JSON.stringify({decisions:list.map(x=>({id:x.id,accept:true}))})});
-    for(const x of d.results||[]) psSetAi(x.id,x.aiTitle);
+    const previousTid=s._magnet?.tid;
+    for(const x of d.results||[]) psSetAi(x.id,x.aiTitle,x.tid);
+    psSaveAi(); psFillTitle(s,previousTid);
   }catch(err){ showToast(err.message||"Не удалось сохранить",true); }
-  psSaveAi(); psFillTitle(s); psSyncAi(s);
+  psSyncAi(s);
 }
-// Заголовок карточки после «Принять»: принятое название ИИ
-function psFillTitle(s){
+function psFillTitle(s,previousTid){
   const m=s._magnet; if(!m) return;
   const cur=cachedLibrary.find(x=>x.id===m.id); if(cur) s._magnet=cur;
+  if(s._magnet.tid!==previousTid&&s._file&&s.classList.contains("open")){
+    openPlaySheet(s._file,s._label,null,s._magnet);
+    return;
+  }
   const t=tileTitle(s._magnet);
   s.querySelector(".ps-title").textContent=t; s.querySelector(".ps-coll-title").textContent=t;
 }
@@ -2293,7 +2303,7 @@ function psHead(s,magnet,label,token,metadata=null){
   if(!metadata&&!exactTid) getFirstPoster(queries).then(setPoster).catch(()=>{});
   const params=new URLSearchParams({hero:"1",q:pq});
   if(s.dataset.kind==="series") params.set("type","tv");
-  else if(metadata?.kind==="movie") params.set("type","movie");
+  else if(metadata?.kind==="movie"||(magnet?.aiTitle?.status==="accepted"&&magnet.aiTitle.kind==="movie")) params.set("type","movie");
   if(exactTid) params.set("tid",exactTid);
   const infoKey=JSON.stringify([s.dataset.kind,params.get("type"),pq.toLowerCase(),exactTid]);
   if(!psInfoCache.has(infoKey)) psInfoCache.set(infoKey,api("/api/poster?"+params).then(info=>{
@@ -2623,10 +2633,13 @@ function getPosterQueries(m) {
 }
 function computePosterQueries(m) {
   const base = displayTitle(m);
-  const main = pickMainVideo(m);
-  const mainName = main ? String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop() : "";
   const ai = m.aiTitle;
   const aiQuery = aiPosterQuery(m);
+  if (ai?.status === "accepted" && ai.kind === "movie" && Number.isInteger(ai.year)) {
+    return [...new Set([aiQuery, base + " (" + ai.year + ")"].filter(Boolean))];
+  }
+  const main = pickMainVideo(m);
+  const mainName = main ? String(main.name || main.path || "").replace(/\\/g, "/").split("/").pop() : "";
   const year = base.trim() && !(ai && ai.status === "accepted" && ai.year) && playableKind(m) === "movie"
     ? extractYear(m.name) || extractYear(mainName) : null;
   const first = year ? (aiQuery || base) + " (" + year + ")" : aiQuery;
@@ -3220,6 +3233,6 @@ checkSession();
 </script>
 
 <script src="redesign.js?v=6" defer></script>
-<script src="home.js?v=8" defer></script>
+<script src="home.js?v=9" defer></script>
 </body>
 </html>

@@ -207,7 +207,7 @@ private:
     void refreshTags(int round);
     void loadLibrary();
     void notifyRefreshWaiters();
-    void setAi(const QHash<qint64, std::optional<AiTitle>> &answers);
+    void setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids = {});
     void noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);
     void recordTitle(const QString &key, const QJsonObject &j);

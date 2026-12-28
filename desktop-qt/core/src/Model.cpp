@@ -378,10 +378,15 @@ QString titleOf(const Magnet &m) {
 }
 
 QStringList posterQueriesOf(const Magnet &m, const QString &base, const Playable &playable) {
-    const auto main = mainVideo(m);
-    const QString mainName = main ? fileRawName(*main) : QString();
     const AiTitle *ai = m.acceptedAi();
     const auto aiQuery = ai ? ai->posterQuery() : std::nullopt;
+    if (ai && ai->kind == QStringLiteral("movie") && ai->year) {
+        const QString localized = QStringLiteral("%1 (%2)").arg(base).arg(*ai->year);
+        if (aiQuery && *aiQuery != localized) return {*aiQuery, localized};
+        return {localized};
+    }
+    const auto main = mainVideo(m);
+    const QString mainName = main ? fileRawName(*main) : QString();
     std::optional<int> year;
     if ((!ai || !ai->year) && playable.isMovie() && !isBlank(base)) {
         year = extractYear(m.name);
