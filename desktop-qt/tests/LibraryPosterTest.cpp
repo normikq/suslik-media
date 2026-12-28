@@ -48,6 +48,39 @@ private slots:
         }
         Store::resetForTests();
     }
+    void refreshesPartialRoomMetadataWithoutLosingArtwork() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        LibraryItem movie;
+        movie.m.tid = QStringLiteral("tmdb:movie:42");
+        Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("id:tmdb:movie:42|s0"),
+            QString::number(QDateTime::currentMSecsSinceEpoch()) +
+            QStringLiteral(R"(|{"title":"Film","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":null,"country":null,"directors":null,"genres":["Drama"]}})"));
+        FakeServer server;
+        server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                          R"({"tid":"tmdb:movie:42","title":"Film","cast":"Actor","country":"France","directors":"Director","genres":["Drama"]})";
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            QCOMPARE(library.heroFor(movie)->backdrop, QStringLiteral("/api/poster/img/w1280/a.jpg"));
+            QTRY_COMPARE(library.heroFor(movie)->details.value("cast").toString(), QStringLiteral("Actor"));
+            QCOMPARE(library.heroFor(movie)->details.value("country").toString(), QStringLiteral("France"));
+            QCOMPARE(library.heroFor(movie)->details.value("directors").toString(), QStringLiteral("Director"));
+            QCOMPARE(library.heroFor(movie)->details.value("genres").toStringList(), QStringList{"Drama"});
+            QCOMPARE(server.requests.size(), 1);
+        }
+        Store::resetForTests();
+        {
+            Library library(api, sync);
+            QCOMPARE(library.heroFor(movie)->details.value("cast").toString(), QStringLiteral("Actor"));
+            QTest::qWait(50);
+            QCOMPARE(server.requests.size(), 1);
+        }
+        Store::resetForTests();
+    }
+
     void canonicalHeroBypassesCachedRemakeAndPreservesSeason() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

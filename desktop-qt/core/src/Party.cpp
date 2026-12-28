@@ -144,6 +144,17 @@ PartyRoom PartyRoom::clearFile() const {
     return r;
 }
 
+static void fillCandidateAuthors(QList<PartyWatchTitle> &titles, const QList<PartyWatchTitle> &source) {
+    for (auto &title : titles) {
+        if (!title.addedBy.isEmpty()) continue;
+        for (const auto &candidate : source) {
+            if (candidate.key != title.key) continue;
+            title.addedBy = candidate.addedBy;
+            break;
+        }
+    }
+}
+
 PartyRoom PartyRoom::merge(const RoomUpdate &u) const {
     PartyRoom r = *this;
     if (pendingFileKey && (u.file ? u.file->key : NO_FILE) != *pendingFileKey) {
@@ -175,9 +186,17 @@ PartyRoom PartyRoom::reduce(const PartyEvent &e) const {
         r.members.append(e.member);
         return r;
     }
+    case PartyEvent::Kind::Candidates: {
+        PartyRoom r = *this;
+        if (e.room && e.room->watchActivity) r.watchActivity.candidates = e.room->watchActivity->candidates;
+        return r;
+    }
     case PartyEvent::Kind::WatchActivity: {
         PartyRoom r = *this;
-        if (e.room && e.room->watchActivity) r.watchActivity = *e.room->watchActivity;
+        if (e.room && e.room->watchActivity) {
+            r.watchActivity = *e.room->watchActivity;
+            fillCandidateAuthors(r.watchActivity.candidates, watchActivity.candidates);
+        }
         return r;
     }
     case PartyEvent::Kind::RefreshLibrary: return *this;   // комнату не меняет: только «перечитай медиатеку»
@@ -337,14 +356,14 @@ std::optional<QString> PartyProtocol::memberIdOf(const QJsonObject &res) {
 
 namespace {
 PartyWatchTitle readWatchTitle(const QJsonObject &obj) {
-    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {}};
+    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {}, json::str(obj, S("by_name"))};
     for (const auto &value : obj.value(S("viewers")).toArray()) {
         const auto viewer = value.toObject();
         const QString name = json::str(viewer, S("name"));
         const bool watched = json::optBool(viewer, S("watched"));
         const int score = viewer.value(S("score")).toInt();
         const int rating = score >= 1 && score <= 10 ? score : 0;
-        if (!name.isEmpty() && (watched || rating > 0)) title.viewers << PartyViewer{name, watched, rating};
+        if (!name.isEmpty() && (watched || rating > 0)) title.viewers << PartyViewer{name, watched, rating, json::str(viewer, S("id"))};
     }
     return title;
 }
@@ -368,6 +387,13 @@ RoomUpdate PartyProtocol::parseRoom(const QJsonObject &room) {
     u.hostName = json::str(room, S("host_name"));
     u.hostOnly = json::str(room, S("controls")) == S("host");
     if (room.value(S("watch_activity")).isObject()) u.watchActivity = readWatchActivity(room.value(S("watch_activity")).toObject());
+    // Older Activity servers only put the author in the room's candidate list.
+    if (room.value(S("candidates")).isArray()) {
+        if (!u.watchActivity) u.watchActivity.emplace();
+        const auto candidates = readWatchActivity(room).candidates;
+        if (u.watchActivity->candidates.isEmpty()) u.watchActivity->candidates = candidates;
+        else fillCandidateAuthors(u.watchActivity->candidates, candidates);
+    }
     const QJsonValue fv = room.value(S("file"));
     if (fv.isObject()) {
         u.file = parseFileRef(fv.toObject());
@@ -557,8 +583,9 @@ std::optional<PartyEvent> PartyProtocol::parseEvent(const QString &text) {
         e.room = parseRoom(data);
         return e;
     }
-    if (event == S("watch_activity") && msg.value(S("data")).isObject()) {
-        e.kind = PartyEvent::Kind::WatchActivity;
+    const bool candidates = event == S("activity_changed") && data.value(S("candidates")).isArray();
+    if (candidates || (event == S("watch_activity") && msg.value(S("data")).isObject())) {
+        e.kind = candidates ? PartyEvent::Kind::Candidates : PartyEvent::Kind::WatchActivity;
         e.room.emplace();
         e.room->watchActivity = readWatchActivity(data);
         return e;

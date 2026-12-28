@@ -23,10 +23,27 @@ axios.get = async (url, opts) => {
   }
   if (/translations/.test(url)) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { name: "Провожающая в последний путь Фрирен" } }] } };
   if (/images/.test(url)) return { data: images };
+  if (/movie\/42$/.test(url)) {
+    assert.equal(opts.params.append_to_response, "credits");
+    return { data: { id: 42, title: "Film", runtime: 112, production_countries: [{ iso_3166_1: "FR", name: "France" }],
+      credits: { cast: [{ name: "Actor" }], crew: [{ name: "Producer", job: "Producer" }, { name: "Director", job: "Director" }] } } };
+  }
   return { data: { overview: "Эльфийка-маг…", genres: [{ name: "Мультфильм" }, { name: "Драма" }], episode_run_time: [24], number_of_seasons: 2 } };
 };
 
+// Simulate a server restart with a fresh but pre-credits disk cache.
+fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
+  hero: [["id:tmdb:movie:42", { at: Date.now(), body: { title: "Film", genres: ["драма"], cast: null, country: null, directors: null } }]]
+}));
 const { searchPoster } = require("../src/services/posters");
+
+test("карточка по TMDB ID содержит длительность, страну, актёров и режиссёров", async () => {
+  const film = await searchPoster("", { hero: true, tid: "tmdb:movie:42" });
+  assert.equal(film.runtime, 112);
+  assert.equal(film.country, "Франция");
+  assert.equal(film.cast, "Actor");
+  assert.equal(film.directors, "Director");
+});
 
 test("баннер: логотип русский, иначе на языке оригинала; английский к японскому — нет", async () => {
   const logo = (lang, file, votes = 5) => ({ iso_639_1: lang, file_path: `/${file}.png`, vote_average: votes, vote_count: 10 });

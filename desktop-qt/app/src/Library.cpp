@@ -1045,8 +1045,17 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
             h.rating = j.value(S("rating")).toDouble();
+            h.details = j.value(S("details")).toObject().toVariantMap();
             if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty() || h.rating > 0) {
                 m_heroes.insert(key, h);
+                // Keep the existing artwork visible while upgrading an older cached record.
+                const auto details = j.value(S("details")).toObject();
+                const bool complete = details.value(S("cast")).isString() && details.value(S("country")).isString()
+                                   && details.value(S("directors")).isString();
+                if (!complete && !m_heroAsked.contains(key)) {
+                    m_heroAsked.insert(key);
+                    requestHero(queries, heroSeason, series, key, 0, tid);
+                }
                 return h;
             }
         }
@@ -1056,6 +1065,51 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
         requestHero(queries, heroSeason, series, key, 0, tid);
     }
     return std::nullopt;
+}
+
+QVariantList Library::roomChoices() const {
+    QVariantList choices;
+    for (const auto &entry : m_items) {
+        if (!entry.m.ready()) continue;
+        auto append = [&](const MFile &file, const QString &name) {
+            if (!file.path.isEmpty())
+                choices << QVariantMap{{S("key"), watchKey(entry.m.id, file)}, {S("name"), name}, {S("file"), file.name}};
+        };
+        if (entry.playable.isMovie()) append(entry.playable.file, entry.baseTitle);
+        for (const auto &season : entry.playable.seasons)
+            for (const auto &episode : season.items)
+                append(episode.file, episode.title.value_or(entry.baseTitle + S(" · S%1E%2").arg(episode.season).arg(episode.episode)));
+    }
+    return choices;
+}
+
+QVariantMap Library::roomFilm(const QString &key) {
+    const auto *entry = item(key.section(u'|', 0, 0).toLongLong());
+    if (!entry) return {};
+    const MFile *file = nullptr;
+    for (const auto &f : entry->m.files)
+        if (f.path == key.section(u'|', 1)) { file = &f; break; }
+    const auto hero = heroFor(*entry, 0, isCollection(entry->playable, &entry->m) ? file : nullptr);
+    QVariantMap data;
+    if (hero) {
+        data = hero->details;
+        data[S("year")] = hero->year;
+        data[S("rating")] = hero->rating;
+        data[S("overview")] = hero->overview;
+        data[S("backdrop")] = hero->backdrop;
+        data[S("poster")] = hero->poster;
+    }
+    if (data.value(S("poster")).toString().isEmpty()) data[S("poster")] = posterPath(entry->posterQueries);
+    if (auto w = watchInfo(key); w && w->len > 0) data[S("duration")] = w->len;
+    if (auto profile = serverProfile(entry->m.id)) {
+        data[S("audio")] = profile->audio;
+        data[S("quality")] = profile->quality;
+    }
+    if (file) {
+        data[S("filename")] = file->name;
+        data[S("subs")] = subtitlesFor(entry->m, *file).size();
+    }
+    return data;
 }
 
 QString Library::backdropFor(qint64 magnetId) {
@@ -1070,7 +1124,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
     if (tid.isEmpty() && index >= queries.size()) return;
     const QString q = tid.isEmpty() ? queries[index] : QString();
     const QString identity = tid.isEmpty() ? S("&q=") + formEncode(q) : S("&tid=") + formEncode(tid);
-    const QString url = S("/api/poster?hero=1") + identity + (season > 0 ? S("&season=%1").arg(season) : QString());
+    const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString());
     getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid](const ApiResult &r) {
         const auto tryNextQuery = [&] {
             if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid);
@@ -1092,6 +1146,8 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         h.overview = r.json.value(S("overview")).toString();
         h.year = r.json.value(S("year")).toVariant().toString();
         h.rating = r.json.value(S("rating")).toDouble();
+        for (const auto field : {"cast", "country", "directors", "runtime", "genres"})
+            h.details.insert(S(field), r.json.value(S(field)).toVariant());
         h.title = r.json.value(S("title")).toString();
         if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty() && h.rating <= 0) {
             tryNextQuery();
@@ -1099,7 +1155,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         }
         if (tid.isEmpty() && !r.json.value(S("title_ru")).toString().trimmed().isEmpty()) recordTitle(q.toLower(), r.json);
         m_heroes.insert(key, h);
-        const QJsonObject saved{{S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
+        const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
                                 {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating}};
         m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
         emit heroReady();

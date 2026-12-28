@@ -35,7 +35,7 @@ class Party : public QObject, public core::PartyLink {
     Q_PROPERTY(bool waiting READ waiting NOTIFY changed)
     Q_PROPERTY(QVariantList members READ members NOTIFY changed)
     Q_PROPERTY(QString currentWatchNotes READ currentWatchNotes NOTIFY changed)
-    Q_PROPERTY(QVariantList candidateWatchNotes READ candidateWatchNotes NOTIFY changed)
+    Q_PROPERTY(QVariantList queueEntries READ queueEntries NOTIFY changed)
     Q_PROPERTY(int memberCount READ memberCount NOTIFY changed)
     Q_PROPERTY(QString followed READ followed WRITE setFollowed NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -63,7 +63,7 @@ public:
     bool waiting() const { return m_room.state.waiting; }
     QVariantList members() const;
     QString currentWatchNotes() const;
-    QVariantList candidateWatchNotes() const;
+    QVariantList queueEntries() const;
     int memberCount() const { return int(m_room.members.size()); }
     const QList<core::PartyMember> &memberList() const { return m_room.members; }
     QString myKey() const { return m_myKey; }
@@ -78,6 +78,8 @@ public:
     /// ведущего, и показать страницу «Вместе» (roomLinkOpened).
     void openLink(const QString &link);
     Q_INVOKABLE void leave();
+    Q_INVOKABLE void suggest(const QString &key, const QString &name);
+    Q_INVOKABLE void removeSuggestion(const QString &key);
     /// Где комната сейчас, мс (по якорю сервера и откалиброванным часам).
     Q_INVOKABLE qint64 roomMs() const { return targetMs(); }
     QString playbackStatus() const;

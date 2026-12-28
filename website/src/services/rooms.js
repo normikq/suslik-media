@@ -214,7 +214,7 @@ function watchActivity(room) {
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }
-    return { key: file.key, name: file.name, viewers };
+    return { key: file.key, name: file.name, viewers, ...(file.by_name ? { by_name: file.by_name } : {}) };
   }
   return { current: movie(room.file), candidates: room.candidates.map(movie) };
 }
@@ -796,6 +796,22 @@ function handleRoomAction(roomId, user, action) {
   const room = getRoom(roomId);
   if (!room) return { ok: false, error: "Комната не найдена." };
 
+  if (action.type === "suggest" || action.type === "remove_suggestion") {
+    const { member, error } = actingMember(room, user, action);
+    if (!member) return { ok: false, error: error || "Сначала войдите в комнату." };
+    if (action.type === "suggest") {
+      if (room.file && room.file.key === action.file?.key) return { ok: false, error: "Этот фильм уже выбран." };
+      const result = addSuggestion(room, member, action.file);
+      if (!result.ok) return result;
+    } else {
+      if (!isRoomHost(room, user, action.client_id)) return { ok: false, error: "Только для ведущего." };
+      if (room.poll || room.spin) return { ok: false, error: "Дождитесь окончания выбора." };
+      room.candidates = room.candidates.filter(c => c.key !== action.key);
+      activityChanged(room);
+    }
+    return { ok: true, room: getRoomPublicData(room) };
+  }
+
   // «У меня грузится / готово» — от любого участника, без прав на управление
   if (action.type === "buffering") {
     const { member: m, error } = actingMember(room, user, action);
@@ -943,6 +959,7 @@ function handleRoomAction(roomId, user, action) {
       if (action.file != null && !file) return { ok: false, error: "Неверный формат файла." };
       finishStatsSegment(room, now);
       room.file = file; // { key, name, ad_id }
+      if (file && !room.channel_id) room.candidates = room.candidates.filter(c => c.key !== file.key);
       startStatsSegment(room, now);
       state.pos = 0;
       state.playing = false;
@@ -1278,6 +1295,10 @@ function channelRoomOrError(roomId) {
 function suggestFile(roomId, user, file) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
+  return addSuggestion(room, user, file);
+}
+
+function addSuggestion(room, user, file) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
   const f = cleanFile(file);

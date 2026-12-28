@@ -126,11 +126,13 @@ struct PartyViewer {
     QString name;
     bool watched = false;
     int score = 0;
+    QString userId;
 };
 
 struct PartyWatchTitle {
     QString key, name;
     QList<PartyViewer> viewers;
+    QString addedBy;
 };
 
 struct PartyWatchActivity {
@@ -154,7 +156,7 @@ struct RoomUpdate {
 
 /// Событие потока комнаты (`/api/rooms/<id>/events`).
 struct PartyEvent {
-    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity };
+    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity, Candidates };
     Kind kind = Kind::Init;
     std::optional<QString> myUserId;   ///< Init
     std::optional<RoomUpdate> room;    ///< Init (может не быть), StateChanged

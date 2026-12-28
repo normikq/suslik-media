@@ -140,8 +140,11 @@ public:
     struct Hero {
         QString backdrop, overview, year, logo, title, poster;
         double rating = 0;
+        QVariantMap details;
     };
     std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
+    Q_INVOKABLE QVariantMap roomFilm(const QString &key);
+    Q_INVOKABLE QVariantList roomChoices() const;
     Q_INVOKABLE QString backdropFor(qint64 magnetId);
 
     // ---- строка о видео («1920×1080 · 12 Мбит/с») ----

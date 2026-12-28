@@ -71,7 +71,20 @@ QVariantList Party::members() const {
         if (m.key == m_myKey) role << tx(S("party.room_you"));
         role << tx(m_room.isCreator(m) ? S("party.room_host") : S("party.room_member"));
         if (m.buffering) role << tx(S("party.room_buffering"));
-        out << QVariantMap{{S("name"), name.trimmed()}, {S("displayName"), displayName},
+        int score = 0;
+        bool watched = false;
+        const auto &current = m_room.watchActivity.current;
+        if (m_room.file && m_room.file->key == current.key && !m.userId.isEmpty()) {
+            for (const auto &viewer : current.viewers) {
+                if (viewer.userId != m.userId) continue;
+                score = viewer.score;
+                watched = viewer.watched;
+                break;
+            }
+        }
+        out << QVariantMap{{S("host"), m_room.isCreator(m)}, {S("self"), m.key == m_myKey},
+                           {S("score"), score}, {S("watched"), watched}, {S("buffering"), m.buffering},
+                           {S("duration"), m.durationMs.value_or(0)}, {S("name"), name.trimmed()}, {S("displayName"), displayName},
                            {S("role"), role.join(S(" · "))}, {S("avatar"), m.avatar.value_or(QString())}};
     }
     return out;
@@ -95,10 +108,10 @@ QString Party::currentWatchNotes() const {
     return m_room.file && m_room.file->key == title.key ? watchNotes(title) : QString();
 }
 
-QVariantList Party::candidateWatchNotes() const {
+QVariantList Party::queueEntries() const {
     QVariantList result;
     for (const auto &title : m_room.watchActivity.candidates) {
-        result << QVariantMap{{S("name"), title.name}, {S("notes"), watchNotes(title)}};
+        result << QVariantMap{{S("name"), title.name}, {S("key"), title.key}, {S("addedBy"), title.addedBy}};
     }
     return result;
 }
@@ -381,6 +394,18 @@ void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs
     m_offsetTimer.start();
 }
 
+void Party::suggest(const QString &key, const QString &name) {
+    if (!m_roomId) return;
+    const QJsonObject file{{S("key"), key}, {S("name"), name}};
+    const QJsonObject body{{S("type"), S("suggest")}, {S("file"), file}};
+    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
+    pump();
+}
+
+void Party::removeSuggestion(const QString &key) {
+    action({{S("type"), S("remove_suggestion")}, {S("key"), key}});
+}
+
 void Party::action(const QJsonObject &body) {
     if (!m_roomId || !canControl()) return;
     m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
@@ -394,6 +419,11 @@ void Party::pump() {
     const auto [id, body] = m_outbox.takeFirst();
     timedPost(PartyProtocol::actionPath(id), body, [this, id, body](const ApiResult &r) {
         m_sending = false;
+        const auto type = body.value(S("type")).toString();
+        if (m_roomId == id && (type == S("suggest") || type == S("remove_suggestion"))) {
+            m_error = r.ok() ? QString() : ApiClient::describe(r.error);
+            emit changed();
+        }
         if (r.ok()) {
             // своё изменение приходит сразу (поток может опоздать)
             if (m_roomId == id)

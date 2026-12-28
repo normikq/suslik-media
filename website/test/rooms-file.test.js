@@ -173,3 +173,26 @@ test("a room shows watched status for the selected episode and still shows the s
   history.markWatched(user.id, tid, { completed: true, s: 1, e: 2 });
   assert.equal(events.at(-1).data.current.viewers[0].watched, true);
 });
+
+test("room members can suggest a film without changing playback, only the host can remove it", () => {
+  const room = rooms.createRoom(host);
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const file = { key: "42|Film.mkv", name: "Film" };
+  const suggest = { type: "suggest", client_id: "pc_guest", file };
+  assert.equal(rooms.handleRoomAction(room.id, host, suggest).ok, false);
+  assert.equal(rooms.handleRoomAction(room.id, guest, { ...suggest, client_id: "missing" }).ok, false);
+  assert.equal(rooms.handleRoomAction(room.id, guest, suggest).ok, true);
+  const next = rooms.handleRoomAction(room.id, guest, suggest).room;
+  assert.equal(next.watch_activity.candidates.length, 1);
+  assert.equal(next.watch_activity.candidates[0].by_name, guest.name);
+  assert.equal(room.file, null);
+  const remove = { type: "remove_suggestion", key: file.key };
+  assert.equal(rooms.handleRoomAction(room.id, guest, { ...remove, client_id: "pc_guest" }).ok, false);
+  assert.equal(rooms.handleRoomAction(room.id, host, { ...remove, client_id: "pc_host" }).ok, true);
+  assert.equal(room.candidates.length, 0);
+  assert.equal(rooms.handleRoomAction(room.id, guest, suggest).ok, true);
+  assert.equal(rooms.handleRoomAction(room.id, host, { type: "change_file", client_id: "pc_host", file }).ok, true);
+  assert.equal(room.candidates.length, 0);
+  assert.equal(rooms.handleRoomAction(room.id, guest, suggest).ok, false);
+});
