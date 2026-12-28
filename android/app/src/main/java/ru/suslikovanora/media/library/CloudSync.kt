@@ -132,26 +132,13 @@ object CloudSync {
     }
 
     /** Ищет прогресс просмотра по прямому ключу или по canonicalId (с учётом сезона/серии для сериалов). */
-    fun watchFor(ctx: Context, key: String?, cid: String? = null): WatchEntry? {
+    fun watchFor(ctx: Context, key: String?, cid: String? = null, series: Boolean = false): WatchEntry? {
         val wPrefs = if (started) watch else ctx.applicationContext.getSharedPreferences("watch", Context.MODE_PRIVATE)
-        if (!key.isNullOrBlank()) {
-            parseWatch(key, wPrefs.getString(key, null))?.let { return it }
+        return ru.suslikovanora.media.core.sync.watchForFile(key, cid, series, direct = {
+            parseWatch(it, wPrefs.getString(it, null))
+        }) {
+            wPrefs.all.asSequence().mapNotNull { (k, v) -> parseWatch(k, v) }
         }
-        if (cid.isNullOrBlank()) return null
-        val targetEp = if (key != null && '|' in key) ru.suslikovanora.media.core.episodePair(key.substringAfter('|')) else null
-        var best: WatchEntry? = null
-        for ((k, v) in wPrefs.all) {
-            val s = v as? String ?: continue
-            if (!s.endsWith("|$cid")) continue
-            val e = parseWatch(k, s) ?: continue
-            if (e.cid != cid) continue
-            if (targetEp != null) {
-                val ep = if ('|' in k) ru.suslikovanora.media.core.episodePair(k.substringAfter('|')) else null
-                if (ep != targetEp) continue
-            }
-            if (best == null || e.at > best.at) best = e
-        }
-        return best
     }
 
     /**

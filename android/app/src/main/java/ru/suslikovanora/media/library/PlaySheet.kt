@@ -63,24 +63,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
-import ru.suslikovanora.media.core.audio.CustomAudio
-import ru.suslikovanora.media.core.audio.CustomTrack
 import ru.suslikovanora.media.net.Api
+import ru.suslikovanora.media.net.PlaybackApi
+import ru.suslikovanora.media.core.PlaybackLinks
+import kotlinx.coroutines.CancellationException
 import ru.suslikovanora.media.ui.Onest
 import ru.suslikovanora.media.ui.Sm
 import ru.suslikovanora.media.ui.Unbounded
-import java.net.URLEncoder
 import ru.suslikovanora.media.tr
 
 /** Everything the player needs: stream, title, optional season playlist, sidecar subtitles, progress keys. */
 data class PlayRequest(
     val url: String,
     val title: String,
-    val playlist: String?,
+    val playlistRequest: String?,
     val subUrls: List<String>,
     val watchKeys: List<String>,
     val audioUrls: List<String> = emptyList(),
@@ -88,8 +86,6 @@ data class PlayRequest(
     val fromStart: Boolean = false,
     /** The playlist's other episodes' subtitles and voice-overs (JSON, see [episodeSidesJson]); the player signs them. */
     val episodeSides: String? = null,
-    /** Uploaded voice-overs: `{"<signed url>": {"title", "offsetMs"}}` (see player's CustomAudioInfo). */
-    val customAudio: String? = null,
     /** Watch key of the chosen episode ([watchKeys] is the whole season); null — the first of [watchKeys]. */
     val watchKey: String? = null,
     /** The playlist is the films of a collection (shared isCollection): the player says «Фильмы», not «Серии». */
@@ -102,7 +98,8 @@ data class PlayRequest(
     val roomTitles: List<String> = emptyList(),
     /** Варианты качества фильма/серии */
     val variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
-    val canonicalId: String? = null
+    val canonicalId: String? = null,
+    val series: Boolean = false
 )
 
 /**
@@ -193,13 +190,9 @@ fun PlaySheet(
 
     var sub by remember(target) { mutableStateOf(tr("play.gotovim")) }
     var mirror by remember(target) { mutableStateOf<String?>(null) }
-    var playlist by remember(target) { mutableStateOf<String?>(null) }
-    var preparingPlaylist by remember(target) { mutableStateOf(false) }
-    var preparingExtras by remember(target) { mutableStateOf(false) }
     var subUrls by remember(target) { mutableStateOf<List<String>>(emptyList()) }
     var audioUrls by remember(target) { mutableStateOf<List<String>>(emptyList()) }
-    var customByPath by remember(target) { mutableStateOf<Map<String, List<CustomTrack>>>(emptyMap()) }
-    // Links, side files and the playlist are all fetched (or failed): what «Смотреть» waits for
+    val isSeries = series != null && !isColl || item?.m?.aiTitle?.canonicalId?.startsWith("s:") == true
     var prepared by remember(target) { mutableStateOf(false) }
     fun matchingFileInVersion(ver: LibraryItem, targetEp: Pair<Int, Int>?): MFile? {
         if (targetEp != null) {
@@ -209,6 +202,7 @@ fun PlaySheet(
             }
             return ver.m.files.find { !it.isFolder && episodePair(it.path) == targetEp }
         }
+        if (isSeries || isColl || ver.playable is Playable.Series) return null
         return (ver.playable as? Playable.Movie)?.file ?: mainVideo(ver.m)
     }
     // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
@@ -219,10 +213,7 @@ fun PlaySheet(
         if (direct != null) direct
         else {
             val versions = store.versionsOf(target.magnetId)
-            val targetEp = if (series != null && !isColl) {
-                series.seasons.firstNotNullOfOrNull { s -> s.items.find { it.file.path == target.file.path }?.let { s.season to it.episode } }
-                    ?: episodePair(target.file.path)
-            } else episodePair(target.file.path)
+            val targetEp = episodePair(target.file.path)
             var sibPos: Long? = null
             for (ver in versions) {
                 if (ver.m.id == target.magnetId) continue
@@ -232,7 +223,7 @@ fun PlaySheet(
                     if (p >= 5_000L) { sibPos = p; break }
                 }
             }
-            sibPos ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId)
+            sibPos ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId, isSeries || isColl)
                 ?.takeIf { it.pos >= 5_000L && !(it.len > 0L && it.pos > it.len - 15_000L) }?.pos
         }
     }
@@ -240,10 +231,7 @@ fun PlaySheet(
         val wk = watchKey(target.magnetId, target.file)
         store.watchInfo(wk) ?: run {
             val versions = store.versionsOf(target.magnetId)
-            val targetEp = if (series != null && !isColl) {
-                series.seasons.firstNotNullOfOrNull { s -> s.items.find { it.file.path == target.file.path }?.let { s.season to it.episode } }
-                    ?: episodePair(target.file.path)
-            } else episodePair(target.file.path)
+            val targetEp = episodePair(target.file.path)
             var best: WatchInfo? = null
             for (ver in versions) {
                 if (ver.m.id == target.magnetId) continue
@@ -253,7 +241,7 @@ fun PlaySheet(
                     if (w != null && (best == null || w.at > best.at)) best = w
                 }
             }
-            best ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId)?.let { WatchInfo(it.pos, it.len, it.at) }
+            best ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId, isSeries || isColl)?.let { WatchInfo(it.pos, it.len, it.at) }
         }
     }
     var fromStart by remember(target) { mutableStateOf(false) }
@@ -266,49 +254,23 @@ fun PlaySheet(
     LaunchedEffect(target.magnetId, target.file.path) {
         if (item == null) return@LaunchedEffect
         if (poster == null) poster = store.poster(sheetQueries)
-        if (hero == null) hero = store.hero(sheetQueries)
+        if (hero?.hasCurrentSchema != true) store.hero(sheetQueries)?.let { hero = it }
     }
 
     LaunchedEffect(target) {
         val link = target.file.link
         if (link == null) { sub = tr("play.ssylka_na_fayl_esche"); prepared = true; return@LaunchedEffect }
-        val name = target.file.name.ifBlank { target.file.path.substringAfterLast('/') }
-        val enc = { v: String -> URLEncoder.encode(v, "UTF-8") }
-        coroutineScope {
-            val mr = runCatching { Api.get("/api/file/mirror-url?link=${enc(link)}&name=${enc(name)}").optString("url").ifBlank { null } }
-            mirror = mr.getOrNull()
-            if (mirror != null) {
-                sub = tr("play.gotovo")
-                // Subtitle files and voice-overs next to the video: the player adds them as extra tracks (signed mirror
-                // links, no login needed). «Смотреть» waits for them so the film does not start without them.
-                preparingExtras = true
-                // Voice-overs uploaded by users from other torrents (/api/custom-audio): already signed mirror links.
-                val custom = customAudio(target.magnetId)
-                customByPath = custom
-                if (target.subs.isNotEmpty()) {
-                    subUrls = mirrorUrls(target.subs, enc)
-                    if (subUrls.isNotEmpty()) sub = tr("play.gotovo_subtitrov", "size" to subUrls.size)
-                }
-                if (target.audio.isNotEmpty()) {
-                    audioUrls = mirrorUrls(target.audio, enc)
-                }
-                audioUrls = audioUrls + custom[target.file.path].orEmpty().map { it.url }
-                if (audioUrls.isNotEmpty()) sub = tr("play.sub_ozvuchek_iz_razdachi", "sub" to sub, "size" to audioUrls.size)
-                preparingExtras = false
-                // Series via the mirror: the whole season, the player starts at this episode.
-                val season = target.season.filter { it.link != null }
-                if (season.size > 1) {
-                    preparingPlaylist = true
-                    runCatching {
-                        val items = JSONArray()
-                        season.forEach { items.put(JSONObject().put("index", it.index).put("link", it.link)) }
-                        Api.post("/api/playlist", JSONObject().put("magnetId", target.magnetId).put("title", target.label).put("items", items))
-                            .optString("url").ifBlank { null }
-                    }.onSuccess { playlist = it }
-                    preparingPlaylist = false
-                }
-            }
-            if (mirror == null) sub = mr.exceptionOrNull()?.let { Api.describe(it) } ?: tr("play.ne_udalos_otkryt")
+        try {
+            val signed = PlaybackApi.sign(target.file.mirrorSource(), target.audio.map(MFile::mirrorSource), target.subs.map(MFile::mirrorSource))
+            subUrls = signed.subtitles.filterNotNull()
+            audioUrls = signed.audio.filterNotNull()
+            mirror = signed.url
+            sub = if (subUrls.isEmpty()) tr("play.gotovo") else tr("play.gotovo_subtitrov", "size" to subUrls.size)
+            if (audioUrls.isNotEmpty()) sub = tr("play.sub_ozvuchek_iz_razdachi", "sub" to sub, "size" to audioUrls.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sub = Api.describe(e)
         }
         prepared = true
     }
@@ -327,28 +289,21 @@ fun PlaySheet(
     }
     fun requestFor(url: String): PlayRequest {
         store.saveEpisode(target.magnetId, target.file.path)
-        val keys = if (playlist != null) target.season.filter { f -> f.link != null }.map { f -> watchKey(target.magnetId, f) }
-        else listOf(watchKey(target.magnetId, target.file))
-        val files = if (playlist != null) target.season.filter { f -> f.link != null } else listOf(target.file)
+        val season = target.season
+        val files = season.takeIf { it.size > 1 && it.any { f -> f.path == target.file.path } } ?: listOf(target.file)
+        val keys = files.map { watchKey(target.magnetId, it) }
+        val playlistRequest = if (files.size > 1) JSONObject()
+            .put("magnetId", target.magnetId).put("title", target.label)
+            .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
+            .toString() else null
 
         val versions = store.versionsOf(target.magnetId)
         val vars = ArrayList<ru.suslikovanora.media.core.party.PartyVariant>()
         for (ver in versions) {
             val vFile = if (ver.m.id == target.magnetId) {
                 target.file
-            } else if (ver.playable is ru.suslikovanora.media.core.Playable.Series && target.season.isNotEmpty()) {
-                val sNum = series?.seasons?.firstNotNullOfOrNull { s ->
-                    s.items.find { it.file.path == target.file.path }?.let { s.season to it.episode }
-                }
-                if (sNum != null) {
-                    (ver.playable as ru.suslikovanora.media.core.Playable.Series).seasons
-                        .find { it.season == sNum.first }
-                        ?.items?.find { it.episode == sNum.second }?.file
-                } else null
-            } else if (ver.playable is ru.suslikovanora.media.core.Playable.Movie) {
-                (ver.playable as ru.suslikovanora.media.core.Playable.Movie).file
             } else {
-                ru.suslikovanora.media.core.mainVideo(ver.m)
+                matchingFileInVersion(ver, episodePair(target.file.path))
             }
             if (vFile != null) {
                 vars += ru.suslikovanora.media.core.buildPartyVariant(ver, vFile, store.serverProfiles[ver.m.id])
@@ -359,9 +314,9 @@ fun PlaySheet(
         }
         vars.sortByDescending { it.score }
 
-        return PlayRequest(url, target.label, playlist, subUrls, keys, audioUrls, fromStart, if (playlist != null) episodeSidesJson(target, customByPath) else null, customJson(customByPath), watchKey(target.magnetId, target.file), isColl,
+        return PlayRequest(url, target.label, playlistRequest, subUrls, keys, audioUrls, fromStart, episodeSidesJson(target), watchKey(target.magnetId, target.file), isColl,
             if (item == null) null else markersJson(item, series, files, isColl), roomTitles = files.map(::roomTitleOf), variants = vars,
-            canonicalId = item?.m?.aiTitle?.canonicalId)
+            canonicalId = item?.m?.aiTitle?.canonicalId, series = isSeries)
     }
     LaunchedEffect(prepared) {
         val at = autoStartMs ?: return@LaunchedEffect
@@ -430,8 +385,14 @@ fun PlaySheet(
                             if (isColl && films.isNotEmpty()) {
                                 chip(filmCountRu(films.size))
                             }
-                            info?.len?.takeIf { it > 0 }?.let { chip(durationText(it)) }
+                            (info?.len?.takeIf { it > 0 } ?: hero?.details?.runtime?.times(60_000L))?.let { chip(durationText(it)) }
                             hero?.rating?.let { r -> Text("TMDB ★ " + "%.1f".format(java.util.Locale.US, r), color = Sm.warn, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp) }
+                        }
+                        hero?.details?.let { details ->
+                            listOfNotNull(details.country, details.genres.takeIf { it.isNotEmpty() }?.joinToString(", "))
+                                .takeIf { it.isNotEmpty() }?.let {
+                                    Text(it.joinToString(" · "), fontFamily = Onest, color = Sm.muted, fontSize = 12.sp)
+                                }
                         }
                         hero?.overview?.let {
                             Text(it, color = Sm.text, fontFamily = Onest, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
@@ -467,10 +428,8 @@ fun PlaySheet(
                     ) { fromStart = true }
                 }
             }
-            val busy = preparingPlaylist || preparingExtras
             LampButton(
-                when { preparingPlaylist -> tr("play.gotovim_pleylist"); busy -> tr("play.gotovim_dorozhki"); else -> tr("add.smotret") },
-                enabled = mirror != null && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                tr("add.smotret"), enabled = mirror != null, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
             ) {
                 mirror?.let { onPlay(requestFor(it)) }
             }
@@ -663,39 +622,17 @@ private fun SheetSelector(label: String, value: String, modifier: Modifier, item
 
 private fun clock(ms: Long): String = ru.suslikovanora.media.core.clockText(ms)
 
-/** `{"<episode link>": {"subs": [{"link", "name"}], "audio": [...]}}` for the playlist's other episodes; null if none. */
-private fun episodeSidesJson(target: PlayTarget, custom: Map<String, List<CustomTrack>>): String? {
-    val customFor = target.season.filter { it.link != null && it.path != target.file.path && custom[it.path] != null }
-    if (target.episodeSides.isEmpty() && customFor.isEmpty()) return null
-    fun files(list: List<MFile>) = JSONArray().apply {
-        list.forEach { f -> f.link?.let { put(JSONObject().put("link", it).put("name", f.name.ifBlank { f.path.substringAfterLast('/') })) } }
-    }
-    val out = JSONObject()
-    target.episodeSides.forEach { (link, sides) -> out.put(link, JSONObject().put("subs", files(sides.first)).put("audio", files(sides.second))) }
-    // Uploaded voice-overs come signed already: "signed" is used as is.
-    customFor.forEach { f ->
-        val o = out.optJSONObject(f.link!!) ?: JSONObject().also { out.put(f.link!!, it) }
-        o.put("signed", JSONArray(custom[f.path]!!.map { it.url }))
-    }
-    return out.toString()
-}
+private fun MFile.mirrorSource() = PlaybackLinks.Source(link, name.ifBlank { path.substringAfterLast('/') })
 
-/** Signed mirror links for the files next to the video (subtitles, voice-overs); the ones that fail are left out. */
-private suspend fun mirrorUrls(files: List<MFile>, enc: (String) -> String): List<String> = coroutineScope {
-    files.map { f ->
-        async {
-            runCatching {
-                Api.get("/api/file/mirror-url?link=${enc(f.link!!)}&name=${enc(f.name.ifBlank { f.path.substringAfterLast('/') })}")
-                    .optString("url").ifBlank { null }
-            }.getOrNull()
+/** Unsigned sources indexed by the episode's original link. */
+private fun episodeSidesJson(target: PlayTarget): String? {
+    val sidesByLink = target.episodeSides.toMutableMap()
+    target.file.link?.let { sidesByLink[it] = target.subs to target.audio }
+    if (sidesByLink.isEmpty()) return null
+    fun files(list: List<MFile>) = JSONArray(list.map { it.mirrorSource().json() })
+    return JSONObject().apply {
+        sidesByLink.forEach { (link, sides) ->
+            put(link, JSONObject().put("subs", files(sides.first)).put("audio", files(sides.second)))
         }
-    }.mapNotNull { it.await() }
+    }.toString()
 }
-
-/** Uploaded voice-overs of the film by its video path; empty on any error. */
-private suspend fun customAudio(magnetId: Long): Map<String, List<CustomTrack>> = runCatching {
-    CustomAudio.parseTracks(Api.get(CustomAudio.tracksPath(magnetId))).filter { it.url.startsWith("https://") }.groupBy { it.videoPath }
-}.getOrDefault(emptyMap())
-
-/** Name and delay of every uploaded voice-over by its signed link; null if there are none. */
-private fun customJson(custom: Map<String, List<CustomTrack>>): String? = CustomAudio.infoJson(custom.values.flatten())

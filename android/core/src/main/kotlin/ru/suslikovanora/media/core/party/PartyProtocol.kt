@@ -78,7 +78,7 @@ data class PartyFileRef(
             if (myMag.isNotEmpty() && myMag == otherMag) return false
             val myEp = if ('|' in key) ru.suslikovanora.media.core.episodePair(key.substringAfter('|')) else null
             val otherEp = if ('|' in fileKey) ru.suslikovanora.media.core.episodePair(fileKey.substringAfter('|')) else null
-            if (myEp != otherEp) return false
+            if (myEp != otherEp || (myEp == null && canonicalId.startsWith("s:"))) return false
             return true
         }
         return false
@@ -151,7 +151,8 @@ data class PartyRoom(
      * Ведущий поставил этот фильм, сервер ещё не подтвердил: ответы на прежние действия везут старый фильм и его
      * состояние — их фильм и состояние не берём, иначе ведущего вернуло бы на прошлую серию (журнал 20.10, 20:59:30).
      */
-    val pendingFileKey: String? = null
+    val pendingFileKey: String? = null,
+    val activity: RoomActivity = RoomActivity()
 ) {
     /** Я ведущий: мой пользователь создал комнату (при общем пароле — именно это устройство). */
     fun isHost(myUserId: String?, myKey: String): Boolean =
@@ -175,10 +176,12 @@ data class PartyRoom(
 
     /** Ответ сервера с комнатой (создание, вход, действие, `state_changed`). */
     fun merge(u: RoomUpdate): PartyRoom {
+        if (u.state != null && u.state.seq < state.seq) return this
         if (pendingFileKey != null && (u.file?.key ?: NO_FILE) != pendingFileKey) {
             // Старый ответ: участники и ведущий — свежие, фильм и время — ещё прежние
             return copy(id = u.id ?: id, hostId = u.hostId, hostKey = u.hostKey, hostName = u.hostName,
-                hostOnly = u.hostOnly, members = u.members ?: members, variantOffsets = u.variantOffsets ?: variantOffsets)
+                hostOnly = u.hostOnly, members = u.members ?: members, variantOffsets = u.variantOffsets ?: variantOffsets,
+                activity = activity.merge(u.activity))
         }
         return mergeNow(u).copy(pendingFileKey = null)
     }
@@ -192,7 +195,8 @@ data class PartyRoom(
         file = u.file,
         state = u.state?.takeIf { it.seq >= state.seq } ?: state,
         members = u.members ?: members,
-        variantOffsets = u.variantOffsets ?: variantOffsets
+        variantOffsets = u.variantOffsets ?: variantOffsets,
+        activity = activity.merge(u.activity)
     )
 
     /** Событие потока. `Init` с участником ([PartyEvent.Init.myUserId]) приложение запоминает само. */
@@ -202,6 +206,11 @@ data class PartyRoom(
         is PartyEvent.MemberJoined -> copy(members = members.filter { it.key != e.member.key } + e.member)
         is PartyEvent.MemberLeft -> copy(members = members.filter { it.key != e.key })
         is PartyEvent.RefreshLibrary -> this
+        is PartyEvent.ActivityChanged -> copy(
+            hostName = e.hostName ?: hostName,
+            hostId = e.hostId ?: hostId,
+            activity = activity.merge(e.update)
+        )
     }
 
     companion object {
@@ -223,7 +232,8 @@ data class RoomUpdate(
     val members: List<PartyMember>?,
     /** `state.server_time`: ещё одна точка для [PartyClock]. 0 — нет. */
     val serverTime: Long,
-    val variantOffsets: List<VariantOffset>? = null
+    val variantOffsets: List<VariantOffset>? = null,
+    val activity: RoomActivityUpdate = RoomActivityUpdate()
 )
 
 /** Событие потока комнаты (`/api/rooms/<id>/events`, строки `data: {...}`). */
@@ -234,6 +244,7 @@ sealed class PartyEvent {
     data class MemberJoined(val member: PartyMember) : PartyEvent()
     data class MemberLeft(val key: String) : PartyEvent()
     data class RefreshLibrary(val file: PartyFileRef?) : PartyEvent()
+    data class ActivityChanged(val update: RoomActivityUpdate, val hostName: String? = null, val hostId: String? = null) : PartyEvent()
 }
 
 object PartyProtocol {
@@ -359,7 +370,7 @@ object PartyProtocol {
             id = room.optString("id").ifBlank { null },
             hostId = room.optString("host_id").ifBlank { null },
             hostKey = room.optString("host_key").ifBlank { null },
-            hostName = room.optString("host_name"),
+            hostName = room.stringOrNull("host_name") ?: room.stringOrNull("hostName").orEmpty(),
             hostOnly = room.optString("controls") == "host",
             file = room.optJSONObject("file")?.let(::parseFileRef),
             state = s?.let {
@@ -373,7 +384,8 @@ object PartyProtocol {
                     val from = o.optString("from"); val to = o.optString("to")
                     if (from.isBlank() || to.isBlank()) null else VariantOffset(from, to, o.optLong("offset_ms", 0L))
                 }
-            }
+            },
+            activity = roomActivityUpdate(room, room.optJSONObject("watch_activity"))
         )
     }
 
@@ -399,6 +411,13 @@ object PartyProtocol {
                 msg.optJSONObject("room")?.let(::parseRoom)
             )
             "state_changed" -> msg.optJSONObject("data")?.let { PartyEvent.StateChanged(parseRoom(it)) }
+            "activity_changed" -> msg.optJSONObject("data")?.let {
+                PartyEvent.ActivityChanged(roomActivityUpdate(it, it.optJSONObject("watch_activity")),
+                    it.stringOrNull("host_name") ?: it.stringOrNull("hostName"), it.stringOrNull("host_id"))
+            }
+            "watch_activity" -> msg.optJSONObject("data")?.let {
+                PartyEvent.ActivityChanged(roomActivityUpdate(JSONObject(), it))
+            }
             "member_joined" -> msg.optJSONObject("data")?.optJSONObject("member")?.let { PartyEvent.MemberJoined(parseMember(it)) }
             "member_left" -> msg.optJSONObject("data")?.optString("key")?.ifBlank { null }?.let { PartyEvent.MemberLeft(it) }
             "refresh_library" -> {

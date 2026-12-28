@@ -49,6 +49,7 @@ object Party {
     val file get() = room.file
     val state get() = room.state
     val members get() = room.members
+    val activity get() = room.activity
     var connected by mutableStateOf(false)
         private set
     /** Why the app left the room by itself (shown on the room page until the next create / join). */
@@ -95,10 +96,18 @@ object Party {
     /** I have just put this film into the room: my player starts the room from its own place (PartySyncEngine). */
     @Volatile var startedByMe: String? = null
 
-    /** The room's file a guest's app has already opened by itself (MainActivity): closed by the guest — not opened again. */
-    var followed by mutableStateOf<String?>(null)
-    /** Watch keys of the open player's playlist (PlayerPartySync; empty — no player): the host's next episode there needs no new player. */
-    var playingKeys by mutableStateOf<List<String>>(emptyList())
+    var acknowledgedFilms by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var playerHandlingFile by mutableStateOf<String?>(null)
+
+    @Synchronized fun acknowledgeFilm(key: String) {
+        if (file?.key == key && key !in acknowledgedFilms) acknowledgedFilms = acknowledgedFilms + key
+    }
+
+    private fun resetFilmNotices() {
+        acknowledgedFilms = emptySet()
+        playerHandlingFile = null
+    }
 
     /** Players showing the room's film here (PlayerActivity): when the host closes the last one, the room pauses. */
     @Volatile var watching = 0
@@ -148,31 +157,29 @@ object Party {
 
     /**
      * suslik://room/<код> из Discord Activity: в эту комнату (из прежней — сначала выйдя: сервер не пускает одно устройство
-     * в две). Гостю фильм ведущего откроется сам (без «Смотреть вместе»). null — получилось, иначе текст ошибки.
+     * в две). Гость получает приглашение посмотреть фильм ведущего. null — получилось, иначе текст ошибки.
      */
     suspend fun openLink(link: String): String? = entering.withLock { openLinkNow(link) }
 
     private suspend fun openLinkNow(link: String): String? {
         val id = PartyProtocol.roomFromLink(link) ?: return null
         AppLog.write("[party] link to room $id")
-        if (roomId == id) { followed = null; return null }
+        if (roomId == id) return null
         roomId?.let { old ->
             stopStream()
-            roomId = null; startedByMe = null; followed = null
+            roomId = null; startedByMe = null; resetFilmNotices()
             synchronized(this) { room = PartyRoom() }
             reportedBuffering = false
             sentVariant = null
             runCatching { Api.post(PartyProtocol.leavePath(old), PartyProtocol.leaveBody(clientId)) }
         }
-        val error = joinNow(id)
-        if (error == null) followed = null
-        return error
+        return joinNow(id)
     }
 
     fun leave() {
         val id = roomId ?: return
         stopStream()
-        roomId = null; startedByMe = null; followed = null
+        roomId = null; startedByMe = null; resetFilmNotices()
         synchronized(this) { room = PartyRoom(); voice.clearSpeakers(); voiceTimer?.cancel(); noteDuck() }
         reportedBuffering = false
         sentVariant = null
@@ -214,7 +221,9 @@ object Party {
                     // My own change comes back at once (the stream may be a moment later)
                     if (roomId == id) PartyProtocol.roomOf(res)?.let { apply(it) }
                 } catch (e: Exception) {
-                    AppLog.write("[party] action ${body.optString("type")} failed: ${Api.describe(e)}")
+                    AppLog.write(ru.suslikovanora.media.core.playbackError(
+                        "room action ${body.optString("type")}", (e as? Api.HttpError)?.code, e.message ?: Api.describe(e)
+                    ))
                     // The account went to another device: this one is out, its commands must not move the room
                     if (e is Api.HttpError && e.code == 403 && roomId == id) {
                         leave(); notice = tr("party.vhod_bolshe_ne_deystvuet"); kickedTick++
@@ -290,14 +299,12 @@ object Party {
 
     private suspend fun enter(update: RoomUpdate) {
         stopStream()
-        notice = null; followed = null
+        notice = null; resetFilmNotices()
         clock.reset()
         reportedBuffering = false
         sentVariant = null
         // A fresh snapshot: another room's seq must not hide this one's state
         synchronized(this) { room = PartyRoom().merge(update) }
-        // Joining by code does not start the film already in the room: «Смотреть вместе» opens it; the host's next one opens by itself
-        followed = room.file?.key
         val id = update.id!!
         roomId = id
         // A few more clock samples: the shortest round trip wins
@@ -314,7 +321,10 @@ object Party {
     }
     private var clockJob: Job? = null
 
-    @Synchronized private fun apply(update: RoomUpdate) { room = room.merge(update) }
+    @Synchronized private fun apply(update: RoomUpdate) {
+        room = room.merge(update)
+        if (room.file == null) resetFilmNotices()
+    }
 
     private fun startStream(id: String) {
         stream = scope.launch {
@@ -336,7 +346,7 @@ object Party {
                                 leave(); notice = tr("party.vhod_bolshe_ne_deystvuet"); kickedTick++; return@launch
                             }
                         }
-                        if (!res.isSuccessful) throw java.io.IOException("HTTP ${res.code}")
+                        if (!res.isSuccessful) throw Api.HttpError(res.code, res.body?.string().orEmpty())
                         connected = true; failures = 0
                         val src = res.body?.source() ?: throw java.io.IOException("no body")
                         while (isActive && roomId == id) {
@@ -348,7 +358,7 @@ object Party {
                     }
                 } catch (e: Exception) {
                     if (!isActive || roomId != id) break
-                    AppLog.write("[party] stream: ${e.message}")
+                    AppLog.write(ru.suslikovanora.media.core.playbackError("room SSE", (e as? Api.HttpError)?.code, e.message))
                 }
                 connected = false
                 delay((1000L shl failures.coerceAtMost(4)).coerceAtMost(15_000L)); failures++
@@ -377,6 +387,7 @@ object Party {
             return
         }
         room = room.reduce(e)
+        if (room.file == null) resetFilmNotices()
     }
 
     @Synchronized private fun onVoice(u: VoiceUpdate) {

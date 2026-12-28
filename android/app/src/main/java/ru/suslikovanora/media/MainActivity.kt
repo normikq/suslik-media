@@ -20,7 +20,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -66,6 +69,10 @@ import ru.suslikovanora.media.library.LibraryStore
 import ru.suslikovanora.media.library.LoginScreen
 import ru.suslikovanora.media.library.PlaySheet
 import ru.suslikovanora.media.library.PlayTarget
+import ru.suslikovanora.media.library.PlayRequest
+import ru.suslikovanora.media.library.LampButton
+import ru.suslikovanora.media.library.OutlineButton
+import ru.suslikovanora.media.library.roomPlayTarget
 import ru.suslikovanora.media.library.HistoryScreen
 import ru.suslikovanora.media.library.RecapScreen
 import ru.suslikovanora.media.library.SearchModel
@@ -93,7 +100,7 @@ class MainActivity : ComponentActivity() {
     private var tab by mutableStateOf(Tab.Library)
     private var playTarget by mutableStateOf<PlayTarget?>(null)
     /** A room's guest: the host's file, opened without the play sheet's choices (another episode would leave the room behind). */
-    private var followTarget by mutableStateOf<PlayTarget?>(null)
+    private var followTarget by mutableStateOf<Pair<String, PlayTarget>?>(null)
     private val uiScope = MainScope() // outlives tab switches: searches and download tracking keep going
     // Remote control (Android TV): Back first brings focus to the tabs below, only then leaves the app.
     private val navFocus = FocusRequester()
@@ -251,7 +258,7 @@ class MainActivity : ComponentActivity() {
                                 store = store, onPlay = { playTarget = it },
                                 query = query, onQuery = { query = it }, gridState = mineGrid, onLogout = logout, mineOnly = true
                             )
-                            Tab.Together -> TogetherScreen(store, togetherList, onLibrary = { selectTab(Tab.Library) }, onOpen = { playTarget = it })
+                            Tab.Together -> TogetherScreen(store, togetherList, onLibrary = { selectTab(Tab.Library) }, onOpen = ::openRoomFilm)
                             Tab.History -> androidx.compose.runtime.key(store.profile?.id) {
                                 HistoryScreen(store, historyList, onOpen = { playTarget = it }, onRecap = openRecap)
                             }
@@ -275,44 +282,24 @@ class MainActivity : ComponentActivity() {
             onDispose { Party.onRefreshLibrary = null }
         }
         LaunchedEffect(guest) { if (guest && tab in GUEST_LOCKED) tab = Tab.Together }
-        // A guest watches the host's file: it opens by itself at the room's place, once per file (closed by the guest,
-        // it waits for «Смотреть вместе»). The guest's progress is kept as usual (PlayerWatchProgress, CloudSync).
-        var lastTriedKey by remember { mutableStateOf<String?>(null) }
-        val roomKey = Party.file?.key
-        LaunchedEffect(guest, roomKey, Party.followed, Party.playingKeys, store.items) {
-            // No film (the host closed it): the same film put again opens again
-            if (!guest || roomKey == null) {
-                followTarget = null
-                if (roomKey == null) { Party.followed = null; lastTriedKey = null }
-                return@LaunchedEffect
-            }
-            if (roomKey == Party.followed) return@LaunchedEffect
-            // The host went on within the open playlist: the player follows by itself (PlayerPartySync)
-            if (roomKey in Party.playingKeys) { Party.followed = roomKey; return@LaunchedEffect }
-            val rf = Party.file
-            val t = ru.suslikovanora.media.library.targetForKey(store.items, roomKey)
-                ?: rf?.let { fileRef ->
-                    store.items.firstNotNullOfOrNull { item ->
-                        val canMatch = (fileRef.canonicalId != null && item.m.aiTitle?.canonicalId == fileRef.canonicalId) ||
-                                fileRef.variants.any { v -> v.key.substringBefore('|') == item.m.id.toString() }
-                        if (canMatch) {
-                            val f = item.m.files.firstOrNull { file -> fileRef.matches(ru.suslikovanora.media.core.watchKey(item.m.id, file)) }
-                                ?: item.m.files.firstOrNull { !it.isFolder }
-                            f?.let { ru.suslikovanora.media.library.targetForKey(store.items, ru.suslikovanora.media.core.watchKey(item.m.id, it)) }
-                        } else null
+        val roomFile = Party.file
+        val roomKey = roomFile?.key
+        val roomTarget = remember(store.items, roomFile) { roomFile?.let { roomPlayTarget(store.items, it) } }
+        LaunchedEffect(guest, roomKey) {
+            if (!guest || followTarget?.first != roomKey) followTarget = null
+            if (guest && roomKey != null && roomTarget == null) store.refresh()
+        }
+        val roomBanner: @Composable () -> Unit = {
+            if (guest && roomFile != null && roomFile.key !in Party.acknowledgedFilms && Party.playerHandlingFile != roomFile.key) {
+                Column(Modifier.fillMaxWidth().background(Sm.sheet).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("party.host_started", "who" to Party.hostName.ifBlank { tr("party.sozdatel_komnaty") }), color = Sm.text)
+                    Text(roomFile.title.ifBlank { roomFile.key.substringAfterLast('/') }, color = Sm.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LampButton(tr("party.smotret_vmeste"), enabled = roomTarget != null) { roomTarget?.let(::openRoomFilm) }
+                        OutlineButton(tr("party.dismiss_invitation")) { Party.acknowledgeFilm(roomFile.key) }
                     }
                 }
-            if (t == null) {
-                if (lastTriedKey != roomKey) {
-                    lastTriedKey = roomKey
-                    store.refresh()
-                }
-                return@LaunchedEffect
             }
-            lastTriedKey = null
-            Party.followed = roomKey
-            playTarget = null
-            followTarget = t
         }
         CompositionLocalProvider(LocalHeaderHeight provides (if (tvUi) 0.dp else headerHeight)) {
         // Without the keyboard's inset: with it the whole screen was measured again at every frame of the keyboard animation
@@ -332,7 +319,10 @@ class MainActivity : ComponentActivity() {
                         focus = navFocus, onFocused = { navFocused = it },
                         locked = if (guest) GUEST_LOCKED else emptySet(), inRoom = Party.inRoom
                     )
-                    Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { pages() }
+                    Column(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                        roomBanner()
+                        Box(Modifier.weight(1f)) { pages() }
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
@@ -364,6 +354,7 @@ class MainActivity : ComponentActivity() {
                                 .onSizeChanged { sz -> val h = with(density) { sz.height.toDp() }; if (h != headerHeight && h > 0.dp) headerHeight = h }
                         ) { BrandHeader(onLogout = logout, onSettings = { settingsOpen = true }, profile = store.profile) }
                     }
+                    roomBanner()
                     if (!imeVisible) NavBar(
                         current = tab, onSelect = ::selectTab, focus = navFocus, onFocused = { navFocused = it },
                         locked = if (guest) GUEST_LOCKED else emptySet(), dot = if (Party.inRoom) setOf(Tab.Together) else emptySet()
@@ -377,15 +368,17 @@ class MainActivity : ComponentActivity() {
             if (recapOpen && recapAvailable) androidx.compose.runtime.key(store.profile?.id) {
                 RecapScreen(store) { recapOpen = false }
             }
-            followTarget?.let { t ->
-                val key = roomKey
+            followTarget?.takeIf { guest && it.first == roomKey }?.let { (key, t) ->
                 PlaySheet(
                     initial = t,
                     store = store,
                     onDismiss = { followTarget = null },
                     // the room's place at the moment the links are ready, not when the sheet appeared
                     autoStartMs = { if (Party.file?.matches(key) == true) Party.targetMs() else 0L },
-                    onPlay = { r -> followTarget = null; handlePlay(r.url, r.title, r.playlist, r.subUrls, r.watchKeys, r.audioUrls, r.fromStart, r.episodeSides, r.customAudio, r.watchKey, r.collection, r.markers, r.startMs, r.roomTitles, r.variants, r.canonicalId) }
+                    onPlay = { request ->
+                        followTarget = null
+                        if (Party.isGuest && Party.file?.key == key) handlePlayRequest(request)
+                    }
                 )
             }
             playTarget?.let { t ->
@@ -393,7 +386,7 @@ class MainActivity : ComponentActivity() {
                     initial = t,
                     store = store,
                     onDismiss = { playTarget = null },
-                    onPlay = { r -> playTarget = null; handlePlay(r.url, r.title, r.playlist, r.subUrls, r.watchKeys, r.audioUrls, r.fromStart, r.episodeSides, r.customAudio, r.watchKey, r.collection, r.markers, roomTitles = r.roomTitles, variants = r.variants, canonicalId = r.canonicalId) }
+                    onPlay = { request -> playTarget = null; handlePlayRequest(request) }
                 )
             }
         }
@@ -413,13 +406,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openRoomFilm(target: PlayTarget) {
+        if (!Party.isGuest) {
+            playTarget = target
+            return
+        }
+        val key = Party.file?.key ?: return
+        Party.acknowledgeFilm(key)
+        playTarget = null
+        followTarget = key to target
+    }
+
+    private fun handlePlayRequest(r: PlayRequest) = handlePlay(
+        r.url, r.title, r.playlistRequest, r.subUrls, r.watchKeys, r.audioUrls,
+        r.fromStart, r.episodeSides, r.watchKey, r.collection, r.markers,
+        r.startMs, r.roomTitles, r.variants, r.canonicalId, r.series
+    )
+
     private fun handlePlay(
-        url: String, title: String?, playlist: String? = null,
+        url: String, title: String?, playlistRequest: String? = null,
         subUrls: List<String> = emptyList(), watchKeys: List<String> = emptyList(), audioUrls: List<String> = emptyList(),
-        fromStart: Boolean = false, episodeSides: String? = null, customAudio: String? = null, watchKey: String? = null,
+        fromStart: Boolean = false, episodeSides: String? = null, watchKey: String? = null,
         collection: Boolean = false, markers: String? = null, startMs: Long? = null, roomTitles: List<String> = emptyList(),
         variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
-        canonicalId: String? = null
+        canonicalId: String? = null, series: Boolean = false
     ) {
         val current = watchKey ?: watchKeys.firstOrNull()
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
@@ -429,26 +439,26 @@ class MainActivity : ComponentActivity() {
         }
         // In a room, the host's film becomes the room's film (a guest's other film just plays for them alone)
         current?.let { key -> if (Party.isHost) Party.putFilm(ru.suslikovanora.media.core.party.PartyFileRef(key, roomTitles.getOrNull(watchKeys.indexOf(key)) ?: title ?: tr("main.video"), canonicalId = canonicalId, variants = variants)) }
-        // A playlist may only come from our own site: it is fetched without any credentials.
-        val playlistUri = playlist?.let { runCatching { Uri.parse(it) }.getOrNull() }
-            ?.takeIf { it.scheme == "https" && ru.suslikovanora.media.core.SiteAddress.isOwn(it.toString(), ru.suslikovanora.media.net.Api.BASE) }
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) // a second tap reuses the running player instead of stacking another
             putExtra(PlayerActivity.EXTRA_URL, uri.toString())
             putExtra(PlayerActivity.EXTRA_TITLE, title ?: tr("main.video"))
             canonicalId?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.CANONICAL_ID, it) }
-            playlistUri?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST, it.toString()) }
+            playlistRequest?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.PLAYLIST_REQUEST, it) }
+            putExtra(ru.suslikovanora.media.player.PlayerExtras.SERIES, series)
             if (subUrls.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_SUB_URLS, ArrayList(subUrls))
             if (watchKeys.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_WATCH_KEYS, ArrayList(watchKeys))
             putExtra(ru.suslikovanora.media.player.PlayerExtras.WATCH_KEY, current)
             if (audioUrls.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_AUDIO_URLS, ArrayList(audioUrls))
             putExtra(PlayerActivity.EXTRA_FROM_START, fromStart)
             episodeSides?.let { putExtra(PlayerActivity.EXTRA_EPISODE_SIDES, it) }
-            putExtra(ru.suslikovanora.media.player.PlayerExtras.CUSTOM_AUDIO, customAudio)
             putExtra(ru.suslikovanora.media.player.PlayerExtras.COLLECTION, collection)
             putExtra(ru.suslikovanora.media.player.PlayerExtras.MARKERS, markers)
             putStringArrayListExtra(ru.suslikovanora.media.player.PlayerExtras.ROOM_TITLES, ArrayList(roomTitles))
             putExtra(ru.suslikovanora.media.player.PlayerExtras.START_MS, startMs ?: -1L)
+            if (startMs != null && Party.isGuest) {
+                putExtra(ru.suslikovanora.media.player.PlayerExtras.GUEST_ROOM, Party.roomId)
+            }
             if (variants.isNotEmpty()) {
                 val arr = org.json.JSONArray()
                 for (v in variants) {

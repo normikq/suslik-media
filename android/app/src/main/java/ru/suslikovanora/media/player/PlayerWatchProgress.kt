@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import ru.suslikovanora.media.core.sync.WatchSync
+import ru.suslikovanora.media.core.sync.canShareFileProgress
 import ru.suslikovanora.media.library.CloudSync
 
 /**
@@ -20,13 +21,10 @@ class PlayerWatchProgress(
     interface Callback {
         fun getCurrentUrl(): String
         fun getCurrentQueueIndex(): Int
-        fun getQueueSize(): Int
         fun getActiveVariantKey(): String? = null
         fun getCanonicalId(): String? = null
+        fun isSeriesOrCollection(): Boolean = false
         fun getWatchTitleId(magnetId: Long): String? = null
-    }
-
-    companion object {
     }
 
     private val prefs by lazy { context.getSharedPreferences("positions", Context.MODE_PRIVATE) }
@@ -39,24 +37,27 @@ class PlayerWatchProgress(
     /** The playlist's watch keys, in its order. */
     val keys: List<String> get() = watchKeys
 
-    fun setWatchKeys(keys: List<String>) {
-        watchKeys = keys
+    fun beginFile() {
+        anchoredKey = null
+        lastPersistAt = 0L
     }
 
     fun readIntent(intent: Intent?) {
-        anchoredKey = null
+        beginFile()
         watchKeys = intent?.getStringArrayListExtra(PlayerExtras.WATCH_KEYS).orEmpty()
         startKey = intent?.getStringExtra(PlayerExtras.WATCH_KEY)
     }
 
     /** The episode the player opened with: what plays until the season's playlist is loaded. */
-    private var startKey: String? = null
+    var startKey: String? = null
+        private set
 
     /** "magnetId|path" of what is playing (watchKeys go in the playlist's order: the whole season). */
-    fun currentWatchKey(): String? {
-        val qSize = callback.getQueueSize()
-        val qIndex = callback.getCurrentQueueIndex()
-        return if (qSize > 0 && qIndex >= 0) watchKeys.getOrNull(qIndex) else startKey ?: watchKeys.firstOrNull()
+    fun currentWatchKey(): String? = watchKeyForQueue(startKey, watchKeys, callback.getCurrentQueueIndex())
+
+    companion object {
+        internal fun watchKeyForQueue(start: String?, keys: List<String>, index: Int): String? =
+            if (index >= 0) keys.getOrNull(index) else start ?: keys.singleOrNull()
     }
 
     /** Position persistence key (keyed by host+path, query/token ignored). */
@@ -69,8 +70,10 @@ class PlayerWatchProgress(
 
     fun savedPosition(url: String = callback.getCurrentUrl()): Long {
         positionKey(url)?.let { prefs.getLong(it, 0L) }?.takeIf { it > 0L }?.let { return it }
-        callback.getActiveVariantKey()?.takeIf { it.isNotBlank() }?.let { prefs.getLong("w:$it", 0L) }?.takeIf { it > 0L }?.let { return it }
-        val fallback = ru.suslikovanora.media.library.CloudSync.watchFor(context, currentWatchKey(), callback.getCanonicalId())
+        val key = currentWatchKey()
+        val cid = callback.getCanonicalId()
+        key?.let { mirroredWatchKey(it, callback.getActiveVariantKey(), cid) }?.let { prefs.getLong("w:$it", 0L) }?.takeIf { it > 0L }?.let { return it }
+        val fallback = CloudSync.watchFor(context, key, cid, callback.isSeriesOrCollection())
         if (fallback != null && fallback.pos >= 5_000L && !(fallback.len > 0L && fallback.pos > fallback.len - 15_000L)) {
             return fallback.pos
         }
@@ -83,7 +86,8 @@ class PlayerWatchProgress(
             ?: if (intent.getBooleanExtra(PlayerExtras.FROM_START, false)) 0L else savedPosition(url)
 
     private fun mirroredWatchKey(key: String, variantKey: String?, cid: String?): String? {
-        if (variantKey == null || variantKey == key) return null
+        if (variantKey == null || variantKey == key ||
+            !canShareFileProgress(key, variantKey, callback.isSeriesOrCollection() || cid?.startsWith("s:") == true)) return null
         val magnetId = key.substringBefore('|', "").toLongOrNull() ?: return null
         val variantId = variantKey.substringBefore('|', "").toLongOrNull() ?: return null
         val tid = callback.getWatchTitleId(magnetId)
@@ -107,16 +111,17 @@ class PlayerWatchProgress(
     fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {
         val key = positionKey(url) ?: return
         val activeVarKey = callback.getActiveVariantKey()?.takeIf { it.isNotBlank() && '|' in it }
+        val mirroredKey = currentWatchKey()?.let { mirroredWatchKey(it, activeVarKey, callback.getCanonicalId()) }
         val nearEnd = length > 0L && time > length - 15_000L
         if (isEnded || nearEnd || time < 5_000L) {
             prefs.edit().apply {
                 remove(key)
-                if (activeVarKey != null) remove("w:$activeVarKey")
+                if (mirroredKey != null) remove("w:$mirroredKey")
             }.apply()
         } else {
             prefs.edit().apply {
                 putLong(key, time)
-                if (activeVarKey != null) putLong("w:$activeVarKey", time)
+                if (mirroredKey != null) putLong("w:$mirroredKey", time)
             }.apply()
         }
         // Progress for library tiles ("продолжить с …", watched bar). Watched to the end = pos == len.
@@ -126,7 +131,6 @@ class PlayerWatchProgress(
             val len = length.coerceAtLeast(0L)
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
-            val mirroredKey = mirroredWatchKey(wk, activeVarKey, cid)
             val suffix = if (cid != null) "|$cid" else ""
             watchPrefs.edit().apply {
                 putString(wk, "$pos|$len|$at$suffix")
@@ -134,9 +138,9 @@ class PlayerWatchProgress(
                     putString(mirroredKey, "$pos|$len|$at$suffix")
                 }
             }.apply()
-            if (activeVarKey != null && activeVarKey != wk) {
-                val activeMag = activeVarKey.substringBefore('|')
-                val activePath = activeVarKey.substringAfter('|')
+            if (mirroredKey != null) {
+                val activeMag = mirroredKey.substringBefore('|')
+                val activePath = mirroredKey.substringAfter('|')
                 if (activeMag.isNotBlank() && activePath.isNotBlank()) {
                     context.getSharedPreferences("last_episode", Context.MODE_PRIVATE).edit().putString(activeMag, activePath).apply()
                 }

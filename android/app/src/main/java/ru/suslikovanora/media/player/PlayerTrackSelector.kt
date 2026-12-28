@@ -8,13 +8,16 @@ import android.os.Handler
 import android.os.SystemClock
 import java.net.URLEncoder
 import java.util.Locale
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.suslikovanora.media.AppLog
 import ru.suslikovanora.media.core.MirrorLink
 import ru.suslikovanora.media.net.Api
+import ru.suslikovanora.media.net.PlaybackApi
+import ru.suslikovanora.media.core.PlaybackLinks
+import ru.suslikovanora.media.core.audio.CustomAudio
+import ru.suslikovanora.media.core.audio.CustomTrack
+import kotlinx.coroutines.CancellationException
 import ru.suslikovanora.media.tr
 
 /**
@@ -59,6 +62,9 @@ class PlayerTrackSelector(
     private class EpisodeFiles(val subs: List<String>, val audio: List<String>)
     private val episodeFiles = HashMap<String, EpisodeFiles>()
     private var toSign = JSONObject()
+    private var customTracks = emptyMap<String, List<CustomTrack>>()
+    private val customByLink = HashMap<String, List<CustomTrack>>()
+    private val videoPaths = HashMap<String, String>()
     private var filmUrl = "" // the file being played (names its voice-overs, see [audioLabel])
     private fun keyOf(url: String) = MirrorLink.param(url, "link") ?: url.substringBefore('?')
     private fun filesOf(url: String) = episodeFiles[keyOf(url)]
@@ -93,40 +99,104 @@ class PlayerTrackSelector(
 
     fun readSideExtras(i: Intent?) {
         episodeFiles.clear()
+        customTracks = emptyMap()
+        customByLink.clear()
+        videoPaths.clear()
         val url = i?.getStringExtra(PlayerExtras.URL).orEmpty()
-        val subs = i?.getStringArrayListExtra(PlayerExtras.SUB_URLS)?.filter { it.startsWith("https://") }.orEmpty()
-        val audio = i?.getStringArrayListExtra(PlayerExtras.AUDIO_URLS)?.filter { it.startsWith("https://") }.orEmpty()
-        if (url.isNotEmpty()) episodeFiles[keyOf(url)] = EpisodeFiles(subs, audio)
+        val subs = i?.getStringArrayListExtra(PlayerExtras.SUB_URLS)?.filter { PlaybackLinks.ownUrl(it, Api.BASE) }.orEmpty()
+        val audio = i?.getStringArrayListExtra(PlayerExtras.AUDIO_URLS)?.filter { PlaybackLinks.ownUrl(it, Api.BASE) }.orEmpty()
+        if (url.isNotEmpty()) {
+            episodeFiles[keyOf(url)] = EpisodeFiles(subs, audio)
+            i?.getStringExtra(PlayerExtras.WATCH_KEY)?.substringAfter('|', "")?.let { videoPaths[keyOf(url)] = it }
+        }
         CustomAudioInfo.read(i?.getStringExtra(PlayerExtras.CUSTOM_AUDIO))
         toSign = i?.getStringExtra(PlayerExtras.EPISODE_SIDES)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
     }
 
-    /** [url] is a playlist episode with subtitles / voice-overs that are not signed yet ([signSidecars] first). */
-    fun needsSidecars(url: String): Boolean = filesOf(url) == null && toSign.has(keyOf(url))
-
-    /** Signs [url]'s subtitles and voice-overs on the mirror; the ones that fail are left out. */
-    suspend fun signSidecars(url: String) {
-        val key = keyOf(url)
-        val sides = toSign.optJSONObject(key) ?: return
-        fun links(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a!!.optJSONObject(it) }
-        val enc = { v: String -> URLEncoder.encode(v, "UTF-8") }
-        suspend fun sign(list: List<JSONObject>) = coroutineScope {
-            list.map { f ->
-                async {
-                    runCatching {
-                        Api.get("/api/file/mirror-url?link=${enc(f.getString("link"))}&name=${enc(f.optString("name"))}").optString("url")
-                            .takeIf { it.startsWith("https://") }
-                    }.getOrNull()
-                }
-            }.mapNotNull { it.await() }
+    suspend fun loadCustomTracks(key: String) {
+        val magnetId = key.substringBefore('|').toLongOrNull() ?: return
+        val tracks = try {
+            PlaybackApi.stage("GET /api/custom-audio") {
+                CustomAudio.parseTracks(Api.get(CustomAudio.tracksPath(magnetId)))
+                    .filter { PlaybackLinks.ownUrl(it.url, Api.BASE) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
         }
-        val signed = sides.optJSONArray("signed")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.startsWith("https://") } }.orEmpty()
-        episodeFiles[key] = EpisodeFiles(sign(links(sides.optJSONArray("subs"))), sign(links(sides.optJSONArray("audio"))) + signed)
+        customTracks = tracks.groupBy { it.videoPath }
+        videoPaths.forEach { (link, path) -> addCustomTracks(link, path) }
+        val current = keyOf(filmUrl)
+        if (current !in videoPaths || attachedAudio.isNotEmpty()) return
+        val p = callback.getCurrentPlayer() ?: return
+        val want = activeSidecar ?: fileNamed(pref("audio"))?.let(::audioLabel) ?: pref("sidecar")
+        if (want == SIDECAR_NONE) return
+        val added = customByLink[current].orEmpty().map { it.url }
+        val preferred = if (want == null) added.firstOrNull()
+            else added.firstOrNull { audioLabel(it) == want || fileLabel(it) == want }
+        preferred?.let { attachAudio(p, it, remember = false) }
+        callback.onAudioTrackChanged()
+    }
+
+    private fun addCustomTracks(key: String, path: String) {
+        val files = episodeFiles[key] ?: return
+        val known = files.audio.map(::keyOf).toSet()
+        val tracks = customTracks[path].orEmpty().filter { keyOf(it.url) !in known && !MirrorLink.isExpired(it.url) }
+        if (tracks.isEmpty()) return
+        customByLink[key] = customByLink[key].orEmpty() + tracks
+        CustomAudioInfo.updateUrls(emptyList(), CustomAudio.infoJson(tracks))
+        episodeFiles[key] = EpisodeFiles(files.subs, files.audio + tracks.map { it.url })
+        if (keyOf(filmUrl) == key) sidecarsActive = true
+    }
+
+    /** Prepare the new episode before changing the current playback/progress keys. */
+    suspend fun prepareEpisode(url: String, path: String): String {
+        val key = keyOf(url)
+        videoPaths[key] = path
+        val cached = filesOf(url)
+        val sides = toSign.optJSONObject(key)
+        val custom = (customByLink[key].orEmpty() + customTracks[path].orEmpty()).distinctBy { keyOf(it.url) }
+        val expiredVideo = MirrorLink.isExpired(url)
+        val expiredTracks = (cached?.subs.orEmpty() + cached?.audio.orEmpty()).any { MirrorLink.isExpired(it) } ||
+            custom.any { track ->
+                MirrorLink.isExpired(track.url) && cached?.audio.orEmpty().none { keyOf(it) == keyOf(track.url) }
+            }
+        if (!expiredVideo && !expiredTracks && (cached != null || sides == null)) {
+            episodeFiles.putIfAbsent(key, EpisodeFiles(emptyList(), emptyList()))
+            addCustomTracks(key, path)
+            return url
+        }
+
+        fun sources(field: String): List<PlaybackLinks.Source> {
+            val array = sides?.optJSONArray(field) ?: return emptyList()
+            return List(array.length()) { index ->
+                val row = array.optJSONObject(index)
+                PlaybackLinks.Source(row?.opt("link") as? String, row?.optString("name").orEmpty())
+            }
+        }
+        val originalAudio = cached?.audio?.map(PlaybackApi::source) ?: sources("audio")
+        val knownAudio = originalAudio.map { it.link }.toSet()
+        val audio = originalAudio + custom.map { PlaybackApi.source(it.url) }.filter { it.link !in knownAudio }
+        val subtitles = cached?.subs?.map(PlaybackApi::source) ?: sources("subs")
+        val signed = PlaybackApi.sign(PlaybackApi.source(url), audio, subtitles)
+        val metadata = custom.mapNotNull { track ->
+            val index = audio.indexOfFirst { it.link == MirrorLink.param(track.url, "link") }
+            signed.audio.getOrNull(index)?.let { track.copy(url = it) }
+        }
+        CustomAudioInfo.updateUrls(custom.map { it.url }, CustomAudio.infoJson(metadata))
+        customByLink[key] = metadata
+        episodeFiles[key] = EpisodeFiles(signed.subtitles.filterNotNull(), signed.audio.filterNotNull())
+        addCustomTracks(key, path)
+        return signed.url
     }
 
     fun resetSelectedTracks() {
         selectedAudioId = null
         selectedSpuId = null
+        activeSidecar = null
+        pendingAudio = null
+        restoreTracks = false
     }
 
     fun prepareForReconnect() {
@@ -217,15 +287,7 @@ class PlayerTrackSelector(
             }
             val u = extra.getOrNull(which - tracks.size)
             if (u == null) { AppLog.write("[track] voice-over line $which of ${tracks.size}+${extra.size}: no such file"); return }
-            attachedAudio += u
-            activeSidecar = audioLabel(u)
-            pendingAudio = activeSidecar; pendingAt = SystemClock.uptimeMillis(); pendingBase = tracks.size
-            AppLog.write("[track] voice-over file «${audioLabel(u)}» added from the menu · film tracks before: " +
-                tracks.joinToString { it.name }.ifEmpty { "none" } + " · files left: ${extra.size - 1}")
-            selectedAudioId = null
-            p?.addAudioFile(wrap(u))
-            saveSidecar()
-            callback.onAudioTrackChanged()
+            if (p != null) attachAudio(p, u, remember = true)
             return
         }
         val track = tracks.getOrNull(which) ?: return
@@ -250,6 +312,18 @@ class PlayerTrackSelector(
             applySmartSubs(p, track.id)
             prefs.edit().apply { prefKeys().forEach { putString("track:spu:$it", SPU_SMART) } }.apply()
         }
+    }
+
+    private fun attachAudio(p: PlayerEngine, url: String, remember: Boolean) {
+        attachedAudio += url
+        activeSidecar = audioLabel(url)
+        pendingAudio = activeSidecar
+        pendingAt = SystemClock.uptimeMillis()
+        pendingBase = p.audioTracks().size
+        selectedAudioId = null
+        p.addAudioFile(wrap(url))
+        if (remember) saveSidecar()
+        callback.onAudioTrackChanged()
     }
 
     private fun smartOn() = ru.suslikovanora.media.PlaybackSettings.smartSubs(context)
@@ -323,8 +397,8 @@ class PlayerTrackSelector(
         val files = filesOf(url)
         sidecarsActive = files?.audio?.isNotEmpty() == true
         attachedAudio.clear()
-        if (files == null) return Sidecars(emptyList(), emptyList())
         this.wrapUrl = wrapUrl
+        if (files == null) return Sidecars(emptyList(), emptyList())
         // The film's remembered audio naming one of the files (picked on the PC: the server keeps an older «__none__» in
         // `sidecar` then — 24.10 journal, Japanese played instead of «OnWave») wins over `sidecar`.
         val want = activeSidecar ?: fileNamed(pref("audio"))?.let { audioLabel(it) } ?: pref("sidecar")
