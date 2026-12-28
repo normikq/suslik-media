@@ -12,6 +12,8 @@ on:
         type: boolean
         default: false
 
+permissions: {}
+
 jobs:
   fetch:
     runs-on: ubuntu-latest

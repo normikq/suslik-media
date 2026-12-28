@@ -114,7 +114,26 @@ router.post("/api/rooms/:id/host", requireLogin, roomLimiter, (req, res) => {
 });
 
 // 6. Поток событий реального времени (Server-Sent Events)
-router.get("/api/rooms/:id/events", requireLogin, (req, res) => {
+// После close участника уже нет в members. Исключение действует только для
+// успешного входа с тем же аккаунтом и устройством в тот же экземпляр комнаты.
+const reconnects = new WeakMap();
+function reconnectKey(req) {
+  const id = req.query.client_id;
+  return typeof id === "string" && id.trim() ? JSON.stringify([req.user.id, id.trim().slice(0, 64)]) : null;
+}
+
+function limitFirstConnection(req, res, next) {
+  const room = getRoom(req.params.id);
+  const key = reconnectKey(req);
+  if (room && key) {
+    const member = room.members.get(req.query.client_id.trim().slice(0, 64));
+    if (member?.streams > 0 && String(member.id) === String(req.user.id)) return next();
+    if (reconnects.get(room)?.get(key) > Date.now()) return next();
+  }
+  return roomLookupLimiter(req, res, next);
+}
+
+router.get("/api/rooms/:id/events", requireLogin, limitFirstConnection, (req, res) => {
   const room = getRoom(req.params.id);
   if (!room) return res.status(404).json({ error: "Комната не найдена." });
 
@@ -136,6 +155,18 @@ router.get("/api/rooms/:id/events", requireLogin, (req, res) => {
   res.setHeader("X-Accel-Buffering", "no"); // nginx отдаёт события сразу, а не пачкой
   res.flushHeaders?.();
 
+  const key = reconnectKey(req);
+  if (key) {
+    const recent = reconnects.get(room) || new Map();
+    const remember = () => {
+      recent.delete(key);
+      recent.set(key, Date.now() + 30000);
+      if (recent.size > 256) recent.delete(recent.keys().next().value);
+    };
+    reconnects.set(room, recent);
+    remember();
+    res.once("close", remember);
+  }
   registerMemberStream(room.id, joined.member.client_id, res);
 
   // Отправляем текущее состояние сразу при подключении

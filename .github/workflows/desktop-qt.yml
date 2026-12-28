@@ -33,15 +33,18 @@ on:
         default: false
 
 env:
+  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
   CMAKE_CXX_COMPILER_LAUNCHER: sccache
   SCCACHE_GHA_ENABLED: "on"
   SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+
+permissions: { contents: read }
 
 jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Qt и сборщик
         run: sudo apt-get update -q && sudo apt-get install -y -q qt6-base-dev qt6-declarative-dev qt6-shadertools-dev qt6-websockets-dev ninja-build
       - name: Кэш компиляции C++
@@ -58,9 +61,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.wintests
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-      - uses: jurplel/install-qt-action@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: "6.8.3"
           arch: win64_msvc2022_64
@@ -101,9 +104,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && (inputs.windows || inputs.publish)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-      - uses: jurplel/install-qt-action@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: "6.8.3"
           arch: win64_msvc2022_64
@@ -113,7 +116,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.23.0
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with: { dotnet-version: "8.0.x" }
       - name: Сборка
         shell: bash
@@ -192,20 +195,20 @@ jobs:
           timeout 60 dist/SuslikMediaQt.exe 2>&1 | tee start.log; rc=${PIPESTATUS[0]}
           echo "exit code: $rc"
           test "$rc" = 0 && test -s "$SM_SHOT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: suslik-media-qt-start-shot
           path: ${{ runner.temp }}/sm-shot/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: suslik-media-qt-windows
           path: dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: suslik-media-qt-msi
           path: msi/*.msi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: suslik-media-qt-setup
           path: setup/*.exe
@@ -222,7 +225,7 @@ jobs:
           desktop-qt/installer/build-msi.sh dist-diag "$V" "msi/Suslik Debug Qt-$V.msi" diag
         env:
           SITE_URL: ${{ secrets.SITE_URL }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: inputs.debug
         with:
           name: suslik-media-qt-debug-msi
@@ -248,6 +251,14 @@ jobs:
           done
       # На сайт — только установщик exe и «Что нового» (desktop-qt/resources/changelog.json, его же показывает программа).
       # Идёт последним: если не прошли сборка, проверка запуска или тесты, ничего не выкладывается.
+      - name: Подпись установщика Ed25519
+        if: inputs.publish
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          signature=$(node scripts/sign-update.cjs "$SETUP")
+          echo "UPDATE_SIGNATURE=$signature" >> "$GITHUB_ENV"
       - name: Выложить на сайт
         if: inputs.publish
         shell: bash
@@ -265,7 +276,7 @@ jobs:
             code=$(curl -s -o /dev/null -w "%{http_code}" -H "X-Update-Token: $UPDATE_TOKEN" "$URL/api/app/reports?limit=1")
             if [ "$code" != "200" ]; then echo "::error::Сервер ещё без бета-канала — публикация отменена"; exit 1; fi
           fi
-          curl -fsS -H "X-Update-Token: $UPDATE_TOKEN" -H "X-File-Name: $(basename "$SETUP")" -H "X-Channel: $CHANNEL" \
+          curl -fsS -H "X-Update-Token: $UPDATE_TOKEN" -H "X-File-Name: $(basename "$SETUP")" -H "X-Channel: $CHANNEL" -H "X-Update-Signature: $UPDATE_SIGNATURE" \
                -H "Content-Type: application/octet-stream" --data-binary @"$SETUP" "$URL/api/app/upload"
           curl -fsS -H "X-Update-Token: $UPDATE_TOKEN" -H "Content-Type: application/json" \
                --data-binary @desktop-qt/resources/changelog.json "$URL/api/app/changelog?platform=desktop"

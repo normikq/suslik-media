@@ -12,8 +12,8 @@ const { roomFileTid, episodeOf } = require("./watch-titles");
 // roomId -> Room
 const rooms = new Map();
 
-// SSE / WebSocket слушатели для каждой комнаты
-// roomId -> Set<res/ws>
+// SSE-слушатели для каждой комнаты
+// roomId -> Set<sendFn>
 const roomListeners = new Map();
 
 // Пустая комната живёт столько, потом удаляется (и та, куда после создания так никто и не вошёл)
@@ -734,8 +734,8 @@ function leaveRoom(roomId, clientId, force = false) {
   }
 }
 
-// Удаляет комнаты, пустые дольше срока (в том числе созданные, но так и не открытые). Комната голосового канала
-// живёт меньше: её код и список фильмов никому не нужны, когда в канале никого не осталось
+// Удаляет комнаты, пустые дольше срока (в том числе созданные, но так и не открытые). Учитываются и плееры,
+// и пульты Activity
 function sweepRooms(now = Date.now()) {
   for (const [id, room] of rooms) {
     const ttl = room.channel_id ? CHANNEL_ROOM_TTL_MS : EMPTY_ROOM_TTL_MS;
@@ -887,7 +887,7 @@ function handleRoomAction(roomId, user, action) {
     broadcast(roomId, "state_changed", getRoomPublicData(room));
     return { ok: true, room: getRoomPublicData(room) };
   }
-  // Фильм комнаты выбирает только ведущий; пауза и перемотка — по настройке комнаты
+  // Фильм комнаты выбирает только ведущий
   if (action.type === "change_file" && !isHost) {
     return { ok: false, error: "Фильм выбирает только тот, кто создал комнату." };
   }

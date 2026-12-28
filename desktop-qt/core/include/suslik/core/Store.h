@@ -43,6 +43,7 @@ private:
 
     QString m_file;
     QString m_bak;
+    bool m_sensitive = false;
     mutable QMutex m_lock;
     QMutex m_fileLock;
     QHash<QString, QString> m_values;

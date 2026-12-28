@@ -202,7 +202,7 @@ website/
      [Node.js (Express)]
            │ 1. Проверка HMAC подписи
            │ 2. Резолв ссылки через AllDebrid API
-           │ 3. Ответ: X-Accel-Redirect: /_alld/<https>/<хост>/<путь>
+           │ 3. Ответ: X-Accel-Redirect: /_alld/v2/<проверенный IPv4>/<хост>/<путь>
            ▼
         [nginx]
            │ Внутренний location /_alld/ (от корня сервера, даже если сайт под путём)
@@ -261,14 +261,14 @@ website/
 | Переменная | Назначение |
 |---|---|
 | `SITE_PASSWORD` | Мастер-пароль для входа на сайт и в приложения |
-| `SESSION_SECRET` | 32-байтный hex-секрет для подписи cookie и ссылок зеркала |
+| `SESSION_SECRET` | Постоянный случайный секрет для cookie и ссылок зеркала. В production обязателен, минимум 32 символа |
 | `ALLDEBRID_API_KEY` | API-ключ аккаунта AllDebrid |
 | `UPDATE_TOKEN` | Секретный токен для публикации сборок из GitHub Actions |
 | `BETA_CODE` | Секретный код для доступа клиентов к бета-каналу обновлений |
 | `TMDB_API_KEY` | (Опционально) API-ключ The Movie Database для постеров |
 | `FLARESOLVERR_URL` | URL локального FlareSolverr для обхода Cloudflare трекеров |
 | `PROWLARR_URL` / `KEY` | Интеграция с локальным сервером Prowlarr |
-| `COOKIE_SECURE` | Устанавливать в `true` при работе за HTTPS-прокси |
+| `COOKIE_SECURE` | В production обязательно `true` и HTTPS |
 | `PASSWORD_AUTH_ENABLED` | `false` — вход только через Discord: новые входы по паролю закрыты, вошедшие по паролю (сессии и привязанные из них устройства) выкидываются при следующем запросе |
 | `SITE_PREFIX` | Путь страницы сайта относительно базы, обычно `/media` (ссылки после входа и для устройств). Путь самого сервера сюда не пишут — его сообщает nginx (`X-Forwarded-Prefix`) |
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` | Приложение Discord (OAuth2); без них вход через Discord выключен |
@@ -276,7 +276,7 @@ website/
 | `DISCORD_ROLE_ALLOW` / `DISCORD_ROLE_ADMIN` | ID ролей (через запятую): кого пускать / кто админ |
 | `DISCORD_ALLOWED_USERS` / `DISCORD_OWNER_ID` | Белый список ID; владелец — всегда админ, бот для него не нужен |
 | `DISCORD_REDIRECT_URI` | Жёсткий адрес возврата. Лучше не задавать: тогда он собирается по запросу (`<домен><путь>/api/auth/discord/callback`), и вход работает на старом и новом адресе сразу |
-| `TRUST_PROXY` | `1` / `true` за nginx: протокол, адрес клиента и `X-Forwarded-Prefix` берутся из заголовков прокси |
+| `TRUST_PROXY` | В production укажите адреса или сети доверенных прокси либо точное число переходов. Для одного nginx без прямого доступа к Node подходит `1`. Значение `true` запрещено |
 | `MIRROR_ACCEL`, `MIRROR_TTL_HOURS` | Видео через nginx (`NGINX-MIRROR.md`); срок подписи зеркала (12 ч) |
 | `GEMINI_API_KEY`, `AI_TITLE_*` | «Определить через ИИ» (без ключа кнопки нет) |
 | `AI_DISCOVERY_MODEL`, `AI_DISCOVERY_COOLDOWN_SEC`, `AI_DISCOVERY_DAILY_MAX` | «Подбор по настроению» (`POST /api/search/ai-discovery`; тот же `GEMINI_API_KEY`, постеры — `TMDB_API_KEY`; `docs/AI-DISCOVERY.md`) |

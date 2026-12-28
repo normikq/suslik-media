@@ -84,6 +84,7 @@ private:
     enum class Mode { Json, Bytes, Text };
     void run(QNetworkRequest req, const QByteArray &verb, const QByteArray &body, Mode mode, Callback cb);
 
+    quint64 m_authGeneration = 0;
     QString m_base;
     QNetworkAccessManager *m_nam;
     std::function<std::optional<QString>()> m_betaCode;

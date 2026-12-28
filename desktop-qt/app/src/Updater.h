@@ -26,7 +26,7 @@ class Updater : public QObject {
 
 public:
     struct Info {
-        QString version, notes, url, file, sha256;
+        QString version, notes, url, file, sha256, signature;
         qint64 size = 0;
         bool beta = false, replace = false;
     };

@@ -12,6 +12,10 @@
 #include <QRegularExpression>
 #include <QTimeZone>
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <dpapi.h>
+#endif
 
 namespace suslik::core {
 
@@ -20,9 +24,54 @@ constexpr int TIMEOUT_MS = 30000;
 constexpr int TEXT_TIMEOUT_MS = 20000;
 Store &cookies() { return Store::of(QStringLiteral("cookies")); }
 Store &auth() { return Store::of(QStringLiteral("auth")); }
+const QString tokenKey = QStringLiteral("device_token");
+#ifdef Q_OS_WIN
+const QString prefix = QStringLiteral("dpapi1:");
+std::optional<QString> transformSecret(const QString &value, bool encrypt) {
+    if (!encrypt && !value.startsWith(prefix)) return std::nullopt;
+    QByteArray bytes = encrypt ? value.toUtf8() : QByteArray::fromBase64(value.mid(prefix.size()).toLatin1(),
+                                                                          QByteArray::AbortOnBase64DecodingErrors);
+    if (bytes.isEmpty()) return std::nullopt;
+    DATA_BLOB input{DWORD(bytes.size()), reinterpret_cast<BYTE *>(bytes.data())}, output{};
+    const BOOL ok = encrypt
+        ? CryptProtectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)
+        : CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output);
+    if (!ok) return std::nullopt;
+    const auto result = QByteArray::fromRawData(reinterpret_cast<const char *>(output.pbData), output.cbData);
+    QString text = encrypt ? prefix + QString::fromLatin1(result.toBase64()) : QString::fromUtf8(result);
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    return text;
+}
+void migrate(Store &store, const QString &key) {
+    const auto value = store.get(key);
+    if (value && !value->startsWith(prefix)) store.put(key, transformSecret(*value, true));
+}
+#endif
+
+std::optional<QString> secret(Store &store, const QString &key) {
+    const auto value = store.get(key);
+#ifdef Q_OS_WIN
+    if (value) return transformSecret(*value, false);
+#endif
+    return value;
+}
+
+void saveSecret(Store &store, const QString &key, std::optional<QString> value) {
+#ifdef Q_OS_WIN
+    if (value) value = transformSecret(*value, true);
+#endif
+    store.put(key, value);
+}
 } // namespace
 
 ApiClient::ApiClient(const QString &base, QObject *parent) : QObject(parent), m_base(base), m_nam(new QNetworkAccessManager(this)) {
+#ifdef Q_OS_WIN
+    migrate(auth(), tokenKey);
+    for (const auto &key : cookies().keys()) migrate(cookies(), key);
+    auth().flush();
+    cookies().flush();
+#endif
     m_nam->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
     // Cookie ведём сами (Store), у менеджера своей банки нет
     m_nam->setCookieJar(nullptr);
@@ -30,16 +79,26 @@ ApiClient::ApiClient(const QString &base, QObject *parent) : QObject(parent), m_
 
 QString ApiClient::host() const { return SiteAddress::host(m_base); }
 
-std::optional<QString> ApiClient::deviceToken() const { return auth().get(QStringLiteral("device_token")); }
+std::optional<QString> ApiClient::deviceToken() const { return secret(auth(), tokenKey); }
 
-void ApiClient::setDeviceToken(const std::optional<QString> &token) { auth().put(QStringLiteral("device_token"), token); }
+void ApiClient::setDeviceToken(const std::optional<QString> &token) {
+    saveSecret(auth(), tokenKey, token);
+    if (!token) {
+        ++m_authGeneration;
+        for (const auto &key : cookies().keys()) cookies().put(key, std::nullopt);
+        cookies().flush();
+        auth().flush();
+    }
+}
 
 QString ApiClient::cookieHeader() const {
     QStringList parts;
     Store &c = cookies();
     QStringList keys = c.keys();
     keys.sort();
-    for (const QString &k : keys) parts << k + QLatin1Char('=') + c.get(k).value_or(QString());
+    for (const QString &k : keys) {
+        if (const auto value = secret(c, k)) parts << k + QLatin1Char('=') + *value;
+    }
     return parts.join(QStringLiteral("; "));
 }
 
@@ -53,7 +112,7 @@ void ApiClient::storeCookies(const QList<QByteArray> &setCookieValues) {
         const QString value = eq < 0 ? QString() : pair.mid(eq + 1).trimmed();
         if (name.isEmpty()) continue;
         const bool expired = expiredRe.match(c).hasMatch();
-        cookies().put(name, expired || value.isEmpty() ? std::nullopt : std::optional<QString>(value));
+        saveSecret(cookies(), name, expired || value.isEmpty() ? std::nullopt : std::optional<QString>(value));
     }
 }
 
@@ -133,7 +192,7 @@ void ApiClient::run(QNetworkRequest req, const QByteArray &verb, const QByteArra
     timer.start();
     QNetworkReply *reply = m_nam->sendCustomRequest(req, verb, body);
     const bool ownCookies = mode != Mode::Text;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, verb, mode, ownCookies, timer, cb = std::move(cb)] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, verb, mode, ownCookies, timer, generation = m_authGeneration, cb = std::move(cb)] {
         reply->deleteLater();
         ApiResult r;
         const QByteArray data = reply->readAll();
@@ -153,7 +212,7 @@ void ApiClient::run(QNetworkRequest req, const QByteArray &verb, const QByteArra
             return;
         }
         // Cookie принимаем только от своего сервера: чужой (аватар с CDN) подложил бы свои в запросы к нему
-        if (ownCookies && DeviceAuth::isOwnServer(reply->url().toString(), m_base)) {
+        if (generation == m_authGeneration && ownCookies && DeviceAuth::isOwnServer(reply->url().toString(), m_base)) {
             QList<QByteArray> setCookies;
             for (const auto &[name, value] : reply->rawHeaderPairs())
                 if (name.compare("set-cookie", Qt::CaseInsensitive) == 0) setCookies << value.split('\n');

@@ -17,6 +17,25 @@ endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Network)
 
+if(WIN32 AND SM_BUILD_APP)
+  include(FetchContent)
+  FetchContent_Declare(sodium
+    URL https://download.libsodium.org/libsodium/releases/libsodium-1.0.23-msvc.zip
+    URL_HASH SHA256=99500269599821142ec2391ee5b455c3b2a376b22a8230a5ba7e0da5443e5669)
+  FetchContent_MakeAvailable(sodium)
+  add_library(update_verifier INTERFACE)
+  target_include_directories(update_verifier INTERFACE "${sodium_SOURCE_DIR}/include")
+  target_link_libraries(update_verifier INTERFACE "${sodium_SOURCE_DIR}/x64/Release/v143/static/libsodium.lib")
+  set(key "$ENV{UPDATE_PUBLIC_KEY}")
+  string(LENGTH "${key}" key_length)
+  if(key AND (NOT key_length EQUAL 64 OR NOT key MATCHES "^[0-9a-fA-F]+$"))
+    message(FATAL_ERROR "UPDATE_PUBLIC_KEY must be 32 bytes in hex")
+  elseif(NOT key)
+    message(WARNING "UPDATE_PUBLIC_KEY missing. Automatic installation disabled.")
+  endif()
+  target_compile_definitions(update_verifier INTERFACE SODIUM_STATIC SM_UPDATE_KEY="${key}")
+endif()
+
 add_subdirectory(core)
 if(SM_BUILD_APP)
   add_subdirectory(app)

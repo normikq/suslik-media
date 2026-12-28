@@ -28,10 +28,10 @@ jobs:
     # подтверждение перед выкладкой. Секреты репозитория тоже подхватываются.
     environment: website
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ inputs.ref }}" }
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: "20" }
 
       - name: Checks
@@ -48,19 +48,14 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
-          for v in DEPLOY_SSH_KEY DEPLOY_HOST; do
+          for v in DEPLOY_SSH_KEY DEPLOY_HOST DEPLOY_KNOWN_HOSTS; do
             [ -n "${!v}" ] || { echo "::error::Не задан секрет $v (docs/DEPLOY.md)"; exit 1; }
           done
           install -d -m 700 ~/.ssh
           umask 077
           printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null || { echo "::error::DEPLOY_SSH_KEY — не закрытый ключ OpenSSH (или он с паролем)"; exit 1; }
-          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
-            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/deploy_known_hosts
-          else
-            echo "::warning::Не задан DEPLOY_KNOWN_HOSTS — ключ сервера взят без проверки (ssh-keyscan). Добавьте секрет, см. docs/DEPLOY.md"
-            ssh-keyscan -p "${DEPLOY_PORT:-22}" -T 15 "$DEPLOY_HOST" > ~/.ssh/deploy_known_hosts
-          fi
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/deploy_known_hosts
 
       - name: Deploy
         env:

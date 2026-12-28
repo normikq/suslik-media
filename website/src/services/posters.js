@@ -22,10 +22,10 @@ const avatarInflight = new Map();
 const searchInflight = new Map();
 const heroInflight = new Map();
 
-function loadPosterDiskCache() {
+async function loadPosterDiskCache() {
   if (!config.POSTER_LOOKUP_CACHE_FILE) return;
   try {
-    const saved = JSON.parse(fs.readFileSync(config.POSTER_LOOKUP_CACHE_FILE, "utf8"));
+    const saved = JSON.parse(await fs.promises.readFile(config.POSTER_LOOKUP_CACHE_FILE, "utf8"));
     const now = Date.now();
     if (Array.isArray(saved?.lookup)) {
       for (const [k, v] of saved.lookup) {
@@ -42,7 +42,7 @@ function loadPosterDiskCache() {
     }
   } catch {}
 }
-loadPosterDiskCache();
+const posterCacheReady = loadPosterDiskCache();
 
 const savePosterDiskCache = makeJsonWriter(
   config.POSTER_LOOKUP_CACHE_FILE,
@@ -269,6 +269,7 @@ function heroByTid(tid, requestedSeason) {
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
 async function searchPoster(rawQuery, opts = {}) {
+  await posterCacheReady;
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], ...context } = posterIdentity(rawQuery, opts);

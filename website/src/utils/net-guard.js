@@ -20,7 +20,9 @@ function privateV6(ip) {
   if (s === "::" || s === "::1") return true;
   const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s);
   if (v4) return privateV4(v4[1]);
-  return /^(fc|fd|fe8|fe9|fea|feb)/.test(s);
+  // URL нормализует IPv4-mapped IPv6 в шестнадцатеричную форму.
+  if (s.startsWith("::ffff:")) return true;
+  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(s);
 }
 
 /** Хост внутренний: localhost, петля, частная или служебная сеть (по записи адреса). */

@@ -6,21 +6,54 @@
 После настройки Node только проверяет подпись ссылки и узнаёт у AllDebrid прямой адрес файла. Сами байты nginx
 забирает с файл-хоста и отдаёт плееру. Видео по-прежнему идёт **через ваш VPS**, так что обход блокировок не меняется.
 
-## 1. Добавьте два блока в nginx
+## 1. Настройте проверку назначения и внутренний маршрут
 
-Откройте конфиг сайта (обычно `/etc/nginx/sites-available/<ваш сайт>` или `/etc/nginx/conf.d/*.conf`). Внутри
-блока `server { ... }`, где уже есть `listen 443`, добавьте рядом с остальными `location`:
+При переходе со старого формата сначала отключите MIRROR_ACCEL и перезапустите Node.
+Удалите прежний маршрут с произвольным именем хоста. Включайте ускорение после обновления обеих сторон.
+Node отбрасывает внутренние адреса из DNS и передаёт один проверенный IPv4. nginx обращается
+к этому IP по HTTPS на порту 443 без повторного DNS. Для IPv6 и нестандартного порта поток ведёт Node.
+
+В блок http добавьте проверку адреса назначения. geo использует 255.255.255.255 для некорректного IP.
 
 ```nginx
-    # --- Suslik Media: видео отдаёт nginx (Node присылает X-Accel-Redirect) ---
-    location ~ ^/_alld/(https?)/([^/]+)/(.*)$ {
-        internal;                                   # снаружи этот адрес недоступен
-        resolver 1.1.1.1 8.8.8.8 valid=300s ipv6=off;
-        resolver_timeout 5s;
-        set $alld_proto $1;
-        set $alld_host  $2;
-        set $alld_path  $3;
-        proxy_pass $alld_proto://$alld_host/$alld_path$is_args$args;
+map $uri $mirror_ip {
+    default 255.255.255.255;
+    ~^/_alld/v2/([0-9.]+)/ $1;
+}
+geo $mirror_ip $mirror_blocked {
+    default 0;
+    0.0.0.0/8 1;
+    10.0.0.0/8 1;
+    100.64.0.0/10 1;
+    127.0.0.0/8 1;
+    169.254.0.0/16 1;
+    172.16.0.0/12 1;
+    192.168.0.0/16 1;
+    198.18.0.0/15 1;
+    224.0.0.0/3 1;
+}
+log_format suslik_safe '$remote_addr $request_method $status $body_bytes_sent $request_time';
+```
+
+В блоке server замените прежнюю настройку журналов и добавьте маршруты ниже. Формат исключает
+путь, параметры, Referer и строку запроса, включая ошибки до внутреннего перехода. Штатный error_log
+может включать полный адрес. Здесь он отключён для виртуального сервера, поэтому для диагностики
+используйте коды ответов и MIRROR_DEBUG. Уберите переопределения журналов в дочерних location,
+проверьте также внешний балансировщик. В публичном location для Node сбрасывайте
+`proxy_set_header X-Mirror-Retry "";`.
+
+```nginx
+    access_log /var/log/nginx/suslik-access.log suslik_safe;
+    error_log /dev/null;
+
+    location ~ ^/_alld/v2/[0-9.]+/(?<alld_host>[a-zA-Z0-9.-]+)/(?<alld_path>.*)$ {
+        internal;
+        if ($mirror_blocked) { return 444; }
+        proxy_pass https://$mirror_ip/$alld_path$is_args$args;
+        proxy_ignore_headers X-Accel-Redirect;
+        proxy_pass_request_headers off;
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
         proxy_http_version 1.1;
         proxy_set_header Host $alld_host;
         proxy_set_header Connection "";
@@ -49,6 +82,8 @@
         error_page 400 403 404 410 500 502 503 504 = @suslik_mirror_retry;
     }
     location @suslik_mirror_retry {
+        internal;
+        proxy_ignore_headers X-Accel-Redirect;
         proxy_pass http://127.0.0.1:3000$request_uri;   # порт Node (PORT в .env), обычно 3000
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -62,9 +97,7 @@
 
 Если Node у вас на другом порту, замените `3000` на свой.
 
-> Обновление 16.10: если блок уже стоит, добавьте в него три строки `proxy_ssl_verify…`, строку
-> `add_header Content-Security-Policy…` и `400` в `error_page`. Путь к сертификатам `/etc/ssl/certs/ca-certificates.crt` —
-> для Debian/Ubuntu. Проверка: фильм с пробелом или кириллицей в имени файла должен играть.
+> Файл CA в примере указан для Debian/Ubuntu. Проверьте воспроизведение фильма с пробелами и кириллицей в имени.
 
 > Если сайт открыт по пути `/media/` и nginx отдаёт Node весь сайт через `location /media/ { proxy_pass ...; }`,
 > ничего больше менять не нужно: адрес `/_alld/...` внутренний, его вызывает сам nginx.

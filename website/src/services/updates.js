@@ -1,6 +1,7 @@
 "use strict";
 
-const fs = require("fs");
+const fs = require("fs").promises;
+const { createReadStream } = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const config = require("../config");
@@ -22,7 +23,7 @@ function updateSha256(full, size, mtimeMs) {
   if (known && known.key === key) return known.hash;
   const hash = new Promise(resolve => {
     const h = crypto.createHash("sha256");
-    fs.createReadStream(full)
+    createReadStream(full)
       .on("data", c => h.update(c))
       .on("end", () => resolve(h.digest("hex")))
       .on("error", () => resolve(""));
@@ -47,14 +48,37 @@ function cmpVersion(a, b) {
 
 const vparts = v => String(v).split(".").map(n => parseInt(n, 10) || 0);
 
+// Короткий TTL для файлов, добавленных вручную. Одновременные запросы делят один обход.
+const index = new Map();
 function latestUpdate(platform, dir = config.UPDATES_DIR) {
+  if (!isUpdatePlatform(platform)) return Promise.resolve(null);
+  const key = path.join(dir, platform);
+  const cached = index.get(key);
+  if (cached && cached.until > Date.now()) return cached.result;
+  const result = scanUpdates(platform, dir);
+  index.set(key, { result, until: Date.now() + 5000 });
+  return result;
+}
+
+// Сериализуем только фиксацию публикации, а не передачу тела по сети.
+let pending = Promise.resolve();
+function publish(change) {
+  const job = pending.then(change).finally(() => {
+    index.clear();
+    updateHashes.clear();
+  });
+  pending = job.catch(() => {});
+  return job;
+}
+
+async function scanUpdates(platform, dir) {
   if (!isUpdatePlatform(platform)) return null;
   const re = UPDATE_KINDS[platform];
   let best = null;
   const now = Date.now();
   let names;
   try {
-    names = fs.readdirSync(dir);
+    names = await fs.readdir(dir);
   } catch {
     return null;
   }
@@ -65,7 +89,7 @@ function latestUpdate(platform, dir = config.UPDATES_DIR) {
     const full = path.join(dir, name);
     let st;
     try {
-      st = fs.statSync(full);
+      st = await fs.stat(full);
     } catch {
       continue;
     }
@@ -77,55 +101,42 @@ function latestUpdate(platform, dir = config.UPDATES_DIR) {
     }
   }
   if (!best) return null;
-  pruneOldUpdates(platform, best, dir);
+  let signature;
+  if (platform === "desktop") {
+    try {
+      signature = (await fs.readFile(best.full + ".sig", "utf8")).trim();
+    } catch { signature = ""; }
+  }
   let notes = "";
   try {
-    notes = fs.readFileSync(best.full.replace(/\.[^.]+$/, ".txt"), "utf8").slice(0, 4000).trim();
+    notes = (await fs.readFile(best.full.replace(/\.[^.]+$/, ".txt"), "utf8")).slice(0, 4000).trim();
   } catch {}
-  return { ...best, version: best.v.join("."), notes };
+  return { ...best, version: best.v.join("."), notes, signature };
 }
 
-// Остаётся только самая новая версия каждой платформы: старые .apk / .msi / .exe (и их .txt) удаляются —
-// сразу после загрузки новой и при первом же запросе после того, как файл подложили вручную (scp).
-function pruneOldUpdates(platform, best, dir = config.UPDATES_DIR) {
-  const re = UPDATE_KINDS[platform];
-  let names;
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    if (!re.test(name) || name === best.name) continue;
+async function removeUpdate(full, keepNotes) {
+  completeUpdates.delete(full);
+  updateHashes.delete(full);
+  await fs.rm(full, { force: true });
+  await fs.rm(full + ".sig", { force: true });
+  const notes = full.replace(/\.[^.]+$/, ".txt");
+  if (notes !== keepNotes) await fs.rm(notes, { force: true });
+}
+
+async function pruneOldUpdates(platform, dir) {
+  const best = await scanUpdates(platform, dir);
+  if (!best) return;
+  for (const name of await fs.readdir(dir)) {
+    if (!UPDATE_KINDS[platform].test(name) || name === best.name) continue;
     const v = versionOf(name);
-    // та же версия в другом формате (exe рядом с msi) тоже лишняя
-    if (v && cmpVersion(v, best.v) > 0) continue;
-    const full = path.join(dir, name);
-    fs.rm(full, { force: true }, err => {
-      if (!err) console.log(`[updates] удалена старая версия: ${name}`);
-    });
-    const notes = full.replace(/\.[^.]+$/, ".txt");
-    if (notes !== best.full.replace(/\.[^.]+$/, ".txt")) {
-      fs.rm(notes, { force: true }, () => {});
-    }
+    if (!v || cmpVersion(v, best.v) > 0) continue;
+    await removeUpdate(path.join(dir, name), best.full.replace(/\.[^.]+$/, ".txt"));
   }
 }
 
-function clearBetas(platform) {
-  const re = UPDATE_KINDS[platform];
-  let names;
-  try {
-    names = fs.readdirSync(config.BETA_DIR);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    if (!re.test(name)) continue;
-    const full = path.join(config.BETA_DIR, name);
-    fs.rm(full, { force: true }, err => {
-      if (!err) console.log(`[updates] бета ${name} убрана: вышел релиз`);
-    });
-    fs.rm(full.replace(/\.[^.]+$/, ".txt"), { force: true }, () => {});
+async function clearBetas(platform) {
+  for (const name of await fs.readdir(config.BETA_DIR)) {
+    if (UPDATE_KINDS[platform].test(name)) await removeUpdate(path.join(config.BETA_DIR, name));
   }
 }
 
@@ -146,13 +157,13 @@ function cleanReleases(list) {
     .slice(0, 50);
 }
 
-function readChangelog(platform) {
+async function readChangelog(platform) {
   const file = path.join(config.CHANGELOG_DIR, `${platform}.json`);
   try {
-    const st = fs.statSync(file);
+    const st = await fs.stat(file);
     const c = changelogCache[platform];
     if (c && c.mtime === st.mtimeMs) return c.list;
-    const list = cleanReleases(JSON.parse(fs.readFileSync(file, "utf8")));
+    const list = cleanReleases(JSON.parse(await fs.readFile(file, "utf8")));
     changelogCache[platform] = { mtime: st.mtimeMs, list };
     return list;
   } catch (err) {
@@ -161,42 +172,42 @@ function readChangelog(platform) {
   }
 }
 
-function saveChangelog(platform, list) {
+async function saveChangelog(platform, list) {
   const file = path.join(config.CHANGELOG_DIR, `${platform}.json`);
-  const tmp = file + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
-  fs.renameSync(tmp, file);
+  const tmp = file + crypto.randomUUID() + ".tmp";
+  await fs.writeFile(tmp, JSON.stringify(list, null, 2));
+  await fs.rename(tmp, file);
 }
 
 // ---- Reports -----------------------------------------------------------------------------------
-function saveCrashReport({ platform, version, kind, known, device, ua }, text) {
+async function saveCrashReport({ platform, version, kind, known, device, ua }, text) {
   // анонимные — с пометкой в имени и своим пределом: их поток не вытесняет отчёты вошедших
   const name = `${Date.now()}-${platform}-${version}-${kind}-${crypto.randomBytes(3).toString("hex")}${known ? "" : "-anon"}.txt`;
-  fs.writeFileSync(
+  await fs.writeFile(
     path.join(config.REPORTS_DIR, name),
     `platform=${platform} version=${version} kind=${kind} device=${String(device).slice(0, 8)}${known ? "" : " anon"} ` +
       `ua="${String(ua || "").slice(0, 120)}"\n\n${text}`,
     { mode: 0o600 } // в журналах бывают пути и адреса — только владельцу процесса
   );
-  const all = fs.readdirSync(config.REPORTS_DIR).filter(n => n.endsWith(".txt")).sort();
+  const all = (await fs.readdir(config.REPORTS_DIR)).filter(n => n.endsWith(".txt")).sort();
   const anon = all.filter(n => n.endsWith("-anon.txt"));
   const own = all.filter(n => !n.endsWith("-anon.txt"));
   for (const old of [...anon.slice(0, Math.max(0, anon.length - 100)), ...own.slice(0, Math.max(0, own.length - 300))]) {
-    fs.rm(path.join(config.REPORTS_DIR, old), { force: true }, () => {});
+    await fs.rm(path.join(config.REPORTS_DIR, old), { force: true });
   }
 }
 
-function listCrashReports(limit = 10, tail = 6000) {
+async function listCrashReports(limit = 10, tail = 6000) {
   let names = [];
   try {
-    names = fs.readdirSync(config.REPORTS_DIR).filter(n => n.endsWith(".txt")).sort().reverse();
+    names = (await fs.readdir(config.REPORTS_DIR)).filter(n => n.endsWith(".txt")).sort().reverse();
   } catch {}
   return {
     total: names.length,
-    reports: names.slice(0, limit).map(n => {
+    reports: await Promise.all(names.slice(0, limit).map(async n => {
       let text = "";
       try {
-        text = fs.readFileSync(path.join(config.REPORTS_DIR, n), "utf8");
+        text = await fs.readFile(path.join(config.REPORTS_DIR, n), "utf8");
       } catch {}
       return {
         name: n,
@@ -204,7 +215,7 @@ function listCrashReports(limit = 10, tail = 6000) {
         head: text.split("\n")[0],
         text: text.length > tail ? "…" + text.slice(-tail) : text
       };
-    })
+    }))
   };
 }
 
@@ -217,6 +228,8 @@ module.exports = {
   cmpVersion,
   vparts,
   latestUpdate,
+  publish,
+  scanUpdates,
   pruneOldUpdates,
   clearBetas,
   cleanReleases,

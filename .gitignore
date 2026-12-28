@@ -1,3 +1,8 @@
+# Локальные макеты и экспортированные сборки, вне исходников desktop-qt
+/pc/
+/preview/
+/redesign-prototype/
+/gemini-api.txt
 **/build/
 build-test/
 **/.gradle/

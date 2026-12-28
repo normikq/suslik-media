@@ -10,6 +10,8 @@ on:
         options: [both, desktop, android]
         default: both
 
+permissions: {}
+
 jobs:
   promote:
     runs-on: ubuntu-latest
