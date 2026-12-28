@@ -77,6 +77,7 @@ public:
     QString error() const { return m_error; }
 
     Q_INVOKABLE void create();
+    void create(const std::optional<core::PartyFileRef> &file);
     Q_INVOKABLE void join(const QString &code);
     /// Ссылка suslik://room/<код> (Discord Activity): войти в комнату и показать страницу «Вместе».
     void openLink(const QString &link);

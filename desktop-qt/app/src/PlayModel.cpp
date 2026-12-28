@@ -64,10 +64,7 @@ void PlayModel::loadStandalone(const QVariantMap &entry) {
     emit changed();
 }
 
-void PlayModel::load(qint64 magnetId, const QString &path) {
-    m_standalone.clear();
-    m_tidKey.clear();
-    m_tid.clear();
+void PlayModel::setSource(qint64 magnetId, const QString &path) {
     m_id = magnetId;
     m_startPath = path;
     m_fromStart = false;
@@ -84,7 +81,14 @@ void PlayModel::load(qint64 magnetId, const QString &path) {
             for (int e = 0; e < seasons[s].items.size(); ++e)
                 if (seasons[s].items[e].file.path == path) { m_season = s; m_episode = e; }
     }
-    if (it) m_lib->heroFor(*it);
+}
+
+void PlayModel::load(qint64 magnetId, const QString &path) {
+    m_standalone.clear();
+    m_tidKey.clear();
+    m_tid.clear();
+    setSource(magnetId, path);
+    if (const auto *it = item()) m_lib->heroFor(*it);
     fetch();
 }
 
@@ -663,11 +667,8 @@ QString PlayModel::roomTitle(const MFile &file) const {
     return p.episode ? p.title + S(" · ") + *p.episode : p.title;
 }
 
-bool PlayModel::selectFilm() {
-    auto *party = Party::instance();
-    if (!party || !party->canControl() || !canSelectFilm()) return false;
+core::PartyFileRef PlayModel::roomFile(const MFile &file) const {
     const auto *it = item();
-    const auto file = currentFile();
     core::PartyFileRef ref{watchKey(m_id, file), roomTitle(file)};
     if (it->m.aiTitle) ref.canonicalId = it->m.aiTitle->canonicalId;
     const auto ai = it->m.acceptedAi();
@@ -675,8 +676,14 @@ bool PlayModel::selectFilm() {
         ? *ai->edition : core::parseEdition(it->m.name);
     if (!edition.isEmpty() && edition != S("default")) ref.edition = edition;
     ref.variants = partyVariants(file);
+    return ref;
+}
+
+bool PlayModel::selectFilm() {
+    auto *party = Party::instance();
+    if (!party || !party->canControl() || !canSelectFilm()) return false;
     const auto progress = m_fromStart ? std::nullopt : watch();
-    party->selectFilm(ref, progress && !progress->watched() && progress->pos >= 5000 ? progress->pos : 0);
+    party->selectFilm(roomFile(currentFile()), progress && !progress->watched() && progress->pos >= 5000 ? progress->pos : 0);
     return true;
 }
 
@@ -695,6 +702,23 @@ void PlayModel::suggestFilm() {
     }
     party->suggest(watchKey(m_id, file), roomTitle(file),
                    it->m.aiTitle ? it->m.aiTitle->canonicalId.value_or(QString()) : QString(), image, year);
+}
+
+bool PlayModel::watchTogether(qint64 magnetId, const QString &path) {
+    auto *party = Party::instance();
+    if (!party || party->busy() || path.isEmpty()) return false;
+
+    // Для комнаты нужны метаданные файла, ссылки для плеера пока не запрашиваем.
+    PlayModel selection;
+    selection.setLibrary(m_lib);
+    selection.setSource(magnetId, path);
+    const auto file = selection.currentFile();
+    if (!selection.item() || file.path != path) return false;
+
+    if (party->canControl()) return selection.selectFilm();
+    if (party->inRoom()) selection.suggestFilm();
+    else party->create(selection.roomFile(file));
+    return true;
 }
 
 void PlayModel::playAt(qint64 startMs) {

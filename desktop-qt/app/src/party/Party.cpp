@@ -205,12 +205,16 @@ void Party::finishRun(const QString &error) {
     emit changed();
 }
 
-void Party::create() {
-    if (m_busy) return;
+void Party::create() { create(std::nullopt); }
+
+void Party::create(const std::optional<PartyFileRef> &file) {
+    if (m_busy || inRoom()) return;
     m_busy = true;
     m_error.clear();
     emit changed();
-    timedPost(PartyProtocol::roomsPath(), PartyProtocol::createBody(m_clientId), [this](const ApiResult &r, qint64 t0) {
+    auto body = PartyProtocol::createBody(m_clientId);
+    if (file) body.insert(S("file"), PartyProtocol::fileJson(*file));
+    timedPost(PartyProtocol::roomsPath(), body, [this](const ApiResult &r, qint64 t0) {
         if (!r.ok()) { finishRun(ApiClient::describe(r.error)); return; }
         const auto u = PartyProtocol::roomOf(r.json);
         if (!u || !u->id) { finishRun(tx(S("party.server_ne_prislal_komnatu"))); return; }

@@ -111,6 +111,7 @@ public:
     Q_INVOKABLE void playAt(qint64 startMs);
     Q_INVOKABLE bool selectFilm();
     Q_INVOKABLE void suggestFilm();
+    Q_INVOKABLE bool watchTogether(qint64 magnetId, const QString &path);
 
     const PlayRequest &request() const { return m_request; }
 
@@ -119,9 +120,11 @@ signals:
     void playRequested();
 
 private:
+    void setSource(qint64 magnetId, const QString &path);
     const core::LibraryItem *item() const;
     core::MFile currentFile() const;
     QList<core::PartyVariant> partyVariants(const core::MFile &file) const;
+    core::PartyFileRef roomFile(const core::MFile &file) const;
     QString roomTitle(const core::MFile &file) const;
     QList<core::Episode> filmList() const;
     std::pair<QString, QString> filmInfo(const core::Episode &ep, int index) const;

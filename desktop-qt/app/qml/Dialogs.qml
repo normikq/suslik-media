@@ -8,7 +8,7 @@ Item {
     readonly property bool modalOpen: versionPicker.open || playDialog.open || aiDialog.open
     signal play(var request)
     signal findRequested(string title)
-    signal roomFilmSelected()
+    signal showRoom()
 
     function openWatchEntry(entry) {
         if (entry.inLibrary && entry.magnetId) {
@@ -21,6 +21,15 @@ Item {
     function versions(p, title, ids) { const targetPage = p || d.page || d.defaultPage; d.page = targetPage; versionPicker.page = targetPage; versionPicker.title = title; versionPicker.ids = ids; versionPicker.open = true }
     function play_(magnetId, path) {
         playDialog.show(magnetId, path)
+    }
+    function watchTogether(magnetId, path) {
+        if (party.busy) return
+        if (party.guest && (party.pollActive || party.spinActive)) {
+            d.say(Ui.tx(party.pollActive ? "party.room_poll_active" : "party.room_spin_active"))
+            return
+        }
+        if (playDialog.model.watchTogether(magnetId, path)) d.showRoom()
+        else d.say(Ui.tx("party.net_v_mediateke"))
     }
 
     Connections {
@@ -40,7 +49,7 @@ Item {
     PlayDialog {
         id: playDialog
         onPlay: player.start(playDialog.model)
-        onRoomFilmSelected: d.roomFilmSelected()
+        onRoomFilmSelected: d.showRoom()
         onFindRequested: title => d.findRequested(title)
         onChangeVersion: (title, ids) => d.versions(d.page || d.defaultPage, title, ids)
     }

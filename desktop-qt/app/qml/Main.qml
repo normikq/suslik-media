@@ -95,8 +95,8 @@ Window {
                 // сверху — место под свой заголовок окна (TitleBar): прокрутка страниц не заходит под кнопки окна
                 anchors { left: sidebar.right; right: parent.right; top: parent.top; topMargin: titleBar.visible ? titleBar.height : 0; bottom: parent.bottom }
                 clip: true
-                Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
-                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onEntryRequested: entry => dialogs.openWatchEntry(entry); onFindRequested: title => { win.select(2); searchPage.search(title) }; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: win.select(4); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
+                Page { index: 0; LibraryView { id: libraryPage; anchors.fill: parent; mine: false; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onTogetherRequested: (id, p) => dialogs.watchTogether(id, p); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
+                Page { index: 1; LibraryView { id: minePage; anchors.fill: parent; mine: true; onEntryRequested: entry => dialogs.openWatchEntry(entry); onFindRequested: title => { win.select(2); searchPage.search(title) }; onVersionsRequested: (t, ids) => dialogs.versions(model, t, ids); onPlayRequested: (id, p) => dialogs.play_(id, p); onFlyTo: (tab, r, p) => flight.launch(tab, r, p); onDiscoverRequested: { win.select(2); searchPage.openAi("") } } }
                 Page {
                     index: 2
                     SearchView {
@@ -167,7 +167,7 @@ Window {
     Dialogs {
         id: dialogs
         anchors.fill: parent
-        onRoomFilmSelected: win.select(4)
+        onShowRoom: win.select(4)
         defaultPage: win.tab === 1 ? minePage.model : libraryPage.model
         onFindRequested: title => { win.select(2); searchPage.search(title) }
     }
