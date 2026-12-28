@@ -9,10 +9,10 @@ const platforms = { desktop: "Windows", android: "Android" };
 const dates = new Intl.DateTimeFormat("ru", { dateStyle: "medium" });
 const times = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeStyle: "short" });
 const plurals = new Intl.PluralRules("ru");
-const history = new Map();
+const releaseHistory = new Map();
 let apiRoot = "";
 let session = null;
-let sessionBusy = false;
+let loadingSessionsFor = null;
 let revokeBusy = false;
 let sessionItems = [];
 let shared = false;
@@ -134,7 +134,7 @@ function renderHistory() {
   preview.replaceChildren();
   details.replaceChildren();
   for (const [platform, name] of Object.entries(platforms)) {
-    const releases = history.get(platform);
+    const releases = releaseHistory.get(platform);
     const row = element("div", "history-row");
     const rail = element("div", "version-rail");
     const section = element("section", "changes-platform");
@@ -167,9 +167,9 @@ async function loadHistory() {
   await Promise.all(Object.keys(platforms).map(async platform => {
     try {
       const data = await api("/api/app/changelog?platform=" + platform + "&limit=10");
-      history.set(platform, data.releases);
+      releaseHistory.set(platform, data.releases);
     } catch {
-      history.set(platform, null);
+      releaseHistory.set(platform, null);
     }
     renderHistory();
   }));
@@ -198,6 +198,13 @@ function countLabel(count) {
   return count + " " + nouns[plurals.select(count)];
 }
 
+function sessionIcon(item) {
+  if (item.kind === "browser") return "browser";
+  if (/\b(?:TV|Tizen)\b/i.test(item.name)) return "tv";
+  if (/\bAndroid\b/i.test(item.name)) return "phone";
+  return "monitor";
+}
+
 function sessionCard(item) {
   const row = element("li", "panel session-card");
   const info = element("div", "session-info");
@@ -219,12 +226,12 @@ function sessionCard(item) {
       "/api/sessions/revoke", { id: item.id }));
     footer.append(revoke);
   }
-  row.append(tile(item.kind === "browser" ? "browser" : "monitor"), info, footer);
+  row.append(tile(sessionIcon(item)), info, footer);
   return row;
 }
 
 function sessionControls() {
-  const busy = sessionBusy || revokeBusy;
+  const busy = loadingSessionsFor === session || revokeBusy;
   $("refresh").disabled = busy;
   const hasOthers = sessionItems.some(item => !item.current);
   $("revoke-all").disabled = busy || !hasOthers;
@@ -267,15 +274,18 @@ async function loadSessions() {
     sessionControls();
     return;
   }
-  if (sessionBusy) return;
-  sessionBusy = true;
+  const activeSession = session;
+  if (loadingSessionsFor === activeSession) return;
+  loadingSessionsFor = activeSession;
   sessionControls();
   try {
     const data = await api("/api/sessions");
+    if (session !== activeSession) return;
     sessionItems = data.sessions;
     shared = data.shared;
     renderSessions();
   } catch (error) {
+    if (session !== activeSession) return;
     if (error.status === 401) await signedOut();
     else {
       if (!sessionItems.length) {
@@ -285,13 +295,13 @@ async function loadSessions() {
       message($("session-message"), error.message, true);
     }
   } finally {
-    sessionBusy = false;
-    sessionControls();
+    if (loadingSessionsFor === activeSession) loadingSessionsFor = null;
+    if (session === activeSession) sessionControls();
   }
 }
 
 function confirmRevoke(label, path, body) {
-  if (revokeBusy || sessionBusy) return;
+  if (revokeBusy || loadingSessionsFor === session) return;
   const dialog = $("confirm-dialog");
   dialog.returnValue = "";
   $("confirm-text").textContent = label;

@@ -25,12 +25,11 @@ function pageCsp(html) {
   }
   return [
     "default-src 'self'",
-    `script-src 'self' ${[...hashSet].join(" ")}`,
+    ["script-src 'self'", ...hashSet].join(" "),
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https://cdn.discordapp.com",
     "font-src 'self' data:",
-    "media-src 'self' blob:",
-    "connect-src 'self' ws: wss:",
+    "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

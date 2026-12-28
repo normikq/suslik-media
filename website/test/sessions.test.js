@@ -123,9 +123,10 @@ test("portal and Discord Activity scripts and styles comply with their CSP", asy
     const response = await fetch(base + url);
     const html = await response.text();
     const csp = response.headers.get("content-security-policy");
-    const script = csp.split("; ").find(rule => rule.startsWith("script-src "));
-    assert.ok(script.includes("'self'"));
-    assert.doesNotMatch(script, /unsafe-inline/);
+    const directives = csp.split("; ");
+    assert.ok(directives.includes("script-src 'self'"));
+    assert.ok(directives.includes("connect-src 'self'"));
+    if (!activity) assert.ok(!directives.some(rule => rule.startsWith("media-src ")));
     assert.ok(csp.includes("img-src 'self' data: blob: https://cdn.discordapp.com"));
     assert.doesNotMatch(html, /<[a-z][^<>]*\son[a-z]+\s*=/i);
     const [, js] = html.match(activity ? /<script src="(recap\.js\?v=\w+)"/ : /<script src="(portal\.js)"/);

@@ -27,6 +27,7 @@ const files = [
   "tmdb-kind.js",
   "poster-query.js",
   path.join("public", "portal.js"),
+  path.join("public", "recap.js"),
   path.join("public", "activity", "activity.js"),
   path.join("public", "activity", "discord.js"),
   path.join("public", "activity", "join.js")
