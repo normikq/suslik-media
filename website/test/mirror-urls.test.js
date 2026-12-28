@@ -10,6 +10,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-mirror-test
 
 const { createApp } = require("../src/app");
 const users = require("../src/services/users");
+const { cleanFileName } = require("../src/utils/helpers");
 
 test("mirror-urls signs one video and keeps the positions of invalid sidecars", async t => {
   const server = createApp().listen(0, "127.0.0.1");
@@ -56,4 +57,11 @@ test("mirror-urls signs one video and keeps the positions of invalid sidecars", 
   assert.equal(new URL(single.url).pathname, "/api/file/proxy/video.mkv");
   assert.deepEqual(single.audio, []);
   assert.deepEqual(single.subtitles, []);
+
+  assert.equal(cleanFileName("a".repeat(149) + "🎞"), "a".repeat(149) + "�");
+  const getEndpoint = endpoint.replace(/s$/, "");
+  const query = new URLSearchParams({ link: video.link, name: "Season/Серия #1 + %🎞\uD800.mkv" });
+  const get = await fetch(`${getEndpoint}?${query}`, { headers });
+  assert.equal(get.status, 200);
+  assert.equal(decodeURIComponent(new URL((await get.json()).url).pathname), "/api/file/proxy/Серия #1 + %🎞�.mkv");
 });

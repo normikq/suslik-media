@@ -80,7 +80,7 @@ function fileMirrorUrl(file, base, expires) {
   if (!isAllDebridFileLink(parsed)) return null;
   const link = parsed.toString();
   markLinkOpened(link);
-  const name = cleanFileName(typeof file.name === "string" ? file.name.split(/[\\/]/).pop() : "").toWellFormed();
+  const name = cleanFileName(typeof file.name === "string" ? file.name.split(/[\\/]/).pop() : "");
   return base + mirrorPath(link, name, expires);
 }
 
@@ -227,12 +227,16 @@ router.post("/api/playlist", requireLogin, apiLimiter, async (req, res) => {
   if (!items.length || items.length > PLAYLIST_MAX_ITEMS) {
     return res.status(400).json({ error: `Плейлист должен содержать от 1 до ${PLAYLIST_MAX_ITEMS} серий.` });
   }
+  if (items.some(item => !Number.isSafeInteger(item?.index) || item.index < 0 ||
+      typeof item.link !== "string" || !item.link)) {
+    return res.status(400).json({ error: "Некорректный элемент плейлиста." });
+  }
   try {
     const list = await getMagnetFileList(magnetId);
     if (!list) return res.status(404).json({ error: "Для этой magnet-ссылки не найдено файлов." });
     for (const item of items) {
-      const f = Number.isInteger(item?.index) ? list[item.index] : null;
-      if (!f || f.type !== "file" || !f.sourceLink || f.sourceLink !== item.link) {
+      const f = list[item.index];
+      if (f?.type !== "file" || f.sourceLink !== item.link || !isAllDebridFileLink(safeHttpsUrl(f.sourceLink))) {
         return res.status(409).json({ error: "Медиатека изменилась. Нажмите «Обновить» и повторите." });
       }
     }
@@ -272,12 +276,14 @@ router.get(
       for (const raw of idxStr.split(".")) {
         const f = list[Number(raw)];
         const parsed = f && f.type === "file" ? safeHttpsUrl(f.sourceLink || "") : null;
-        if (!isAllDebridFileLink(parsed)) continue;
+        if (!isAllDebridFileLink(parsed)) {
+          return res.status(409).send("Медиатека изменилась. Создайте новый плейлист.");
+        }
         const link = parsed.toString();
-        const name = cleanFileName(f.path.split("/").pop()) || f.name;
+        const name = cleanFileName(f.path?.split(/[\\/]/).pop()) || cleanFileName(f.name) || "video";
         lines.push(
           `#EXTINF:-1,${name.replace(/\.[a-z0-9]{2,5}$/i, "")}`,
-          `${base}/api/file/proxy/${encodeURIComponent(name)}?link=${encodeURIComponent(link)}&exp=${expires}&sig=${makeMirrorToken(link, expires)}`
+          base + mirrorPath(link, name, expires)
         );
       }
       res.setHeader("Content-Type", "audio/x-mpegurl; charset=utf-8");

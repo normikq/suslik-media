@@ -1297,13 +1297,15 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     const qint64 magId = bar > 0 ? key.left(bar).toLongLong() : 0;
     const QString path = bar >= 0 ? key.mid(bar + 1) : QString();
     const auto targetEp = path.isEmpty() ? std::nullopt : core::episodePair(path);
+    const LibraryItem *target = magId > 0 ? item(magId) : nullptr;
 
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
-    if (!effCid && magId > 0) {
-        if (const LibraryItem *it = item(magId)) {
-            if (const auto ai = it->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
-        }
+    if (!effCid && target) {
+        if (const auto ai = target->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
     }
+    // У сериала без распознанного номера серии подходит только прогресс самого файла.
+    if (!targetEp && ((target && target->playable.isSeries()) || (effCid && effCid->startsWith(QLatin1String("s:")))))
+        return std::nullopt;
 
     std::optional<WatchInfo> best;
     // 1. Поиск среди других версий (groupVersions) того же фильма/сериала
@@ -1331,27 +1333,22 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
 
     // 2. Поиск по canonicalId (cid) в m_watch (в т.ч. пришедшее с других устройств)
     if (effCid && !effCid->isEmpty()) {
-        // Для сериала без распознанного номера серии нельзя сопоставлять разные файлы по одному cid,
-        // иначе при переключении серии подтягивается таймкод предыдущей (nullopt == nullopt).
-        const bool isSeriesCid = effCid->startsWith(QLatin1String("s:"));
-        if (!isSeriesCid || targetEp.has_value()) {
-            const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
-            const QString cidSuffix = QLatin1Char('|') + *effCid;
-            const QHash<QString, QString> all = m_watch.all();
-            for (auto it = all.cbegin(); it != all.cend(); ++it) {
-                if (it.key() == key || !it.value().endsWith(cidSuffix)) continue;
-                // Другой файл внутри той же раздачи — это другая серия или часть сборника, а не версия этого файла.
-                if (!sameMagPrefix.isEmpty() && it.key().startsWith(sameMagPrefix)) continue;
-                const QStringList p = it.value().split(QLatin1Char('|'));
-                if (p.size() < 4 || p[3] != *effCid) continue;
-                const QString kPath = after(it.key(), QLatin1Char('|'));
-                if (targetEp != core::episodePair(kPath)) continue;
-                bool ok = false;
-                const qint64 pos = p[0].toLongLong(&ok);
-                if (!ok) continue;
-                const WatchInfo w{pos, p[1].toLongLong(), p[2].toLongLong()};
-                if (!best || w.at > best->at) best = w;
-            }
+        const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
+        const QString cidSuffix = QLatin1Char('|') + *effCid;
+        const QHash<QString, QString> all = m_watch.all();
+        for (auto it = all.cbegin(); it != all.cend(); ++it) {
+            if (it.key() == key || !it.value().endsWith(cidSuffix)) continue;
+            // Соседний файл в раздаче — другая серия или часть сборника.
+            if (!sameMagPrefix.isEmpty() && it.key().startsWith(sameMagPrefix)) continue;
+            const QStringList p = it.value().split(QLatin1Char('|'));
+            if (p.size() < 4 || p[3] != *effCid) continue;
+            const QString kPath = after(it.key(), QLatin1Char('|'));
+            if (targetEp != core::episodePair(kPath)) continue;
+            bool ok = false;
+            const qint64 pos = p[0].toLongLong(&ok);
+            if (!ok) continue;
+            const WatchInfo w{pos, p[1].toLongLong(), p[2].toLongLong()};
+            if (!best || w.at > best->at) best = w;
         }
     }
     return best;

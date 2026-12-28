@@ -5,6 +5,7 @@
 #include "../party/Party.h"
 
 #include <QDateTime>
+#include <QScopedValueRollback>
 
 namespace suslik::app {
 
@@ -67,10 +68,18 @@ void PlayerModel::roomSeekTo(qint64 t) {
     m_byRoom = false;
 }
 
-void PlayerModel::roomPlayEntry(int i) {
-    m_byRoom = true;
-    playEntry(i);
-    m_byRoom = false;
+bool PlayerModel::roomPlayEntry(int i) {
+    const QScopedValueRollback<bool> byRoom(m_byRoom, true);
+    return selectEntry(i);
+}
+
+bool PlayerModel::followsRoomFile() const {
+    const auto *party = Party::instance();
+    if (!m_open || m_closing || !party || !party->file()) return false;
+    const auto &file = *party->file();
+    if (file.matches(activeWatchKey(), m_canonicalId)) return true;
+    const int i = findEpisodeIndex(file);
+    return i >= 0 && (canOpenEntry(i) || m_queueState == QueueState::Loading);
 }
 
 void PlayerModel::engineRate(double r) { m_engine->setRate(r); }

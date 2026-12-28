@@ -148,7 +148,7 @@ void ApiClient::run(QNetworkRequest req, const QByteArray &verb, const QByteArra
                          : netError == QNetworkReply::UnknownNetworkError ? ApiError::Kind::Unknown
                                                                           : ApiError::Kind::Network;
             r.error.message = describe(r.error);
-            if (m_log) m_log(QString::fromLatin1(verb), path, 0, timer.elapsed(), 0, reply->errorString());
+            if (m_log) m_log(QString::fromLatin1(verb), path, 0, timer.elapsed(), 0, r.error.message);
             cb(r);
             return;
         }

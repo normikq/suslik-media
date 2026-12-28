@@ -135,7 +135,7 @@ private:
     bool m_fromStart = false;
     bool m_loading = true;
     QString m_status;
-    std::optional<QString> m_mirror, m_playlist;
+    std::optional<QString> m_mirror;
     QStringList m_subs, m_audio;
     QHash<QString, QString> m_sidePaths;
     int m_gen = 0;

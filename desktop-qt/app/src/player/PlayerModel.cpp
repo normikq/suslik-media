@@ -9,6 +9,7 @@
 #include "suslik/core/ApiClient.h"
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/MarkersDetector.h"
+#include "suslik/core/MirrorLink.h"
 #include "suslik/core/Model.h"
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
@@ -27,6 +28,7 @@
 #include <QUrl>
 #include <QSignalBlocker>
 #include <QVariantAnimation>
+#include <algorithm>
 #include <cmath>
 
 namespace suslik::app {
@@ -54,7 +56,10 @@ QList<std::pair<QString, QString>> parseM3u(const QString &text) {
         if (line.startsWith(S("#EXTINF"))) {
             const int c = line.indexOf(QLatin1Char(','));
             title = c >= 0 ? line.mid(c + 1).trimmed() : QString();
-        } else if (line.startsWith(S("http"))) {
+        } else if (!line.isEmpty() && !line.startsWith(QLatin1Char('#'))) {
+            const QUrl url(line, QUrl::StrictMode);
+            if (!url.isValid() || url.host().isEmpty() || (url.scheme() != S("http") && url.scheme() != S("https")))
+                return {};
             QString t = title;
             if (t.isEmpty()) t = line.section(QLatin1Char('?'), 0, 0).section(QLatin1Char('/'), -1);
             out.append({t, line});
@@ -326,6 +331,7 @@ void PlayerModel::retry() {
 void PlayerModel::begin() {
     // новый фильм, пока прежний ещё улетает: прежний сеанс сначала закрывается до конца
     if (m_closing) finishClose();
+    ++m_sessionGen;
     Reserve::proxy(m_lib ? &m_lib->api() : nullptr);
     m_rateKey.clear();
     m_rateTitle.clear();
@@ -382,6 +388,9 @@ void PlayerModel::begin() {
     // Пока список сезона не пришёл, в очереди только этот файл, а место — уже его номер в сезоне.
     m_queue.clear();
     const int n = std::max<int>(1, int(m_req.queue.size()));
+    m_index = std::clamp(m_index, 0, n - 1);
+    m_queueState = n > 1 ? QueueState::Loading : QueueState::Idle;
+    m_variantSides = {};
     for (int i = 0; i < n; ++i) m_queue << Entry{i == m_index ? m_req.title : QString(), i == m_index ? m_req.url : QString()};
     m_title = m_req.title;
     m_currentUrl = m_req.url;
@@ -407,34 +416,82 @@ void PlayerModel::begin() {
     PlayerLog::write(S("player open «%1»: %2 in the queue, starts with %3").arg(m_req.title).arg(n).arg(m_index + 1));
     const qint64 at = m_req.startMs ? *m_req.startMs : m_req.fromStart ? 0 : savedPos(m_index);
     m_time = m_lastGood = at;
-    open(m_req.url, at, m_sidecars.value(m_index));
+    if (MirrorLink::isExpired(m_req.url)) openQueueEntry(m_index, at);
+    else open(m_req.url, at, m_sidecars.value(m_index));
+    emit queueStateChanged();
     loadPlaylist();
 }
 
+void PlayerModel::setQueueState(QueueState state) {
+    m_queueState = state;
+    emit entryChanged();
+    emit queueStateChanged();
+}
+
 void PlayerModel::loadPlaylist() {
-    if (!m_req.playlist || !m_lib) return;
-    QPointer<PlayerModel> self(this);
-    const quint64 gen = m_gen;
-    const QString url = *m_req.playlist;
-    m_lib->api().text(url, [self, gen, url](const ApiResult &r) {
-        if (!self || !self->m_open || self->m_gen != gen || self->m_req.playlist != url) return;
-        const auto entries = r.ok() ? parseM3u(QString::fromUtf8(r.bytes)) : QList<std::pair<QString, QString>>();
-        if (entries.size() <= 1) return;
-        if (entries.size() != self->m_queue.size())
-            PlayerLog::write(S("playlist: %1 entries for %2 files").arg(entries.size()).arg(self->m_queue.size()));
-        QList<Entry> q;
-        for (const auto &e : entries) q << Entry{e.first, e.second};
-        // открытый файл — с тем адресом, с которым он уже играет (подпись та же, запас тот же)
-        if (self->m_index < q.size()) q[self->m_index].url = self->m_currentUrl;
-        self->m_queue = q;
-        if (self->m_index < q.size() && !q[self->m_index].title.isEmpty()) self->m_title = q[self->m_index].title;
-        emit self->entryChanged();
-    });
+    if (m_queueState != QueueState::Loading || m_closing) return;
+    if (!m_lib) { setQueueState(QueueState::Failed); return; }
+    const auto current = [self = QPointer(this), session = m_sessionGen]() -> PlayerModel * {
+        return self && self->m_open && !self->m_closing && self->m_sessionGen == session ? self.data() : nullptr;
+    };
+    const auto download = [current](const QString &url) {
+        auto *player = current();
+        if (!player) return;
+        player->m_lib->api().text(url, [current](const ApiResult &r) {
+            auto *self = current();
+            if (!self) return;
+            if (!r.ok()) {
+                PlayerLog::apiError(S("GET playlist M3U"), r);
+                self->setQueueState(QueueState::Failed);
+                return;
+            }
+            const auto entries = parseM3u(QString::fromUtf8(r.bytes));
+            const auto &files = self->m_req.queue;
+            if (entries.size() != files.size()) {
+                PlayerLog::apiError(S("GET playlist M3U"), r,
+                    S("expected %1 entries, got %2").arg(files.size()).arg(entries.size()));
+                self->setQueueState(QueueState::Failed);
+                return;
+            }
+            QList<Entry> queue;
+            for (qsizetype i = 0; i < entries.size(); ++i) {
+                const auto &[title, mediaUrl] = entries[i];
+                const QString link = MirrorLink::param(mediaUrl, S("link")).value_or(QString());
+                if (files[i].link && QUrl(link) != QUrl(*files[i].link)) {
+                    PlayerLog::apiError(S("GET playlist M3U"), r, S("source mismatch at entry %1").arg(i));
+                    self->setQueueState(QueueState::Failed);
+                    return;
+                }
+                queue << Entry{title, mediaUrl};
+            }
+            // Смена качества текущего файла не меняет базовую ссылку его пункта очереди.
+            const int i = self->m_index;
+            if (!MirrorLink::isExpired(self->m_queue[i].url)) queue[i].url = self->m_queue[i].url;
+            self->m_queue = std::move(queue);
+            self->setQueueState(QueueState::Ready);
+        });
+    };
+    if (m_req.playlist && !m_req.playlist->isEmpty()) { download(*m_req.playlist); return; }
+    QJsonArray items;
+    for (const MFile &file : m_req.queue)
+        items.append(QJsonObject{{S("index"), file.index}, {S("link"), file.link.value_or(QString())}});
+    m_lib->api().post(S("/api/playlist"), {{S("magnetId"), m_req.magnetId}, {S("title"), m_req.title}, {S("items"), items}},
+        [current, download](const ApiResult &r) {
+            auto *self = current();
+            if (!self) return;
+            const QString url = r.json.value(S("url")).toString();
+            if (r.ok() && !url.isEmpty()) { download(url); return; }
+            PlayerLog::apiError(S("POST /api/playlist"), r, S("missing playlist URL"));
+            self->setQueueState(QueueState::Failed);
+        });
 }
 
 /// Озвучки и субтитры рядом с файлом очереди i: у открытого — из запроса, у других — у сервера (ссылки зеркала).
 void PlayerModel::sidecars(int i, std::function<void(const Sides &)> done) {
-    if (const auto it = m_sidecars.constFind(i); it != m_sidecars.cend()) { done(*it); return; }
+    const auto expired = [](const QString &url) { return MirrorLink::isExpired(url); };
+    if (const auto it = m_sidecars.constFind(i); it != m_sidecars.cend() &&
+        std::none_of(it->audio.cbegin(), it->audio.cend(), expired) &&
+        std::none_of(it->subs.cbegin(), it->subs.cend(), expired)) { done(*it); return; }
     auto &waiters = m_sidecarWaiters[i];
     waiters << std::move(done);
     if (waiters.size() > 1) return;
@@ -459,8 +516,8 @@ void PlayerModel::sidecars(int i, std::function<void(const Sides &)> done) {
     st->subs.resize(subs.size());
     st->audio.resize(audio.size());
     QPointer<PlayerModel> self(this);
-    auto step = [self, st, finish, subs, audio]() {
-        if (--st->left > 0 || !self) return;
+    auto step = [self, st, finish, subs, audio, session = m_sessionGen]() {
+        if (--st->left > 0 || !self || self->m_sessionGen != session || self->m_closing) return;
         Sides s;
         for (int k = 0; k < st->subs.size(); ++k)
             if (!st->subs[k].isEmpty()) { s.subs << st->subs[k]; self->m_sidePaths.insert(st->subs[k], subs[k].path); }
@@ -472,13 +529,23 @@ void PlayerModel::sidecars(int i, std::function<void(const Sides &)> done) {
         const QString name = f.name.isEmpty() ? f.path.section(QLatin1Char('/'), -1) : f.name;
         return S("/api/file/mirror-url?link=") + formEncode(*f.link) + S("&name=") + formEncode(name);
     };
+    const auto sideUrl = [](const ApiResult &r) {
+        const QString url = r.json.value(S("url")).toString();
+        if (!r.ok() || url.isEmpty())
+            PlayerLog::apiError(S("GET /api/file/mirror-url (sidecar)"), r, S("missing sidecar URL"));
+        return r.ok() ? url : QString();
+    };
     for (int k = 0; k < subs.size(); ++k)
-        m_lib->api().get(path(subs[k]), [st, step, k](const ApiResult &r) { st->subs[k] = r.ok() ? r.json.value(S("url")).toString() : QString(); step(); });
+        m_lib->api().get(path(subs[k]), [st, step, sideUrl, k](const ApiResult &r) { st->subs[k] = sideUrl(r); step(); });
     for (int k = 0; k < audio.size(); ++k)
-        m_lib->api().get(path(audio[k]), [st, step, k](const ApiResult &r) { st->audio[k] = r.ok() ? r.json.value(S("url")).toString() : QString(); step(); });
+        m_lib->api().get(path(audio[k]), [st, step, sideUrl, k](const ApiResult &r) { st->audio[k] = sideUrl(r); step(); });
 }
 
 void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides) {
+    if (m_switchingVariant) {
+        m_switchingVariant = false;
+        emit switchingVariantChanged();
+    }
     // Образ диска по ссылке зеркала mpv не открывает (Blu-ray-образ — только через libbluray с диска): раньше это была
     // вечная «Загрузка» с переподключениями. Сразу говорим и не открываем (как ТВ, tizen/js/support.js).
     if (isDiscImage(url)) {
@@ -626,15 +693,22 @@ void PlayerModel::fetchSubtitles(quint64 gen, const QStringList &urls, const QSt
 
 void PlayerModel::reopenAt(qint64 t) {
     const int i = m_index;
-    if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != watchKey(i)) {
+    if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != watchKey(i) && !m_currentUrl.isEmpty()) {
         m_variantCustom = m_custom;
-        if (m_sidecars.contains(i)) {
-            open(m_currentUrl, t, m_sidecars.value(i));
+        if (!MirrorLink::isExpired(m_currentUrl)) {
+            open(m_currentUrl, t, m_variantSides);
             return;
         }
+        // Переподписать выбранный вариант можно тем же путём, что и при смене качества.
+        requestVariant(m_activeVariantKey, t);
+        return;
+    }
+    if (m_currentUrl.isEmpty() && m_activeVariantKey != watchKey(i)) {
+        m_activeVariantKey = watchKey(i);
+        emit activeVariantKeyChanged();
     }
     m_variantCustom.clear();
-    sidecars(i, [this, i, t](const Sides &s) { if (m_index == i && !m_closing) open(m_currentUrl, t, s); });
+    openQueueEntry(i, t);
 }
 
 void PlayerModel::rebuildVariantsForEntry(int i) {
@@ -724,15 +798,32 @@ void PlayerModel::refreshVariants() {
     emit qualityVariantsChanged();
 }
 
-void PlayerModel::playEntry(int i) {
-    if (i < 0 || i >= m_queue.size() || m_queue[i].url.isEmpty()) return;
+bool PlayerModel::canOpenEntry(int i) const {
+    return m_open && !m_closing && i >= 0 && i < m_queue.size() && !m_queue[i].url.isEmpty();
+}
+
+bool PlayerModel::hasWatchKey(const QString &key) const {
+    return canOpenEntry(int(m_req.watchKeys.indexOf(key)));
+}
+
+void PlayerModel::playEntry(int i) { selectEntry(i); }
+
+bool PlayerModel::selectEntry(int i) {
+    if (!canOpenEntry(i) || i == m_index) return false;
     // гость комнаты: серию выбирает ведущий (плеер гостя идёт за ним сам)
-    if (!m_byRoom && partyGuest()) { flash(tx(S("party.seriyu_vybiraet_sozdatel"))); return; }
+    if (!m_byRoom && partyGuest()) { flash(tx(S("party.seriyu_vybiraet_sozdatel"))); return false; }
+    const quint64 gen = ++m_gen;
+    if (m_switchingVariant) {
+        m_switchingVariant = false;
+        emit switchingVariantChanged();
+    }
     const bool finishedHere = i == m_index + 1 && m_nextIn >= 0;
     m_seekTimer.stop();
     m_pendingSeek.reset();
     if (finishedHere && m_length > 0) savePos(m_length, m_length); else savePos(m_time, m_length);
     m_index = i;
+    m_currentUrl = m_queue[i].url;
+    m_variantSides = {};
     m_variantCustom.clear();
     rebuildVariantsForEntry(i);
 
@@ -767,6 +858,7 @@ void PlayerModel::playEntry(int i) {
     }
 
     if (foundTarget && targetVar.key != watchKey(i)) {
+        m_currentUrl.clear();
         m_activeVariantKey = targetVar.key;
         emit activeVariantKeyChanged();
         emit qualityVariantsChanged();
@@ -794,16 +886,15 @@ void PlayerModel::playEntry(int i) {
             body.insert(S("ad_id"), targetVar.key.section(QLatin1Char('|'), 0, 0).toLongLong());
             body.insert(S("path"), targetVar.key.section(QLatin1Char('|'), 1));
         }
-        const quint64 gen = m_gen;
         QPointer<PlayerModel> self(this);
         m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, i, start, targetVar](const ApiResult &r) {
             if (!self || !self->m_open || self->m_closing || self->m_gen != gen || self->m_index != i) return;
             if (!r.ok() || r.json.value(S("url")).toString().isEmpty()) {
+                PlayerLog::apiError(S("POST /api/file/variant-url"), r, S("missing variant URL"));
                 self->m_activeVariantKey = self->watchKey(i);
                 self->emit activeVariantKeyChanged();
                 self->emit qualityVariantsChanged();
-                self->m_currentUrl = self->m_queue[i].url;
-                self->open(self->m_currentUrl, start, self->m_sidecars.value(i));
+                self->openQueueEntry(i, start);
                 return;
             }
             const QString newUrl = r.json.value(S("url")).toString();
@@ -817,12 +908,12 @@ void PlayerModel::playEntry(int i) {
             Sides newSides;
             newSides.audio = sidecarAudio;
             newSides.subs = newSubs;
-            self->m_sidecars.insert(i, newSides);
+            self->m_variantSides = newSides;
             self->m_variantCustom = customTracks;
             if (Party::instance() && Party::instance()->inRoom()) Party::instance()->sendVariantChange(targetVar.key);
             self->open(newUrl, start, newSides);
         });
-        return;
+        return true;
     }
 
     m_activeVariantKey = watchKey(i);
@@ -830,7 +921,6 @@ void PlayerModel::playEntry(int i) {
     emit activeVariantKeyChanged();
     emit qualityVariantsChanged();
     m_nextIn = -1;
-    m_currentUrl = m_queue[i].url;
     m_title = m_queue[i].title;
     m_retries = 0;
     m_serverMarkers.reset();
@@ -850,17 +940,49 @@ void PlayerModel::playEntry(int i) {
     emit timeChanged();
     emit nextChanged();
     emit markersChanged();
-    const QString url = m_currentUrl;
-    // до 4 с ждём озвучки новой серии, дальше — без них
-    auto fired = std::make_shared<bool>(false);
-    QPointer<PlayerModel> self(this);
-    auto go = [self, i, url, start, fired](const Sides &s) {
-        if (*fired || !self || self->m_index != i || self->m_closing) return;
-        *fired = true;
-        self->open(url, start, s);
+    openQueueEntry(i, start);
+    return true;
+}
+
+void PlayerModel::openQueueEntry(int i, qint64 startAt) {
+    if (!canOpenEntry(i)) return;
+    const auto current = [self = QPointer(this), gen = ++m_gen]() -> PlayerModel * {
+        return self && self->m_open && !self->m_closing && self->m_gen == gen ? self.data() : nullptr;
     };
-    QTimer::singleShot(4000, this, [go] { go({}); });
-    sidecars(i, go);
+    if (m_switchingVariant) {
+        m_switchingVariant = false;
+        emit switchingVariantChanged();
+    }
+    const auto openWithSides = [current, i, startAt](const QString &url) {
+        auto *self = current();
+        if (!self) return;
+        self->m_currentUrl = url;
+        // До 4 с ждём озвучки новой серии, дальше — без них. open() меняет m_gen.
+        const auto go = [current, url, startAt](const Sides &sides) {
+            if (auto *player = current()) player->open(url, startAt, sides);
+        };
+        QTimer::singleShot(4000, self, [go] { go({}); });
+        self->sidecars(i, go);
+    };
+    const QString url = m_queue[i].url;
+    const auto file = m_req.queue.value(i);
+    if (!MirrorLink::isExpired(url) || !m_lib || !file.link) { openWithSides(url); return; }
+    setStatus(tx(S("player.otkryvaem")));
+    const QString name = file.name.isEmpty() ? file.path.section(QLatin1Char('/'), -1) : file.name;
+    const QString path = S("/api/file/mirror-url?link=") + formEncode(*file.link) + S("&name=") + formEncode(name);
+    m_lib->api().get(path, [current, openWithSides, i](const ApiResult &r) {
+        auto *self = current();
+        if (!self) return;
+        const QString renewed = r.json.value(S("url")).toString();
+        if (!r.ok() || renewed.isEmpty()) {
+            PlayerLog::apiError(S("GET /api/file/mirror-url"), r, S("missing video URL"));
+            self->setStatus(tx(S("player.ne_udalos_vosproizvesti_potok")));
+            return;
+        }
+        self->m_queue[i].url = renewed;
+        self->m_warmed.remove(i);
+        openWithSides(renewed);
+    });
 }
 
 void PlayerModel::playNext() { if (m_index + 1 < m_queue.size()) playEntry(m_index + 1); }
@@ -909,6 +1031,7 @@ void PlayerModel::finishClose() {
     m_closing = false;
     m_started = m_playing = m_switching = false;
     ++m_gen;
+    ++m_sessionGen;
     m_status.clear();
     m_catchingUp = false;
     m_activeVariantKey.clear();
@@ -917,13 +1040,15 @@ void PlayerModel::finishClose() {
     m_switchingVariant = false;
     // данные сеанса — не подмешивать в следующий фильм
     m_sidecars.clear();
+    m_sidecarWaiters.clear();
+    m_variantSides = {};
     m_sidePaths.clear();
     m_queue.clear();
     m_custom.clear();
     m_variantCustom.clear();
     m_serverMarkers.reset();
     emit openChanged();
-    emit entryChanged();
+    setQueueState(QueueState::Idle);
     emit stateChanged();
     emit statusChanged();
     emit closed();
@@ -1050,7 +1175,7 @@ void PlayerModel::evFinished() {
         savePos(m_length, m_length);
         // гость комнаты: плеер ведущего перейдёт к следующей, комната — за ним (без отсчёта здесь)
         if (partyGuest()) {
-        } else if (m_index < m_queue.size() - 1) {
+        } else if (canOpenEntry(m_index + 1)) {
             if (m_nextIn < 0) {
                 m_nextIn = PlaybackSettings::nextCountdown();
                 m_nextFrom = std::max<qint64>(0, m_length - 5000);
@@ -1100,7 +1225,7 @@ void PlayerModel::togglePause() {
         m_engine->setPaused(false);
         if (longPause) reseekHere();
         // конец фильма: «▶» начинает его заново
-        if (m_length > 0 && m_lastGood >= m_length - 1500 && m_index >= m_queue.size() - 1) doSeek(0);
+        if (m_length > 0 && m_lastGood >= m_length - 1500 && !canOpenEntry(m_index + 1)) doSeek(0);
     }
     emit stateChanged();
 }
@@ -1629,7 +1754,7 @@ void PlayerModel::fetchMarkers() {
 void PlayerModel::checkCredits() {
     const auto at = MarkersDetector::nextOfferAt(markers(), m_length);
     const bool inCredits = at && m_started && m_time >= *at && m_time < m_length;
-    if (inCredits && m_nextIn < 0 && !m_nextDismissed && !m_closing && m_index + 1 < m_queue.size() && PlaybackSettings::offerNextOnCredits() &&
+    if (inCredits && m_nextIn < 0 && !m_nextDismissed && canOpenEntry(m_index + 1) && PlaybackSettings::offerNextOnCredits() &&
         !partyGuest()) {
         PlayerLog::write(S("[markers] credits at %1s: next in %2s").arg(m_time / 1000).arg(PlaybackSettings::nextCountdown()));
         m_nextIn = PlaybackSettings::nextCountdown();
@@ -1649,7 +1774,7 @@ void PlayerModel::warmNext() {
     const QString queueMag = watchKey(m_index).section(QLatin1Char('|'), 0, 0);
     if (!activeMag.isEmpty() && !queueMag.isEmpty() && activeMag != queueMag) return;
     const int next = m_index + 1;
-    if (next >= m_queue.size() || m_queue[next].url.isEmpty() || m_warmed.contains(next)) return;
+    if (!canOpenEntry(next) || MirrorLink::isExpired(m_queue[next].url) || m_warmed.contains(next)) return;
     m_warmed.insert(next);
     const QString video = m_queue[next].url;
     sidecars(next, [video](const Sides &s) {
@@ -1669,7 +1794,7 @@ void PlayerModel::tick() {
     // через 15 с на серии — её озвучки и субтитры следующей (только если не переключились на другой торрент)
     const QString activeMag = m_activeVariantKey.section(QLatin1Char('|'), 0, 0);
     const QString queueMag = watchKey(m_index).section(QLatin1Char('|'), 0, 0);
-    if (m_started && m_index + 1 < m_queue.size() && now() - m_openedAt > 15000 && (activeMag.isEmpty() || activeMag == queueMag)) {
+    if (m_started && canOpenEntry(m_index + 1) && now() - m_openedAt > 15000 && (activeMag.isEmpty() || activeMag == queueMag)) {
         sidecars(m_index + 1, [](const Sides &) {});
     }
 
@@ -1818,13 +1943,16 @@ void PlayerModel::updateVariantTitle() {
 }
 
 void PlayerModel::switchVariant(const QString &variantKey) {
-    if (variantKey.isEmpty() || variantKey == m_activeVariantKey || m_switchingVariant) return;
-    if (!m_open || m_closing || !m_lib) return;
+    if (variantKey.isEmpty() || variantKey == m_activeVariantKey) return;
+    requestVariant(variantKey, m_time);
+}
+
+void PlayerModel::requestVariant(const QString &variantKey, qint64 position) {
+    if (!m_open || m_closing || !m_lib || m_switchingVariant) return;
     m_switchingVariant = true;
     emit switchingVariantChanged();
     flash(Strings::get(S("player.pereklyuchenie_kachestva")));
 
-    const qint64 curPos = m_time;
     QJsonObject body{{S("variant_key"), variantKey}};
     if (variantKey.contains(QLatin1Char('|'))) {
         body.insert(S("ad_id"), variantKey.section(QLatin1Char('|'), 0, 0).toLongLong());
@@ -1832,16 +1960,13 @@ void PlayerModel::switchVariant(const QString &variantKey) {
     }
     const quint64 gen = m_gen;
     QPointer<PlayerModel> self(this);
-    m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, variantKey, curPos](const ApiResult &r) {
-        if (!self || self->m_gen != gen) return;
+    m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, variantKey, position](const ApiResult &r) {
+        if (!self || !self->m_open || self->m_closing || self->m_gen != gen) return;
         self->m_switchingVariant = false;
         self->emit switchingVariantChanged();
-        if (!r.ok() || !self->m_open || self->m_closing) {
-            self->flash(Strings::get(S("player.ne_udalos_smenit_kachestvo")));
-            return;
-        }
         const QString newUrl = r.json.value(S("url")).toString();
-        if (newUrl.isEmpty()) {
+        if (!r.ok() || newUrl.isEmpty()) {
+            PlayerLog::apiError(S("POST /api/file/variant-url"), r, S("missing variant URL"));
             self->flash(Strings::get(S("player.ne_udalos_smenit_kachestvo")));
             return;
         }
@@ -1887,7 +2012,7 @@ void PlayerModel::switchVariant(const QString &variantKey) {
         Sides newSides;
         newSides.audio = sidecarAudio;
         newSides.subs = newSubs;
-        self->m_sidecars.insert(self->m_index, newSides);
+        self->m_variantSides = newSides;
         self->m_variantCustom = customTracks;
 
         qint64 targetOffsetMs = 0, currentOffsetMs = 0;
@@ -1896,7 +2021,7 @@ void PlayerModel::switchVariant(const QString &variantKey) {
             if (v.key == prevVariantKey) currentOffsetMs = v.offsetMs;
         }
         const qint64 offsetDiff = targetOffsetMs - currentOffsetMs;
-        const qint64 targetPos = std::max<qint64>(0, curPos + offsetDiff);
+        const qint64 targetPos = std::max<qint64>(0, position + offsetDiff);
 
         if (Party::instance()) Party::instance()->sendVariantChange(variantKey);
         self->open(newUrl, targetPos, newSides);
@@ -2048,17 +2173,17 @@ QString PlayerModel::heading() const {
 
 QString PlayerModel::prevTitle() const {
     const int i = m_index - 1;
-    return i >= 0 && i < m_queue.size() && !m_queue[i].url.isEmpty() ? m_queue[i].title : QString();
+    return canOpenEntry(i) ? m_queue[i].title : QString();
 }
 
 QString PlayerModel::nextEntryTitle() const {
     const int i = m_index + 1;
-    return i < m_queue.size() && !m_queue[i].url.isEmpty() ? m_queue[i].title : QString();
+    return canOpenEntry(i) ? m_queue[i].title : QString();
 }
 
 QString PlayerModel::nextTitle() const {
     const int i = m_index + 1;
-    if (i >= m_queue.size()) return {};
+    if (!canOpenEntry(i)) return {};
     const QString fallback = m_queue[i].title;
     if (m_req.collection)
         return tx(S("player.sleduyuschiy_film_p"), {{"p", i < m_req.presence.size() ? m_req.presence[i].title : fallback}});

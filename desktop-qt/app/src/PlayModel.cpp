@@ -1,5 +1,6 @@
 #include "PlayModel.h"
 #include "Library.h"
+#include "player/PlayerLog.h"
 
 #include "suslik/core/ApiClient.h"
 #include "suslik/core/MarkersDetector.h"
@@ -55,7 +56,6 @@ void PlayModel::loadStandalone(const QVariantMap &entry) {
     m_id = 0;
     m_startPath.clear();
     m_mirror.reset();
-    m_playlist.reset();
     m_series = m_collection = m_loading = false;
     m_status.clear();
     m_standalone = entry;
@@ -84,7 +84,6 @@ void PlayModel::load(qint64 magnetId, const QString &path) {
                 if (seasons[s].items[e].file.path == path) { m_season = s; m_episode = e; }
     }
     if (it) m_lib->heroFor(*it);
-    emit changed();
     fetch();
 }
 
@@ -109,7 +108,6 @@ MFile PlayModel::currentFile() const {
 void PlayModel::setFilmIndex(int i) {
     if (i == m_film) return;
     m_film = i; m_fromStart = false;
-    emit changed();
     fetch();
 }
 
@@ -167,7 +165,6 @@ void PlayModel::chooseQuality(qint64 id) {
 void PlayModel::setEpisodeIndex(int i) {
     if (i == m_episode) return;
     m_episode = i; m_fromStart = false;
-    emit changed();
     fetch();
 }
 
@@ -422,8 +419,6 @@ QList<MFile> PlayModel::queueFiles() const {
     return all.mid(from, PLAYLIST_MAX);
 }
 
-// Всё готовится до того, как «Смотреть» включится: щелчок, пока озвучки, субтитры или очередь были в пути,
-// открывал фильм без них.
 void PlayModel::fetchTid() {
     const auto *release = item();
     if (!release || !m_lib) return;
@@ -464,13 +459,15 @@ void PlayModel::lookupVersionTids() {
 }
 
 void PlayModel::fetch() {
-    fetchTid();
     const int gen = ++m_gen;
     m_loading = true;
-    m_mirror.reset(); m_playlist.reset();
+    m_mirror.reset();
     m_subs.clear(); m_audio.clear(); m_sidePaths.clear();
     m_status = tx(S("library.gotovim"));
+    fetchTid();
+    if (m_gen != gen) return;
     emit changed();
+    if (m_gen != gen) return;
     const MFile file = currentFile();
     const LibraryItem *it = item();
     if (!m_lib || !file.link) {
@@ -493,13 +490,11 @@ void PlayModel::fetch() {
     audio.erase(std::remove_if(audio.begin(), audio.end(), [](const MFile &f) { return !f.link; }), audio.end());
 
     QPointer<PlayModel> self(this);
-    const QList<MFile> queue = queueFiles();
-    const QString title = currentTitle();
     ApiClient *api = &m_lib->api();
     const QJsonObject body{{S("video"), fileEntry(file)},
                            {S("audio"), fileEntries(audio)},
                            {S("subtitles"), fileEntries(subs)}};
-    api->post(S("/api/file/mirror-urls"), body, [self, gen, queue, title, api, subs, audio](const ApiResult &r) {
+    api->post(S("/api/file/mirror-urls"), body, [self, gen, subs, audio](const ApiResult &r) {
         if (!self || self->m_gen != gen) return;
         const QString url = r.ok() ? r.json.value(S("url")).toString() : QString();
         const auto mirror = url.isEmpty() ? std::nullopt : std::optional<QString>(url);
@@ -514,23 +509,13 @@ void PlayModel::fetch() {
         if (mirror) {
             collect(r.json.value(S("subtitles")).toArray(), subs, self->m_subs);
             collect(r.json.value(S("audio")).toArray(), audio, self->m_audio);
+        } else {
+            PlayerLog::apiError(S("POST /api/file/mirror-urls"), r, S("missing video URL"));
         }
-        auto done = [self, gen, mirror](std::optional<QString> pl) {
-            if (!self || self->m_gen != gen) return;
-            self->m_playlist = pl;
-            self->m_mirror = mirror;
-            self->m_loading = false;
-            self->m_status = mirror ? tx(S("library.mozhno_smotret")) : tx(S("library.ne_udalos_otkryt"));
-            emit self->changed();
-        };
-        if (!mirror || queue.size() <= 1) { done(std::nullopt); return; }
-        QJsonArray items;
-        for (const MFile &f : queue) items.append(QJsonObject{{S("index"), f.index}, {S("link"), *f.link}});
-        api->post(S("/api/playlist"), QJsonObject{{S("magnetId"), self->m_id}, {S("title"), title}, {S("items"), items}},
-                 [done](const ApiResult &r) {
-                     const QString u = r.ok() ? r.json.value(S("url")).toString() : QString();
-                     done(u.isEmpty() ? std::nullopt : std::optional<QString>(u));
-                 });
+        self->m_mirror = mirror;
+        self->m_loading = false;
+        self->m_status = mirror ? tx(S("library.mozhno_smotret")) : tx(S("library.ne_udalos_otkryt"));
+        emit self->changed();
     });
     m_lib->saveEpisode(m_id, file.path);
 }
@@ -587,7 +572,6 @@ void PlayModel::play() {
     PlayRequest r;
     r.url = *m_mirror;
     r.title = currentTitle();
-    r.playlist = m_playlist;
     r.subUrls = m_subs;
     r.audioUrls = m_audio;
     r.sidePaths = m_sidePaths;
@@ -602,20 +586,15 @@ void PlayModel::play() {
         if (it->m.aiTitle) r.canonicalId = it->m.aiTitle->canonicalId;
         r.seriesTitle = it->baseTitle;
     }
-    if (m_playlist) {
-        r.queue = queueFiles();
-        for (int i = 0; i < r.queue.size(); ++i) {
-            const MFile &f = r.queue[i];
-            if (f.path == cur.path) r.startIndex = i;
-            r.watchKeys << watchKey(m_id, f);
-            r.presence << presenceOf(f);
-            r.markerQueries << markerQueryOf(f).value_or(MarkerQuery{});
-        }
-    } else {
+    r.queue = queueFiles();
+    if (std::none_of(r.queue.cbegin(), r.queue.cend(), [&cur](const MFile &f) { return f.path == cur.path; }))
         r.queue = {cur};
-        r.watchKeys << watchKey(m_id, cur);
-        r.presence << presenceOf(cur);
-        r.markerQueries << markerQueryOf(cur).value_or(MarkerQuery{});
+    for (int i = 0; i < r.queue.size(); ++i) {
+        const MFile &f = r.queue[i];
+        if (f.path == cur.path) r.startIndex = i;
+        r.watchKeys << watchKey(m_id, f);
+        r.presence << presenceOf(f);
+        r.markerQueries << markerQueryOf(f).value_or(MarkerQuery{});
     }
     QList<core::PartyVariant> vars;
     if (m_lib) {

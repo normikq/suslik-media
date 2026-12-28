@@ -173,7 +173,7 @@ const TREE_BATCH_SIZE = 25;
 const TREE_BATCH_CONCURRENCY = 3;
 const magnetFilesInflight = new Map();
 
-async function fetchMagnetTrees(ids) {
+async function fetchMagnetTrees(ids, { strict = false } = {}) {
   const result = new Map();
   if (!ids.length) return result;
   const batches = [];
@@ -196,7 +196,10 @@ async function fetchMagnetTrees(ids) {
         }
       );
       // Keep the library usable even if the file details of one batch are unavailable.
-      if (response.status < 200 || response.status >= 300 || response.data?.status === "error") continue;
+      if (response.status < 200 || response.status >= 300 || response.data?.status === "error") {
+        if (strict && response.status !== 404) throw new Error("AllDebrid could not load magnet files.");
+        continue;
+      }
       const raw = response.data?.data?.magnets;
       for (const root of Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? [raw] : [])) {
         result.set(Number(root.id), flattenMagnetFiles(root));
@@ -211,7 +214,7 @@ async function fetchMagnetTrees(ids) {
 async function getMagnetFileList(id) {
   if (treeCache.has(id)) return treeCache.get(id);
   if (magnetFilesInflight.has(id)) return magnetFilesInflight.get(id);
-  const job = fetchMagnetTrees([id])
+  const job = fetchMagnetTrees([id], { strict: true })
     .then(map => map.get(id) || null)
     .finally(() => magnetFilesInflight.delete(id));
   magnetFilesInflight.set(id, job);

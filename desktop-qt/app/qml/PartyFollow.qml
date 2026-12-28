@@ -89,7 +89,7 @@ Item {
         }
         if (k === party.followed) return
         // ведущий перешёл к серии этой же очереди: плеер идёт за ним сам (PartySync)
-        if (player.hasWatchKey(k)) { party.followed = k; toastOpen = false; return }
+        if (player.followsRoomFile()) { toastOpen = false; return }
         const bar = k.indexOf("|")
         const id = Number(k.substring(0, bar)), path = k.substring(bar + 1)
         if (!lib.hasFile(id, path)) {
@@ -107,7 +107,11 @@ Item {
     }
     Connections { target: party; function onChanged() { root.check() } }
     Connections { target: lib; function onVersionChanged() { root.check() } }
-    Connections { target: player; function onOpenChanged() { root.check() } }
+    Connections {
+        target: player
+        function onOpenChanged() { root.check() }
+        function onQueueStateChanged() { root.check() }
+    }
 
     Rectangle {
         id: toast
