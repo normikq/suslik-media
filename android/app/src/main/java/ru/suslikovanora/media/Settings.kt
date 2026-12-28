@@ -120,7 +120,7 @@ object PlaybackSettings {
 
 /** «Настройки» over the main screen: the same card style and entrance as «Что нового». */
 @Composable
-fun SettingsSheet(onClose: () -> Unit) {
+fun SettingsSheet(store: ru.suslikovanora.media.library.LibraryStore, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var burst by remember { mutableStateOf(PlaybackSettings.burstMb(ctx)) }
@@ -166,6 +166,9 @@ fun SettingsSheet(onClose: () -> Unit) {
                 SkipSection()
                 TrafficSection()
                 StorageSection()
+                if (store.recap.enabled && store.profile != null) {
+                    androidx.compose.runtime.key(store.profile?.id) { ru.suslikovanora.media.library.RecapPrivacy(store) }
+                }
                 if (Diag.on) DiagSection() else ChannelSection()
                 JournalSection()
             }

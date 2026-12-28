@@ -27,37 +27,39 @@ import ru.suslikovanora.media.R
 
 /** «Проекторная» — design tokens and glass style ported from desktop. */
 object Sm {
-    val night = Color(0xFF090B10)
-    val booth = Color(0xFF11141B)
-    val film = Color(0xFF181C26)
-    val line = Color(0xFF252A37)
-    val line2 = Color(0xFF333A4B)
-    val text = Color(0xFFEEF0F5)
-    val muted = Color(0xFF8E96A8)
+    val night = Color(0xFF0D0E14)
+    val booth = Color(0xFF161720)
+    val film = Color(0xFF1A1B25)
+    val line = Color(0xFF292A37)
+    val line2 = Color(0xFF414153)
+    val text = Color(0xFFFAFAFF)
+    val muted = Color(0xFFA6A7B8)
+    val dim = Color(0xFF828297)
     val lamp = Color(0xFFFFB02E)
     val lampSoft = Color(0x24FFB02E)
     val lampInk = Color(0xFF1C1200)
     val ok = Color(0xFF7FE0B0)
     val bad = Color(0xFFFF9B8F)
     val warn = Color(0xFFFFD9A8)
-    val scrim = Color(0xCC090B10)
+    val scrim = Color(0xBA05050B)
 
     /** cubic-bezier(.22,.8,.24,1) — the site's --ease. */
     val ease = CubicBezierEasing(0.22f, 0.8f, 0.24f, 1f)
     val fly = CubicBezierEasing(0.45f, 0.05f, 0.2f, 1f)
 
-    // «Матовое стекло»: полупрозрачные слои поверх мягкого свечения фона (redesign).
-    val backdrop = Color(0xFF060911)
-    val accent = Color(0xFF2563EB)
-    val accentEdge = Color(0x4D60A5FA)
-    val glassSide = Color(0x94080C16)
-    val glassFill = Color(0x4D2A3A5C)
-    val glassFillHover = Color(0xAD1C2844)
+    val backdrop = night
+    val accent = Color(0xFFB4A1FF)
+    val accentHover = Color(0xFFC8B9FF)
+    val accentInk = Color(0xFF171128)
+    val accentEdge = Color(0x66B4A1FF)
+    val glassSide = Color(0xFF12131C)
+    val glassFill = Color(0xFF20212B)
+    val glassFillHover = Color(0xFF2B2C39)
     val glassEdge = Color(0x17FFFFFF)
-    val glassEdgeHover = Color(0x6660A5FA)
-    val sheet = Color(0xF00B1020)
-    val sheetEdge = Color(0x2EFFFFFF)
-    val accentSoft = Color(0x402563EB)
+    val glassEdgeHover = Color(0x80B4A1FF)
+    val sheet = Color(0xFF181922)
+    val sheetEdge = Color(0x22FFFFFF)
+    val accentSoft = Color(0x24B49AFF)
 }
 
 /** Glass surface: translucent fill, hairline light edge. */
@@ -86,9 +88,8 @@ fun Modifier.ambientBackdrop(): Modifier =
                 val at = Offset(cx, cy)
                 drawCircle(Brush.radialGradient(listOf(c, Color.Transparent), at, r), r, at)
             }
-            glow(Color(0x382563EB), size.width * 0.22f, 0f, size.minDimension * 0.85f)
-            glow(Color(0x2E8B5CF6), size.width * 0.95f, size.height * 0.95f, size.minDimension * 0.75f)
-            glow(Color(0x2406B6D4), size.width * 0.55f, size.height * 0.45f, size.minDimension * 0.6f)
+            glow(Color(0x22B49AFF), size.width * 0.22f, 0f, size.minDimension * 0.85f)
+            glow(Color(0x187B5CD8), size.width * 0.95f, size.height * 0.95f, size.minDimension * 0.75f)
         }
         onDrawBehind { drawImage(picture) }
     }
@@ -142,7 +143,8 @@ private val typography = Typography(
 fun SuslikTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Sm.accent, onPrimary = Color.White,
+            primary = Sm.accent, onPrimary = Sm.accentInk,
+            secondaryContainer = Sm.glassFillHover, onSecondaryContainer = Sm.accent,
             background = Sm.backdrop, onBackground = Sm.text,
             surface = Sm.booth, onSurface = Sm.text,
             surfaceVariant = Sm.glassFill, onSurfaceVariant = Sm.muted,

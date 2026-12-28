@@ -226,7 +226,7 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(m: SearchModel, listState: LazyListState, onLogout: () -> Unit, modifier: Modifier = Modifier) {
+fun SearchScreen(m: SearchModel, listState: LazyListState, onLogout: () -> Unit, modifier: Modifier = Modifier, showHeader: Boolean = true) {
     // Filtering and sorting parse every hit: once per change of the results or filters, not at every recomposition (the keyboard's, scrolling)
     val shown = remember(m.hits, m.kind, m.preset, m.resolution, m.sort, m.onlySeeded, m.onlyRu, m.refine, m.activeQuery) { m.shown() }
     val libraryItems = m.libraryItems
@@ -236,7 +236,7 @@ fun SearchScreen(m: SearchModel, listState: LazyListState, onLogout: () -> Unit,
         modifier.fillMaxSize(), state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 80.dp)
     ) {
-        item(key = "header") { HeaderSlot(); Spacer(Modifier.height(16.dp)) }
+        if (showHeader) item(key = "header") { HeaderSlot(); Spacer(Modifier.height(16.dp)) }
         item(key = "panel") {
             Panel(Modifier.animateContentSize(tween(260))) {
                 Text(tr("search.poisk_razdach"), fontFamily = Unbounded, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = Color.White)

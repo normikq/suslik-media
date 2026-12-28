@@ -53,6 +53,45 @@ fun versionTarget(item: LibraryItem, store: LibraryStore): PlayTarget? {
     return targetFor(item, file)
 }
 
+internal fun groupedSeriesTarget(item: LibraryItem, store: LibraryStore): PlayTarget? {
+    val releases = store.versionsOf(item.m.id)
+    val options = seriesSeasons(releases)
+    var season = options.firstOrNull() ?: return null
+    var fallback: Long? = null
+    var episode: Int? = null
+    var latestAt = 0L
+    for (option in options) for ((id, source) in option.sources) {
+        val saved = store.lastEpisode(id)
+        for (entry in source.items) {
+            val at = store.watchInfo(watchKey(id, entry.file))?.at ?: 0L
+            if (at > latestAt || (fallback == null && saved == entry.file.path)) {
+                season = option
+                fallback = id
+                episode = entry.episode
+                latestAt = at
+            }
+        }
+    }
+    val id = store.seasonVersion(season, fallback)
+    val release = releases.firstOrNull { it.m.id == id } ?: return null
+    val file = season.episodeFor(id, episode)?.file ?: return null
+    return targetFor(release, file)
+}
+
+internal fun continueTarget(target: PlayTarget, store: LibraryStore): PlayTarget {
+    val releases = store.versionsOf(target.magnetId)
+    val options = seriesSeasons(releases)
+    for (season in options) {
+        val episode = season.sources[target.magnetId]?.items?.firstOrNull { it.file.path == target.file.path } ?: continue
+        val id = store.seasonVersion(season, target.magnetId)
+        val alternate = season.episodeFor(id, episode.episode)
+        if (alternate?.episode != episode.episode) break
+        val item = releases.firstOrNull { it.m.id == id } ?: break
+        return targetFor(item, alternate.file) ?: target
+    }
+    return target
+}
+
 /** «Какую версию включить?»: one row per release (series: seasons and episodes in it), with quality, size and progress. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

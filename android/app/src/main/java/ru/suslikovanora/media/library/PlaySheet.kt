@@ -150,7 +150,16 @@ fun PlaySheet(
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val item = store.items.firstOrNull { it.m.id == initial.magnetId }
+    val initialItem = store.items.firstOrNull { it.m.id == initial.magnetId }
+    val releases = remember(initial.magnetId, initialItem, store.items, store.posterVersion, autoStartMs != null) {
+        if (autoStartMs != null) listOfNotNull(initialItem)
+        else store.versionsOf(initial.magnetId, VersionGrouping.AllMovieEditions)
+    }
+    val seasons = remember(releases) { seriesSeasons(releases) }
+    var selectedTarget by remember(initial) { mutableStateOf(initial) }
+    val target = selectedTarget
+    var pickingVersion by remember(initial) { mutableStateOf(false) }
+    val item = store.items.firstOrNull { it.m.id == target.magnetId }
     val series = item?.playable as? Playable.Series
     val isColl = item != null && isCollection(item.playable, item.m)
     val films = remember(series, isColl) {
@@ -168,26 +177,18 @@ fun PlaySheet(
             }
         }
     }
-    val start = remember(initial, isColl, films) {
-        var si = 0; var ei = 0
-        if (isColl && films.isNotEmpty()) {
-            val k = films.indexOfFirst { it.file.path == initial.file.path }
-            if (k >= 0) ei = k
-        } else {
-            series?.seasons?.forEachIndexed { i, s ->
-                val k = s.items.indexOfFirst { it.file.path == initial.file.path }
-                if (k >= 0) { si = i; ei = k }
-            }
+    val currentSeason = series?.seasons?.firstOrNull { season -> season.items.any { it.file.path == target.file.path } }
+    val currentEpisode = currentSeason?.items?.firstOrNull { it.file.path == target.file.path }
+    val currentOption = seasons.firstOrNull { it.number == currentSeason?.season && target.magnetId in it.sources }
+    val versionChoices = if (currentOption != null) releases.filter { it.m.id in currentOption.sources } else releases
+    fun selectRelease(release: LibraryItem) {
+        val next = if (currentOption == null) versionTarget(release, store)
+            else currentOption.episodeFor(release.m.id, currentEpisode?.episode)?.let { targetFor(release, it.file) }
+        if (next != null) {
+            if (currentOption == null) store.savePreferredVersion(releases, release)
+            else store.saveSeasonVersion(currentOption, release.m.id)
+            selectedTarget = next
         }
-        si to ei
-    }
-    var seasonIdx by remember(initial) { mutableStateOf(start.first) }
-    var episodeIdx by remember(initial) { mutableStateOf(start.second) }
-    // The episode picked in the sheet is the one that plays (the same target the tile would build for it)
-    val target = remember(initial, item?.m?.id, seasonIdx, episodeIdx, isColl) {
-        val e = if (isColl && films.isNotEmpty()) films.getOrNull(episodeIdx)
-                else series?.seasons?.getOrNull(seasonIdx)?.items?.getOrNull(episodeIdx)
-        if (item != null && e != null) targetFor(item, e.file) ?: initial else initial
     }
 
     var sub by remember(target) { mutableStateOf(tr("play.gotovim")) }
@@ -260,9 +261,9 @@ fun PlaySheet(
     val sheetQueries = remember(item, target.file.path, isColl) {
         if (item != null && isColl) continueItemPosterQueries(item, target.file) else item?.posterQueries.orEmpty()
     }
-    var poster by remember(initial.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedPoster(sheetQueries) }) }
-    var hero by remember(initial.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedHero(sheetQueries) }) }
-    LaunchedEffect(initial.magnetId, target.file.path) {
+    var poster by remember(target.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedPoster(sheetQueries) }) }
+    var hero by remember(target.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedHero(sheetQueries) }) }
+    LaunchedEffect(target.magnetId, target.file.path) {
         if (item == null) return@LaunchedEffect
         if (poster == null) poster = store.poster(sheetQueries)
         if (hero == null) hero = store.hero(sheetQueries)
@@ -390,15 +391,29 @@ fun PlaySheet(
                 OutlineButton(tr("library.zakryt"), modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
                 return@Column
             }
-            // poster and facts
-            Box(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(
-                        Modifier.width(104.dp).height(156.dp).clip(RoundedCornerShape(12.dp))
-                            .background(Brush.verticalGradient(listOf(Sm.glassEdge, Color(0xFF10131B))))
-                            .border(1.dp, Sm.glassEdge, RoundedCornerShape(12.dp))
-                    ) {
-                        poster?.let { url ->
+            val backdrop = hero?.backdrop?.takeUnless { isColl }
+            var backdropReady by remember(backdrop) { mutableStateOf(false) }
+            val heroShape = RoundedCornerShape(16.dp)
+            Box(Modifier.fillMaxWidth().clip(heroShape).background(Sm.film).border(1.dp, Sm.glassEdge, heroShape)) {
+                if (backdrop != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context).data(backdrop).crossfade(false).build(),
+                        imageLoader = Posters.loader(context), contentDescription = null,
+                        contentScale = ContentScale.Crop, alignment = Alignment.CenterEnd,
+                        onSuccess = { backdropReady = true }, modifier = Modifier.matchParentSize()
+                    )
+                }
+                if (backdropReady) {
+                    Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+                        listOf(Sm.film, Sm.film.copy(alpha = 0.9f), Sm.film.copy(alpha = 0.56f))
+                    )))
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = if (backdropReady) 150.dp else 118.dp).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!backdropReady) poster?.let { url ->
+                        Box(Modifier.width(80.dp).height(120.dp).clip(RoundedCornerShape(10.dp)).background(Sm.booth)) {
                             AsyncImage(
                                 model = ImageRequest.Builder(context).data(url).memoryCacheKey(url).build(), imageLoader = Posters.loader(context),
                                 contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
@@ -406,31 +421,32 @@ fun PlaySheet(
                         }
                     }
                     Column(Modifier.weight(1f).padding(end = 36.dp)) {
-                        Text(item?.let(store::titleOf) ?: target.label, fontFamily = Unbounded, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(item?.let(store::titleOf) ?: target.label, fontFamily = Unbounded, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp, color = Sm.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             @Composable fun chip(t: String) = Text(t, color = Color(0xFFD6DBE4), fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.5.sp, maxLines = 1, softWrap = false,
                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x1AFFFFFF)).border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
-                            (hero?.year ?: item?.let { itemYear(it) })?.let { chip(it) }
+                            (hero?.year ?: item?.let { itemYear(it) })?.takeIf { it.isNotBlank() }?.let { chip(it) }
                             item?.let { chip(itemTypeLabel(it)) }
                             if (isColl && films.isNotEmpty()) {
                                 chip(filmCountRu(films.size))
                             }
                             info?.len?.takeIf { it > 0 }?.let { chip(durationText(it)) }
-                            hero?.rating?.let { r -> Text("★ " + "%.1f".format(java.util.Locale.US, r), color = Color(0xFFFACC15), fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp) }
+                            hero?.rating?.let { r -> Text("TMDB ★ " + "%.1f".format(java.util.Locale.US, r), color = Sm.warn, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp) }
                         }
                         hero?.overview?.let {
-                            Text(it, color = Color(0xFFC3C9D6), fontFamily = Onest, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+                            Text(it, color = Sm.text, fontFamily = Onest, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
                 }
                 Box(
-                    Modifier.align(Alignment.TopEnd).size(32.dp).clip(CircleShape).background(Color(0xFF181E2B))
-                        .border(1.dp, Color(0xFF262F40), CircleShape).focusRing(CircleShape, color = Color.White).clickable(onClick = onDismiss),
+                    Modifier.align(Alignment.TopEnd).padding(8.dp).size(36.dp).clip(CircleShape).background(Sm.glassSide)
+                        .border(1.dp, Sm.glassEdge, CircleShape).focusRing(CircleShape, color = Color.White).clickable(onClick = onDismiss),
                     contentAlignment = Alignment.Center
                 ) { CloseCrossIcon(color = Color(0xFFB0B9C9), size = 11.dp) }
             }
 
-            Text(sub, fontFamily = Onest, fontSize = 13.sp, color = Sm.muted, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+            if (prepared && mirror != null && subUrls.isEmpty() && audioUrls.isEmpty()) Spacer(Modifier.height(12.dp))
+            else Text(sub, fontFamily = Onest, fontSize = 13.sp, color = Sm.muted, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
             resumeAt?.let { at ->
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StartOption(
@@ -460,24 +476,35 @@ fun PlaySheet(
             }
 
             if (isColl && films.isNotEmpty()) {
-                val filmItems = filmNames.mapIndexed { idx, name -> "${idx + 1}. $name" to { seasonIdx = 0; episodeIdx = idx } }
-                val currentName = filmNames.getOrNull(episodeIdx) ?: filmNames.first()
+                val filmItems = filmNames.mapIndexed { idx, name -> "${idx + 1}. $name" to fun() {
+                    item?.let { targetFor(it, films[idx].file) }?.let { selectedTarget = it }
+                } }
+                val episodeIdx = films.indexOfFirst { it.file.path == target.file.path }.coerceAtLeast(0)
+                val currentName = filmNames[episodeIdx]
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                     SheetSelector(tr("library.film"), "${episodeIdx + 1}. $currentName", Modifier.fillMaxWidth(), filmItems)
                 }
-            } else if (series != null) {
-                val seasonItems = series.seasons.mapIndexed { idx, s ->
-                    (if (s.season == 0) tr("library.spec_materialy") else tr("library.season_sezon", "season" to s.season)) to { seasonIdx = idx; episodeIdx = 0 }
+            } else if (currentSeason != null && currentEpisode != null) {
+                val seasonItems = seasons.map { s ->
+                    (if (s.number == 0) tr("library.spec_materialy") else tr("library.season_sezon", "season" to s.number)) to {
+                        val id = store.seasonVersion(s)
+                        val release = releases.firstOrNull { it.m.id == id }
+                        val episode = s.episodeFor(id, null)
+                        if (release != null && episode != null) targetFor(release, episode.file)?.let { selectedTarget = it }
+                    }
                 }
-                val cs = series.seasons.getOrNull(seasonIdx) ?: series.seasons.first()
-                val episodeItems = cs.items.mapIndexed { idx, ep ->
-                    (if (ep.title != null) "${ep.episode}. ${ep.title}" else tr("library.episode_seriya", "episode" to ep.episode)) to { episodeIdx = idx }
+                val episodeItems = currentSeason.items.map { ep ->
+                    (if (ep.title != null) "${ep.episode}. ${ep.title}" else tr("library.episode_seriya", "episode" to ep.episode)) to fun() {
+                        targetFor(item, ep.file)?.let { selectedTarget = it }
+                    }
                 }
-                val ce = cs.items.getOrNull(episodeIdx) ?: cs.items.first()
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SheetSelector(tr("library.sezon"), if (cs.season == 0) tr("library.spec") else tr("library.season_sezon", "season" to cs.season), Modifier.weight(1f), seasonItems)
-                    SheetSelector(tr("library.seriya"), tr("library.episode_seriya", "episode" to ce.episode), Modifier.weight(1f), episodeItems)
+                    SheetSelector(tr("library.sezon"), if (currentSeason.season == 0) tr("library.spec") else tr("library.season_sezon", "season" to currentSeason.season), Modifier.weight(1f), seasonItems)
+                    SheetSelector(tr("library.seriya"), tr("library.episode_seriya", "episode" to currentEpisode.episode), Modifier.weight(1f), episodeItems)
                 }
+            }
+            if (versionChoices.size > 1) {
+                OutlineButton(tr("library.vybrat_versiyu"), Modifier.fillMaxWidth().padding(top = 12.dp)) { pickingVersion = true }
             }
 
             if (item != null) {
@@ -494,6 +521,12 @@ fun PlaySheet(
                     ) { scope.launch { store.setFavorite(item.m, !isFav) } }
                 }
             }
+        }
+    }
+    if (pickingVersion && versionChoices.size > 1) {
+        VersionSheet(item?.let(store::titleOf) ?: target.label, versionChoices, store, onDismiss = { pickingVersion = false }) {
+            pickingVersion = false
+            selectRelease(it)
         }
     }
 }
@@ -533,7 +566,7 @@ private fun StartOption(
                 Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(if (on) Sm.accent else Color(0xFF1D2638)),
+                    .background(if (on) Sm.glassFillHover else Sm.film),
                 contentAlignment = Alignment.Center
             ) {
                 icon()

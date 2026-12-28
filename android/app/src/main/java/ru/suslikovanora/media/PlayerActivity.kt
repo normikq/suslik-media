@@ -413,6 +413,7 @@ class PlayerActivity : ComponentActivity() {
             if (pending == null) {
                 lastTime = t
                 playbackPosition = t
+                if (owner.isPlaying && !buffering) watchProgress.noteAnchor(t, lengthOf(owner))
                 maybePersist(t)
             } else if (kotlin.math.abs(t - pending) <= SEEK_CONFIRM_TOLERANCE_MS ||
                        (owner.isPlaying && !buffering && lastTime != t && kotlin.math.abs(t - pending) <= 25_000L)) {
@@ -1477,6 +1478,7 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         pendingSeekPos = t
+        if (kotlin.math.abs(t - timeOf(p)) > 20_000L) watchProgress.noteAnchor(t, length, seek = true)
         p.seekTo(t)
         hasSeekedOk = true
         ended = false

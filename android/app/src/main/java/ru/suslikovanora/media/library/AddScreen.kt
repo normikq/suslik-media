@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +98,7 @@ data class PickedTorrent(val uri: Uri, val name: String, val size: Long)
  * State of the «Добавить» tab, owned by the activity: input, chosen files, history with live AllDebrid status.
  * History is saved on the device (like the site's «История поиска»); unfinished downloads resume polling on start.
  */
-class AddModel(context: Context, private val scope: CoroutineScope, private val store: LibraryStore) {
+class AddModel(context: Context, private val scope: CoroutineScope, internal val store: LibraryStore) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("add_history", Context.MODE_PRIVATE)
     var mode by mutableStateOf(0) // 0 = magnet, 1 = torrent file
@@ -294,7 +295,7 @@ private fun displayName(context: Context, uri: Uri): Pair<String, Long> {
 }
 
 @Composable
-fun AddScreen(m: AddModel, listState: LazyListState, onLogout: () -> Unit, modifier: Modifier = Modifier) {
+fun AddScreen(m: AddModel, listState: LazyListState, onLogout: () -> Unit, modifier: Modifier = Modifier, showHeader: Boolean = true) {
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         for (u in uris) {
@@ -308,7 +309,7 @@ fun AddScreen(m: AddModel, listState: LazyListState, onLogout: () -> Unit, modif
         modifier.fillMaxSize(), state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 80.dp)
     ) {
-        item(key = "header") { HeaderSlot(); Spacer(Modifier.height(16.dp)) }
+        if (showHeader) item(key = "header") { HeaderSlot(); Spacer(Modifier.height(16.dp)) }
         item(key = "panel") {
             Panel(Modifier.animateContentSize(tween(280, easing = Sm.ease))) {
                 Text(tr("add.dobavit_razdachu"), fontFamily = Unbounded, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = Color.White)
@@ -364,6 +365,23 @@ fun AddScreen(m: AddModel, listState: LazyListState, onLogout: () -> Unit, modif
                     }
                 }
                 m.status?.let { Text(it, color = if (m.statusOk) Sm.ok else Sm.bad, fontFamily = Onest, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 12.dp)) }
+            }
+        }
+        val tracked = m.history.filter { it.active }.map { it.magnetId }.toSet()
+        val otherDownloads = m.store.magnets.filter { !it.ready && it.id !in tracked }
+        if (otherDownloads.isNotEmpty()) item(key = "downloadsHead") {
+            Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("add.libraryDownloads"), fontFamily = Unbounded, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                val scope = rememberCoroutineScope()
+                RefreshButton(m.store.loading) { scope.launch { m.store.refresh() } }
+            }
+        }
+        items(otherDownloads, key = { "download:${it.id}" }) { magnet ->
+            Panel(Modifier.padding(vertical = 4.dp)) {
+                Text(magnet.name, color = Sm.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val status = ru.suslikovanora.media.core.statusRu(magnet)
+                Text(if (magnet.downloading) "$status · ${(magnet.progress * 100).toInt()}%" else status, color = Sm.muted)
+                if (magnet.canRemove) RemoveButton(magnet.downloading) { m.store.remove(magnet) }
             }
         }
         if (m.history.isNotEmpty()) item(key = "historyHead") {
