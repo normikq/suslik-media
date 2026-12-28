@@ -87,9 +87,9 @@ Item {
             if (k === "") { party.followed = ""; lastTriedKey = ""; toastKey = ""; toastTitle = "" }
             return
         }
-        if (k === party.followed) return
         // ведущий перешёл к серии этой же очереди: плеер идёт за ним сам (PartySync)
         if (player.followsRoomFile()) { toastOpen = false; return }
+        if (k === party.followed) return
         const bar = k.indexOf("|")
         const id = Number(k.substring(0, bar)), path = k.substring(bar + 1)
         if (!lib.hasFile(id, path)) {

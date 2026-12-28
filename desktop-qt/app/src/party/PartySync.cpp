@@ -166,7 +166,12 @@ void PartySync::onRoom() {
             return;
         }
         PlayerLog::write(S("[party] room episode -> %1").arg(i));
-        if (!m_party.isHost()) m_episodeNotice = tx(S("party.vklyuchaet"), {{"who", m_party.hostWho()}, {"title", m_party.fileTitle()}});
+        m_roomKey = rk;
+        if (m_party.guest()) {
+            m_episodeNotice = tx(S("party.vklyuchaet"), {{"who", m_party.hostWho()}, {"title", m_party.fileTitle()}});
+            m_party.setFollowed(rk);
+        }
+        return;
     }
     m_roomKey = rk;
 }

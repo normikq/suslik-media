@@ -180,9 +180,15 @@ private slots:
         QCOMPARE(f.player.queueState(), State::Loading);
         QCOMPARE(f.player.currentWatchKey(), key(1));
         QVERIFY(f.player.followsRoomFile());
+        QCOMPARE(party.followed(), key(1));
         QTRY_COMPARE(f.player.queueState(), State::Ready);
         QTRY_COMPARE(f.player.currentWatchKey(), key(3));
         QCOMPARE(f.player.index(), 2);
+        QCOMPARE(party.followed(), key(3));
+        f.player.close();
+        f.player.finishClose();
+        QCOMPARE(party.fileKey(), key(3));
+        QCOMPARE(party.followed(), key(3));
     }
 
     void failedQueue_data() {
@@ -225,6 +231,7 @@ private slots:
         QVERIFY(f.player.hasWatchKey(key(2)));
         QVERIFY(!f.player.hasWatchKey(key(3)));
         QVERIFY(!f.player.followsRoomFile());
+        QCOMPARE(party.followed(), key(1));
         QVERIFY(f.player.prevTitle().isEmpty());
         QVERIFY(f.player.nextEntryTitle().isEmpty());
         f.player.playNext();
