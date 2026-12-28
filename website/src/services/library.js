@@ -16,6 +16,9 @@ let libraryGen = 0;
 const STATUS_CACHE_MS = 4000;
 let statusRequest;
 let statusSnapshot;
+let statusGen = 0;
+let statusSeq = 0;
+let statusSnapshotSeq = 0;
 
 function invalidateLibraryCache() {
   libraryGen++;
@@ -47,8 +50,10 @@ function noteMagnetReady(id) {
 // that was just added for the next 20 s), and a library load after the change does not wait for that old answer.
 function libraryChanged() {
   invalidateLibraryCache();
+  statusGen++;
   statusRequest = null;
   statusSnapshot = null;
+  statusSnapshotSeq = 0;
 }
 
 // Connect downloads slot listener to library invalidation
@@ -72,19 +77,25 @@ async function fetchMagnetStatuses() {
   return statusResponse.data?.data?.magnets;
 }
 
-function getMagnetStatuses(fresh = false) {
+function getMagnetStatuses(fresh = false, { invalidateLibrary = true } = {}) {
   if (!fresh && statusSnapshot && Date.now() - statusSnapshot.at < STATUS_CACHE_MS) {
+    if (invalidateLibrary && libraryNeedsRefreshForStatuses(statusSnapshot.magnets)) invalidateLibraryCache();
     return Promise.resolve(statusSnapshot.magnets);
   }
   if (!fresh && statusRequest) return statusRequest;
+  const gen = statusGen;
+  const seq = ++statusSeq;
   const request = fetchMagnetStatuses().then(raw => {
     if (!raw || typeof raw !== "object") return null;
     const magnets = Array.isArray(raw) ? raw : [raw];
-    if (statusRequest === request) {
-      statusSnapshot = { at: Date.now(), magnets };
+    if (gen === statusGen) {
+      if (seq > statusSnapshotSeq) {
+        statusSnapshotSeq = seq;
+        statusSnapshot = { at: Date.now(), magnets };
+      }
       const states = new Map(magnets.filter(m => m?.id != null).map(m => [String(m.id), Number(m.statusCode ?? 0)]));
       cleanupFinishedDownloads(states);
-      if (!fresh && libraryNeedsRefreshForStatuses(magnets)) invalidateLibraryCache();
+      if (invalidateLibrary && libraryNeedsRefreshForStatuses(magnets)) invalidateLibraryCache();
     }
     return magnets;
   }).finally(() => {
@@ -95,7 +106,7 @@ function getMagnetStatuses(fresh = false) {
 }
 
 async function buildLibrary(gen = libraryGen) {
-  const rawMagnets = await getMagnetStatuses(true);
+  const rawMagnets = await getMagnetStatuses(true, { invalidateLibrary: false });
   const listKnown = !!rawMagnets && typeof rawMagnets === "object"; // поля нет — это не «облако пусто»
   const magnets = Array.isArray(rawMagnets) ? rawMagnets : (rawMagnets && typeof rawMagnets === "object" ? [rawMagnets] : []);
   const normalized = magnets

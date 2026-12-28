@@ -9,6 +9,7 @@ const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin, deviceId } = require("../middleware/auth");
 const { adAuth, adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
 const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy, submittedDownloadName } = require("../services/downloads");
+const { shelfOf } = require("../services/shelf");
 const { deleteMagnet } = require("../services/cleanup");
 const { getLibrary, libraryChanged, noteMagnetReady, getMagnetStatuses } = require("../services/library");
 
@@ -20,20 +21,25 @@ const metric = value => value == null || !Number.isSafeInteger(Number(value)) ||
 
 router.get("/api/downloads", requireLogin, apiLimiter, async (req, res) => {
   res.set("Cache-Control", "private, no-store");
-  const ids = new Set(ownedBy(deviceId(req, null)));
+  const dev = deviceId(req, null);
+  const owned = new Set(ownedBy(dev));
+  const shelf = shelfOf(req);
+  const ids = shelf ? new Set([...owned, ...shelf]) : owned;
   if (!ids.size) return res.json({ downloads: [] });
   try {
     const magnets = await getMagnetStatuses();
     if (!magnets) return res.status(502).json({ error: "Облачное хранилище не вернуло список раздач." });
     const downloads = [];
     for (const m of magnets) {
-      if (!ids.has(String(m?.id))) continue;
+      const idKey = String(m?.id);
+      if (!ids.has(idKey)) continue;
       const statusCode = statusCodeOf(m);
       if (statusCode === null || statusCode === 4) continue;
       downloads.push({
         id: Number(m.id), name: m.filename || m.name || `Magnet ${m.id}`, submittedName: submittedDownloadName(m.id),
         statusCode, status: m.status || "", size: metric(m.size), downloaded: metric(m.downloaded),
-        downloadSpeed: metric(m.downloadSpeed), seeders: metric(m.seeders)
+        downloadSpeed: metric(m.downloadSpeed), seeders: metric(m.seeders),
+        canManage: owned.has(idKey)
       });
     }
     return res.json({ downloads: downloads.sort((a, b) => b.id - a.id) });

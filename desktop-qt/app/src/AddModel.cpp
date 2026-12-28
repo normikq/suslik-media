@@ -22,14 +22,16 @@ qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 } // namespace
 
 void rejectIfNoVideo(Library &lib, qint64 id, std::function<void(std::optional<QString>)> done) {
+    QPointer<Library> libPtr(&lib);
     ApiClient *api = &lib.api();
-    api->get(S("/api/magnets/%1/files").arg(id), [api, id, done](const ApiResult &r) {
+    api->get(S("/api/magnets/%1/files").arg(id), [libPtr, api, id, done](const ApiResult &r) {
         if (!r.ok() || !r.json.value(S("files")).isArray()) { done(std::nullopt); return; }
         QStringList names;
         for (const auto &v : r.json.value(S("files")).toArray()) names << v.toObject().value(S("name")).toString();
         const auto rejected = TorrentInspector::rejectionForPaths(names);
         if (!rejected) { done(std::nullopt); return; }
-        api->post(S("/api/magnets/%1/cancel").arg(id), {}, [rejected, done](const ApiResult &c) {
+        api->post(S("/api/magnets/%1/cancel").arg(id), {}, [libPtr, id, rejected, done](const ApiResult &c) {
+            if (c.ok() && libPtr) libPtr->noteMagnetRemoved(id);
             done(*rejected + (c.ok() ? QString() : tx(S("add.rejected_cleanup_note"))));
         });
     });

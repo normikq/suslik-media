@@ -434,7 +434,7 @@ void Library::loadLibrary() {
                 }
                 for (auto &w : l->m_queuedRefreshWaiters) l->m_refreshWaiters.push_back(std::move(w));
                 l->m_queuedRefreshWaiters.clear();
-                l->loadLibrary();
+                if (!l->m_loading) l->loadLibrary();
             }
         } notify{this};
         if (m_auth == 0) return;
@@ -581,12 +581,21 @@ void Library::remove(qint64 id) {
     const QString path = S("/api/magnets/%1/%2").arg(id).arg(it->m.downloading() ? S("cancel") : S("delete"));
     m_api.post(path, {}, [this, id](const ApiResult &r) {
         if (!r.ok()) { emit actionFailed(ApiClient::describe(r.error)); return; }
-        m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
+        noteMagnetRemoved(id);
+    });
+}
+
+void Library::noteMagnetRemoved(qint64 id) {
+    if (id <= 0) return;
+    const auto oldSize = m_items.size();
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
+    const bool removed = m_items.size() != oldSize;
+    if (removed) {
         m_sameEditionGroups.reset();
         m_allMovieEditionGroups.reset();
-        emit magnetRemoved(id);
-        bump();
-    });
+    }
+    emit magnetRemoved(id);
+    if (removed) bump();
 }
 
 // ---- ИИ ----

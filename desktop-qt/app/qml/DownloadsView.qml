@@ -225,7 +225,7 @@ Item {
                         onClicked: view.downloads.retry(row.job.id)
                     }
                     OutlineButton {
-                        visible: !view.downloads.legacy
+                        visible: row.job.canCancel
                         enabled_: !row.job.busy
                         text: Ui.tx("library.otmenit")
                         onClicked: {

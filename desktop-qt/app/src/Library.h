@@ -95,6 +95,7 @@ public:
     Q_INVOKABLE void setFavorite(qint64 id, bool on);
     Q_INVOKABLE void setMine(qint64 id, bool on);
     Q_INVOKABLE void remove(qint64 id);
+    void noteMagnetRemoved(qint64 id);
 
     // ---- «Определить через ИИ» ----
     void askAi(const QList<qint64> &ids);

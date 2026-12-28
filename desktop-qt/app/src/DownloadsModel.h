@@ -55,7 +55,11 @@ private:
     void syncLegacy();
     void pollLegacyItems();
     void renderRows();
+    void onMagnetRemoved(qint64 id);
+    void enqueueAwaitingLibrary(qint64 id);
     void syncAwaitingLibrary(bool immediateRefresh);
+    void triggerAwaitingRefresh();
+    void onAwaitingLibraryChecked();
     void retryAwaitingLibrary();
     void change(qint64 id, bool retrying);
     QVariantMap fields(const QJsonObject &download) const;
@@ -70,10 +74,11 @@ private:
     QList<Row> m_rows;
     QJsonArray m_snapshot;
     struct Submission { QJsonObject download; QDeadlineTimer deadline; };
+    struct Awaiting { QDeadlineTimer deadline; bool seenInLibrary = false; int missingChecks = 0; };
     QHash<qint64, Submission> m_recent;
     QHash<qint64, Submission> m_observed;
     QHash<qint64, QDeadlineTimer> m_finished;
-    QHash<qint64, QDeadlineTimer> m_awaitingLibrary;
+    QHash<qint64, Awaiting> m_awaitingLibrary;
     QSet<qint64> m_cancelledIds;
     QSet<qint64> m_legacyInflight;
     QHash<qint64, QString> m_titleHints;
@@ -86,6 +91,7 @@ private:
     bool m_active = false;
     bool m_pending = false;
     bool m_refreshAfterRequest = false;
+    bool m_awaitingRefreshInflight = false;
     bool m_loaded = false;
     bool m_legacy = false;
     QString m_error;

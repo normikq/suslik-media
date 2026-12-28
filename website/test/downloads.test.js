@@ -206,3 +206,106 @@ test("Завершение загрузки сбрасывает кеш меди
   assert.equal(ready402.statusCode, 4);
   assert.equal(ready402.files.length, 1);
 });
+
+test("Чужая качающаяся раздача видна второму пользователю в /api/downloads без прав управления", async t => {
+  const userA = "d".repeat(32);
+  const userB = "e".repeat(32);
+  const magnets = [];
+  t.mock.method(axios, "post", async (url) => {
+    if (url.endsWith("/magnet/upload")) {
+      if (!magnets.length) {
+        magnets.push({ id: 505, filename: "Shared.Movie.2026.mkv", statusCode: 1, size: 1000, downloaded: 200 });
+      }
+      return { status: 200, data: { data: { magnets: [{ id: 505, name: "Shared.Movie.2026.mkv", ready: false }] } } };
+    }
+    if (url.endsWith("/magnet/status")) {
+      return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+    }
+    assert.fail(`Unexpected upstream operation ${url}`);
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    if (req.get("cookie")) req.session = { authenticated: true };
+    next();
+  });
+  app.use(routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const request = (url, dev, method = "GET", json) => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+    method,
+    headers: { cookie: `sdev=${dev}`, "content-type": "application/json" },
+    body: json ? JSON.stringify(json) : undefined
+  });
+
+  const magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Shared+Movie";
+  assert.equal((await request("/api/magnets", userA, "POST", { magnet })).status, 200);
+  assert.equal((await request("/api/magnets", userB, "POST", { magnet })).status, 200);
+
+  const dlA = await (await request("/api/downloads", userA)).json();
+  const dlB = await (await request("/api/downloads", userB)).json();
+  assert.deepEqual(dlA.downloads.map(d => [d.id, d.canManage]), [[505, true]]);
+  assert.deepEqual(dlB.downloads.map(d => [d.id, d.canManage]), [[505, false]]);
+});
+
+test("POST /api/downloads/:id/cancel с ответом 409 при завершившейся раздаче тоже сбрасывает кеш /api/library", async t => {
+  const owner = "f".repeat(32);
+  recordOwner(601, owner, "127.0.0.1");
+  const magnets = [
+    { id: 601, filename: "Action.Movie.2026.1080p.mkv", statusCode: 1, size: 1000, downloaded: 900 }
+  ];
+  t.mock.method(axios, "post", async (url, form) => {
+    if (url.endsWith("/magnet/status")) {
+      return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+    }
+    if (url.endsWith("/magnet/files")) {
+      const ids = form?.getAll?.("id[]") || [];
+      return {
+        status: 200,
+        data: {
+          data: {
+            magnets: ids.map(id => ({
+              id: Number(id),
+              files: [{ n: "Action.Movie.2026.1080p.mkv", s: 1000, l: "https://example.com/601" }]
+            }))
+          }
+        }
+      };
+    }
+    assert.fail(`Unexpected upstream operation ${url}`);
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    if (req.get("cookie")) req.session = { authenticated: true };
+    next();
+  });
+  app.use(libraryRoutes, routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const request = (url, method = "GET") => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+    method,
+    headers: { cookie: `sdev=${owner}` }
+  });
+
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const libBefore = await (await request("/api/library")).json();
+  assert.equal(libBefore.magnets.find(m => m.id === 601).statusCode, 1);
+
+  now += 1000;
+  magnets[0].statusCode = 4;
+  magnets[0].downloaded = 1000;
+  assert.equal((await request("/api/downloads/601/cancel", "POST")).status, 409);
+
+  // В пределах STATUS_CACHE_MS и LIBRARY_CACHE_MS: /api/library уже должен пересобраться
+  now += 500;
+  const libAfter = await (await request("/api/library")).json();
+  const ready601 = libAfter.magnets.find(m => m.id === 601);
+  assert.equal(ready601.statusCode, 4);
+  assert.equal(ready601.files.length, 1);
+});
