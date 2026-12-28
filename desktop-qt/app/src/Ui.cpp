@@ -8,6 +8,7 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QLocale>
 #include <QUrl>
@@ -21,6 +22,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <mmsystem.h>
 #include <psapi.h>
 #endif
 
@@ -57,6 +59,26 @@ QString Ui::size(qint64 bytes) const {
 void Ui::openUrl(const QString &url) const { QDesktopServices::openUrl(QUrl(url)); }
 void Ui::copy(const QString &text) const { QGuiApplication::clipboard()->setText(text); }
 QString Ui::paste() const { return QGuiApplication::clipboard()->text(); }
+
+void Ui::setPartyNotificationSound(bool playing) const {
+#ifdef Q_OS_WIN
+    if (!playing) {
+        PlaySoundW(nullptr, nullptr, 0);
+        return;
+    }
+
+    // Асинхронный PlaySound читает WAV из этого буфера до конца воспроизведения.
+    static const QByteArray sound = [] {
+        QFile file(QStringLiteral(":/res/sounds/party-notification.wav"));
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }();
+    if (!sound.isEmpty())
+        PlaySoundW(reinterpret_cast<LPCWSTR>(sound.constData()), nullptr,
+                   SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM);
+#else
+    Q_UNUSED(playing);
+#endif
+}
 
 QString Ui::setting(const QString &key, const QString &def) const {
     return Store::of(QStringLiteral("ui")).get(key).value_or(def);
