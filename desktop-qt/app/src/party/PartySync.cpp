@@ -144,10 +144,9 @@ void PartySync::onOpen() {
         m_watching = false;
         --m_party.watching;
         m_timer.stop();
-        // Пауза уходит до очистки фильма: плеер ещё может открыться снова.
+        // Ведущий закрыл плеер: фильм остаётся в комнате на паузе.
         if (m_party.isHost() && !m_lastKey.isEmpty() && (m_party.fileKey() == m_lastKey || (m_party.file() && m_party.file()->matches(m_lastKey, m_player.canonicalId())))) {
             if (m_party.playing()) m_party.pause(timeMs());
-            m_party.closeIfNobodyWatches();
         }
         m_party.reportWatching(false);
         m_engine.idle(*this);

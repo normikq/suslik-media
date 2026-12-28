@@ -342,10 +342,7 @@ void Party::closeUnwatchedFilm() {
 }
 
 void Party::finishPlaybackOnQuit() {
-    if (m_closeFilmTimer.isActive()) {
-        m_closeFilmTimer.stop();
-        closeUnwatchedFilm();
-    }
+    m_closeFilmTimer.stop();
     if (!m_sending && m_outbox.isEmpty()) return;
     // Keep the stream and the ordered action queue alive while the last requests leave.
     QEventLoop loop;

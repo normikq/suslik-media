@@ -188,7 +188,7 @@ private slots:
 
         if (mode == QStringLiteral("quit")) {
             party.finishPlaybackOnQuit();
-            QCOMPARE(actions, QStringList({QStringLiteral("pause"), QStringLiteral("close_file")}));
+            QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
             return;
         }
         QTRY_COMPARE_WITH_TIMEOUT(actions, QStringList({QStringLiteral("pause")}), 1000);
@@ -197,8 +197,8 @@ private slots:
             QTest::qWait(1600);
             QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
         } else {
-            QTRY_COMPARE(actions, QStringList({QStringLiteral("pause"), QStringLiteral("close_file")}));
-            QVERIFY(sinceClose.elapsed() >= 1500);
+            QTest::qWait(1600);
+            QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
         }
     }
 

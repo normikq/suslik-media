@@ -103,7 +103,6 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         Party.watching--
         Party.playerHandlingFile = null
         player?.let { engine.idle(it) }
-        if (Party.isHost && matchesRoomFilm()) Party.closeIfNobodyWatches()
     }
 
     fun hostReturned() { visible = true }
