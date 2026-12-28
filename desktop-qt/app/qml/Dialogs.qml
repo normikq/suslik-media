@@ -7,6 +7,15 @@ Item {
     property var defaultPage
     readonly property bool modalOpen: versionPicker.open || playDialog.open || aiDialog.open
     signal play(var request)
+    signal findRequested(string title)
+
+    function openWatchEntry(entry) {
+        if (entry.inLibrary && entry.magnetId) {
+            play_(entry.magnetId, entry.targetPath || "")
+        } else {
+            playDialog.showStandalone(entry)
+        }
+    }
 
     function versions(p, title, ids) { const targetPage = p || d.page || d.defaultPage; d.page = targetPage; versionPicker.page = targetPage; versionPicker.title = title; versionPicker.ids = ids; versionPicker.open = true }
     // Гость комнаты смотрит фильм ведущего: свой фильм (из поиска раздач) — только выйдя из комнаты
@@ -21,10 +30,13 @@ Item {
     }
 
     function say(text) { toast.show(text) }
+    Connections { target: historyModel; function onFailed(message) { d.say(message) } }
+    Connections { target: ratingsModel; function onFailed(message) { d.say(message) } }
 
     PlayDialog {
         id: playDialog
         onPlay: player.start(playDialog.model)
+        onFindRequested: title => d.findRequested(title)
         onChangeVersion: (title, ids) => d.versions(d.page || d.defaultPage, title, ids)
     }
     VersionPicker {

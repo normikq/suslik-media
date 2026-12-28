@@ -73,6 +73,24 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(srv.requests.size(), 0);
     }
+
+    void watchAnchorKicksAgainAfterAnActiveRequest() {
+        FakeServer srv;
+        srv.respond = [&srv](const FakeServer::Request &) {
+            return FakeServer::Response{srv.response, srv.requests.size() == 1 ? 250 : 0};
+        };
+        ApiClient api(srv.base());
+        CloudSync sync(api);
+        sync.setUserId(S("u_123"));
+        QTRY_COMPARE(srv.requests.size(), 1);
+        sync.noteWatchAnchor({S("4|film.mkv"), 6'660'000, 7'200'000, 5000});
+        sync.noteWatch(S("4|film.mkv"), 6'670'000, 7'200'000, 15000);
+
+        QTRY_COMPARE(srv.requests.size(), 2);
+        const QJsonObject body = QJsonDocument::fromJson(srv.requests.last().body).object();
+        QCOMPARE(body.value(S("watchAnchors")).toArray().first().toObject().value(S("pos")).toInteger(), 6'660'000);
+        QCOMPARE(body.value(S("watch")).toArray().first().toObject().value(S("pos")).toInteger(), 6'670'000);
+    }
 };
 
 QTEST_GUILESS_MAIN(CloudSyncTest)

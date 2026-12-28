@@ -6,11 +6,15 @@ const config = require("../config");
 const stats = require("./stats");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 const { localParts, recapWindow } = require("../utils/recap-session");
+const { all: ratingsOf } = require("./ratings");
 const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const CACHE_VERSION = 3;
+const MAX_RECAPS_PER_USER = 4;
+const MAX_RECAPS_PER_YEAR = 1024;
+const MAX_BUILD_ATTEMPTS = 3;
 const caches = new Map();
 const inflight = new Map();
 const sum = (items, select) => items.reduce((total, item) => total + select(item), 0);
@@ -275,11 +279,30 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   };
 }
 
+function trimRecaps(recaps) {
+  const counts = new Map();
+  const keys = Object.keys(recaps);
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const key = keys[i];
+    const uid = key.split("|", 1)[0];
+    const count = counts.get(uid) || 0;
+    if (count >= MAX_RECAPS_PER_USER) delete recaps[key];
+    else counts.set(uid, count + 1);
+  }
+  const retained = Object.keys(recaps);
+  for (const key of retained.slice(0, Math.max(0, retained.length - MAX_RECAPS_PER_YEAR))) delete recaps[key];
+}
+
 function cacheFor(year) {
   if (caches.has(year)) return caches.get(year);
   const file = path.join(config.STATS_DIR, `recap-cache-${year}.json`);
   const entry = { data: readJsonFile(file) };
   entry.write = makeJsonWriter(file, () => entry.data);
+  if (entry.data?.recaps) {
+    const count = Object.keys(entry.data.recaps).length;
+    trimRecaps(entry.data.recaps);
+    if (Object.keys(entry.data.recaps).length !== count) entry.write();
+  }
   caches.set(year, entry);
   return entry;
 }
@@ -297,7 +320,7 @@ async function readUserEvents(uid, name, signature, scans) {
   return events;
 }
 
-async function build(uid, year, tz, scans) {
+async function build(uid, year, tz, scans = new Map(), attempt = 1) {
   const signature = await stats.filesSignature(year);
   if (!Object.keys(signature).length) return aggregate([], uid, year, tz);
   await stats.loadCutoffs();
@@ -324,14 +347,17 @@ async function build(uid, year, tz, scans) {
   if (stats.titles.metaUpdatedAt !== titlesUpdatedAt || (stats.cutoffs.get(uid) ?? null) !== cutoff
     || JSON.stringify(await stats.filesSignature(year)) !== signatureKey
     || (stats.cutoffs.get(uid) ?? null) !== cutoff || stats.titles.metaUpdatedAt !== titlesUpdatedAt) {
-    return build(uid, year, tz, scans);
+    if (attempt < MAX_BUILD_ATTEMPTS) return build(uid, year, tz, scans, attempt + 1);
+    throw Object.assign(new Error("История обновляется. Повторите запрос чуть позже."), { status: 503 });
   }
 
   const recap = aggregate(events, uid, year, tz, cutoff ?? -Infinity);
   if (!matches(entry.data)) {
     entry.data = { version: CACHE_VERSION, generatedAt: now, titlesUpdatedAt, filesSignature: signature, recaps: {} };
   }
+  delete entry.data.recaps[key];
   entry.data.recaps[key] = { cutoff, generatedAt: now, recap };
+  trimRecaps(entry.data.recaps);
   entry.write();
   return recap;
 }
@@ -344,8 +370,15 @@ function cachedRecap(uid, year, tz, scans) {
 
 async function getRecap(uid, year, tz = null) {
   const recap = await cachedRecap(uid, year, tz);
+  const scores = [...ratingsOf(uid).values()].filter(rating =>
+    Number.isFinite(rating.ua) && localParts(rating.ua, tz || "UTC").year === year
+  );
   return {
     ...recap,
+    ratingsSummary: {
+      count: scores.length,
+      average: scores.length ? Math.round(scores.reduce((sum, rating) => sum + rating.s, 0) * 10 / scores.length) / 10 : null
+    },
     peers: recap.peers.map(({ uid: peerId, watchedSec }) => {
       const peer = getUser(peerId);
       return peer?.recap_opt_out

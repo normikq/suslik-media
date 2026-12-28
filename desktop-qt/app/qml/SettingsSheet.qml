@@ -87,6 +87,17 @@ Sheet {
             Pair { a: Ui.tx("settings.vklyucheno"); b: Ui.tx("settings.vyklyucheno"); first: prefs.discordOn; onPicked: (first) => prefs.discordOn = first }
 
             Column {
+                width: parent.width
+                visible: ratingsModel.discordAccount
+                Section { title: Ui.tx("mine_tabs.ratings"); text: Ui.tx("mine_tabs.privacy") }
+                Pair {
+                    a: Ui.tx("settings.vklyucheno"); b: Ui.tx("settings.vyklyucheno")
+                    first: ratingsModel.privateRatings
+                    onPicked: enabled => ratingsModel.setPrivate(enabled)
+                }
+            }
+
+            Column {
                 id: recapPrivacy
                 width: form.width
                 visible: recap.discordAccount

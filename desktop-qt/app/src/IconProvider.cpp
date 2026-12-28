@@ -83,8 +83,36 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         QPainterPath t = path(); t.moveTo(tx, ty); t.lineTo(tx - aw, ty - ah); t.lineTo(tx - aw * 0.7, ty); t.lineTo(tx - aw, ty + ah); t.closeSubpath(); d.fill(t);
     } else if (name == QLatin1String("funnel")) {
         poly({0.15, 0.22, 0.85, 0.22, 0.58, 0.56, 0.58, 0.82, 0.42, 0.74, 0.42, 0.56}, true, false, 1.6 * k);
+    } else if (name == QLatin1String("sort")) {
+        const double sw = 1.6 * k;
+        poly({0.13, 0.37, 0.34, 0.16, 0.55, 0.37}, false, false, sw);
+        poly({0.45, 0.63, 0.66, 0.84, 0.87, 0.63}, false, false, sw);
+        d.line(w * 0.34, h * 0.16, w * 0.34, h * 0.84, sw);
+        d.line(w * 0.66, h * 0.16, w * 0.66, h * 0.84, sw);
     } else if (name == QLatin1String("dots")) {
         for (double y : {0.28, 0.5, 0.72}) d.circle(w / 2, h * y, 1.6 * k, true);
+    } else if (name == QLatin1String("dotsH")) {
+        for (double x : {0.24, 0.5, 0.76}) d.circle(w * x, h / 2, 1.45 * k, true);
+    } else if (name == QLatin1String("trash")) {
+        const double sw = 1.5 * k;
+        d.line(w * 0.16, h * 0.26, w * 0.84, h * 0.26, sw);
+        poly({0.36, 0.26, 0.38, 0.14, 0.62, 0.14, 0.64, 0.26}, false, false, sw);
+        QPainterPath body = path();
+        body.moveTo(w * 0.24, h * 0.26);
+        body.lineTo(w * 0.29, h * 0.84);
+        body.quadTo(w * 0.30, h * 0.90, w * 0.36, h * 0.90);
+        body.lineTo(w * 0.64, h * 0.90);
+        body.quadTo(w * 0.70, h * 0.90, w * 0.71, h * 0.84);
+        body.lineTo(w * 0.76, h * 0.26);
+        d.stroke(body, sw);
+        d.line(w * 0.42, h * 0.44, w * 0.43, h * 0.74, sw);
+        d.line(w * 0.58, h * 0.44, w * 0.57, h * 0.74, sw);
+    } else if (name == QLatin1String("calendar")) {
+        const double sw = 1.5 * k;
+        rrect(w * 0.14, h * 0.22, w * 0.72, h * 0.66, w * 0.12, sw);
+        d.line(w * 0.14, h * 0.44, w * 0.86, h * 0.44, sw);
+        d.line(w * 0.34, h * 0.12, w * 0.34, h * 0.28, sw);
+        d.line(w * 0.66, h * 0.12, w * 0.66, h * 0.28, sw);
     } else if (name == QLatin1String("chevronLeft")) {
         poly({0.62, 0.22, 0.35, 0.5, 0.62, 0.78}, false, false, 1.8 * k);
     } else if (name == QLatin1String("chevronRight")) {

@@ -142,6 +142,15 @@ bool WindowMode::nativeEventFilter(const QByteArray &type, void *message, qintpt
         return p.y >= top && p.y < top + h && p.x >= rc.right - 2 * bw && p.x < rc.right - bw;
     };
     switch (msg->message) {
+    case WM_WINDOWPOSCHANGING: {
+        auto *pos = reinterpret_cast<WINDOWPOS *>(msg->lParam);
+        if (m_mini && !(pos->flags & SWP_NOSIZE)) {
+            // Qt Quick рисует кадр асинхронно. При ресайзе не переносим пиксели
+            // старого кадра: панель управления уже меняет положение.
+            pos->flags |= SWP_NOCOPYBITS;
+        }
+        return false;
+    }
     case WM_NCCALCSIZE: {
         // Qt 6.5.3 при изменении размера учитывает отрицательное поле заголовка дважды.
         // Сохраняем системные края, расширяя клиентскую область вверх ровно один раз.

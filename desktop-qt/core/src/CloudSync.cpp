@@ -4,9 +4,11 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QJsonArray>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
+#include <utility>
 
 namespace suslik::core {
 
@@ -105,12 +107,22 @@ CloudSync::CloudSync(ApiClient &api, QObject *parent) : QObject(parent), m_api(a
 CloudSync::~CloudSync() = default;
 
 void CloudSync::setUserId(const std::optional<QString> &id) {
+    if (m_user != id) m_watchAnchors.clear();
     m_user = id;
     kick();
 }
 
 void CloudSync::noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid) {
     if (WatchSync::eligible(m_user)) m_sync->noteWatch({key, pos, len, at, cid});
+}
+
+void CloudSync::noteWatchAnchor(const WatchEntry &entry) {
+    if (!WatchSync::eligible(m_user)) return;
+    QJsonObject anchor{{QStringLiteral("key"), entry.key}, {QStringLiteral("pos"), entry.pos},
+                       {QStringLiteral("len"), entry.len}, {QStringLiteral("at"), entry.at}};
+    if (entry.cid) anchor.insert(QStringLiteral("cid"), *entry.cid);
+    m_watchAnchors.insert(entry.key, anchor);
+    kick();
 }
 
 void CloudSync::noteTrack(const QString &filmKey, const std::optional<QString> &audio, const std::optional<QString> &spu,
@@ -141,7 +153,8 @@ void CloudSync::tick() {
     if (m_busy) return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     // Сразу — по kick(); своё во время просмотра — раз в 2 минуты; чужое — раз в 5 минут
-    const bool due = m_kicked || (m_sync->hasPending() && now - m_lastPush > 2 * 60000LL) || now - m_lastPull > 5 * 60000LL;
+    const bool due = m_kicked || !m_watchAnchors.isEmpty() ||
+                     (m_sync->hasPending() && now - m_lastPush > 2 * 60000LL) || now - m_lastPull > 5 * 60000LL;
     m_kicked = false;
     if (!due || !WatchSync::eligible(m_user)) return;
     // Отсчёт двух минут — от раунда, который правда отправил своё: раунд «за чужим» без своих изменений
@@ -151,29 +164,46 @@ void CloudSync::tick() {
     round(*m_user, 0, 0, now);
 }
 
-void CloudSync::round(const QString &user, int rounds, int changedSoFar, qint64 startedAt) {
-    const WatchSync::Sent sent = m_sync->request(user);
+void CloudSync::round(const QString &user, int rounds, int changedSoFar, qint64 startedAt, bool pushedWatch) {
+    WatchSync::Sent sent = m_sync->request(user);
+    QJsonArray anchors;
+    for (const QJsonObject &anchor : std::as_const(m_watchAnchors)) {
+        anchors.append(anchor);
+        if (anchors.size() >= WatchSync::BATCH) break;
+    }
+    if (!anchors.isEmpty()) sent.body.insert(QStringLiteral("watchAnchors"), anchors);
     // ответ приходит от ApiClient: он живёт дольше синхронизации
     QPointer<CloudSync> self(this);
-    m_api.post(QString::fromLatin1(WatchSync::PATH), sent.body, [this, self, sent, user, rounds, changedSoFar, startedAt](const ApiResult &r) {
+    m_api.post(QString::fromLatin1(WatchSync::PATH), sent.body, [this, self, sent, anchors, user, rounds, changedSoFar, startedAt, pushedWatch](const ApiResult &r) {
         if (!self) return;
         if (!r.ok()) {
             emit log(QStringLiteral("[sync] failed: ") + r.error.message);
             m_lastPull = startedAt - 4 * 60000LL; // повтор через минуту, а не через пять
             m_busy = false;
+            if (m_kicked) kick();
+            if (m_user == user && (pushedWatch || changedSoFar > 0)) emit watchSynchronized();
             return;
+        }
+        if (m_user == user) {
+            for (const QJsonValue &value : anchors) {
+                const QJsonObject anchor = value.toObject();
+                const QString key = anchor.value(QStringLiteral("key")).toString();
+                if (m_watchAnchors.value(key) == anchor) m_watchAnchors.remove(key);
+            }
         }
         const int changed = changedSoFar + m_sync->onResponse(sent, r.json);
         if (sent.more && rounds + 1 < 20 && m_user == user) {
-            round(user, rounds + 1, changed, startedAt);
+            round(user, rounds + 1, changed, startedAt, pushedWatch || !sent.watch.isEmpty());
             return;
         }
         m_lastPull = startedAt;
         m_busy = false;
+        if (m_kicked || !m_watchAnchors.isEmpty()) kick();
         if (changed > 0) {
             emit log(QStringLiteral("[sync] %1 entries from other devices").arg(changed));
             emit this->changed(changed);
         }
+        if (m_user == user && (pushedWatch || !sent.watch.isEmpty() || changed > 0)) emit watchSynchronized();
     });
 }
 

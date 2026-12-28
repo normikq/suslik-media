@@ -249,6 +249,7 @@ signals:
     void flashed(const QString &text);
     /// Плеер закрылся (окно убирает экран плеера).
     void closed();
+    void ratePromptRequested(const QString &tid, const QString &title);
     /// Выбор после перемотки: внешний мир (SMTC) обновляет полосу.
     void seeked();
 
@@ -277,6 +278,8 @@ private:
     void fetchSubtitles(quint64 gen, const QStringList &urls, const QString &videoUrl);
     void doSeek(qint64 t);
     void savePos(qint64 t, qint64 len, int i = -1);
+    void syncWatchAnchor(qint64 t);
+    bool canMirrorWatch(const QString &key) const;
     qint64 savedPos(int i) const;
     QString watchKey(int i = -1) const;
     QString titleKey() const;
@@ -326,6 +329,7 @@ private:
     std::optional<core::CustomTrack> m_preview;
     QList<core::CustomTrack> m_variantCustom;
     QString m_poster;
+    QString m_rateKey, m_rateTitle;
     QList<Entry> m_queue;
     QHash<int, Sides> m_sidecars;
     QHash<int, QList<std::function<void(const Sides &)>>> m_sidecarWaiters;

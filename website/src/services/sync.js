@@ -2,6 +2,8 @@
 
 const config = require("../config");
 const stats = require("./stats");
+const history = require("./history");
+const { watchIdentity } = require("./watch-titles");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 
 // ---- Синхронизация просмотра по аккаунту Discord ---------------------------------------------------------------
@@ -104,15 +106,16 @@ function touch(d, key, now) {
 }
 
 /**
- * Принять записи клиента. body: { watch: [{ key, pos, len, at }], tracks: [{ key, audio, spu, sidecar, at }] }.
+ * Принять записи клиента. watchAnchors имеют те же поля, что watch, и задают только точку отсчёта истории.
  * Побеждает запись с более поздним `at` (время клиента, но не позже, чем сейчас на сервере). Старше срока — не принимаются.
  * Возвращает { watch, tracks } — сколько записей принято.
  */
 function apply(owner, body, now = Date.now(), meta) {
   if (!OWNER_RE.test(String(owner || ""))) return { watch: 0, tracks: 0 };
   const watch = Array.isArray(body?.watch) ? body.watch.slice(0, MAX_BATCH) : [];
+  const watchAnchors = Array.isArray(body?.watchAnchors) ? body.watchAnchors.slice(0, MAX_BATCH) : [];
   const tracks = Array.isArray(body?.tracks) ? body.tracks.slice(0, MAX_BATCH) : [];
-  if (!watch.length && !tracks.length) return { watch: 0, tracks: 0 };
+  if (!watch.length && !watchAnchors.length && !tracks.length) return { watch: 0, tracks: 0 };
   const d = bucket(owner, true, now);
   const oldest = now - idleMs();
   let nw = 0;
@@ -145,6 +148,18 @@ function apply(owner, body, now = Date.now(), meta) {
     if (stats.canRecord(owner) && rawCid) stats.identify({ magnetId: key.slice(1), cid: rawCid });
     nt++;
   }
+  // Точка отсчёта может прийти вместе с прогрессом, накопленным за предыдущий сетевой запрос.
+  for (const it of watchAnchors) {
+    const key = typeof it?.key === "string" ? it.key : "";
+    const pos = num(it?.pos);
+    const len = num(it?.len) ?? 0;
+    const at = Math.min(num(it?.at) ?? 0, now);
+    if (!WATCH_KEY_RE.test(key) || pos === null || at <= 0 || at < oldest) continue;
+    const old = d.w.get(key);
+    if (old && old.a >= at) continue;
+    const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : old?.cid;
+    history.onWatchProgress(owner, key, old, { p: pos, l: len, a: at, c: now, cid, anchor: true });
+  }
   d.ci = null;
   for (const it of watch) {
     const key = typeof it?.key === "string" ? it.key : "";
@@ -156,11 +171,13 @@ function apply(owner, body, now = Date.now(), meta) {
     at = Math.min(at, now);
     if (at < oldest) continue;
     const old = d.w.get(key);
-    if (old && old.a > at) continue;
+    if (old && (old.a > at || (old.reset && old.a === at))) continue;
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
     d.w.set(key, next);
-    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), meta);
+    const identity = watchIdentity(key, next.cid);
+    history.onWatchProgress(owner, key, old, next, identity);
+    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid });
     touch(d, "m" + m[1], now);
     touch(d, "*", now);
     nw++;
@@ -243,6 +260,30 @@ function lookup(owner, q = {}) {
   return { progress: getProgress(owner, key, cid), trackChoice: getTracks(owner, trackKey, cid) };
 }
 
+// Keep a newer zero position so already synced clients can replace their local
+// resume markers and older pushes cannot restore a position after unmarking.
+function resetWatch(owner, tid, fileKey, season, episode, at = Date.now()) {
+  const data = users.get(owner);
+  if (!data) return;
+  const { roomFileTid, episodeOf } = require("./watch-titles");
+  let updated = false;
+  for (const [key, value] of data.w) {
+    const sameFile = key === fileKey;
+    if (!sameFile && roomFileTid({ key, canonical_id: value.cid }) !== tid) continue;
+    if (!sameFile && episode != null) {
+      const unit = episodeOf(key.slice(key.indexOf("|") + 1));
+      if (unit?.episode !== episode || (unit.season ?? 1) !== (season ?? 1)) continue;
+    }
+    Object.assign(value, { p: 0, a: at, c: at, u: at, reset: true });
+    updated = true;
+  }
+  if (updated) {
+    bucket(owner, true, at);
+    data.ci = null;
+    persist();
+  }
+}
+
 /** Удалить всё, чем не пользовались дольше срока. Возвращает, сколько записей удалено. */
 function sweep(now = Date.now()) {
   const oldest = now - idleMs();
@@ -289,6 +330,7 @@ module.exports = {
   getTracks,
   lookup,
   sweep,
+  resetWatch,
   dropMagnet,
   OWNER_RE,
   _reset

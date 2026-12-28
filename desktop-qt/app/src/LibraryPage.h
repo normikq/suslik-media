@@ -2,11 +2,26 @@
 #include "Library.h"
 
 #include <QObject>
+#include <QAbstractListModel>
 #include <QVariantList>
 
 /// Страница медиатеки («Главная» или «Моя медиатека»): поиск, категория, сортировка, вид, «только готовые», страницы;
 /// плитки и баннер «Продолжить просмотр» готовыми данными для QML. Логика — LibraryView.kt.
 namespace suslik::app {
+
+class LibraryTiles : public QAbstractListModel {
+public:
+    using QAbstractListModel::QAbstractListModel;
+
+    int rowCount(const QModelIndex &parent = {}) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    void update(QList<QVariantMap> tiles);
+
+private:
+    static constexpr int TileRole = Qt::UserRole + 1;
+    QList<QVariantMap> m_tiles;
+};
 
 class LibraryPage : public QObject {
     Q_OBJECT
@@ -24,7 +39,7 @@ class LibraryPage : public QObject {
     Q_PROPERTY(int pageCount READ pageCount NOTIFY resultChanged)
     Q_PROPERTY(int total READ total NOTIFY resultChanged)
     Q_PROPERTY(bool emptyMine READ emptyMine NOTIFY resultChanged)
-    Q_PROPERTY(QVariantList tiles READ tiles NOTIFY resultChanged)
+    Q_PROPERTY(QAbstractItemModel *tiles READ tiles CONSTANT)
     /// Номера страниц для «‹ 1 2 … 9 ›» (−1 — многоточие).
     Q_PROPERTY(QVariantList pageNumbers READ pageNumbers NOTIFY resultChanged)
     /// «Продолжить просмотр»: до 4 фильмов, первым — смотренный последним.
@@ -52,7 +67,7 @@ public:
     int pageCount() const { return m_pageCount; }
     int total() const { return m_total; }
     bool emptyMine() const { return m_emptyMine; }
-    QVariantList tiles() const { return m_tiles; }
+    QAbstractItemModel *tiles() { return &m_tiles; }
     QVariantList pageNumbers() const { return m_pageNumbers; }
     QVariantList continueEntries() const { return m_continue; }
 
@@ -99,7 +114,8 @@ private:
     int m_pageCount = 1, m_total = 0;
     bool m_emptyMine = false;
     bool m_queued = false;
-    QVariantList m_tiles, m_pageNumbers, m_continue;
+    LibraryTiles m_tiles;
+    QVariantList m_pageNumbers, m_continue;
     QHash<qint64, QList<LibraryItem>> m_versionsOf;
     QHash<qint64, std::pair<int, int>> m_season; // id → (сезон, серия), выбранные в меню
 };

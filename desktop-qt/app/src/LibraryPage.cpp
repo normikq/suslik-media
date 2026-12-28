@@ -141,7 +141,53 @@ QStringList collapseTags(const QStringList &all) {
     return out;
 }
 
-LibraryPage::LibraryPage(QObject *parent) : QObject(parent) {}
+int LibraryTiles::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : int(m_tiles.size());
+}
+
+QVariant LibraryTiles::data(const QModelIndex &index, int role) const {
+    if (role != TileRole || !checkIndex(index, CheckIndexOption::IndexIsValid)) return {};
+    return m_tiles.at(index.row());
+}
+
+QHash<int, QByteArray> LibraryTiles::roleNames() const {
+    return {{TileRole, "film"}};
+}
+
+void LibraryTiles::update(QList<QVariantMap> tiles) {
+    const auto idOf = [](const QVariantMap &tile) { return tile.value(S("id")).toLongLong(); };
+    QSet<qint64> ids;
+    for (const auto &tile : std::as_const(tiles)) ids.insert(idOf(tile));
+    for (int row = int(m_tiles.size()) - 1; row >= 0; --row) {
+        if (ids.contains(idOf(m_tiles[row]))) continue;
+        beginRemoveRows({}, row, row);
+        m_tiles.removeAt(row);
+        endRemoveRows();
+    }
+
+    for (int row = 0; row < tiles.size(); ++row) {
+        const auto id = idOf(tiles[row]);
+        int old = row;
+        while (old < m_tiles.size() && idOf(m_tiles[old]) != id) ++old;
+        if (old == m_tiles.size()) {
+            beginInsertRows({}, row, row);
+            m_tiles.insert(row, std::move(tiles[row]));
+            endInsertRows();
+        } else {
+            if (old != row) {
+                beginMoveRows({}, old, old, {}, row);
+                m_tiles.move(old, row);
+                endMoveRows();
+            }
+            if (m_tiles[row] != tiles[row]) {
+                m_tiles[row] = std::move(tiles[row]);
+                emit dataChanged(index(row), index(row), {TileRole});
+            }
+        }
+    }
+}
+
+LibraryPage::LibraryPage(QObject *parent) : QObject(parent), m_tiles(this) {}
 
 void LibraryPage::setLibrary(Library *l) {
     if (m_lib == l) return;
@@ -311,7 +357,9 @@ void LibraryPage::rebuild() {
         if (m_category != 0 && int(m_lib->category(i)) != m_category) continue;
         list << i;
     }
-    m_emptyMine = m_mine && list.isEmpty();
+    m_emptyMine = m_mine && std::none_of(all.cbegin(), all.cend(), [](const LibraryItem &item) {
+        return item.m.mine && item.m.ready();
+    });
     // избранные первыми, дальше по выбранному порядку
     QHash<qint64, QString> titles;
     if (m_sortBy == 0)
@@ -459,9 +507,10 @@ void LibraryPage::rebuild() {
         }
     }
     // Баннеры первого экрана получают очередь сетевых запросов раньше плиток.
-    m_tiles.clear();
+    QList<QVariantMap> tiles;
     for (int i = m_page * pageSize; i < std::min<int>(m_total, (m_page + 1) * pageSize); ++i)
-        m_tiles << tileOf(shown[i], m_versionsOf.value(shown[i].m.id));
+        tiles << tileOf(shown[i], m_versionsOf.value(shown[i].m.id));
+    m_tiles.update(std::move(tiles));
     emit resultChanged();
 }
 

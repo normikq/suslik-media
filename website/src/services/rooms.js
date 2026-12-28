@@ -3,6 +3,10 @@
 const crypto = require("crypto");
 const variantOffsets = require("./variant-offsets");
 const stats = require("./stats");
+const history = require("./history");
+const ratings = require("./ratings");
+const { getUser } = require("./users");
+const { roomFileTid, episodeOf } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -191,6 +195,45 @@ function getRoom(roomId) {
   return r;
 }
 
+function participantsOf(room) {
+  return new Set([...room.members.values(), ...room.watchers.values()].map(member => member.id));
+}
+
+function watchActivity(room) {
+  const visible = [...participantsOf(room)].sort().map(getUser)
+    .filter(user => user && history.OWNER_RE.test(user.id) && user.role !== "denied" && !user.ratings_private);
+  function movie(file) {
+    if (!file) return null;
+    const tid = roomFileTid(file);
+    const episode = episodeOf(file.key.slice(file.key.indexOf("|") + 1));
+    const viewers = [];
+    if (tid) for (const user of visible) {
+      const item = history.get(user.id, tid);
+      const watched = item?.kind === "tv" && episode ? item.episodes[history.episodeKey(episode.season, episode.episode)] : item;
+      const completed = Boolean(watched?.completed);
+      const score = ratings.get(user.id, tid)?.s ?? null;
+      if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
+    }
+    return { key: file.key, name: file.name, viewers };
+  }
+  return { current: movie(room.file), candidates: room.candidates.map(movie) };
+}
+
+function sendWatchActivity(room) {
+  broadcast(room.id, "watch_activity", watchActivity(room));
+}
+
+function refreshWatchActivity(uid, tid) {
+  for (const room of rooms.values()) {
+    if (uid && !participantsOf(room).has(uid)) continue;
+    if (tid && ![room.file, ...room.candidates].some(file => roomFileTid(file) === tid)) continue;
+    sendWatchActivity(room);
+  }
+}
+
+history.onChange(refreshWatchActivity);
+ratings.onChange((tid, uid) => refreshWatchActivity(uid, tid));
+
 function getRoomPublicData(room) {
   return {
     id: room.id,
@@ -206,6 +249,7 @@ function getRoomPublicData(room) {
     },
     members: Array.from(room.members.values()).map(publicMember),
     member_count: room.members.size,
+    watch_activity: watchActivity(room),
     variant_offsets: variantOffsetsOf(room),
     // Экран кинотеатра ведущего в Cyberpunk (cinema/, действие screen): только у комнаты, где им поделились
     ...(room.screen ? { screen: room.screen } : {}),
@@ -526,6 +570,7 @@ function joinRoom(roomId, user, clientId = null) {
 
   if (!existing) {
     broadcast(roomId, "member_joined", { member: publicMember(member), total: room.members.size });
+    if (!hostChanged) sendWatchActivity(room);
   }
   if (hostChanged) {
     broadcast(roomId, "state_changed", getRoomPublicData(room));
@@ -679,6 +724,7 @@ function leaveRoom(roomId, clientId, force = false) {
         room.host_client_id = null;
       }
       broadcast(roomId, "member_left", { key: clientKey(clientId), total: room.members.size });
+      sendWatchActivity(room);
       if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
       noteHostAbsence(room);
       pauseIfEmpty(room);
@@ -1091,6 +1137,7 @@ function allVoted(room) {
 
 function activityChanged(room) {
   broadcast(room.id, "activity_changed", { ...activityPublicData(room), host_id: room.host_id, host_name: room.host_name });
+  sendWatchActivity(room);
 }
 
 // Открыт поток событий Activity: человек «у пульта». Возвращает функцию «ушёл» (можно звать сколько угодно раз)

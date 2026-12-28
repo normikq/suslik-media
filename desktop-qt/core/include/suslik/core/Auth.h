@@ -15,6 +15,7 @@ struct UserProfile {
     QString role;
     std::optional<QString> avatarUrl;
     bool recapOptOut = false;
+    bool ratingsPrivate = false;
 
     bool isAdmin() const { return role == QLatin1String("admin"); }
     bool isShared() const { return id == QLatin1String(SHARED_ID); }

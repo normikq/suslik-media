@@ -90,6 +90,16 @@ void ApiClient::post(const QString &path, const QJsonObject &body, Callback cb) 
     run(req, "POST", QJsonDocument(body).toJson(QJsonDocument::Compact), Mode::Json, std::move(cb));
 }
 
+void ApiClient::put(const QString &path, const QJsonObject &body, Callback cb) {
+    auto req = request(path);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    run(req, "PUT", QJsonDocument(body).toJson(QJsonDocument::Compact), Mode::Json, std::move(cb));
+}
+
+void ApiClient::del(const QString &path, Callback cb) {
+    run(request(path), "DELETE", {}, Mode::Json, std::move(cb));
+}
+
 void ApiClient::getIfChanged(const QString &path, const std::optional<QString> &etag, Callback cb) {
     QNetworkRequest req = request(path);
     if (etag) req.setRawHeader("If-None-Match", etag->toUtf8());

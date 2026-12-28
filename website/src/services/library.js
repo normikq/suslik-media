@@ -2,7 +2,8 @@
 
 const axios = require("axios");
 const config = require("../config");
-const stats = require("./stats");
+const { identify, resolveTid, releaseYear } = require("./titles");
+const { videoFiles, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
@@ -91,16 +92,34 @@ async function buildLibrary(gen = libraryGen) {
   let cacheChanged = false;
 
   for (const m of normalized) {
-    if (stats.enabled && m.name !== `Magnet ${m.id}`) stats.identify({ magnetId: m.id, name: m.name });
-    if (isReady(m) && treeCache.has(m.id)) {
-      m.files = treeCache.get(m.id);
-      continue;
-    }
-    m.files = fetched.get(m.id) || [];
-    if (isReady(m) && m.files.length) {
+    const cached = isReady(m) && treeCache.get(m.id);
+    m.files = cached || fetched.get(m.id) || [];
+    if (!cached && isReady(m) && m.files.length) {
       treeCache.set(m.id, m.files);
       cacheChanged = true;
     }
+    const ai = require("./aititle").resultFor(m.id);
+    const collection = collectionOf(m, ai);
+    const name = m.name === `Magnet ${m.id}` ? null : m.name;
+    let cid = null;
+    let year = null;
+    if (!collection) {
+      cid = ai?.status === "accepted" ? ai.canonical_id : null;
+      const mainVideo = videoFiles(m.files).reduce(
+        (best, file) => (!best || (Number(file.size) || 0) > (Number(best.size) || 0) ? file : best),
+        null
+      );
+      const mainName = mainVideo?.path ? mainVideo.path.split(/[/\\]/).at(-1) : mainVideo?.name;
+      year = (ai?.status === "accepted" ? ai.year : null)
+        || releaseYear(mainName)
+        || releaseYear(name)
+        || releaseYear(mainVideo?.path);
+    }
+    m.tid = resolveTid(identify({
+      magnetId: m.id, cid, name, kind: releaseKind(m, ai), year,
+      trustedYear: ai?.status === "accepted" && ai.kind === "movie" ? Number(ai.year) : null,
+      skipRaw: collection
+    }));
   }
 
   // Forget trees of magnets that were deleted from the account.
@@ -164,9 +183,41 @@ async function getLibrary() {
   }
 }
 
+async function getCachedLibrary() {
+  const now = Date.now();
+  if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
+    return { data: libraryFresh.data, stale: false };
+  }
+  if (libraryLastGood) {
+    if (!libraryFresh || libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_CACHE_MS) {
+      startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
+    }
+    return { data: libraryLastGood, stale: libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_STALE_MS };
+  }
+  return getLibrary();
+}
+
+function watchMagnet(id) {
+  id = Number(id);
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  return libraryLastGood?.magnets.find(magnet => magnet.id === id)
+    || (treeCache.has(id) ? { id, files: treeCache.get(id) } : null);
+}
+
+function magnetTid(magnet, ai) {
+  const key = "magnet:" + magnet.id;
+  const resolved = resolveTid(key);
+  // An accepted title can replace an alias after the library snapshot was built.
+  if (resolved !== key || (ai?.status === "accepted" && ai.canonical_id && ai.kind !== "collection")) return resolved;
+  return resolveTid(magnet.tid || key);
+}
+
 module.exports = {
+  watchMagnet,
+  magnetTid,
   libraryChanged,
   buildLibrary,
   getLibrary,
+  getCachedLibrary,
   getMagnetStatuses
 };

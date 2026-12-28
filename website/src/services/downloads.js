@@ -11,7 +11,7 @@ const stats = require("./stats");
 // This is process-local; use a shared store if running multiple Node workers/instances.
 const MAX_ACTIVE_DOWNLOADS_PER_IP = 2;
 const activeDownloadsByIp = new Map(); // ip -> { ids: Set<string>, pending: number }
-const downloadOwnerById = new Map(); // magnet id -> ip
+const slotKeysByDownloadId = new Map(); // magnet id -> Set of IPs or Discord user IDs
 
 // ---- Владелец раздачи ------------------------------------------------------------------------
 // Кто добавил magnet/torrent в библиотеку, тот один и может его удалить/отменить. Устройство определяется
@@ -138,13 +138,14 @@ function cleanupIpState(ip, state) {
 
 function releaseTrackedDownload(id) {
   const key = String(id);
-  const ip = downloadOwnerById.get(key);
-  if (!ip) return;
-  downloadOwnerById.delete(key);
-  const state = activeDownloadsByIp.get(ip);
-  if (state) {
+  const slotKeys = slotKeysByDownloadId.get(key);
+  if (!slotKeys) return;
+  slotKeysByDownloadId.delete(key);
+  for (const slotKey of slotKeys) {
+    const state = activeDownloadsByIp.get(slotKey);
+    if (!state) continue;
     state.ids.delete(key);
-    cleanupIpState(ip, state);
+    cleanupIpState(slotKey, state);
   }
 }
 
@@ -175,7 +176,8 @@ function reserveDownloadSlot(req, res) {
       if (!ready && id !== undefined && id !== null) {
         const key = String(id);
         state.ids.add(key);
-        downloadOwnerById.set(key, slotKey);
+        if (!slotKeysByDownloadId.has(key)) slotKeysByDownloadId.set(key, new Set());
+        slotKeysByDownloadId.get(key).add(slotKey);
       }
       cleanupIpState(slotKey, state);
     },
@@ -189,7 +191,7 @@ function reserveDownloadSlot(req, res) {
 }
 
 function cleanupFinishedDownloads(states) {
-  for (const id of [...downloadOwnerById.keys()]) {
+  for (const id of [...slotKeysByDownloadId.keys()]) {
     if (!states.has(id) || states.get(id) >= 4) releaseTrackedDownload(id);
   }
 }

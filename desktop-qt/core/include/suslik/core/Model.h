@@ -57,6 +57,8 @@ struct Magnet {
     std::optional<AiTitle> aiTitle;
     bool canAiTitle = false; ///< этот пользователь добавил готовую раздачу (или админ)
 
+    QString tid;
+
     bool ready() const { return statusCode == 4; }
     bool downloading() const { return statusCode < 4; }
     bool failed() const { return statusCode >= 5; }

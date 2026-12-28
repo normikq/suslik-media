@@ -115,8 +115,8 @@ suslik-media/
 | `search.js` | мета-поиск торрентов по трекерам (через Prowlarr/Jackett и др.), единый формат результатов |
 | `search-ru.js` | парсеры русских трекеров (rutor, rutracker, kinozal, NNM-Club), кодировка windows-1251 |
 | `classify.js` | определяет тип раздачи по названию/категориям: сериал, фильм, «другое» |
-| `public/index.html` | сам сайт: одна страница с HTML, CSS и JS внутри |
-| `public/redesign.css`, `redesign.js`, `home.js`, `searchcore.js`, `i18n.js` | оформление, баннер и боковая панель, разбор раздач в поиске, строки |
+| `public/index.html`, `portal.css`, `portal.js` | загрузка приложений, управление сессиями и подключение по коду |
+| `public/activity/` | совместный просмотр в Discord Activity |
 | `scripts/check.js` | проверка синтаксиса всего JS (`src/`, скрипты, встроенный JS страницы) (`npm run check`) |
 | `test/` | модульные тесты (`npm test`) |
 | `NGINX-MIRROR.md` | как настроить nginx, чтобы он сам отдавал видео |
@@ -334,7 +334,7 @@ C++20 и Qt 6 (QML), только Windows; с 3.0.0 заменяет Kotlin-ве
 | поиск торрентов (трекеры) | сервер: `website/search.js`, `search-ru.js`; экраны — `SearchScreen.kt` / `qml/SearchView.qml` + `SearchModel` |
 | вход, сессии, пароль | `website/src/routes/auth.js`, `src/middleware/auth.js` + `LoginScreen.kt` / `qml/LoginView.qml` |
 | ссылки зеркала, подпись, срок | `website/src/routes/mirror.js`, `src/services/mirror.js`; nginx — `NGINX-MIRROR.md` |
-| сам сайт | `website/public/index.html` (+ `redesign.css/js`) |
+| сайт загрузок и сессий | `website/public/index.html`, `portal.css`, `portal.js` |
 | обновления и каналы | сервер `website/src/routes/updates.js`, приложения — Android `Updater.kt`, ПК `app/src/Updater.cpp`; workflows |
 | тексты «Что нового» | `android/app/src/main/assets/changelog.json`, `desktop-qt/resources/changelog.json`, `tizen/js/changelog.js` |
 | совместный просмотр | ядро `android/core/.../party/` и `desktop-qt/core/src/Party.cpp`, ПК `app/src/party/`, Android `party/Party.kt`, сервер `website/src/routes/rooms.js`, Tizen `js/party*.js` |
@@ -357,6 +357,7 @@ C++20 и Qt 6 (QML), только Windows; с 3.0.0 заменяет Kotlin-ве
 - **Windows**: `desktop-qt/resources/strings/ru.json`, доступ через `tx(key, ...)` (`core/Strings`, в QML — `Ui.tx`).
 - **Android**: `android/app/src/main/assets/strings/ru.json`, доступ через `tr(key, ...)` (`Strings.kt`).
 - **Samsung Smart TV (Tizen)**: `tizen/locales/ru.json`, модуль `tizen/js/i18n.js` (`tr()` и декларативные атрибуты `data-i18n`).
-- **Веб-интерфейс**: `website/public/locales/ru.json`, модуль `website/public/i18n.js` (`window.tr`, декларативные атрибуты `data-i18n`).
+- **Веб-интерфейс**: `website/public/index.html` и `website/public/portal.js`.
+- **Discord Activity**: `website/public/activity/ru.json` и `website/public/activity/activity.js`.
 
 Строки ориентированы на пользователя (понятные объяснения без технического жаргона) и не содержат прямых упоминаний сторонних сервисов (AllDebrid).

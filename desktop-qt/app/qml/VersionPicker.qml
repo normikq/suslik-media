@@ -7,7 +7,7 @@ Sheet {
     property var page
     property string title
     property var ids: []
-    readonly property var sections: open && page ? (lib.version, page.versionRows(ids, seriesModel ? seriesModel.seasonNumber() : -1, seriesModel ? seriesModel.episodeNumber() : -1)) : []
+    readonly property var sections: open && page ? (lib.version, page.versionRows(ids, seriesModel ? seriesModel.seasonNumber : -1, seriesModel ? seriesModel.episodeNumber : -1)) : []
     maxWidth: 612
     onDismissed: open = false
 

@@ -329,6 +329,15 @@ Column {
                     wrapMode: Text.Wrap
                     font.family: Theme.onest; font.pixelSize: 13
                 }
+                Text {
+                    visible: film.hasFilm && !!party.currentWatchNotes
+                    width: parent.width
+                    text: party.currentWatchNotes
+                    textFormat: Text.PlainText
+                    color: Theme.muted
+                    wrapMode: Text.Wrap
+                    font.family: Theme.onest; font.pixelSize: 13
+                }
                 Flow {
                     visible: film.hasFilm || party.isHost
                     width: parent.width
@@ -372,6 +381,24 @@ Column {
                 width: parent.width - 32
                 spacing: 7
 
+                Column {
+                    width: parent.width
+                    visible: party.candidateWatchNotes.length > 0
+                    spacing: 5
+                    Text { text: Ui.tx("mine_tabs.candidates"); color: Theme.text; font.family: Theme.onest; font.pixelSize: 16 }
+                    Repeater {
+                        model: party.candidateWatchNotes
+                        Text {
+                            required property var modelData
+                            width: people.width
+                            text: modelData.name + (modelData.notes ? " · " + modelData.notes : "")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.muted
+                            font.family: Theme.onest
+                        }
+                    }
+                }
                 RowLayout {
                     width: parent.width
                     Text {

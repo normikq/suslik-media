@@ -1,0 +1,313 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-history-"));
+process.env.STATS_ENABLED = "false";
+process.env.TMDB_API_KEY = "test-tmdb-key";
+
+const config = require("../src/config");
+const releaseName = "Пылающий.2018.Dub.1080p.BluRay. .x264.mkv";
+fs.writeFileSync(path.join(config.STATS_DIR, "titles.json"), JSON.stringify({
+  items: {
+    "magnet:110": { title: releaseName, kind: "movie", year: 2018, updatedAt: 0 },
+    "tmdb:movie:111": { title: "Blade Runner 2049", kind: "movie", year: 2017, updatedAt: 1 }
+  }
+}));
+const stats = require("../src/services/stats");
+const titles = require("../src/services/titles");
+const history = require("../src/services/history");
+const { metadata } = require("../src/routes/watch-common");
+const sync = require("../src/services/sync");
+const cleanup = require("../src/services/cleanup");
+const { treeCache } = require("../src/services/alldebrid");
+const { searchPoster } = require("../src/services/posters");
+
+const now = Date.UTC(2026, 0, 1);
+const len = 6_000_000;
+function send(uid, key, pos, at, cid, length = len) {
+  sync.apply(uid, { watch: [{ key, pos, len: length, at, cid }] }, at);
+}
+
+test("history records the first normal sync, keeps metadata after cleanup and works with stats disabled", () => {
+  const uid = "u_1";
+  assert.equal(stats.enabled, false);
+  assert.ok(fs.existsSync(config.STATS_DIR));
+  send(uid, "101|Northern.Lights.2024.1080p.mkv", 120_000, now);
+  const item = history.get(uid, "magnet:101");
+  assert.equal(item.watchedSec, 120);
+  assert.equal(titles.titles.items[item.tid].year, 2024);
+  cleanup.forget(101);
+  assert.equal(history.get(uid, item.tid), item);
+  assert.equal(titles.titles.items[item.tid].title, "Northern Lights");
+});
+
+test("history cleans provisional titles from new releases and saved metadata", () => {
+  const tid = "magnet:112";
+  titles.snapshot(tid, { name: releaseName, kind: "movie" });
+  assert.deepEqual(titles.titles.items[tid], { title: "Пылающий", kind: "movie", year: 2018, updatedAt: 0 });
+
+  titles.snapshot("magnet:113", { name: "Northern_Lights.Dub.WEB-DL.x264.mkv" });
+  assert.equal(titles.titles.items["magnet:113"].title, "Northern Lights");
+
+  const legacy = metadata("magnet:110");
+  assert.equal(legacy.title, "Пылающий");
+  assert.equal(legacy.year, 2018);
+  assert.equal(titles.titles.items["magnet:110"].title, releaseName);
+  assert.equal(metadata("tmdb:movie:111").title, "Blade Runner 2049");
+
+  assert.equal(titles.releaseYear("Blade Runner 2099"), null);
+  assert.equal(titles.releaseYear("Blade Runner 2099 (2026)"), 2026);
+  assert.equal(titles.releaseYear("Blade Runner 2049 (2017)"), 2017);
+  assert.equal(titles.fallbackTitle("Blade Runner 2099"), "Blade Runner 2099");
+  assert.equal(titles.fallbackTitle("Blade Runner 2099 (2026)"), "Blade Runner 2099");
+  assert.equal(titles.fallbackTitle("Blade.Runner.2099.S01E02.1080p.mkv"), "Blade Runner 2099");
+  assert.equal(titles.rawTid("Blade Runner 2099"), titles.rawTid("Blade Runner 2099 (2026)"));
+  assert.notEqual(titles.rawTid("Blade Runner 2099"), titles.rawTid("Blade Runner"));
+});
+
+test("a resumed seek waits for two minutes and mirrored release progress counts once", () => {
+  const uid = "u_2";
+  const cid = "m:sky";
+  send(uid, "201|Sky.mkv", 3_000_000, now, cid);
+  send(uid, "202|Sky.4K.mkv", 3_000_000, now + 500, cid);
+  send(uid, "201|Sky.mkv", 3_060_000, now + 60_000, cid);
+  send(uid, "202|Sky.4K.mkv", 3_060_000, now + 60_500, cid);
+  assert.equal(history.get(uid, "cid:" + cid), null);
+  send(uid, "201|Sky.mkv", 3_120_000, now + 120_000, cid);
+  send(uid, "202|Sky.4K.mkv", 3_120_000, now + 120_500, cid);
+  assert.equal(history.get(uid, "cid:" + cid).watchedSec, 120);
+});
+
+test("a localized poster lookup unifies mirrored Blade Runner 2099 season releases without a CID", async t => {
+  const uid = "u_22";
+  const tid = "tmdb:tv:2099";
+  const original = "Blade Runner 2099";
+  const localized = "Бегущий по лезвию 2099";
+  const fullHd = "Blade.Runner.2099.S01.1080p.WEB-DL";
+  const ultraHd = "Blade.Runner.2099.S01.2160p.WEB-DL";
+  const file1080 = fullHd + "/Blade.Runner.2099.S01E02.1080p.mkv";
+  const file2160 = ultraHd + "/Blade.Runner.2099.S01E02.2160p.mkv";
+  for (const [id, file] of [[221, file1080], [222, file2160]]) {
+    treeCache.set(id, [{ path: file }]);
+    t.after(() => treeCache.delete(id));
+  }
+  const library = require("../src/services/library");
+  const watchMagnet = library.watchMagnet;
+  t.mock.method(library, "watchMagnet", id => {
+    const magnet = watchMagnet(id);
+    if (Number(id) === 221) return { ...magnet, name: localized + " / " + fullHd };
+    if (Number(id) === 222) return { ...magnet, name: ultraHd };
+    return magnet;
+  });
+  const show = {
+    id: 2099, media_type: "tv", name: localized, original_name: original,
+    first_air_date: "2026-01-01", poster_path: "/blade-runner-2099.jpg"
+  };
+  t.mock.method(require("axios"), "get", async url => ({
+    data: url.endsWith("/search/multi") ? { results: [show] } : show
+  }));
+  assert.equal(titles.rawTid(fullHd), titles.rawTid(ultraHd));
+  assert.equal(titles.rawTid(fullHd), titles.rawTid(original));
+  assert.equal((await searchPoster(localized, { magnetId: 221, type: "tv" })).tid, tid);
+  assert.equal(titles.resolveTid(titles.rawTid(fullHd)), tid);
+
+  // The mirrored update can arrive before the one for the original file.
+  send(uid, "222|" + file2160, 120_000, now);
+  send(uid, "221|" + file1080, 120_000, now + 500);
+  assert.deepEqual(history.all(uid).map(item => item.tid), [tid]);
+  assert.equal(history.get(uid, tid).episodes.S1E2.watchedSec, 120);
+  assert.equal(titles.resolveTid("magnet:222"), tid);
+});
+
+test("a known series raw alias promotes an existing intermediate CID and merges its history", () => {
+  const uid = "u_23";
+  const tid = "tmdb:tv:230";
+  const magnet = "magnet:231";
+  const oldCid = "s:alias_show_s1:old";
+  const newCid = "s:alias_show_s1:new";
+  const key = "231|Alias.Show.S01E02.2160p.mkv";
+  send(uid, "231|Локальное.Название.S01E02.2160p.mkv", 120_000, now, oldCid);
+  send(uid, "232|Другой.Алиас.S01E02.1080p.mkv", 150_000, now + 500);
+  titles.linkAlias("magnet:232", tid);
+  assert.equal(history.all(uid).length, 2);
+
+  // This represents a verified raw alias with a different CID on the next sync.
+  titles.identify({ name: "Alias Show", kind: "tv", tmdbId: 230 });
+  assert.equal(titles.resolveTid(magnet), "cid:" + oldCid);
+  send(uid, key, 160_000, now + 40_000, newCid);
+  assert.deepEqual(history.all(uid).map(item => item.tid), [tid]);
+  assert.equal(titles.resolveTid(magnet), tid);
+  assert.equal(titles.resolveTid("cid:" + oldCid), tid);
+  assert.equal(titles.resolveTid("cid:" + newCid), tid);
+  assert.equal(history.get(uid, tid).episodes.S1E2.posMs, 160_000);
+});
+
+test("a desktop seek anchor counts the first two minutes without counting the seek", () => {
+  const uid = "u_20";
+  const key = "211|Reprise.mkv";
+  const tid = "magnet:211";
+  const duration = 7_200_000;
+  const position = 6_660_000;
+  const watchAnchors = [{ key, pos: position, len: duration, at: now }];
+  sync.apply(uid, { watchAnchors }, now);
+  assert.equal(history.get(uid, tid), null);
+  assert.equal(sync.getProgress(uid, key), null);
+  send(uid, key, position + 60_000, now + 60_000, undefined, duration);
+  assert.equal(history.get(uid, tid), null);
+  send(uid, key, position + 120_000, now + 120_000, undefined, duration);
+  assert.equal(history.get(uid, tid).watchedSec, 120);
+  assert.equal(history.get(uid, tid).completed, true);
+});
+
+test("an anchor inside the legacy first-sync window does not create history", () => {
+  const uid = "u_21";
+  const key = "212|Nocturne.mkv";
+  const tid = "magnet:212";
+  sync.apply(uid, {
+    watchAnchors: [{ key, pos: 180_000, len, at: now }],
+    watch: [{ key, pos: 190_000, len, at: now + 10_000 }]
+  }, now + 10_000);
+  assert.equal(history.get(uid, tid), null);
+  send(uid, key, 300_000, now + 120_000);
+  assert.equal(history.get(uid, tid).watchedSec, 120);
+});
+
+test("completion thresholds, episodes and a rewatch cycle", () => {
+  const uid = "u_3";
+  const key = "301|Signal.S01E02.mkv";
+  const cid = "s:signal_s1";
+  const duration = 1_200_000;
+  const item = () => history.get(uid, "cid:" + cid);
+  send(uid, key, 120_000, now, cid, duration);
+  send(uid, key, 1_080_000, now + 960_000, cid, duration);
+  assert.equal(item().episodes.S1E2.completed, true);
+  assert.equal(item().watchCount, 1);
+  assert.equal(history.markPrompt(uid, item().tid, false), true);
+  assert.equal(history.markPrompt(uid, item().tid, false), false);
+  send(uid, key, 10_000, now + 970_000, cid, duration);
+  send(uid, key, 130_000, now + 1_090_000, cid, duration);
+  assert.equal(item().rewatching, true);
+  send(uid, key, 1_080_000, now + 2_040_000, cid, duration);
+  assert.equal(item().watchCount, 2);
+  assert.equal(history.markPrompt(uid, item().tid, false), false);
+  assert.equal(history.isCompletedPos(3_300_000, 3_600_000, "movie"), true);
+  assert.equal(history.isCompletedPos(1_000_000, 1_180_000, "tv"), false);
+});
+
+test("alias promotion preserves position, both watch totals and tombstones", () => {
+  const uid = "u_4";
+  send(uid, "401|First Title.mkv", 120_000, now);
+  send(uid, "402|Other Title.mkv", 140_000, now + 10, "m:future");
+  titles.linkAlias("magnet:401", "cid:m:future", now + 20);
+  const item = history.get(uid, "cid:m:future");
+  assert.equal(item.firstWatchedAt, now);
+  assert.equal(item.posMs, 140_000);
+  assert.equal(item.watchedSec, 260);
+  history.remove(uid, "magnet:401", now + 100);
+  titles.linkAlias("cid:m:future", "tmdb:movie:401", now + 200);
+  send(uid, "402|Other Title.mkv", 240_000, now + 99, "m:future");
+  assert.equal(history.get(uid, "tmdb:movie:401"), null);
+  history.remove(uid, null, now + 300);
+  send(uid, "403|Unseen Film.mkv", 180_000, now + 299);
+  assert.equal(history.all(uid).length, 0);
+});
+
+test("different films in a collection have independent title IDs", () => {
+  const uid = "u_5";
+  const first = "Orion.2012.mkv";
+  const second = "Orion.Returns.2015.mkv";
+  treeCache.set(501, [{ path: first }, { path: second }]);
+  send(uid, "501|" + first, 120_000, now, "m:collection");
+  send(uid, "501|" + second, 150_000, now + 100, "m:collection");
+  assert.equal(history.all(uid).length, 2);
+  const tid = titles.rawTid(first);
+  titles.linkAlias(tid, "tmdb:movie:501", now + 200);
+  assert.equal(history.get(uid, "tmdb:movie:501").posMs, 120_000);
+  assert.equal(history.get(uid, titles.rawTid(second)).posMs, 150_000);
+});
+
+test("seeking near the end cannot complete an existing history entry without real viewing", () => {
+  const uid = "u_7";
+  const key = "701|Exosphere.mkv";
+  send(uid, key, 120_000, now);
+  send(uid, key, 5_700_000, now + 20_000);
+  assert.equal(history.get(uid, "magnet:701").posMs, 120_000);
+  send(uid, key, 5_820_000, now + 140_000);
+  assert.equal(history.get(uid, "magnet:701").completed, true);
+});
+
+test("series prompts remain one-time after history is cleared", () => {
+  const uid = "u_8";
+  const tid = "tmdb:tv:801";
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 1 }, now);
+  assert.equal(history.markPrompt(uid, tid, false), true);
+  assert.equal(history.markPrompt(uid, tid, true), true);
+  history.remove(uid, null, now + 1);
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 2 }, now + 2);
+  assert.equal(history.markPrompt(uid, tid, false), false);
+  assert.deepEqual(history.prompted(uid)[tid], { count: 1, dismissed: true });
+});
+
+test("same-named remakes in a collection stay independent even when the ordinary title key ignores years", () => {
+  const uid = "u_9";
+  const first = "Reactor.1981.1080p.mkv";
+  const second = "Reactor.2014.1080p.mkv";
+  assert.equal(titles.rawTid(first), titles.rawTid(second));
+  treeCache.set(901, [{ path: first }, { path: second }]);
+  send(uid, "901|" + first, 120_000, now, "m:reactor_collection");
+  send(uid, "901|" + second, 150_000, now + 100, "m:reactor_collection");
+  assert.deepEqual(history.all(uid).map(item => item.tid), [titles.rawTid(first, true), titles.rawTid(second, true)]);
+});
+
+test("unmarking drops a manual-only title and syncs zero for watched versions", () => {
+  const uid = "u_60";
+  const manual = "tmdb:movie:600";
+  history.markWatched(uid, manual, { completed: true }, now);
+  assert.equal(history.markWatched(uid, manual, { completed: false }, now + 1), null);
+  assert.equal(history.get(uid, manual), null);
+
+  const first = "601|Azimuth.mkv";
+  const other = "602|Azimuth.4k.mkv";
+  const cid = "m:azimuth";
+  const tid = "cid:" + cid;
+  send(uid, first, 120_000, now, cid);
+  send(uid, first, 2_900_000, now + 1_300_000, cid);
+  send(uid, first, 5_700_000, now + 2_650_000, cid);
+  send(uid, other, 5_700_000, now + 2_650_500, cid);
+  assert.equal(history.get(uid, tid)?.completed, true);
+  const at = now + 2_651_000;
+  const item = history.markWatched(uid, tid, { completed: false }, at);
+  assert.equal(item.completed, false);
+  assert.equal(item.posMs, 0);
+  assert.equal(item.progress, 0);
+  assert.ok(item.watchedSec > 0);
+  assert.deepEqual(sync.changesSince(uid, at, at).watch.map(({ key, pos }) => [key, pos]), [[first, 0], [other, 0]]);
+  send(uid, first, 5_700_000, at, cid);
+  assert.equal(sync.getProgress(uid, first).pos, 0);
+});
+
+test("unmarking one manually marked episode leaves other episodes intact", () => {
+  const uid = "u_61";
+  const tid = "tmdb:tv:610";
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 1 }, now);
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 2 }, now + 1);
+  const item = history.markWatched(uid, tid, { completed: false, s: 1, e: 2 }, now + 2);
+  assert.equal(item.e, 1);
+  assert.equal(item.episodes.S1E2, undefined);
+  assert.equal(item.episodes.S1E1.completed, true);
+});
+
+test("old deletion tombstones expire with the sync acceptance window", () => {
+  const uid = "u_62";
+  const key = "621|Zenith.mkv";
+  send(uid, key, 120_000, now);
+  history.remove(uid, "magnet:621", now + 1);
+  history.sweep(now + config.SYNC_IDLE_DAYS * 86_400_000 + 2);
+  history.onWatchProgress(uid, key, null, { p: 120_000, l: len, a: now }, { tid: "magnet:621" });
+  assert.equal(history.get(uid, "magnet:621").posMs, 120_000);
+});

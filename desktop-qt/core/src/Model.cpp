@@ -378,10 +378,15 @@ QString titleOf(const Magnet &m) {
 }
 
 QStringList posterQueriesOf(const Magnet &m, const QString &base, const Playable &playable) {
-    const auto main = mainVideo(m);
-    const QString mainName = main ? fileRawName(*main) : QString();
     const AiTitle *ai = m.acceptedAi();
     const auto aiQuery = ai ? ai->posterQuery() : std::nullopt;
+    if (ai && ai->kind == QStringLiteral("movie") && ai->year) {
+        const QString localized = QStringLiteral("%1 (%2)").arg(base).arg(*ai->year);
+        if (aiQuery && *aiQuery != localized) return {*aiQuery, localized};
+        return {localized};
+    }
+    const auto main = mainVideo(m);
+    const QString mainName = main ? fileRawName(*main) : QString();
     std::optional<int> year;
     if ((!ai || !ai->year) && playable.isMovie() && !isBlank(base)) {
         year = extractYear(m.name);
@@ -535,6 +540,7 @@ QList<Magnet> parseLibrary(const QJsonObject &json) {
         g.name = ifBlank(optString(m, QStringLiteral("name")), QStringLiteral("Magnet %1").arg(g.id));
         g.status = optString(m, QStringLiteral("status"));
         g.statusCode = int(optLong(m, QStringLiteral("statusCode")));
+        g.tid = m.value(QStringLiteral("tid")).toString();
         g.size = optLong(m, QStringLiteral("size"));
         g.downloaded = optLong(m, QStringLiteral("downloaded"));
         g.canRemove = optBool(m, QStringLiteral("canRemove"), true);

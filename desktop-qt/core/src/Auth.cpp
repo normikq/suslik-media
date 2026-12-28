@@ -20,6 +20,7 @@ std::optional<UserProfile> UserProfile::parse(const QJsonObject *u) {
     if (p.name.trimmed().isEmpty()) p.name = str(*u, QStringLiteral("username"));
     p.role = str(*u, QStringLiteral("role"));
     p.recapOptOut = optBool(*u, QStringLiteral("recap_opt_out"));
+    p.ratingsPrivate = optBool(*u, QStringLiteral("ratings_private"));
     const QString proxy = str(*u, QStringLiteral("avatar_proxy"));
     const QString av = proxy.startsWith(QLatin1String("/api/avatar/")) ? proxy : str(*u, QStringLiteral("avatar"));
     if (!av.trimmed().isEmpty()) p.avatarUrl = av;

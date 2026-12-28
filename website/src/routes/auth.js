@@ -157,7 +157,9 @@ router.get("/api/auth/discord/callback", async (req, res) => {
   if (req.session) delete req.session.oauth_return;
 
   if (error) {
-    return res.redirect(`${home}?auth_error=${encodeURIComponent(error_description || error)}`);
+    const target = new URL("https://local.invalid" + returnTo);
+    target.searchParams.set("auth_error", String(error_description || error));
+    return res.redirect(safeReturnPath(target.pathname + target.search) || home);
   }
 
   const expectedState = req.session?.oauth_state || readCookie(req, "s_ostate");
@@ -423,6 +425,7 @@ router.get("/api/session", (req, res) => {
     avatar: req.user.avatar,
     avatar_proxy: req.user.avatar ? `/api/avatar/${encodeURIComponent(req.user.id)}` : "",
     role: req.user.role,
+    ratings_private: req.user.ratings_private === true,
     ...recapUser(req.user)
   };
 

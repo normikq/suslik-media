@@ -831,6 +831,9 @@
         toast('Ведущий остановил рулетку.');
         render();
         break;
+      case 'watch_activity':
+        if (S.room) { S.room.watch_activity = msg.data; render(); }
+        break;
       case 'activity_changed': {
         var d = msg.data || {}, wasPoll = !!(S.room && S.room.poll), wasSpin = !!(S.room && S.room.spin);
         ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name', 'host_duration_ms'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
@@ -1073,6 +1076,17 @@
     render();
   }
 
+  function watchNotes(key, candidate) {
+    var activity = S.room && S.room.watch_activity;
+    if (!activity) return null;
+    var file = candidate ? (activity.candidates || []).find(function (x) { return x.key === key; }) : activity.current;
+    if (!file || file.key !== key || !Array.isArray(file.viewers) || !file.viewers.length) return null;
+    return h('div', { class: 'small muted', text: file.viewers.map(function (viewer) {
+      return viewer.name + ': ' + (viewer.watched ? 'уже смотрел(а)' : '')
+        + (viewer.watched && viewer.score ? ' · ' : '') + (viewer.score ? '★ ' + viewer.score : '');
+    }).join(' · ') });
+  }
+
   function viewNow() {
     var r = S.room, f = r.file, info = f ? resolve(f.key) : null, host = isHost();
     var card = h('div', { class: 'panel' });
@@ -1093,6 +1107,7 @@
       ]);
       var body = h('div', { class: 'controls' }, [
         timeline(r, host),
+        watchNotes(f.key, false),
         h('div', { class: 'row actions' }, [
           host ? btn('lamp', playing || waiting ? 'pause' : 'play', playing || waiting ? 'Пауза у всех' : 'Продолжить у всех', function () {
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
@@ -1165,7 +1180,7 @@
       if (entry) posterInto(mini, entry.it, true);
       return h('button', { class: 'cand', type: 'button', on: { click: showPoll } }, [
         mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entry.entry.label : candidate.name }),
-          h('span', { class: 'small muted', text: candidate.by_name })])
+          h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key, true)])
       ]);
     });
     function showPoll() { S.tab = 'poll'; render(); }
@@ -1981,7 +1996,7 @@
       var row = h('div', { class: 'cand' + (mine ? ' mine' : '') + (isWin ? ' winner' : '') + (!landed && cands.indexOf(c) === lit ? ' lit' : ''), 'data-key': c.key }, [
         p ? h('div', { class: 'bar', style: 'width:' + (total ? Math.round(n / total * 100) : 0) + '%' }) : null,
         mini,
-        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? info.entry.label : c.name }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') })]),
+        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? info.entry.label : c.name }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
         p ? h('div', { class: 'votes', text: String(n) }) : null,
         isWin ? h('span', { class: 'win-badge' }, [icon('star'), 'Выпал']) : null,
         spin ? null : p ? btn(mine ? 'blue small' : 'small', 'vote', mine ? 'Ваш голос' : 'Голосую', function () { roomCall('vote', { key: c.key }); })

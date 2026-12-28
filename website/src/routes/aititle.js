@@ -93,7 +93,7 @@ router.post("/api/library/:id/ai-title", requireLogin, apiLimiter, async (req, r
   if (out) res.json({ ...out, aiTitle: out.results[0] ? out.results[0].aiTitle : null });
 });
 
-// Владелец принял или отклонил предложение: { accept: true | false } -> { aiTitle }
+// Владелец принял или отклонил предложение: { accept: true | false } -> { aiTitle, tid }
 router.post("/api/library/:id/ai-title/decision", requireLogin, apiLimiter, async (req, res) => {
   res.set("Cache-Control", "no-store");
   if (typeof req.body?.accept !== "boolean") return res.status(400).json({ error: "Нужно поле accept: true или false." });
@@ -101,10 +101,10 @@ router.post("/api/library/:id/ai-title/decision", requireLogin, apiLimiter, asyn
   if (!list) return;
   const r = aiTitle.decide(list[0], req.body.accept);
   if (!r) return res.status(404).json({ error: "Предложения ИИ для этой раздачи нет." });
-  res.json({ aiTitle: r });
+  res.json({ aiTitle: r, tid: library.magnetTid(list[0], r) });
 });
 
-// Несколько решений за один запрос (плитка из нескольких раздач): { decisions: [{ id, accept }] } -> { results: [{ id, aiTitle }] }.
+// Несколько решений за один запрос (плитка из нескольких раздач): { decisions: [{ id, accept }] } -> { results: [{ id, aiTitle, tid }] }.
 // Раздачи без предложения ИИ пропускаются, как и чужие.
 router.post("/api/library/ai-title/decision", requireLogin, apiLimiter, async (req, res) => {
   res.set("Cache-Control", "no-store");
@@ -118,7 +118,7 @@ router.post("/api/library/ai-title/decision", requireLogin, apiLimiter, async (r
   const results = [];
   for (const m of list) {
     const r = aiTitle.decide(m, accept.get(String(m.id)));
-    if (r) results.push({ id: Number(m.id), aiTitle: r });
+    if (r) results.push({ id: Number(m.id), aiTitle: r, tid: library.magnetTid(m, r) });
   }
   res.json({ results });
 });

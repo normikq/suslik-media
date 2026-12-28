@@ -25,7 +25,8 @@ data class Magnet(
     val favorite: Boolean = false, // per device, shown first in the library
     val mine: Boolean = false, // in the owner's own list «Мои фильмы» (server: services/shelf.js)
     val aiTitle: AiTitle? = null, // suggested by the server's AI (services/aititle.js)
-    val canAiTitle: Boolean = false // this user added the ready torrent (or is admin): may ask the AI and accept / reject
+    val canAiTitle: Boolean = false, // this user added the ready torrent (or is admin): may ask the AI and accept / reject
+    val tid: String? = null // resolved title ID from /api/library
 ) {
     val ready get() = statusCode == 4
     val downloading get() = statusCode < 4
@@ -111,7 +112,8 @@ fun parseLibrary(json: JSONObject): List<Magnet> {
             favorite = m.optBoolean("favorite", false),
             mine = m.optBoolean("mine", false),
             aiTitle = parseAiTitle(m.optJSONObject("aiTitle")),
-            canAiTitle = m.optBoolean("canAiTitle", false)
+            canAiTitle = m.optBoolean("canAiTitle", false),
+            tid = (m.opt("tid") as? String)?.takeIf { it.isNotBlank() }
         )
     }
     return out

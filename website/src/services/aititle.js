@@ -332,18 +332,22 @@ function publicView(r) {
 }
 
 /** Сохранённый результат раздачи (или null). */
-function resultFor(id) {
+function resultFor(id, { link = true } = {}) {
   const k = byId.get(String(id));
-  return k ? statsView(id, results.get(k)) : null;
+  if (!k) return null;
+  const result = results.get(k);
+  return link ? statsView(id, result) : publicView(result);
 }
 
 function statsView(id, result) {
   const view = publicView(result);
-  if (view?.status === "accepted" && view.canonical_id) {
-    const stats = require("./stats");
+  if (view?.status === "accepted" && view.canonical_id && view.kind !== "collection") {
+    const titles = require("./titles");
     const query = view.original || view.base;
-    stats.identify({
+    titles.identify({
       magnetId: id, cid: view.canonical_id,
+      kind: view.kind === "series" ? "tv" : view.kind === "movie" ? "movie" : null, year: view.year,
+      trustedYear: view.kind === "movie" && Number.isInteger(view.year) ? view.year : null,
       name: query && (view.year ? `${query} (${view.year})` : query)
     });
   }

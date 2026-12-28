@@ -13,10 +13,41 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-downloads-"
 process.env.PASSWORD_AUTH_ENABLED = "true";
 process.env.SITE_PASSWORD = "downloads-test";
 process.env.ALLDEBRID_API_KEY = "downloads-test";
-const { recordOwner } = require("../src/services/downloads");
+const { cleanupFinishedDownloads, recordOwner, reserveDownloadSlot } = require("../src/services/downloads");
 const routes = require("../src/routes/magnets");
 const searchRoutes = require("../src/routes/search");
 const search = require("../search");
+
+test("Завершение общей раздачи освобождает слот у каждого пользователя", () => {
+  const res = {
+    status(code) { assert.equal(code, 429); return this; },
+    json() {}
+  };
+  const users = ["u_1001", "u_1002"].map(id => ({
+    user: { id },
+    ip: "127.0.0.1"
+  }));
+  const downloadId = 301;
+
+  for (const req of users) {
+    reserveDownloadSlot(req, res).attach(downloadId, false);
+    const pending = reserveDownloadSlot(req, res);
+    assert.ok(pending);
+    assert.equal(reserveDownloadSlot(req, res), null);
+    pending.release();
+  }
+
+  cleanupFinishedDownloads(new Map([[String(downloadId), 4]]));
+
+  for (const req of users) {
+    const first = reserveDownloadSlot(req, res);
+    const second = reserveDownloadSlot(req, res);
+    assert.ok(first);
+    assert.ok(second);
+    first.release();
+    second.release();
+  }
+});
 
 test("Личная очередь: реальные счётчики, повтор по тому же ID и проверка владельца", async t => {
   const owner = "a".repeat(32);

@@ -5,14 +5,12 @@ const path = require("node:path");
 const readline = require("node:readline");
 const zlib = require("node:zlib");
 const { pipeline } = require("node:stream/promises");
-const { createHash } = require("node:crypto");
 const config = require("../config");
-const { makeJsonWriter, readJsonFile, pendingWriters } = require("../utils/json-writer");
+const { pendingWriters } = require("../utils/json-writer");
 const { getUser, setRecapOptOut } = require("./users");
-const { posterQueryVariants } = require("../../poster-query");
+const { rawTid, resolveTid, identify, linkAlias, upsertTitleFromTmdb, titles } = require("./titles");
 
 const OWNER_RE = /^u_\d{1,25}$/;
-const DAY = 86_400_000;
 const CURRENT_VERSION = 1;
 const MIGRATE_EVENT = { 1: event => event };
 const TIME_ZONES = new Set([...Intl.supportedValuesOf("timeZone"), "UTC"]);
@@ -21,7 +19,6 @@ const tzCache = new Map();
 const DEVICES = new Set(["desktop-qt", "android", "android-tv", "tizen", "web", "discord"]);
 const ACTIONS = new Set(["add_magnet", "favorite", "custom_audio", "ai_discovery", "recap_share"]);
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
-const TID_RE = /^(?:tmdb:(?:movie|tv):\d+|cid:.{1,200}|magnet:\d{1,20}|raw:[a-f0-9]{12})$/;
 const VARIANT_TIMESTAMP_TOLERANCE_MS = 20;
 const sessions = new Map();
 const anchorsAfter = new Map();
@@ -42,13 +39,6 @@ let loadingCutoffs;
 let roomHooks = { flush() {}, count: () => 0, privacy() {} };
 
 const enabled = config.STATS_ENABLED;
-const titlesPath = path.join(config.STATS_DIR, "titles.json");
-const saved = enabled ? readJsonFile(titlesPath) : null;
-const titles = {
-  metaUpdatedAt: Number(saved?.metaUpdatedAt) || 0,
-  items: Object.assign(Object.create(null), saved?.items),
-  aliases: Object.assign(Object.create(null), saved?.aliases)
-};
 if (enabled) pendingWriters.unshift({
   prepareFlush() {
     stopping = true;
@@ -56,7 +46,6 @@ if (enabled) pendingWriters.unshift({
   },
   flush: flushStatsSync
 });
-const titlesWriter = enabled ? makeJsonWriter(titlesPath, () => titles) : null;
 
 function isOwner(uid) {
   return typeof uid === "string" && OWNER_RE.test(uid);
@@ -113,106 +102,6 @@ function deviceOf(req) {
 
 function requestMeta(req) {
   return { dev: deviceOf(req), tz: validateTz(req.get("X-Suslik-Tz")) };
-}
-
-function rawTid(name) {
-  if (typeof name !== "string" || !name.trim()) return null;
-  const query = name.trim().slice(0, 160);
-  const variant = posterQueryVariants(query)[1] || query;
-  const words = variant.normalize("NFKC").replace(/\.(?:mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i, "")
-    .replace(/[._]+/g, " ");
-  // Match the cleanup used by escapeTitle() before the web client requests a poster.
-  const title = words
-    .replace(/\b(?:2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h[ .]?26[45]|x26[45]|aac|dts|ddp?5?[ .]?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$/i, "")
-    .replace(/[\[\](){}]/g, " ")
-    .replace(/^(.+?\S)\s+\b(?:19|20)\d{2}\b.*$/, "$1")
-    .replace(/[\s-]+$/, "").trim();
-  const clean = (title || words).toLowerCase().replace(/\s+/g, " ").trim();
-  return "raw:" + createHash("sha1").update(clean).digest("hex").slice(0, 12);
-}
-
-function resolveTid(tid) {
-  const visited = [];
-  for (let i = 0; i < 4; i++) {
-    visited.push(tid);
-    const next = titles.aliases[tid];
-    if (!next) break;
-    const cycle = visited.indexOf(next);
-    if (cycle !== -1) return visited.slice(cycle).sort()[0];
-    tid = next;
-  }
-  return tid;
-}
-
-function touchTitles(now) {
-  titles.metaUpdatedAt = Math.max(now, titles.metaUpdatedAt + 1);
-  titlesWriter();
-}
-
-const rank = tid => ({ raw: 0, magnet: 1, cid: 2, tmdb: 3 })[tid.split(":")[0]];
-
-function linkAlias(from, to, now = Date.now()) {
-  if (!enabled || !from || !to || !TID_RE.test(from) || !TID_RE.test(to)) return;
-  const left = resolveTid(from);
-  const right = resolveTid(to);
-  const leftRank = rank(left);
-  const rightRank = rank(right);
-  if (leftRank === rightRank) return;
-  const [alias, target] = leftRank > rightRank ? [right, left] : [left, right];
-  // Refuse to extend a malformed chain loaded from disk.
-  if (titles.aliases[target] || titles.aliases[alias]) return;
-  titles.aliases[alias] = target;
-  touchTitles(now);
-}
-
-function identify({ magnetId, cid, name, tmdbId, kind } = {}) {
-  const magnet = /^\d{1,20}$/.test(String(magnetId)) ? "magnet:" + magnetId : null;
-  const canonical = typeof cid === "string" && cid.trim() && TID_RE.test("cid:" + cid) ? "cid:" + cid : null;
-  const raw = rawTid(name);
-  const tmdb = (kind === "movie" || kind === "tv") && /^\d+$/.test(String(tmdbId)) ? `tmdb:${kind}:${tmdbId}` : null;
-  const tid = tmdb || canonical || magnet || raw;
-  for (const id of [magnet, canonical, raw]) if (id !== tid) linkAlias(id, tid);
-  return tid;
-}
-
-function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.now()) {
-  if (!enabled || !ref) return;
-  const kind = ref.media_type;
-  const tid = identify({ ...context, name: query, kind, tmdbId: ref.id });
-  if (!tid?.startsWith("tmdb:")) return;
-  const previous = titles.items[tid];
-  const durationKey = kind === "tv" ? "episodeRuntimeMin" : "runtimeMin";
-  const runtime = Number(body.runtime) || null;
-  const genres = previous?.[durationKey] && !runtime ? previous.genres : body.genres || [];
-  const enriched = (genres.length && String(genres) !== String(previous?.genres))
-    || (runtime && !previous?.[durationKey]);
-  if (previous && now - previous.updatedAt < 30 * DAY) {
-    if (enriched) {
-      if (genres.length) previous.genres = genres;
-      if (runtime && !previous[durationKey]) previous[durationKey] = runtime;
-      previous.lastSeenAt = Math.max(now, previous.lastSeenAt);
-      touchTitles(now);
-    } else if (now - previous.lastSeenAt >= DAY) {
-      previous.lastSeenAt = now;
-      titlesWriter();
-    }
-    return;
-  }
-  titles.items[tid] = {
-    title: body.title || previous?.title || match?.title || match?.name || query,
-    origTitle: body.original || previous?.origTitle || null,
-    kind,
-    year: Number(body.year) || previous?.year || null,
-    tmdbId: Number(ref.id),
-    genres: genres.length ? genres : previous?.genres || [],
-    [durationKey]: runtime || previous?.[durationKey] || null,
-    posterPath: body.poster?.split("/").pop() || previous?.posterPath || null,
-    rating: body.rating ?? previous?.rating ?? null,
-    firstSeenAt: previous?.firstSeenAt ?? now,
-    lastSeenAt: now,
-    updatedAt: now
-  };
-  touchTitles(now);
 }
 
 function trackMeta(tracks, fileKey, magnetId) {
@@ -292,7 +181,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const cutoff = Math.max(anchorsAfter.get(uid) ?? -Infinity, cutoffs.get(uid) ?? -Infinity);
   if (!canRecord(uid) || next.a <= cutoff) return;
   const magnetId = fileKey.split("|")[0];
-  const tid = identify({ magnetId, cid: next.cid });
+  const tid = meta.tid || identify({ magnetId, cid: next.cid });
   const episode = episodeOf(fileKey);
   const dev = DEVICES.has(meta.dev) ? meta.dev : null;
   const receivedAt = next.c ?? Date.now();

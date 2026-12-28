@@ -74,6 +74,8 @@ const PASSWORD_AUTH_ENABLED = process.env.PASSWORD_AUTH_ENABLED !== "false" && B
 // Where small runtime files live (sessions, library cache, metadata cache). Defaults to the website folder.
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : ROOT_DIR;
 const STATS_DIR = path.join(DATA_DIR, "stats");
+const HISTORY_FILE = path.join(DATA_DIR, "history.json");
+const RATINGS_FILE = path.join(DATA_DIR, "ratings.json");
 const STATS_ENABLED = process.env.STATS_ENABLED !== "false";
 const RECAP_FORCE_OPEN = process.env.RECAP_FORCE_OPEN === "true";
 const REWATCH_GAP_DAYS = 7;
@@ -89,7 +91,7 @@ const REPORTS_DIR = path.join(DATA_DIR, "reports");
 const POSTER_DIR = path.join(DATA_DIR, "poster-cache");
 
 // Ensure runtime directories exist
-for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, POSTER_DIR, ...(STATS_ENABLED ? [STATS_DIR] : [])]) {
+for (const dir of [DATA_DIR, UPDATES_DIR, BETA_DIR, CHANGELOG_DIR, REPORTS_DIR, POSTER_DIR, STATS_DIR]) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
 }
 
@@ -153,6 +155,8 @@ module.exports = {
   SESSION_MAX_AGE_MS,
   DATA_DIR,
   STATS_DIR,
+  HISTORY_FILE,
+  RATINGS_FILE,
   STATS_ENABLED,
   RECAP_FORCE_OPEN,
   REWATCH_GAP_DAYS,
