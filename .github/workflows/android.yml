@@ -29,7 +29,9 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.10.2" }
+        with:
+          gradle-version: "8.10.2"
+          cache-read-only: false
       - name: Signing key (if configured)
         env: { KEYSTORE_B64: "${{ secrets.ANDROID_KEYSTORE_B64 }}" }
         run: |
@@ -60,7 +62,7 @@ jobs:
           T=assembleDebug; [ "$HAS_KEY" = "1" ] && T=assembleRelease
           # + the debug build «Suslik Debug» (detailed journal, own package; DEBUG-BUILD.md) only when asked (input debug).
           D=; [ "${{ inputs.debug }}" = "true" ] && D=assembleDiag
-          gradle --no-daemon $T $D 2>&1 | tee "$RUNNER_TEMP/build.log"
+          gradle --no-daemon --build-cache $T $D 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: Report build errors
         if: failure()
         run: |

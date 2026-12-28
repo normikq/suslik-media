@@ -15,11 +15,13 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.10.2" }
+        with:
+          gradle-version: "8.10.2"
+          cache-read-only: false
       - name: Test
         run: |
           set -o pipefail
-          gradle --no-daemon test 2>&1 | tee "$RUNNER_TEMP/test.log"
+          gradle --no-daemon --build-cache test 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: Report
         if: always()
         run: |
