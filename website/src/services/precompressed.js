@@ -6,7 +6,6 @@ const crypto = require("crypto");
 const zlib = require("zlib");
 const config = require("../config");
 
-const PRECOMPRESSED = { "/index.html": "index.html", "/redesign.css": "redesign.css" };
 const precompressedCache = new Map(); // name -> { mtime, raw, gz, br, etag, type }
 
 // CSP страницы: встроенные <script> разрешены только такими, какие они есть в файле (sha256), — внедрённый скрипт
@@ -102,7 +101,6 @@ function sendPrecompressed(req, res, name) {
 }
 
 module.exports = {
-  PRECOMPRESSED,
   pageCsp,
   precompressed,
   sendPrecompressed

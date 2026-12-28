@@ -118,8 +118,8 @@ test("session reports the recap window in the validated client time zone", async
   assert.equal(anonymous.recap_window_open, true);
 });
 
-test("recap scripts and styles comply with the CSP served on both entry pages", async () => {
-  for (const [url, activity] of [["/", false], ["/?activity", true]]) {
+test("portal and Discord Activity scripts and styles comply with their CSP", async () => {
+  for (const [url, activity] of [["/", false], ["/download", false], ["/sessions", false], ["/link?code=ABC123", false], ["/?activity", true]]) {
     const response = await fetch(base + url);
     const html = await response.text();
     const csp = response.headers.get("content-security-policy");
@@ -128,18 +128,20 @@ test("recap scripts and styles comply with the CSP served on both entry pages", 
     assert.doesNotMatch(script, /unsafe-inline/);
     assert.ok(csp.includes("img-src 'self' data: blob: https://cdn.discordapp.com"));
     assert.doesNotMatch(html, /<[a-z][^<>]*\son[a-z]+\s*=/i);
-    const [, js] = html.match(/<script src="(recap\.js\?v=\w+)"/);
-    const [, css] = html.match(/<link rel="stylesheet" href="(recap\.css\?v=\w+)"/);
+    const [, js] = html.match(activity ? /<script src="(recap\.js\?v=\w+)"/ : /<script src="(portal\.js)"/);
+    const [, css] = html.match(activity ? /<link rel="stylesheet" href="(recap\.css\?v=\w+)"/ : /<link rel="stylesheet" href="(portal\.css)"/);
     for (const asset of [js, css]) {
       if (activity) assert.match(asset, /\?v=[0-9a-f]{10}$/);
       assert.equal((await fetch(new URL(asset, base))).status, 200);
     }
-    const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
-    if (activity) assert.equal(inline.length, 0);
-    for (const [, code] of inline) {
-      const hash = crypto.createHash("sha256").update(code.replace(/\r\n?/g, "\n")).digest("base64");
-      assert.ok(script.includes(`'sha256-${hash}'`));
-    }
+    assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  }
+});
+
+test("the portal no longer serves assets from the old media page", async () => {
+  for (const asset of ["/home.js", "/mine-tabs.js", "/redesign.js", "/redesign.css", "/i18n.js", "/locales/ru.json"]) {
+    const response = await fetch(base + asset);
+    assert.equal(response.status, 404, asset);
   }
 });
 

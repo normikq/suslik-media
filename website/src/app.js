@@ -1,11 +1,11 @@
 "use strict";
 
 const express = require("express");
-const path = require("path");
 const config = require("./config");
+const { basePath } = require("./utils/helpers");
 const { securityHeaders, setupTrustProxy, sameOriginWrites } = require("./middleware/security");
 const { createSessionMiddleware } = require("./middleware/auth");
-const { PRECOMPRESSED, precompressed, sendPrecompressed } = require("./services/precompressed");
+const { precompressed, sendPrecompressed } = require("./services/precompressed");
 const { libraryChanged } = require("./services/library");
 
 // Routers
@@ -34,18 +34,39 @@ function createApp() {
 
   app.disable("x-powered-by");
 
-  // Заголовки безопасности
-  app.use(securityHeaders);
-
   // Behind nginx/Caddy set TRUST_PROXY=1 so req.protocol/host and client IP reflect the public HTTPS request.
   setupTrustProxy(app);
+
+  // nginx обычно снимает префикс сайта. При прямом запуске страницы доступны и с ним.
+  if (config.SITE_PREFIX) {
+    app.use((req, res, next) => {
+      if (req.path === config.SITE_PREFIX && (req.method === "GET" || req.method === "HEAD")) {
+        return res.redirect(`${basePath(req)}${config.SITE_PREFIX}/${req.url.slice(config.SITE_PREFIX.length)}`);
+      }
+      if (req.path.startsWith(config.SITE_PREFIX + "/")) {
+        req.url = req.url.slice(config.SITE_PREFIX.length);
+      }
+      next();
+    });
+  }
+  app.use(securityHeaders);
 
   // Discord Activity открывает корень сайта (с frame_id): ей — своя страница, а не сайт
   app.get("/", activity.activityPage);
 
-  // Страница и стили сайта сжимаются один раз (gzip и brotli), а не на каждый запрос
-  app.get(["/", "/index.html", "/redesign.css"], (req, res, next) => {
-    if (!sendPrecompressed(req, res, PRECOMPRESSED[req.path] || "index.html")) next();
+  app.get("/portal-config.json", (req, res) => {
+    res.set("Cache-Control", "no-store").json({ apiRoot: basePath(req) });
+  });
+
+  app.get(["/", "/index.html", "/download", "/sessions", "/link"], (req, res, next) => {
+    if (req.path !== "/" && req.path.endsWith("/")) {
+      const leaf = req.path.slice(1, -1);
+      return res.redirect(`../${leaf}${req.url.slice(req.path.length)}`);
+    }
+    if (!sendPrecompressed(req, res, "index.html")) next();
+  });
+  app.get("/portal.css", (req, res, next) => {
+    if (!sendPrecompressed(req, res, "portal.css")) next();
   });
 
   // Сжатие текстовых ответов (страница, JSON медиатеки и поиска, CSS/JS)
@@ -128,15 +149,8 @@ function createApp() {
     })
   );
 
-  // SPA fallback
-  app.get("*path", (req, res, next) => {
-    if (req.path.startsWith("/api/")) return res.status(404).json({ error: "Не найдено." });
-    if (sendPrecompressed(req, res, "index.html")) return;
-    const page = precompressed("index.html");
-    if (page && page.csp) res.setHeader("Content-Security-Policy", page.csp);
-    res.sendFile(path.join(config.PUBLIC_DIR, "index.html"), err => {
-      if (err) next(err);
-    });
+  app.get(/^\/api\//, (req, res) => {
+    res.status(404).json({ error: "Не найдено." });
   });
 
   // Error handling middleware
