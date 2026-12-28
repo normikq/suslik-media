@@ -388,8 +388,7 @@ Column {
                             text: Ui.tx(film.hasFilm ? "party.smotret_vmeste" : "party.room_choose")
                             onClicked: {
                                 if (!film.hasFilm) room.library()
-                                else if (party.isHost) room.playRequested(film.magnetId, film.path)
-                                else party.followed = ""
+                                else room.playRequested(film.magnetId, film.path)
                             }
                         }
                         OutlineButton {

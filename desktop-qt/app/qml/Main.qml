@@ -107,7 +107,7 @@ Window {
                         onDownloadStatusReceived: (id, status) => downloadQueue.observe(id, status)
                     }
                 }
-                Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => dialogs.play_(id, path) } }
+                Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => party.guest ? partyFollow.joinCurrent() : dialogs.play_(id, path) } }
                 Page { index: 3; AddView { id: addPage; anchors.fill: parent; active: win.tab === 3; onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) } } }
                 Page {
                     index: 5
@@ -159,11 +159,11 @@ Window {
     }
 
     FavFlight { id: flight; anchors.fill: parent; sidebar: sidebar }
-    // гость комнаты «Вместе»: медиатека закрыта (Sidebar), остаётся страница комнаты; фильм ведущего открывается сам
+    // гость комнаты «Вместе»: медиатека закрыта (Sidebar), остаётся страница комнаты; при запуске фильма ведущим гостю приходит уведомление
     readonly property bool partyGuest: party.guest
     onPartyGuestChanged: if (partyGuest && (tab === 0 || tab === 1 || tab === 5)) select(4)
-    PartyFollow { anchors.fill: parent }
-    // Вошли по ссылке из Discord Activity: страница комнаты; ведущему — сразу фильм комнаты (гостю его откроет PartyFollow)
+    PartyFollow { id: partyFollow; anchors.fill: parent; z: 85 }
+    // Вошли по ссылке из Discord Activity: страница комнаты; ведущему — сразу фильм комнаты (гостю придёт уведомление в PartyFollow)
     // При холодном запуске медиатека ещё грузится: ключ ждёт её в pendingRoomKey и открывается по versionChanged
     property string pendingRoomKey: ""
     property string lastTriedPendingKey: ""

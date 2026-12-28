@@ -437,6 +437,8 @@
   "party.skopirovat": "Скопировать код",
   "party.smotret_vmeste": "Смотреть вместе",
   "party.otkryvaem_film_vedushchego": "Открываем то же, что у создателя комнаты",
+  "party.vedushchiy_zapustil": "{who} начал смотреть",
+  "party.sozdatel_zapustil": "Создатель комнаты начал смотреть",
   "party.sovmestnyy_prosmotr": "Совместный просмотр",
   "party.sozdaem": "Создаём…",
   "party.sozdal": " · создал {name}",
