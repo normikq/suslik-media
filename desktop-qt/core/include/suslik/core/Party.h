@@ -132,7 +132,7 @@ struct PartyViewer {
 struct PartyWatchTitle {
     QString key, name;
     QList<PartyViewer> viewers;
-    QString addedBy;
+    QString addedBy, authorId, authorKey;
 };
 
 struct PartyWatchActivity {

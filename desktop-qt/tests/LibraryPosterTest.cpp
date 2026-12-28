@@ -56,10 +56,10 @@ private slots:
         movie.m.tid = QStringLiteral("tmdb:movie:42");
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("id:tmdb:movie:42|s0"),
             QString::number(QDateTime::currentMSecsSinceEpoch()) +
-            QStringLiteral(R"(|{"title":"Film","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":null,"country":null,"directors":null,"genres":["Drama"]}})"));
+            QStringLiteral(R"(|{"title":"Film","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","directors":"","genres":["Drama"]}})"));
         FakeServer server;
         server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                          R"({"tid":"tmdb:movie:42","title":"Film","cast":"Actor","country":"France","directors":"Director","genres":["Drama"]})";
+                          R"({"tid":"tmdb:movie:42","title":"Film","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":2})";
         ApiClient api(server.base());
         CloudSync sync(api);
         {

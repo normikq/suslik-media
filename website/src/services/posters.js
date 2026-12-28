@@ -14,6 +14,7 @@ const { posterQueryVariants } = require("../../poster-query");
 const POSTER_HIT_TTL_MS = 7 * 24 * 3600 * 1000;
 const POSTER_MISS_TTL_MS = 24 * 3600 * 1000;
 const AVATAR_TTL_MS = 24 * 3600 * 1000;
+const FILM_DETAILS_VERSION = 2;
 const posterLookupCache = new Map(); // query -> { at, body, ref }
 const heroCache = new Map(); // query|season -> { at, body }
 const POSTER_SIZES = new Set(["w185", "w342", "w500", "w1280"]);
@@ -37,7 +38,7 @@ function loadPosterDiskCache() {
     if (Array.isArray(saved?.hero)) {
       for (const [k, v] of saved.hero) {
         if (!k || !v || !v.body) continue;
-        // Old banner records predate the room's cast, crew and country fields.
+        // Refresh banners saved before the current film details format.
         if (hasFilmDetails(v.body) && now - Number(v.at || 0) < POSTER_HIT_TTL_MS) heroCache.set(k, v);
       }
     }
@@ -174,13 +175,13 @@ async function addBannerExtras(body, match, rawQuery) {
     axios.get(base, { params: { api_key: config.TMDB_API_KEY, language: "ru-RU", append_to_response: "credits" }, timeout: 5000 }).then(r => r.data).catch(() => null)
   ]);
   applyBannerImages(body, match, images);
-  applyFilmDetails(body, details);
+  applyFilmDetails(body, details, match.media_type);
   upsertTitleFromTmdb(rawQuery, details, body, match, { skipRaw: true });
 }
 
 const countryNames = new Intl.DisplayNames(["ru"], { type: "region", fallback: "none" });
 
-function applyFilmDetails(body, details) {
+function applyFilmDetails(body, details, type) {
   const ov = typeof details?.overview === "string" ? details.overview.trim() : "";
   if (ov) body.overview = ov.slice(0, 600);
   // Карточка фильма в Discord Activity: жанры по-русски и длительность (у сериала — серии)
@@ -191,15 +192,17 @@ function applyFilmDetails(body, details) {
   const runtime = Number(details?.runtime) || Number(Array.isArray(details?.episode_run_time) ? details.episode_run_time[0] : 0) || 0;
   const names = rows => (Array.isArray(rows) ? rows : []).map(row => row?.name).filter(Boolean).slice(0, 4).join(", ");
   if (details) {
-    if (details.credits) {
-      body.cast = names(details.credits.cast);
-      body.directors = names(details.credits.crew?.filter(person => person.job === "Director"));
-    }
+    body.cast = names(details.credits?.cast);
+    const directors = names(details.credits?.crew?.filter(person => person.job === "Director"));
+    const creators = type === "tv" ? names(details.created_by) : "";
+    if (!directors && creators) body.creators = creators;
+    body.directors = directors || creators;
+    body.details_version = FILM_DETAILS_VERSION;
     const countries = details.production_countries?.length ? details.production_countries : details.origin_country;
     body.country = (Array.isArray(countries) ? countries : []).map(country => {
       const code = typeof country === "string" ? country : country?.iso_3166_1;
       const localized = /^[A-Z]{2}$/.test(code) && countryNames.of(code);
-      return localized || country?.name;
+      return localized || (typeof country === "string" ? country : country?.name || code);
     }).filter(Boolean).join(", ");
   }
   if (runtime > 0 && runtime < 1000) body.runtime = Math.round(runtime);
@@ -281,7 +284,7 @@ function heroByTid(tid, requestedSeason) {
     const genreIds = Array.isArray(data.genres) ? data.genres.map(genre => genre.id) : [];
     const details = { ...data, media_type: type, genre_ids: genreIds };
     const body = { ...posterBody(details, localized), tid };
-    applyFilmDetails(body, details);
+    applyFilmDetails(body, details, type);
     applyBannerImages(body, details, await fetchBannerImages(url, details));
     return body;
   });
@@ -346,7 +349,8 @@ async function searchPoster(rawQuery, opts = {}) {
 }
 
 function hasFilmDetails(body) {
-  return ["cast", "directors", "country"].every(field => typeof body[field] === "string");
+  return body.details_version === FILM_DETAILS_VERSION
+    && ["cast", "directors", "country"].every(field => typeof body[field] === "string");
 }
 
 async function cachedHero(key, load) {

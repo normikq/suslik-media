@@ -432,7 +432,8 @@ Column {
                         Repeater {
                             model: [
                                 ["genre", (film.info.genres || []).join(", ")], ["cast", film.info.cast],
-                                ["country", film.info.country], ["directors", film.info.directors]
+                                ["country", film.info.country],
+                                film.info.creators ? ["creators", film.info.creators] : ["directors", film.info.directors]
                             ]
                             RowLayout {
                                 required property var modelData
@@ -574,9 +575,9 @@ Column {
                                         TapHandler { enabled: entry.canOpen; onTapped: room.playRequested(entry.magnetId, entry.path) }
                                         font.weight: Font.DemiBold
                                     }
-                                    Badge { visible: !party.isHost; text: Ui.tx("party.room_queued"); Layout.alignment: Qt.AlignTop }
+                                    Badge { visible: !entry.modelData.canRemove; text: Ui.tx("party.room_queued"); Layout.alignment: Qt.AlignTop }
                                     ActionButton {
-                                        visible: party.isHost
+                                        visible: entry.modelData.canRemove
                                         text: "×"; implicitWidth: 25; implicitHeight: 25
                                         Accessible.name: Ui.tx("party.room_remove")
                                         Controls.ToolTip.visible: hovered
@@ -606,13 +607,14 @@ Column {
     component RoomPopup: Controls.Popup {
         parent: Controls.Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(540, parent.width - 40)
+        readonly property real maxPopupHeight: Math.max(0, (parent ? parent.height : 594) - 44)
+        width: Math.max(0, Math.min(540, (parent ? parent.width : 580) - 40))
         modal: true; focus: true; padding: 22
         background: Glass { color: Theme.sheet; border.color: Theme.line2 }
     }
     RoomPopup {
         id: picker
-        height: Math.min(550, parent.height - 44)
+        height: Math.min(550, maxPopupHeight)
         property var choices: []
         onOpened: { choices = lib.roomChoices(); search.clear(); search.forceActiveFocus() }
         onClosed: choices = []
@@ -650,7 +652,7 @@ Column {
     }
     RoomPopup {
         id: details
-        height: Math.min(parent.height - 44, card.height + padding * 2)
+        height: Math.min(maxPopupHeight, card.height + padding * 2)
         contentItem: Flickable {
             contentHeight: card.height; clip: true
             Column {

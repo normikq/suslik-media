@@ -31,6 +31,7 @@ constexpr qint64 DAY = 86400000LL;
 constexpr qint64 POSTER_CAP = 100LL << 20;
 constexpr qint64 POSTER_UNUSED_DAYS = 30;
 constexpr qint64 HERO_TTL_DAYS = 14;
+constexpr int HERO_DETAILS_VERSION = 2;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
@@ -1050,8 +1051,9 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
                 m_heroes.insert(key, h);
                 // Keep the existing artwork visible while upgrading an older cached record.
                 const auto details = j.value(S("details")).toObject();
-                const bool complete = details.value(S("cast")).isString() && details.value(S("country")).isString()
-                                   && details.value(S("directors")).isString();
+                const bool complete = details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
+                    && details.value(S("cast")).isString() && details.value(S("country")).isString()
+                    && details.value(S("directors")).isString();
                 if (!complete && !m_heroAsked.contains(key)) {
                     m_heroAsked.insert(key);
                     requestHero(queries, heroSeason, series, key, 0, tid);
@@ -1146,7 +1148,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         h.overview = r.json.value(S("overview")).toString();
         h.year = r.json.value(S("year")).toVariant().toString();
         h.rating = r.json.value(S("rating")).toDouble();
-        for (const auto field : {"cast", "country", "directors", "runtime", "genres"})
+        for (const auto field : {"cast", "country", "directors", "creators", "runtime", "genres", "details_version"})
             h.details.insert(S(field), r.json.value(S(field)).toVariant());
         h.title = r.json.value(S("title")).toString();
         if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty() && h.rating <= 0) {

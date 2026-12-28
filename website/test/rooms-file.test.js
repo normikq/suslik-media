@@ -174,7 +174,7 @@ test("a room shows watched status for the selected episode and still shows the s
   assert.equal(events.at(-1).data.current.viewers[0].watched, true);
 });
 
-test("room members can suggest a film without changing playback, only the host can remove it", () => {
+test("room members can suggest a film without changing playback, and the author or host can remove it", () => {
   const room = rooms.createRoom(host);
   rooms.joinRoom(room.id, host, "pc_host");
   rooms.joinRoom(room.id, guest, "pc_guest");
@@ -188,11 +188,67 @@ test("room members can suggest a film without changing playback, only the host c
   assert.equal(next.watch_activity.candidates[0].by_name, guest.name);
   assert.equal(room.file, null);
   const remove = { type: "remove_suggestion", key: file.key };
-  assert.equal(rooms.handleRoomAction(room.id, guest, { ...remove, client_id: "pc_guest" }).ok, false);
+  const other = { id: "u_other", name: guest.name };
+  rooms.joinRoom(room.id, other, "pc_other");
+  assert.equal(rooms.handleRoomAction(room.id, other, { ...remove, client_id: "pc_other" }).ok, false);
+  assert.equal(rooms.handleRoomAction(room.id, guest, { ...remove, client_id: "pc_guest" }).ok, true);
+  assert.equal(rooms.handleRoomAction(room.id, guest, suggest).ok, true);
   assert.equal(rooms.handleRoomAction(room.id, host, { ...remove, client_id: "pc_host" }).ok, true);
   assert.equal(room.candidates.length, 0);
   assert.equal(rooms.handleRoomAction(room.id, guest, suggest).ok, true);
   assert.equal(rooms.handleRoomAction(room.id, host, { type: "change_file", client_id: "pc_host", file }).ok, true);
   assert.equal(room.candidates.length, 0);
-  assert.equal(rooms.handleRoomAction(room.id, guest, suggest).ok, false);
+  assert.equal(rooms.handleRoomAction(room.id, guest, suggest).error, "Этот фильм уже выбран.");
+});
+
+test("desktop playback updates the Activity queue and compares cleaned keys", () => {
+  const room = rooms.getOrCreateChannelRoom("123456789", host);
+  rooms.joinRoom(room.id, host, "pc_channel_host");
+  const file = { key: "42|" + "a".repeat(1000), name: "Film" };
+  const author = { id: "u_author", name: "Автор" };
+  assert.equal(rooms.suggestFile(room.id, author, file).ok, true);
+  rooms.joinRoom(room.id, author, "pc_channel_author");
+  assert.equal(rooms.handleRoomAction(room.id, author, {
+    type: "remove_suggestion", client_id: "pc_channel_author", key: room.candidates[0].key
+  }).ok, true);
+  assert.equal(rooms.suggestFile(room.id, author, file).ok, true);
+  const events = listen(room.id);
+  const result = rooms.handleRoomAction(room.id, host, { type: "change_file", client_id: "pc_channel_host", file });
+  assert.equal(result.ok, true);
+  assert.equal(result.room.file.key, file.key.slice(0, 1000));
+  assert.deepEqual(result.room.candidates, []);
+  assert.deepEqual(events.find(e => e.event === "activity_changed").data.candidates, []);
+  assert.deepEqual(events.find(e => e.event === "watch_activity").data.candidates, []);
+  const suggest = { type: "suggest", client_id: "pc_channel_author", file };
+  assert.equal(rooms.handleRoomAction(room.id, author, suggest).error, "Этот фильм уже выбран.");
+  assert.equal(rooms.suggestFile(room.id, author, file).error, "Этот фильм уже выбран.");
+});
+
+test("desktop playback preserves candidates during an Activity vote or spin and removes the current film on cancel", () => {
+  const room = rooms.getOrCreateChannelRoom("123456790", host);
+  rooms.joinRoom(room.id, host, "pc_channel_host");
+  const film = { key: "42|Film.mkv", name: "Film" };
+  const another = { key: "43|Another.mkv", name: "Another" };
+  const change = file => rooms.handleRoomAction(room.id, host, { type: "change_file", client_id: "pc_channel_host", file });
+  for (const [start, cancel] of [[rooms.startPoll, rooms.cancelPoll], [rooms.spinRoulette, rooms.cancelSpin]]) {
+    assert.equal(change(null).ok, true);
+    assert.equal(rooms.suggestFile(room.id, host, film).ok, true);
+    assert.equal(rooms.suggestFile(room.id, host, another).ok, true);
+    assert.equal(start(room.id, host).ok, true);
+    assert.equal(change(film).ok, true);
+    assert.equal(room.candidates.length, 2);
+    assert.equal(cancel(room.id, host).ok, true);
+    assert.deepEqual(room.candidates.map(c => c.key), [another.key]);
+  }
+});
+
+test("participants using a shared password can only remove their own proposals", () => {
+  const shared = { id: "shared", name: "Участник" };
+  const room = rooms.createRoom(shared, null, "all", "shared_host");
+  for (const client of ["shared_author", "shared_other"]) rooms.joinRoom(room.id, shared, client);
+  const file = { key: "42|Film.mkv", name: "Film" };
+  assert.equal(rooms.handleRoomAction(room.id, shared, { type: "suggest", client_id: "shared_author", file }).ok, true);
+  const remove = { type: "remove_suggestion", key: file.key };
+  assert.equal(rooms.handleRoomAction(room.id, shared, { ...remove, client_id: "shared_other" }).ok, false);
+  assert.equal(rooms.handleRoomAction(room.id, shared, { ...remove, client_id: "shared_author" }).ok, true);
 });

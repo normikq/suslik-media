@@ -146,10 +146,14 @@ PartyRoom PartyRoom::clearFile() const {
 
 static void fillCandidateAuthors(QList<PartyWatchTitle> &titles, const QList<PartyWatchTitle> &source) {
     for (auto &title : titles) {
-        if (!title.addedBy.isEmpty()) continue;
+        if (!title.addedBy.isEmpty() && !title.authorId.isEmpty()) continue;
         for (const auto &candidate : source) {
             if (candidate.key != title.key) continue;
-            title.addedBy = candidate.addedBy;
+            if (title.addedBy.isEmpty()) title.addedBy = candidate.addedBy;
+            if (title.authorId.isEmpty()) {
+                title.authorId = candidate.authorId;
+                title.authorKey = candidate.authorKey;
+            }
             break;
         }
     }
@@ -356,7 +360,8 @@ std::optional<QString> PartyProtocol::memberIdOf(const QJsonObject &res) {
 
 namespace {
 PartyWatchTitle readWatchTitle(const QJsonObject &obj) {
-    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {}, json::str(obj, S("by_name"))};
+    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {},
+                          json::str(obj, S("by_name")), json::str(obj, S("by")), json::str(obj, S("by_key"))};
     for (const auto &value : obj.value(S("viewers")).toArray()) {
         const auto viewer = value.toObject();
         const QString name = json::str(viewer, S("name"));

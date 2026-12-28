@@ -32,6 +32,7 @@ Item {
     function say(text) { toast.show(text) }
     Connections { target: historyModel; function onFailed(message) { d.say(message) } }
     Connections { target: ratingsModel; function onFailed(message) { d.say(message) } }
+    Connections { target: party; function onQueueActionFailed(message) { d.say(message) } }
 
     PlayDialog {
         id: playDialog

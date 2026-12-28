@@ -123,6 +123,7 @@ public:
 
 signals:
     void changed();
+    void queueActionFailed(const QString &message);
     /// Вошли по ссылке из Discord: окну — открыть «Вместе» (ведущему — и фильм комнаты, если он уже выбран).
     void roomLinkOpened();
     /// Сервер комнаты сообщил о смене фильма: обновить медиатеку
@@ -151,6 +152,7 @@ private:
     void noteDuck();
     void scheduleVoice();
     void action(const QJsonObject &body);
+    void enqueueAction(const QJsonObject &body);
     void pump();
     void setRoom(const core::PartyRoom &r) { m_room = r; emit changed(); }
     void finishRun(const QString &error);

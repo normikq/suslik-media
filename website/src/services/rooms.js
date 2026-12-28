@@ -214,7 +214,9 @@ function watchActivity(room) {
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }
-    return { key: file.key, name: file.name, viewers, ...(file.by_name ? { by_name: file.by_name } : {}) };
+    const author = file.by ? { by: file.by, by_name: file.by_name } : {};
+    if (file.by_key) author.by_key = file.by_key;
+    return { key: file.key, name: file.name, viewers, ...author };
   }
   return { current: movie(room.file), candidates: room.candidates.map(movie) };
 }
@@ -800,14 +802,11 @@ function handleRoomAction(roomId, user, action) {
     const { member, error } = actingMember(room, user, action);
     if (!member) return { ok: false, error: error || "Сначала войдите в комнату." };
     if (action.type === "suggest") {
-      if (room.file && room.file.key === action.file?.key) return { ok: false, error: "Этот фильм уже выбран." };
       const result = addSuggestion(room, member, action.file);
       if (!result.ok) return result;
     } else {
-      if (!isRoomHost(room, user, action.client_id)) return { ok: false, error: "Только для ведущего." };
-      if (room.poll || room.spin) return { ok: false, error: "Дождитесь окончания выбора." };
-      room.candidates = room.candidates.filter(c => c.key !== action.key);
-      activityChanged(room);
+      const result = removeSuggestion(room, member, action.key, isRoomHost(room, user, action.client_id));
+      if (!result.ok) return result;
     }
     return { ok: true, room: getRoomPublicData(room) };
   }
@@ -923,6 +922,7 @@ function handleRoomAction(roomId, user, action) {
   const state = room.state;
   const now = Date.now();
 
+  let queueChanged = false;
   advanceStatsSegment(room, now);
   switch (action.type) {
     case "play": {
@@ -959,7 +959,7 @@ function handleRoomAction(roomId, user, action) {
       if (action.file != null && !file) return { ok: false, error: "Неверный формат файла." };
       finishStatsSegment(room, now);
       room.file = file; // { key, name, ad_id }
-      if (file && !room.channel_id) room.candidates = room.candidates.filter(c => c.key !== file.key);
+      if (file && !room.poll && !room.spin) queueChanged = removeCurrentCandidate(room);
       startStatsSegment(room, now);
       state.pos = 0;
       state.playing = false;
@@ -999,6 +999,7 @@ function handleRoomAction(roomId, user, action) {
   if (action.type === "change_file" && room.file) {
     broadcast(roomId, "refresh_library", { file: room.file });
   }
+  if (queueChanged) activityChanged(room);
   return { ok: true, room: roomData };
 }
 
@@ -1303,6 +1304,7 @@ function addSuggestion(room, user, file) {
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
   const f = cleanFile(file);
   if (!f) return { ok: false, error: "Не тот файл." };
+  if (room.file?.key === f.key) return { ok: false, error: "Этот фильм уже выбран." };
   const same = room.candidates.find(c => c.key === f.key || (c.canonical_id && f.canonical_id && c.canonical_id === f.canonical_id));
   if (same) {
     // тот же фильм в другом релизе: пополняем список пресетов, чтобы голосующий мог выбрать любой
@@ -1323,6 +1325,7 @@ function addSuggestion(room, user, file) {
       by_name: user.name,
       at: Date.now()
     };
+    if (user.id === "shared" || user.id === "guest") cand.by_key = clientKey(user.client_id);
     if (f.canonical_id) cand.canonical_id = f.canonical_id;
     if (f.edition) cand.edition = f.edition;
     if (typeof file.poster === "string" && (/^\/api\/poster\/img\/[a-zA-Z0-9_\-\.]+$/.test(file.poster) || /^[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp)$/i.test(file.poster))) {
@@ -1344,14 +1347,30 @@ function addSuggestion(room, user, file) {
 function unsuggestFile(roomId, user, key) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
+  return removeSuggestion(room, user, key, isRoomHost(room, user, null));
+}
+
+function removeSuggestion(room, user, key, isHost) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
-  const c = room.candidates.find(x => x.key === key);
-  if (!c) return { ok: true };
-  if (c.by !== user.id && !isRoomHost(room, user, null)) return { ok: false, error: "Убрать фильм может тот, кто его предложил, или ведущий." };
-  room.candidates = room.candidates.filter(x => x !== c);
+  const index = room.candidates.findIndex(c => c.key === key);
+  if (index < 0) return { ok: true };
+  const candidate = room.candidates[index];
+  const byDevice = candidate.by === "shared" || candidate.by === "guest";
+  const isAuthor = byDevice
+    ? candidate.by_key && candidate.by_key === clientKey(user.client_id)
+    : candidate.by === user.id;
+  if (!isHost && !isAuthor) return { ok: false, error: "Убрать фильм может тот, кто его предложил, или ведущий." };
+  room.candidates.splice(index, 1);
   activityChanged(room);
   return { ok: true };
+}
+
+function removeCurrentCandidate(room) {
+  const index = room.candidates.findIndex(c => c.key === room.file?.key);
+  if (index < 0) return false;
+  room.candidates.splice(index, 1);
+  return true;
 }
 
 function startPoll(roomId, user, ms = POLL_MS) {
@@ -1410,6 +1429,8 @@ function finishPoll(room) {
   if (win) {
     room.candidates = [];
     handleRoomAction(room.id, { id: room.host_id }, { type: "change_file", file: cleanFile(win.candidate), client_id: room.host_client_id });
+  } else {
+    removeCurrentCandidate(room);
   }
   broadcast(room.id, "poll_result", win ? { key: win.candidate.key, name: win.candidate.name, votes: win.votes } : { key: null });
   activityChanged(room);
@@ -1460,7 +1481,7 @@ function finishSpin(room) {
   return win || null;
 }
 
-// Ведущий передумал, пока крутится барабан: фильм не включается, список остаётся. Страницы останавливают барабан
+// Ведущий передумал, пока крутится барабан: рулетка не включает фильм. Страницы останавливают барабан
 // по событию spin_cancelled (просто spin: null приходит и при обычном итоге — его барабан должен доиграть)
 function cancelSpin(roomId, user) {
   const { room, error } = channelRoomOrError(roomId);
@@ -1469,6 +1490,7 @@ function cancelSpin(roomId, user) {
   if (room.spin) {
     clearTimeout(room.spin.timer);
     room.spin = null;
+    removeCurrentCandidate(room);
     broadcast(room.id, "spin_cancelled", {});
     activityChanged(room);
   }
@@ -1482,6 +1504,7 @@ function cancelPoll(roomId, user) {
   if (room.poll) {
     clearTimeout(room.poll.timer);
     room.poll = null;
+    removeCurrentCandidate(room);
     activityChanged(room);
   }
   return { ok: true };

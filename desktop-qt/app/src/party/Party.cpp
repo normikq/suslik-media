@@ -111,7 +111,11 @@ QString Party::currentWatchNotes() const {
 QVariantList Party::queueEntries() const {
     QVariantList result;
     for (const auto &title : m_room.watchActivity.candidates) {
-        result << QVariantMap{{S("name"), title.name}, {S("key"), title.key}, {S("addedBy"), title.addedBy}};
+        const bool byDevice = title.authorId == S("shared") || title.authorId == S("guest");
+        const bool isAuthor = byDevice ? title.authorKey == m_myKey
+                                       : !title.authorId.isEmpty() && m_myUserId == title.authorId;
+        result << QVariantMap{{S("name"), title.name}, {S("key"), title.key}, {S("addedBy"), title.addedBy},
+                              {S("canRemove"), isHost() || isAuthor}};
     }
     return result;
 }
@@ -395,19 +399,20 @@ void Party::nudgeShift(const QString &myKey, qint64 myDurationMs, qint64 deltaMs
 }
 
 void Party::suggest(const QString &key, const QString &name) {
-    if (!m_roomId) return;
     const QJsonObject file{{S("key"), key}, {S("name"), name}};
-    const QJsonObject body{{S("type"), S("suggest")}, {S("file"), file}};
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
-    pump();
+    enqueueAction({{S("type"), S("suggest")}, {S("file"), file}});
 }
 
 void Party::removeSuggestion(const QString &key) {
-    action({{S("type"), S("remove_suggestion")}, {S("key"), key}});
+    enqueueAction({{S("type"), S("remove_suggestion")}, {S("key"), key}});
 }
 
 void Party::action(const QJsonObject &body) {
-    if (!m_roomId || !canControl()) return;
+    if (canControl()) enqueueAction(body);
+}
+
+void Party::enqueueAction(const QJsonObject &body) {
+    if (!m_roomId) return;
     m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
     pump();
 }
@@ -420,10 +425,8 @@ void Party::pump() {
     timedPost(PartyProtocol::actionPath(id), body, [this, id, body](const ApiResult &r) {
         m_sending = false;
         const auto type = body.value(S("type")).toString();
-        if (m_roomId == id && (type == S("suggest") || type == S("remove_suggestion"))) {
-            m_error = r.ok() ? QString() : ApiClient::describe(r.error);
-            emit changed();
-        }
+        if (!r.ok() && m_roomId == id && (type == S("suggest") || type == S("remove_suggestion")))
+            emit queueActionFailed(ApiClient::describe(r.error));
         if (r.ok()) {
             // своё изменение приходит сразу (поток может опоздать)
             if (m_roomId == id)
