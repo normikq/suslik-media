@@ -6,13 +6,18 @@
 | Папка | Что | Документация |
 |---|---|---|
 | `website/` | Сервер, API, зеркало файлов и сайт (Node/Express) | [docs/WEBSITE.md](docs/WEBSITE.md), [website/README.md](website/README.md), выкладка — [docs/DEPLOY.md](docs/DEPLOY.md) |
-| `android/` | Android и Android TV (Kotlin, Compose, libVLC и Media3); `android/core/` — ядро без Android API (запас `BurstProxy`, сторож, медиатека, вход, комнаты, поиск) с тестами | [docs/ANDROID.md](docs/ANDROID.md), [android/README.md](android/README.md), [android/DEBUG-BUILD.md](android/DEBUG-BUILD.md) |
+| `android/` | Android и Android TV (Kotlin, Compose, Media3 и mpv); `android/core/` — ядро без Android API (запас `BurstProxy`, сторож, медиатека, вход, комнаты, поиск) с тестами | [docs/ANDROID.md](docs/ANDROID.md), [android/README.md](android/README.md), [android/DEBUG-BUILD.md](android/DEBUG-BUILD.md) |
 | `desktop-qt/` | Windows (C++20, Qt 6/QML, libmpv), установщик | [docs/DESKTOP.md](docs/DESKTOP.md), [desktop-qt/README.md](desktop-qt/README.md) |
 | `tizen/` | Samsung Smart TV (Tizen web app) | [tizen/README.md](tizen/README.md) |
 | `scripts/` | Выкладка сайта по SSH | [docs/DEPLOY.md](docs/DEPLOY.md) |
 | `docs/` | Документация | история версий — [HISTORY.md](docs/HISTORY.md), отложенное — [TODO.md](docs/TODO.md), переезд сервера — [MIGRATION.md](docs/MIGRATION.md) |
 
 `install-android-debug.bat` — собрать и поставить отладочную «Suslik Debug» на телефон по ADB (Windows, `android/gradlew.bat`).
+
+## Что нового
+
+- **Android и Android TV 2.8.6** — очередь предложений в комнатах «Вместе», переход к нужной серии из истории и управление «Итогами года» с пульта. [Список изменений](android/app/src/main/assets/changelog.json)
+- **Windows 3.2.7** — обновлённый экран комнаты «Вместе», общая очередь с Discord Activity и передача роли ведущего. [Список изменений](desktop-qt/resources/changelog.json)
 
 ## Локализация (i18n)
 
