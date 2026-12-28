@@ -86,7 +86,9 @@ QVariantList Party::members() const {
                 break;
             }
         }
+        const bool canMakeHost = isHost() && !m_room.isCreator(m) && m.key != m_myKey && m.userId != S("guest");
         out << QVariantMap{{S("host"), m_room.isCreator(m)}, {S("self"), m.key == m_myKey},
+                           {S("userId"), m.userId}, {S("key"), m.key}, {S("canMakeHost"), canMakeHost},
                            {S("score"), score}, {S("watched"), watched}, {S("buffering"), m.buffering},
                            {S("duration"), m.durationMs.value_or(0)}, {S("name"), name.trimmed()}, {S("displayName"), displayName},
                            {S("role"), role.join(S(" · "))}, {S("avatar"), m.avatar.value_or(QString())}};
@@ -482,6 +484,21 @@ void Party::suggest(const QString &key, const QString &name, const QString &cano
 void Party::removeSuggestion(const QString &key) {
     if (pollActive() || spinActive()) return;
     enqueueAction({{S("type"), S("remove_suggestion")}, {S("key"), key}});
+}
+
+void Party::transferHost(const QString &userId, const QString &key) {
+    if (!m_roomId || !isHost()) return;
+    if (userId == S("guest") || (userId.isEmpty() && key.isEmpty())) return;
+    QJsonObject body{{S("client_id"), m_clientId}};
+    if (!userId.isEmpty()) body.insert(S("user_id"), userId);
+    if (!key.isEmpty()) body.insert(S("key"), key);
+    const QString id = *m_roomId;
+    QPointer<Party> self(this);
+    m_api.post(PartyProtocol::roomPath(id) + S("/host"), body, [self, id](const ApiResult &r) {
+        if (!self || self->m_roomId != id) return;
+        self->m_error = r.ok() ? QString() : ApiClient::describe(r.error);
+        emit self->changed();
+    });
 }
 
 void Party::action(const QJsonObject &body) {

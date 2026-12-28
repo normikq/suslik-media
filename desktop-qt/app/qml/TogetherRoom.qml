@@ -486,6 +486,23 @@ Column {
                                 visible: !!member.modelData.score
                                 ink: Theme.lamp; color: "#362A20"; score: member.modelData.score
                             }
+                            ActionButton {
+                                visible: member.modelData.canMakeHost
+                                implicitWidth: 28; implicitHeight: 28
+                                fill: "transparent"; edge: Theme.line2
+                                Accessible.name: Ui.tx("party.peredat_vedushchego")
+                                Controls.ToolTip.visible: hovered
+                                Controls.ToolTip.text: Accessible.name
+                                onClicked: party.transferHost(member.modelData.userId, member.modelData.key)
+                                Shape {
+                                    anchors.centerIn: parent; width: 14; height: 11
+                                    ShapePath {
+                                        fillColor: parent.parent.hovered ? Theme.lamp : Theme.muted
+                                        strokeColor: "transparent"
+                                        PathSvg { path: "M1 2 L4.5 5 L7 1 L9.5 5 L13 2 L11.5 10 H2.5 Z" }
+                                    }
+                                }
+                            }
                         }
                     }
                     ActionButton {

@@ -85,6 +85,7 @@ public:
     Q_INVOKABLE void suggest(const QString &key, const QString &name, const QString &canonicalId = {},
                              const QString &poster = {}, int year = 0);
     Q_INVOKABLE void removeSuggestion(const QString &key);
+    Q_INVOKABLE void transferHost(const QString &userId, const QString &key);
     /// Где комната сейчас, мс (по якорю сервера и откалиброванным часам).
     Q_INVOKABLE qint64 roomMs() const { return targetMs(); }
     QString playbackStatus() const;
