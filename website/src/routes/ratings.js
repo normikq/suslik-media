@@ -22,7 +22,8 @@ router.get("/api/ratings/me", requireLogin, requireDiscord, apiLimiter, async (r
   const personal = ratings.all(req.user.id);
   const items = [...personal].map(([tid, rating]) => ({
     ...metadata(tid), tid, score: rating.s, createdAt: rating.ca, updatedAt: rating.ua,
-    serverRating: ratings.serverRating(tid), lastFileKey: history.get(req.user.id, tid)?.lastFileKey ?? null
+    serverRating: ratings.serverRating(tid), friendsRating: ratings.serverRating(tid, false, req.user.id),
+    lastFileKey: history.get(req.user.id, tid)?.lastFileKey ?? null
   })).filter(item => kind === "all" || item.kind === kind);
   items.sort((a, b) => (sort === "score_desc" ? b.score - a.score : sort === "score_asc" ? a.score - b.score : 0)
     || b.updatedAt - a.updatedAt || a.tid.localeCompare(b.tid));

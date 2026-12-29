@@ -16,6 +16,7 @@ process.env.ALLDEBRID_API_KEY = "downloads-test";
 const { cleanupFinishedDownloads, recordOwner, reserveDownloadSlot } = require("../src/services/downloads");
 const libraryRoutes = require("../src/routes/library");
 const routes = require("../src/routes/magnets");
+const { withRemovable } = require("../src/services/favorites");
 const searchRoutes = require("../src/routes/search");
 const search = require("../search");
 
@@ -207,7 +208,7 @@ test("Завершение загрузки сбрасывает кеш меди
   assert.equal(ready402.files.length, 1);
 });
 
-test("Чужая качающаяся раздача видна второму пользователю в /api/downloads без прав управления", async t => {
+test("Участник может отменить общую загрузку для себя", async t => {
   const userA = "d".repeat(32);
   const userB = "e".repeat(32);
   const magnets = [];
@@ -248,6 +249,16 @@ test("Чужая качающаяся раздача видна второму �
   const dlB = await (await request("/api/downloads", userB)).json();
   assert.deepEqual(dlA.downloads.map(d => [d.id, d.canManage]), [[505, true]]);
   assert.deepEqual(dlB.downloads.map(d => [d.id, d.canManage]), [[505, false]]);
+  assert.equal((await request("/api/downloads/505/retry", userB, "POST")).status, 403);
+  assert.equal((await request("/api/downloads/505/cancel", "a".repeat(32), "POST")).status, 403);
+  assert.equal((await request("/api/downloads/505/cancel", userB, "POST")).status, 200);
+  assert.deepEqual((await (await request("/api/downloads", userB)).json()).downloads, []);
+  assert.deepEqual((await (await request("/api/downloads", userA)).json()).downloads.map(d => d.id), [505]);
+
+  const readyLibrary = { magnets: [{ ...magnets[0], name: "Shared Movie 2026", statusCode: 4, files: [] }] };
+  const personalLibrary = dev => withRemovable(readyLibrary, { headers: { cookie: "sdev=" + dev } });
+  assert.equal(personalLibrary(userA).magnets[0].mine, true);
+  assert.equal(personalLibrary(userB).magnets[0].mine, false);
 });
 
 test("POST /api/downloads/:id/cancel с ответом 409 при завершившейся раздаче тоже сбрасывает кеш /api/library", async t => {

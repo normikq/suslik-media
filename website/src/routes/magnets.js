@@ -9,7 +9,7 @@ const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin, deviceId } = require("../middleware/auth");
 const { adAuth, adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
 const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy, submittedDownloadName } = require("../services/downloads");
-const { shelfOf } = require("../services/shelf");
+const { ownerOf, shelfOf, setOnShelf } = require("../services/shelf");
 const { deleteMagnet } = require("../services/cleanup");
 const { getLibrary, libraryChanged, noteMagnetReady, getMagnetStatuses } = require("../services/library");
 
@@ -22,17 +22,16 @@ const metric = value => value == null || !Number.isSafeInteger(Number(value)) ||
 router.get("/api/downloads", requireLogin, apiLimiter, async (req, res) => {
   res.set("Cache-Control", "private, no-store");
   const dev = deviceId(req, null);
-  const owned = new Set(ownedBy(dev));
-  const shelf = shelfOf(req);
-  const ids = shelf ? new Set([...owned, ...shelf]) : owned;
-  if (!ids.size) return res.json({ downloads: [] });
+  if (!ownedBy(dev).length && !shelfOf(req)?.size) return res.json({ downloads: [] });
   try {
     const magnets = await getMagnetStatuses();
     if (!magnets) return res.status(502).json({ error: "Облачное хранилище не вернуло список раздач." });
+    const owned = new Set(ownedBy(dev));
+    const shelf = shelfOf(req);
     const downloads = [];
     for (const m of magnets) {
       const idKey = String(m?.id);
-      if (!ids.has(idKey)) continue;
+      if (!owned.has(idKey) && !shelf?.has(idKey)) continue;
       const statusCode = statusCodeOf(m);
       if (statusCode === null || statusCode === 4) continue;
       downloads.push({
@@ -54,7 +53,14 @@ router.post("/api/downloads/:id/:action", requireLogin, apiLimiter, async (req, 
   if (!Number.isSafeInteger(id) || id <= 0 || !["retry", "cancel"].includes(action)) {
     return res.status(400).json({ error: "Некорректное действие с загрузкой." });
   }
-  if (!isOwner(id, req)) return res.status(403).json({ error: "Это действие доступно владельцу загрузки." });
+  if (!isOwner(id, req)) {
+    const dev = ownerOf(req);
+    if (action !== "cancel" || !dev || !shelfOf(req)?.has(String(id))) {
+      return res.status(403).json({ error: "Это действие доступно владельцу загрузки." });
+    }
+    setOnShelf(dev, id, false);
+    return res.json({ ok: true, id });
+  }
   if (downloadOperations.has(id)) return res.status(409).json({ error: "Действие с этой загрузкой уже выполняется." });
   downloadOperations.add(id);
   let slot;

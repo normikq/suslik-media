@@ -212,6 +212,7 @@ QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
     const QString state = stateOf(d);
     const bool failed = state == S("failed") || state == S("noSeeds");
     const bool canManage = d.value(S("canManage")).toBool(true);
+    const bool ownerKnown = !m_recent.contains(id);
     const int code = d.value(S("statusCode")).toInt(-1);
     const auto size = d.value(S("size")).toInteger();
     const auto got = d.value(S("downloaded")).toInteger(-1);
@@ -236,8 +237,8 @@ QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
             {S("speed"), state == S("active") && speed > 0 ? Ru.formattedDataSize(speed, 1, QLocale::DataSizeTraditionalFormat) : QString()},
             {S("eta"), state == S("active") && minutes > 0 ? Ru.toString(minutes) : QString()},
             {S("failed"), failed}, {S("hasPartial"), got > 0},
-            {S("canRetry"), !m_legacy && canManage && failed && code != 8 && code != 11},
-            {S("canCancel"), !m_legacy && canManage},
+            {S("canRetry"), !m_legacy && ownerKnown && canManage && failed && code != 8 && code != 11},
+            {S("canCancel"), !m_legacy}, {S("canManage"), canManage}, {S("ownerKnown"), ownerKnown},
             {S("busy"), m_actions.contains(id)}, {S("retrying"), m_actions.value(id, false)}};
 }
 
@@ -509,9 +510,18 @@ void DownloadsModel::change(qint64 id, bool retrying) {
         [self, session, id, retrying](const ApiResult &r) {
             if (!self || self->m_session != session) return;
             self->m_actions.remove(id);
-            if (r.ok() && !retrying) self->m_cancelledIds.insert(id);
-            self->updateDisplay();
-            if (!r.ok()) emit self->actionFailed(ApiClient::describe(r.error));
+            if (r.ok() && !retrying) {
+                for (qsizetype i = 0; i < self->m_snapshot.size(); ++i) {
+                    if (self->m_snapshot.at(i).toObject().value(S("id")).toInteger() != id) continue;
+                    self->m_snapshot.removeAt(i);
+                    break;
+                }
+                emit self->m_library->magnetRemoved(id);
+                self->renderRows();
+            } else {
+                self->updateDisplay();
+                if (!r.ok()) emit self->actionFailed(ApiClient::describe(r.error));
+            }
             self->refresh();
         });
 }

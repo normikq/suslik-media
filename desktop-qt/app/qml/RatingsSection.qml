@@ -1,36 +1,26 @@
 import QtQuick
 
-ListView {
+Item {
     id: view
     property bool active: false
     signal openEntry(var entry)
     signal find(string title)
     function focusSearch() {
-        if (!headerItem || !ratingsModel.discordAccount) return
+        if (!ratingsModel.discordAccount) return
         resetScroll()
-        headerItem.searchField.input.forceActiveFocus()
-        headerItem.searchField.input.selectAll()
+        field.input.forceActiveFocus()
+        field.input.selectAll()
     }
     function resetScroll() {
         wheel.stop()
-        cancelFlick()
-        positionViewAtBeginning()
+        grid.cancelFlick()
+        grid.positionViewAtBeginning()
     }
     function reload() {
-        if (!headerItem || !ratingsModel.discordAccount) return
+        if (!ratingsModel.discordAccount) return
         queryTimer.stop()
         account = true
-        ratingsModel.load(sorts[sortIndex], headerItem.searchField.text, selectedYear)
-    }
-
-    function pluralRatings(n) {
-        const c = Math.abs(Number(n) || 0)
-        const mod100 = c % 100
-        const mod10 = c % 10
-        if (mod100 >= 11 && mod100 <= 14) return Ui.tx("mine_tabs.rating_many", { count: c })
-        if (mod10 === 1) return Ui.tx("mine_tabs.rating_one", { count: c })
-        if (mod10 >= 2 && mod10 <= 4) return Ui.tx("mine_tabs.rating_few", { count: c })
-        return Ui.tx("mine_tabs.rating_many", { count: c })
+        ratingsModel.load(sorts[sortIndex], field.text, selectedYear)
     }
 
     property int sortIndex: 0
@@ -39,20 +29,16 @@ ListView {
     readonly property var entries: ratingsModel.items
     onSelectedYearChanged: if (active) reload()
 
-    clip: true
-    boundsBehavior: Flickable.StopAtBounds
-    reuseItems: true
-    cacheBuffer: 240
-    bottomMargin: 40
-    model: ratingsModel.discordAccount ? entries : []
     onActiveChanged: {
-        if (active) reload()
-        if (!active) {
+        if (active) {
+            reload()
+            Qt.callLater(resetScroll)
+        } else {
             wheel.stop()
-            cancelFlick()
+            grid.cancelFlick()
         }
     }
-    LibraryWheel { id: wheel; viewport: view }
+    LibraryWheel { id: wheel; viewport: grid }
 
     Connections {
         target: ratingsModel
@@ -71,9 +57,9 @@ ListView {
 
     Timer { id: queryTimer; interval: 300; onTriggered: { view.resetScroll(); view.reload() } }
 
-    header: Column {
-        property alias searchField: field
-        width: view.width
+    Column {
+        id: toolbar
+        anchors { top: parent.top; left: parent.left; right: parent.right }
         Component.onCompleted: if (view.active && !view.account) Qt.callLater(view.reload)
         spacing: 0
 
@@ -229,186 +215,167 @@ ListView {
         }
     }
 
-    delegate: Item {
-        id: rowItem
-        required property var modelData
-        width: view.width
-        height: 106
-        readonly property var entry: modelData
-        readonly property bool hovered: rowHover.hovered
+    GridView {
+        id: grid
+        anchors { top: toolbar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        cacheBuffer: 240
+        bottomMargin: 40
+        readonly property real posterWidth: Math.max(0, Math.min(220, cellWidth - 16))
+        cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 208)))
+        cellHeight: Math.ceil(posterWidth * 1.5) + 82
+        model: ratingsModel.discordAccount ? view.entries : []
 
-        HoverHandler { id: rowHover }
-
-        Rectangle {
-            anchors { fill: parent; topMargin: 2; bottomMargin: 3 }
-            radius: 10
-            color: rowItem.hovered ? "#151622" : "transparent"
-            Behavior on color { ColorAnimation { duration: 160 } }
-        }
-
-        MouseArea {
-            id: rowMa
-            anchors { left: parent.left; right: rightBox.left; top: parent.top; bottom: parent.bottom }
-            cursorShape: Qt.PointingHandCursor
-            onClicked: view.openEntry(rowItem.entry)
-        }
-
-        scale: Theme.simple ? 1 : (rowMa.pressed ? 0.992 : 1)
-        Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-
-        // Широкий постер / обложка (16:9)
-        Item {
-            id: thumbBox
-            x: 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: 138; height: 78
-            Rectangle {
-                anchors.fill: parent
-                radius: 10
-                color: Theme.film
-                border.color: rowItem.hovered ? "#3A3D54" : "#252736"
-                Behavior on border.color { ColorAnimation { duration: 180 } }
-            }
-            RoundedImage {
-                anchors.fill: parent
-                radius: 10
-                zoom: rowItem.hovered && !Theme.simple ? 1.05 : 1.0
-                Behavior on zoom { NumberAnimation { duration: 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
-                source: rowItem.entry.poster ? "image://suslik" + rowItem.entry.poster : ""
-                sourceSize: Qt.size(276, 156)
-            }
-        }
-
-        // Название + год, оценка друзей
-        Column {
-            anchors {
-                left: thumbBox.right; leftMargin: 18
-                right: rightBox.left; rightMargin: 20
-                verticalCenter: parent.verticalCenter
-            }
-            spacing: 6
-
-            Row {
-                width: parent.width
-                spacing: 10
-                Text {
-                    text: rowItem.entry.title || ""
-                    textFormat: Text.PlainText
-                    color: Theme.text
-                    font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 16
-                    elide: Text.ElideRight
-                    width: Math.min(implicitWidth, Math.max(80, parent.width - (yearLbl.visible ? yearLbl.implicitWidth + 10 : 0)))
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    id: yearLbl
-                    visible: Boolean(rowItem.entry.year)
-                    text: String(rowItem.entry.year || "")
-                    color: Theme.muted
-                    font.family: Theme.onest; font.pixelSize: 14
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-
-            Row {
-                spacing: 5
-                readonly property var sr: rowItem.entry.serverRating
-                readonly property bool hasOtherRatings: Boolean(sr && sr.count > 0)
-
-                Text {
-                    visible: parent.hasOtherRatings
-                    text: Ui.tx("mine_tabs.other_ratings")
-                    color: "#8E90A6"
-                    font.family: Theme.onest; font.pixelSize: 13
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Icon {
-                    visible: parent.hasOtherRatings
-                    name: "star"; filled: true; size: 13; color: "#F5B041"
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    visible: parent.hasOtherRatings
-                    text: parent.hasOtherRatings ? Number(parent.sr.avg).toFixed(1) : ""
-                    color: "#F5B041"
-                    font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    visible: parent.hasOtherRatings
-                    text: parent.hasOtherRatings ? " ·  " + view.pluralRatings(parent.sr.count) : ""
-                    color: "#8E90A6"
-                    font.family: Theme.onest; font.pixelSize: 13
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    visible: !parent.hasOtherRatings
-                    text: Ui.tx("mine_tabs.unrated")
-                    color: "#72748A"
-                    font.family: Theme.onest; font.pixelSize: 13
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-        }
-
-        // Справа: крупная оценка пользователя + крестик удаления
-        Row {
-            id: rightBox
-            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-            spacing: 16
-
-            Row {
-                spacing: 7
-                anchors.verticalCenter: parent.verticalCenter
-                Icon {
-                    name: "star"; filled: true; size: 20; color: "#F5B041"
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    text: String(rowItem.entry.score)
-                    color: "#F5B041"
-                    font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 20
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
+        delegate: Item {
+            id: tile
+            required property var modelData
+            width: grid.cellWidth
+            height: grid.cellHeight
+            readonly property var entry: modelData
+            readonly property var otherRatings: entry.friendsRating
+            readonly property bool hasOtherRatings: (otherRatings?.count ?? 0) > 0
 
             Btn {
-                id: removeBtn
-                width: 32; height: 32
-                hoverUp: 1.04
-                anchors.verticalCenter: parent.verticalCenter
-                onClicked: ratingsModel.removeRating(rowItem.entry.tid)
+                id: openTile
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: grid.posterWidth
+                height: width * 1.5
+                hoverUp: 1
+                Accessible.name: tile.entry.title
+                onClicked: view.openEntry(tile.entry)
+
                 Rectangle {
-                    anchors.fill: parent; radius: 16
-                    color: removeBtn.hovered ? "#252636" : "transparent"
-                    Behavior on color { ColorAnimation { duration: 140 } }
+                    anchors.fill: parent
+                    radius: 10
+                    color: Theme.film
+                    border.color: openTile.hovered ? Theme.accentHover : Theme.line2
+                    Icon { anchors.centerIn: parent; name: "film"; size: 30; color: Theme.muted }
                 }
-                Icon {
-                    anchors.centerIn: parent
-                    name: "close"; size: 13
-                    color: removeBtn.hovered ? Theme.text : "#7A7C90"
+                RoundedImage {
+                    anchors.fill: parent
+                    radius: 10
+                    source: tile.entry.poster ? "image://suslik" + tile.entry.poster : ""
+                    sourceSize: Qt.size(342, 513)
+                }
+                Rectangle {
+                    x: 8; y: 8
+                    radius: 6
+                    width: personal.implicitWidth + 16
+                    height: 26
+                    color: "#302219"
+                    Row {
+                        id: personal
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "star"; filled: true; size: 12; color: Theme.lamp
+                        }
+                        Text {
+                            text: tile.entry.score
+                            color: Theme.lamp
+                            font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14
+                        }
+                    }
+                }
+            }
+
+            Column {
+                anchors { top: openTile.bottom; topMargin: 10; left: openTile.left; right: openTile.right }
+                spacing: 7
+                Row {
+                    width: parent.width
+                    spacing: releaseYear.visible ? 10 : 0
+                    Text {
+                        width: Math.max(0, parent.width - (releaseYear.visible ? releaseYear.width + parent.spacing : 0))
+                        text: tile.entry.title || ""
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 17
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        id: releaseYear
+                        visible: Boolean(tile.entry.year)
+                        text: tile.entry.year ? String(tile.entry.year) : ""
+                        color: "#989CAA"
+                        font.family: Theme.onest; font.pixelSize: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Item {
+                    width: parent.width
+                    height: removeBtn.height
+                    Item {
+                        anchors { left: parent.left; right: removeBtn.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                        height: parent.height
+                        Text {
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+                            visible: !tile.hasOtherRatings
+                            text: Ui.tx("mine_tabs.no_other_ratings")
+                            elide: Text.ElideRight
+                            color: "#858896"
+                            font.family: Theme.onest; font.pixelSize: 13
+                        }
+                        Rectangle {
+                            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                            visible: tile.hasOtherRatings
+                            width: Math.min(parent.width, otherScore.implicitWidth + ratingStar.width + 19)
+                            height: 26
+                            radius: 7
+                            border.color: "#493C43"
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: "#2B221A" }
+                                GradientStop { position: 1; color: "#251D2C" }
+                            }
+                            Icon {
+                                id: ratingStar
+                                anchors { left: parent.left; leftMargin: 7; verticalCenter: parent.verticalCenter }
+                                name: "star"; filled: true; size: 12; color: "#E6B45D"
+                            }
+                            Text {
+                                id: otherScore
+                                anchors {
+                                    left: ratingStar.right; leftMargin: 5
+                                    right: parent.right; rightMargin: 7
+                                    verticalCenter: parent.verticalCenter
+                                }
+                                elide: Text.ElideRight
+                                text: tile.hasOtherRatings
+                                    ? Ui.tx("mine_tabs.other_ratings_average", { avg: Number(tile.otherRatings.avg).toFixed(1) })
+                                    : ""
+                                color: "#E6B45D"
+                                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
+                            }
+                        }
+                    }
+                    Btn {
+                        id: removeBtn
+                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                        width: 28; height: 28
+                        hoverUp: 1
+                        Accessible.name: Ui.tx("mine_tabs.remove_score")
+                        onClicked: ratingsModel.removeRating(tile.entry.tid)
+                        Icon { anchors.centerIn: parent; name: "close"; size: 15; color: removeBtn.hovered ? Theme.text : "#989CAA" }
+                    }
                 }
             }
         }
 
-        // Тонкая разделительная линия снизу
-        Rectangle {
-            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-            height: 1
-            color: "#1F202D"
-        }
-    }
-
-    footer: Column {
-        width: view.width
-        visible: ratingsModel.discordAccount
-        Item { width: 1; height: 14; visible: ratingsModel.hasMore }
-        PillButton {
-            anchors.horizontalCenter: parent.horizontalCenter
-            visible: ratingsModel.hasMore
-            enabled_: !ratingsModel.busy
-            text: Ui.tx(ratingsModel.busy ? "mine_tabs.loading" : "mine_tabs.next")
-            onClicked: ratingsModel.more()
+        footer: Column {
+            width: view.width
+            visible: ratingsModel.discordAccount
+            Item { width: 1; height: 14; visible: ratingsModel.hasMore }
+            PillButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: ratingsModel.hasMore
+                enabled_: !ratingsModel.busy
+                text: Ui.tx(ratingsModel.busy ? "mine_tabs.loading" : "mine_tabs.next")
+                onClicked: ratingsModel.more()
+            }
         }
     }
 }

@@ -139,14 +139,14 @@ onAliasLinked((alias, target) => {
   }
 });
 
-function serverRating(tid, details = false) {
+function serverRating(tid, details = false, excludeUid = null) {
   let total = 0;
   let count = 0;
   let hiddenCount = 0;
   const voters = [];
   for (const [uid, rating] of byTid.get(resolveTid(tid)) || []) {
     const user = getUser(uid);
-    if (user?.role === "denied") continue;
+    if (uid === excludeUid || user?.role === "denied") continue;
     total += rating.s;
     count++;
     if (!user || user.ratings_private) hiddenCount++;
