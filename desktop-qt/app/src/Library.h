@@ -146,6 +146,7 @@ public:
         QVariantMap details;
     };
     std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
+    static QString collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero);
     Q_INVOKABLE QVariantMap roomFilm(const QString &key);
     Q_INVOKABLE QVariantList roomChoices() const;
     Q_INVOKABLE QString backdropFor(qint64 magnetId);
@@ -221,7 +222,7 @@ private:
     void recordTitle(const QString &key, const QJsonObject &j);
     void recordAnimation(const QString &key, const QJsonObject &j);
     void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
-                     const QString &tid);
+                     const QString &tid, bool collectionPart = false);
     struct Poster {
         QString path;
         std::optional<QString> year; // nullopt у записей старого кеша

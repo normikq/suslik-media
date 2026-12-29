@@ -40,12 +40,12 @@ std::optional<MFile> nextEpisode(const Playable &p, const MFile &file) {
     return std::nullopt;
 }
 
-QString filmSub(const LibraryItem &item, const MFile &file) {
+QString filmSub(const LibraryItem &item, const MFile &file, QString title = {}) {
     const auto films = collectionFilms(item);
     int idx = -1;
     for (int i = 0; i < films.size(); ++i)
         if (films[i].file.path == file.path) idx = i;
-    const QString title = collectionFileTitle(item.m, file, item.baseTitle);
+    if (title.isEmpty()) title = collectionFileTitle(item.m, file, item.baseTitle);
     return films.size() > 1 && idx >= 0 ? tx(S("library.film_p"), {{"p", QString::number(idx + 1)}}) + S(" · ") + title : title;
 }
 
@@ -489,13 +489,19 @@ void LibraryPage::rebuild() {
             const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
             auto &e = entry.map;
             e[S("poster")] = m_lib->posterPath(continueItemPosterQueries(item, entry.target));
+            if (entry.collection && hero && !hero->poster.isEmpty()) e[S("poster")] = hero->poster;
             e[S("backdrop")] = hero ? hero->backdrop : QString();
             e[S("logo")] = hero ? hero->logo : QString();
             e[S("overview")] = hero ? hero->overview : QString();
             e[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
             e[S("title")] = entry.collection
-                ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, entry.target))
+                ? Library::collectionTitle(item, entry.target, hero)
                 : m_lib->titleOf(item);
+            if (entry.collection && hero) {
+                const QString next = tx(S("library.dalshe"));
+                const QString prefix = e.value(S("sub")).toString().startsWith(next) ? next : QString();
+                e[S("sub")] = prefix + filmSub(item, entry.target, e.value(S("title")).toString());
+            }
             auto chips = e.value(S("chips")).toStringList();
             if (hero && !hero->year.isEmpty()) chips.prepend(hero->year);
             else if (!entry.collection) {

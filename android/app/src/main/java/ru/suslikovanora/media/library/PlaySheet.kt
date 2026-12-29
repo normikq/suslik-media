@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import ru.suslikovanora.media.ui.BookmarkIcon
@@ -57,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -177,7 +179,7 @@ fun PlaySheet(
         if (isColl && series != null) series.seasons.flatMap { it.items } else emptyList()
     }
     // The films' names for the picker: computed once per sheet, not on every recomposition
-    val filmNames = remember(films) {
+    val fallbackFilmNames = remember(films) {
         films.mapIndexed { idx, ep ->
             val raw = ep.title?.takeIf { it.isNotBlank() } ?: collectionFileTitle(item!!.m, ep.file, item.baseTitle)
             val stripped = cleanCollectionFilmTitle(raw)
@@ -188,6 +190,21 @@ fun PlaySheet(
             }
         }
     }
+    val collectionHeroes = remember(films) {
+        mutableStateMapOf<String, LibraryStore.HeroInfo>().apply {
+            films.forEach { ep -> store.cachedCollectionHero(ep.file)?.let { put(ep.file.path, it) } }
+        }
+    }
+    LaunchedEffect(films) {
+        coroutineScope {
+            films.forEach { ep ->
+                if (collectionHeroes[ep.file.path]?.hasCurrentSchema != true) launch {
+                    store.collectionHero(ep.file)?.let { collectionHeroes[ep.file.path] = it }
+                }
+            }
+        }
+    }
+    val filmNames = films.mapIndexed { idx, ep -> collectionHeroes[ep.file.path]?.collectionTitle ?: fallbackFilmNames[idx] }
     val currentSeason = series?.seasons?.firstOrNull { season -> season.items.any { it.file.path == target.file.path } }
     val currentEpisode = currentSeason?.items?.firstOrNull { it.file.path == target.file.path }
     val currentOption = seasons.firstOrNull { it.number == currentSeason?.season && target.magnetId in it.sources }
@@ -264,12 +281,14 @@ fun PlaySheet(
     val sheetQueries = remember(item, target.file.path, isColl) {
         if (item != null && isColl) continueItemPosterQueries(item, target.file) else item?.posterQueries.orEmpty()
     }
-    var poster by remember(target.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedPoster(sheetQueries) }) }
-    var hero by remember(target.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedHero(sheetQueries) }) }
+    var fallbackPoster by remember(target.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedPoster(sheetQueries) }) }
+    var releaseHero by remember(target.magnetId, target.file.path) { mutableStateOf(if (isColl) null else item?.let { store.cachedHero(sheetQueries) }) }
+    val hero = if (isColl) collectionHeroes[target.file.path] else releaseHero
+    val poster = if (isColl) hero?.poster ?: fallbackPoster else fallbackPoster
     LaunchedEffect(target.magnetId, target.file.path) {
         if (item == null) return@LaunchedEffect
-        if (poster == null) poster = store.poster(sheetQueries)
-        if (hero?.hasCurrentSchema != true) store.hero(sheetQueries)?.let { hero = it }
+        if (poster == null) fallbackPoster = store.poster(sheetQueries)
+        if (!isColl && releaseHero?.hasCurrentSchema != true) store.hero(sheetQueries)?.let { releaseHero = it }
     }
 
     val needMirror = !hostCard
@@ -329,11 +348,12 @@ fun PlaySheet(
         val season = target.season
         val files = season.takeIf { it.size > 1 && it.any { f -> f.path == target.file.path } } ?: listOf(target.file)
         val keys = files.map { watchKey(target.magnetId, it) }
+        val title = if (isColl) roomTitleOf(target.file) else target.label
         val playlistRequest = if (files.size > 1) JSONObject()
-            .put("magnetId", target.magnetId).put("title", target.label)
+            .put("magnetId", target.magnetId).put("title", title)
             .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
             .toString() else null
-        return PlayRequest(url, target.label, playlistRequest, subUrls, keys, audioUrls, fromStart, episodeSidesJson(target), watchKey(target.magnetId, target.file), isColl,
+        return PlayRequest(url, title, playlistRequest, subUrls, keys, audioUrls, fromStart, episodeSidesJson(target), watchKey(target.magnetId, target.file), isColl,
             if (item == null) null else markersJson(item, series, files, isColl), roomTitles = files.map(::roomTitleOf), variants = partyVariants(),
             canonicalId = item?.m?.aiTitle?.canonicalId, series = isSeries)
     }

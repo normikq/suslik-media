@@ -550,7 +550,8 @@ class LibraryStore(context: Context) {
     class HeroInfo(
         val backdrop: String?, val logo: String?, val overview: String?, val year: String?,
         val rating: Double?, val title: String?,
-        val details: ru.suslikovanora.media.core.PosterDetails, val hasCurrentSchema: Boolean
+        val details: ru.suslikovanora.media.core.PosterDetails, val hasCurrentSchema: Boolean,
+        val poster: String?, val collectionTitle: String?
     )
 
     private data class CachedHero(val at: Long, val info: HeroInfo)
@@ -564,11 +565,12 @@ class LibraryStore(context: Context) {
         val details = ru.suslikovanora.media.core.PosterDetails.parse(json)
         val info = HeroInfo(image("backdrop"), image("logo"), text("overview"), text("year") ?: (json.opt("year") as? Number)?.toString(),
             json.optDouble("rating", 0.0).takeIf { it.isFinite() && it > 0.0 }, text("title"), details,
-            json.optInt("_android_hero_schema") == heroCacheSchema)
+            json.optInt("_android_hero_schema") == heroCacheSchema,
+            image("poster"), text("title_ru") ?: text("original"))
         return info.takeIf {
             it.backdrop != null || it.logo != null || it.overview != null || it.title != null || it.rating != null ||
                 details.cast != null || details.directors != null || details.creators != null || details.country != null ||
-                details.runtime != null || details.genres.isNotEmpty()
+                details.runtime != null || details.genres.isNotEmpty() || it.collectionTitle != null
         }
     }
 
@@ -586,13 +588,23 @@ class LibraryStore(context: Context) {
     fun cachedHero(queries: List<String>, season: Int = 0): HeroInfo? =
         queries.firstNotNullOfOrNull { readHero(heroKey(it, season))?.info }
 
-    private fun heroKey(q: String, season: Int) = if (season > 0) q.lowercase() + "|s" + season else q.lowercase()
+    private fun heroKey(q: String, season: Int, collectionPart: Boolean = false) = when {
+        collectionPart -> "part|" + q.lowercase()
+        season > 0 -> q.lowercase() + "|s" + season
+        else -> q.lowercase()
+    }
+
+    private fun partQuery(file: MFile) = file.name.ifBlank { file.path.substringAfterLast('/').substringAfterLast('\\') }
+
+    fun cachedCollectionHero(file: MFile): HeroInfo? = readHero(heroKey(partQuery(file), 0, true))?.info
+
+    suspend fun collectionHero(file: MFile): HeroInfo? = hero(listOf(partQuery(file)), collectionPart = true)
 
     /** Upgrade old entries while callers keep showing any artwork already in the cache. */
-    suspend fun hero(queries: List<String>, season: Int = 0): HeroInfo? {
+    suspend fun hero(queries: List<String>, season: Int = 0, collectionPart: Boolean = false): HeroInfo? {
         var fallback: HeroInfo? = null
         for (q in queries) {
-            val key = heroKey(q, season)
+            val key = heroKey(q, season, collectionPart)
             val cached = readHero(key)?.info
             if (cached?.hasCurrentSchema == true) return cached
             if (fallback == null) fallback = cached
@@ -601,9 +613,10 @@ class LibraryStore(context: Context) {
             heroRefreshAfter[key] = now + 60_000L
             try {
                 val json = posterGate.withPermit {
-                    Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") + (if (season > 0) "&season=$season" else ""))
+                    Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") +
+                        (if (collectionPart) "&part=1" else if (season > 0) "&season=$season" else ""))
                 }
-                if (json.has("animation")) recordAnimation(q.lowercase(), json)
+                if (!collectionPart && json.has("animation")) recordAnimation(q.lowercase(), json)
                 json.put("_android_hero_schema", heroCacheSchema)
                 val info = parseHero(json) ?: continue
                 val at = System.currentTimeMillis()

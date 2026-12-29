@@ -362,6 +362,35 @@
   }
   function keyOf(it, entry) { return model.watchKey(it.m.id, entry.file); }
 
+  var collectionParts = new Map(), partQueue = [], partRequests = 0, partRender = 0;
+  function loadCollectionParts() {
+    while (partRequests < 3 && partQueue.length) {
+      const part = partQueue.shift();
+      partRequests++;
+      api('api/poster?part=1&q=' + encodeURIComponent(part.name)).then(function (data) {
+        part.data = data;
+        if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
+      }).catch(function () {}).finally(function () {
+        partRequests--;
+        loadCollectionParts();
+      });
+    }
+  }
+  function collectionPart(it, entry) {
+    if (!model.isCollection(it.playable, it.m)) return null;
+    var name = entry.file.name || model.basename(entry.file.path), key = name.toLowerCase();
+    if (!collectionParts.has(key)) {
+      var part = { name: name, data: null };
+      collectionParts.set(key, part);
+      partQueue.push(part);
+      loadCollectionParts();
+    }
+    return collectionParts.get(key).data;
+  }
+  function entryTitle(it, entry, part = collectionPart(it, entry)) {
+    return (part && (part.title_ru || part.original)) || entry.label;
+  }
+
   function roomMediaName(media) {
     var name = (media && media.name || '').trim();
     return /\.(?:mkv|mp4|m4v|avi|mov|wmv|webm|mpg|mpeg|ts|m2ts|iso|flv|vob)$/i.test(name)
@@ -576,8 +605,11 @@
         a.state = 'В комнате: ' + people + ' чел.';
         return a;
       }
-      var title = info ? titleOf(info.it) : roomMediaName(f) || 'Фильм', year = info ? model.itemYear(info.it) : null;
-      var st = r.state || {}, playing = st.playing && !st.waiting, ep = info && info.series ? info.entry.short : '';
+      var part = info && collectionPart(info.it, info.entry);
+      var collection = info && model.isCollection(info.it.playable, info.it.m);
+      var title = info ? collection ? entryTitle(info.it, info.entry, part) : titleOf(info.it) : roomMediaName(f) || 'Фильм';
+      var year = collection ? part && part.year : info ? model.itemYear(info.it) : null;
+      var st = r.state || {}, playing = st.playing && !st.waiting, ep = info && info.series && !collection ? info.entry.short : '';
       a.details = cut(title + (year && title.indexOf(String(year)) < 0 ? ' (' + year + ')' : ''));
       if (playing) {
         a.state = cut(ep || 'Смотрим вместе · ' + people + ' чел.');
@@ -934,8 +966,9 @@
   function putEntry(it, entry) {
     S.sheet = null;
     S.tab = 'now';
-    return action({ type: 'change_file', file: { key: keyOf(it, entry), name: entry.label, ad_id: it.m.id } }).then(function () {
-      toast('«' + entry.label + '» — в комнате. Откройте его в приложении.');
+    var name = entryTitle(it, entry);
+    return action({ type: 'change_file', file: { key: keyOf(it, entry), name: name, ad_id: it.m.id } }).then(function () {
+      toast('«' + name + '» — в комнате. Откройте его в приложении.');
     });
   }
   /** Все раздачи этого фильма (другие релизы, озвучки): одна плитка, один вариант в списке. */
@@ -965,7 +998,7 @@
   function suggest(it, entry) {
     var key = keyOf(it, entry);
     if (inCandidates(it, key)) { toast('«' + entry.label + '» уже в списке.'); return; }
-    var file = { key: key, name: entry.label };
+    var file = { key: key, name: entryTitle(it, entry) };
     var cid = canonicalOf(it);
     if (cid) {
       file.canonical_id = cid;
@@ -980,7 +1013,7 @@
       }).filter(Boolean);
     }
     api('api/activity/rooms/' + S.room.id + '/suggest', { file: file })
-      .then(function () { toast('Предложено: «' + entry.label + '»'); }, function (e) { toast(errText(e), true); });
+      .then(function () { toast('Предложено: «' + file.name + '»'); }, function (e) { toast(errText(e), true); });
   }
   function roomCall(path, body) {
     return api('api/activity/rooms/' + S.room.id + '/' + path, body || {}).catch(function (e) { toast(errText(e), true); });
@@ -1037,7 +1070,7 @@
     var button = event.currentTarget;
     var customId = 'room:' + S.room.id;
     var file = S.room.file, info = file && resolve(file.key);
-    var film = info ? titleOf(info.it) : roomMediaName(file);
+    var film = info ? model.isCollection(info.it.playable, info.it.m) ? entryTitle(info.it, info.entry) : titleOf(info.it) : roomMediaName(file);
     button.disabled = true;
     shareInDiscord({
       message: film ? 'Смотрим «' + film + '» вместе. Присоединяйся!' : 'Присоединяйся к киновечеру в Suslik Media!',
@@ -1186,6 +1219,7 @@
     if (f) {
       var bg = h('div', { class: 'now-bg' });
       if (info) posterInto(bg, info.it, true);
+      var collection = info && model.isCollection(info.it.playable, info.it.m);
       var st = r.state || {};
       var waiting = st.waiting, playing = st.playing && !waiting;
       var loaders = (r.members || []).filter(function (m) { return m.buffering; }).map(function (m) { return m.name; });
@@ -1195,8 +1229,8 @@
         bg,
         h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
         h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
-        h('h2', { id: 'room-film', class: 'now-title', text: info ? titleOf(info.it) : roomMediaName(f) || 'Фильм' }),
-        info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
+        h('h2', { id: 'room-film', class: 'now-title', text: info ? collection ? entryTitle(info.it, info.entry) : titleOf(info.it) : roomMediaName(f) || 'Фильм' }),
+        info && info.series && !collection ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
         !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
       ]);
       var body = h('div', { class: 'controls' }, [
@@ -1265,7 +1299,7 @@
       var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
       if (entry) posterInto(mini, entry.it, true);
       return h('button', { class: 'cand', type: 'button', on: { click: showPoll } }, [
-        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entry.entry.label : roomMediaName(candidate) || 'Фильм' }),
+        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entryTitle(entry.it, entry.entry) : roomMediaName(candidate) || 'Фильм' }),
           h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key, true)])
       ]);
     });
@@ -2025,6 +2059,7 @@
       sh.season = selectedSeason.season;
     }
     var d = sh.det || {}, mt = posters.meta(it) || {}, name = titleOf(it);
+    var collection = model.isCollection(it.playable, it.m);
     var poster = h('div', { class: 'sheet-poster' + (sh.random ? ' rolled' : '') });
     posterInto(poster, it);
     var close = function () { S.sheet = null; render(); };
@@ -2033,7 +2068,7 @@
     var genres = Array.isArray(d.genres) && d.genres.length ? d.genres : mt.g || [];
     var facts = [h('span', { class: 'tag' + (series ? '' : ' lamp'), text: typeLabel(it) }),
       year ? h('span', { text: String(year) }) : null,
-      d.runtime ? h('span', { text: runtimeText(d.runtime, series) }) : null,
+      d.runtime && !collection ? h('span', { text: runtimeText(d.runtime, series) }) : null,
       series ? h('span', { text: model.seriesLine({ seasons: seasons }) }) : null,
       rating ? h('span', { class: 'ai-rating' }, [icon('star'), rating.toFixed(1)]) : null];
     var one = isMovie(it) ? entriesOf(it)[0] : null, oneKey = one ? keyOf(it, one) : '';
@@ -2057,7 +2092,7 @@
         ])
       ]), btn('icon close', 'close', null, close, { title: 'Закрыть' })])
     ];
-    if (selectedSeason) kids.push(h('div', { class: 'h', text: model.isCollection(it.playable, it.m) ? 'Фильмы' : 'Серии' }));
+    if (selectedSeason) kids.push(h('div', { class: 'h', text: collection ? 'Фильмы' : 'Серии' }));
     if (seasons.length > 1) {
       kids.push(h('div', { class: 'chips' }, seasons.map(function (season) {
         var s = season.season;
@@ -2068,8 +2103,10 @@
     if (selectedSeason) kids.push(h('div', { class: 'files' }, selectedSeason.items.map(function (e) {
       var key = keyOf(e.it, e), current = key === curKey;
       var inList = inCandidates(e.it, key);
+      var part = e.title && collectionPart(e.it, e);
       return h('div', { class: 'file' + (current ? ' current' : '') }, [
-        h('span', { class: 'fname', text: e.title || (e.season === 0 ? 'Спецвыпуск ' : 'Серия ') + e.episode }),
+        h('span', { class: 'fname', text: e.title ? entryTitle(e.it, e, part) : (e.season === 0 ? 'Спецвыпуск ' : 'Серия ') + e.episode }),
+        part && part.runtime > 0 ? h('span', { class: 'small muted', text: runtimeText(part.runtime, false) }) : null,
         current ? h('span', { class: 'tag lamp', text: 'Сейчас' }) : null,
         !inList && !busy ? btn('small', 'vote', 'Предложить', function () { suggest(e.it, e); }) : inList ? h('span', { class: 'tag', text: 'В списке' }) : null,
         host && !current ? btn('lamp small', 'play', 'Включить в комнате', function () { putEntry(e.it, e); }) : null
@@ -2123,7 +2160,7 @@
       var row = h('div', { class: 'cand' + (mine ? ' mine' : '') + (isWin ? ' winner' : '') + (!landed && cands.indexOf(c) === lit ? ' lit' : ''), 'data-key': c.key }, [
         p ? h('div', { class: 'bar', style: 'width:' + (total ? Math.round(n / total * 100) : 0) + '%' }) : null,
         mini,
-        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? info.entry.label : roomMediaName(c) || 'Фильм' }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
+        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? entryTitle(info.it, info.entry) : roomMediaName(c) || 'Фильм' }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
         p ? h('div', { class: 'votes', text: String(n) }) : null,
         isWin ? h('span', { class: 'win-badge' }, [icon('star'), 'Выпал']) : null,
         spin ? null : p ? btn(mine ? 'blue small' : 'small', 'vote', mine ? 'Ваш голос' : 'Голосую', function () { roomCall('vote', { key: c.key }); })

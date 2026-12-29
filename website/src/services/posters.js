@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const config = require("../config");
-const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
+const { fallbackTitle, identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -293,6 +293,7 @@ function heroByTid(tid, requestedSeason) {
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
 async function searchPoster(rawQuery, opts = {}) {
+  if (opts.collectionPart) return searchCollectionPart(rawQuery);
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], ...context } = posterIdentity(rawQuery, opts);
@@ -348,6 +349,29 @@ async function searchPoster(rawQuery, opts = {}) {
   }));
 }
 
+async function searchCollectionPart(query) {
+  const file = String(query || "").split(/[/\\]/).pop().slice(0, 300);
+  const title = fallbackTitle(file.replace(/^(?:0\d[ ._-]+|\d{1,2}[._-]\s*)(?=\p{L})/u, ""));
+  if (!title) return posterBody(null);
+  const maxYear = new Date().getUTCFullYear() + 2;
+  const year = [...file.matchAll(/(?<=\D|^)(?:19|20)\d{2}(?!\d)/g)].map(match => match[0])
+    .findLast(value => Number(value) <= maxYear);
+  // Встречаются имена вроде «Зов джунглей Jumanji Welcome to the Jungle.2017».
+  const bilingual = /^(.*\p{Script=Cyrillic})[^\p{L}\p{N}]+(\p{Script=Latin}.*)$/u.exec(title);
+  const queries = bilingual ? [bilingual[2], bilingual[1], title] : [title];
+  for (const name of queries) {
+    const base = await searchBase(year ? name + " (" + year + ")" : name, "movie", true);
+    if (!base.ref) continue;
+    const details = await cachedHero(base.ck, async () => {
+      const body = { ...base.body };
+      await addBannerExtras(body, base.ref, name);
+      return body;
+    });
+    return { ...details, title: base.body.title, title_ru: base.body.title_ru, original: base.body.original };
+  }
+  return posterBody(null);
+}
+
 function hasFilmDetails(body) {
   return body.details_version === FILM_DETAILS_VERSION
     && ["cast", "directors", "country"].every(field => typeof body[field] === "string");
@@ -373,7 +397,7 @@ async function cachedHero(key, load) {
   return job;
 }
 
-async function searchBase(rawQuery, type) {
+async function searchBase(rawQuery, type, part = false) {
   const query = typeof rawQuery === "string" ? rawQuery.trim().slice(0, 160) : "";
   if (!query) {
     const err = new Error("Не указано название.");
@@ -386,7 +410,7 @@ async function searchBase(rawQuery, type) {
     throw err;
   }
 
-  const ck = type ? `${type}\0${query.toLowerCase()}` : query.toLowerCase();
+  const ck = part ? "part\0" + query.toLowerCase() : type ? type + "\0" + query.toLowerCase() : query.toLowerCase();
   const hit = posterLookupCache.get(ck);
   const hitTtl = hit?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
   if (hit && Date.now() - hit.at < hitTtl) {
@@ -407,18 +431,29 @@ async function searchBase(rawQuery, type) {
     const ym = /^(.*\S)\s*\((\d{4})\)$/.exec(query);
     const year = ym ? Number(ym[2]) : null;
     const title = (ym ? ym[1] : query).trim();
+    const normalize = value => String(value || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const pick = (results, query, defaultType) => {
+      if (!part) return pickTmdb(results, { query, year, defaultType, needPoster: true });
+      const name = normalize(query);
+      return tmdbCandidates(results, { query, year, defaultType }).find(match =>
+        [match.title, match.original_title].some(value => {
+          const candidate = normalize(value);
+          return candidate === name || (year && name.length >= 8 && candidate.endsWith(" " + name));
+        }));
+    };
+    const language = part ? { language: "ru-RU" } : {};
 
     async function findPoster(name) {
       const variants = posterQueryVariants(name);
       for (const q of variants) {
         try {
           const response = await axios.get("https://api.themoviedb.org/3/search/multi", {
-            params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false },
+            params: { api_key: config.TMDB_API_KEY, query: q, include_adult: false, ...language },
             timeout: 5000
           });
           const results = response.data?.results;
           const eligible = type && Array.isArray(results) ? results.filter(item => item?.media_type === type) : results;
-          const match = pickTmdb(eligible, { query: q, year, needPoster: true });
+          const match = pick(eligible, q);
           if (match) return match;
         } catch {
           failed++;
@@ -430,10 +465,10 @@ async function searchBase(rawQuery, type) {
       for (const [endpoint, yearParam] of endpoints) {
         try {
           const response = await axios.get(`https://api.themoviedb.org/3/search/${endpoint}`, {
-            params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, ...(year ? { [yearParam]: year } : {}) },
+            params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, ...language, ...(year ? { [yearParam]: year } : {}) },
             timeout: 5000
           });
-          const match = pickTmdb(response.data?.results, { query: variants[0], year, defaultType: endpoint, needPoster: true });
+          const match = pick(response.data?.results, variants[0], endpoint);
           if (match) return match;
         } catch {
           failed++;

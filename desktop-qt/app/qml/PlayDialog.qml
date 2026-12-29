@@ -282,7 +282,7 @@ Sheet {
                                             width: fr.width - 10 - 34 - 24 - 20 - 30 - 20
                                             anchors.verticalCenter: parent.verticalCenter
                                             Text { width: parent.width; text: fr.modelData.title; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14; elide: Text.ElideRight }
-                                            Text { text: fr.modelData.details; color: "#7E879B"; font.family: Theme.onest; font.pixelSize: 12 }
+                                            Text { text: fr.modelData.details; visible: text.length > 0; color: "#7E879B"; font.family: Theme.onest; font.pixelSize: 12 }
                                         }
                                     }
                                     Rectangle { // переключатель

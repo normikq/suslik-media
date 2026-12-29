@@ -1067,12 +1067,14 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     const bool series = item.playable.isSeries() && !collection;
     const QString tid = !collection && !collectionFile && isTmdbTid(item.m.tid) ? item.m.tid : QString();
     const QStringList queries = !tid.isEmpty() ? QStringList{} : series ? seriesHeroQueries(item)
-        : collectionFile ? continueItemPosterQueries(item, *collectionFile) : item.posterQueries;
+        : collectionFile ? QStringList{collectionFile->name.isEmpty() ? QFileInfo(collectionFile->path).fileName() : collectionFile->name}
+        : item.posterQueries;
     if (queries.isEmpty() && tid.isEmpty()) return std::nullopt;
     const int heroSeason = tid.isEmpty() || tid.startsWith(QLatin1String("tmdb:tv:")) ? season : 0;
     // Keep exact metadata separate from text lookups for same-named releases.
     const QString key = !tid.isEmpty() ? S("id:") + tid + S("|s") + QString::number(heroSeason)
-        : QString::number(series) + S("|") + QString::number(season) + S("|") + queries.join(QChar(0x1f)).toLower();
+        : (collectionFile ? S("part") : QString::number(series)) + S("|") + QString::number(season) + S("|")
+            + queries.join(QChar(0x1f)).toLower();
     if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
     if (const auto stored = m_heroIndex.get(key)) {
         const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
@@ -1100,7 +1102,7 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
                     && details.value(S("directors")).isString();
                 if (!complete && !m_heroAsked.contains(key)) {
                     m_heroAsked.insert(key);
-                    requestHero(queries, heroSeason, series, key, 0, tid);
+                    requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr);
                 }
                 return h;
             }
@@ -1108,9 +1110,15 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     }
     if (!m_heroAsked.contains(key)) {
         m_heroAsked.insert(key);
-        requestHero(queries, heroSeason, series, key, 0, tid);
+        requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr);
     }
     return std::nullopt;
+}
+
+QString Library::collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero) {
+    if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
+    if (hero && !hero->originalTitle.isEmpty()) return hero->originalTitle;
+    return collectionFileTitle(item.m, file, item.baseTitle);
 }
 
 QVariantList Library::roomChoices() const {
@@ -1200,21 +1208,22 @@ QString Library::backdropFor(qint64 magnetId) {
 }
 
 void Library::requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
-                          const QString &tid) {
+                          const QString &tid, bool collectionPart) {
     if (tid.isEmpty() && index >= queries.size()) return;
     const QString q = tid.isEmpty() ? queries[index] : QString();
     const QString identity = tid.isEmpty() ? S("&q=") + formEncode(q) : S("&tid=") + formEncode(tid);
-    const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString());
-    getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid](const ApiResult &r) {
+    const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString())
+        + (collectionPart ? S("&part=1") : QString());
+    getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid, collectionPart](const ApiResult &r) {
         const auto tryNextQuery = [&] {
-            if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid);
+            if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid, collectionPart);
         };
         if (!r.ok() || (!tid.isEmpty() && r.json.value(S("tid")).toString() != tid)
                     || (tid.isEmpty() && series && r.json.value(S("type")).toString() != S("tv"))) {
             tryNextQuery();
             return;
         }
-        if (tid.isEmpty()) recordAnimation(q.toLower(), r.json);
+        if (tid.isEmpty() && !collectionPart) recordAnimation(q.toLower(), r.json);
         auto img = [&](const char *k) {
             const QString v = r.json.value(S(k)).toString();
             return v.startsWith(QLatin1String("/api/poster/img/")) ? v : QString();
@@ -1236,7 +1245,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
             tryNextQuery();
             return;
         }
-        if (tid.isEmpty() && !r.json.value(S("title_ru")).toString().trimmed().isEmpty()) recordTitle(q.toLower(), r.json);
+        if (tid.isEmpty() && !collectionPart && !h.russianTitle.isEmpty()) recordTitle(q.toLower(), r.json);
         m_heroes.insert(key, h);
         const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
                                 {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},

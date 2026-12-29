@@ -175,24 +175,17 @@ void PlayModel::setEpisodeIndex(int i) {
 
 std::pair<QString, QString> PlayModel::filmInfo(const Episode &ep, int index) const {
     const LibraryItem *it = item();
-    const QString base = it ? it->baseTitle : QString();
-    const QString raw = fileName(ep.file);
-    const auto year = extractYear(raw);
-    const QString cleaned = cleanCollectionFilmTitle(raw);
-    QString part;
-    if (!base.isEmpty() && cleaned.startsWith(base, Qt::CaseInsensitive)) {
-        part = cleaned.mid(base.size());
-        static const QString trim = S(" -:·.–");
-        while (!part.isEmpty() && trim.contains(part.front())) part.remove(0, 1);
-        while (!part.isEmpty() && trim.contains(part.back())) part.chop(1);
-    }
-    const QString title = !part.isEmpty() ? part
-                          : ep.title && !ep.title->trimmed().isEmpty() ? cleanCollectionFilmTitle(*ep.title)
-                          : !cleaned.isEmpty() ? cleaned : tx(S("library.film_p"), {{"p", num(index + 1)}});
+    const auto hero = it ? m_lib->heroFor(*it, 0, &ep.file) : std::nullopt;
+    QString title = it ? Library::collectionTitle(*it, ep.file, hero) : cleanCollectionFilmTitle(fileName(ep.file));
+    if (title.isEmpty()) title = tx(S("library.film_p"), {{"p", num(index + 1)}});
     const auto w = m_lib ? m_lib->watchInfo(watchKey(m_id, ep.file)) : std::nullopt;
+    const auto year = extractYear(fileName(ep.file));
+    const qint64 runtime = hero ? hero->details.value(S("runtime")).toLongLong() : 0;
+    const qint64 duration = w && w->len > 0 ? w->len : runtime * 60000;
     QStringList details;
-    if (year) details << num(*year);
-    details << (w && w->len > 0 ? clockText(w->len) : formatBytes(ep.file.size));
+    if (hero && !hero->year.isEmpty()) details << hero->year;
+    else if (year) details << num(*year);
+    if (duration > 0) details << clockText(duration);
     return {title, details.join(S(" • "))};
 }
 
@@ -204,7 +197,7 @@ QString PlayModel::currentTitle() const {
         const auto films = filmList();
         if (films.isEmpty()) return base;
         const int i = std::clamp(m_film, 0, int(films.size()) - 1);
-        return base + S(" • ") + filmInfo(films[i], i).first;
+        return filmInfo(films[i], i).first;
     }
     // раздачу удалили или пересобрали (m_series — от прошлого load): привязки окна пересчитываются и после этого
     if (m_series && it && !it->playable.seasons.isEmpty()) {
@@ -303,20 +296,11 @@ QString PlayModel::collectionHint() const {
 QVariantList PlayModel::films() const {
     QVariantList out;
     const auto list = filmList();
+    const auto *it = item();
     for (int i = 0; i < list.size(); ++i) {
         const auto [title, details] = filmInfo(list[i], i);
-        // свой постер у каждой части: поиск по названию файла (с годом, потом без); нет — постер сборника
-        QString poster;
-        if (m_lib) {
-            const QString raw = fileName(list[i].file);
-            const QString name = cleanCollectionFilmTitle(raw);
-            const auto year = extractYear(raw);
-            QStringList queries;
-            if (year) queries << name + QLatin1Char(' ') + num(*year);
-            if (!name.isEmpty()) queries << name;
-            poster = m_lib->posterPath(queries);
-        }
-        out << QVariantMap{{S("title"), title}, {S("details"), details}, {S("poster"), poster}};
+        const auto hero = it ? m_lib->heroFor(*it, 0, &list[i].file) : std::nullopt;
+        out << QVariantMap{{S("title"), title}, {S("details"), details}, {S("poster"), hero ? hero->poster : QString()}};
     }
     return out;
 }

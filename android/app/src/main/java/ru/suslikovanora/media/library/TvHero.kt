@@ -89,8 +89,15 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
     val e = entries.firstOrNull { it.item.m.id == chosen } ?: entries.first()
     val queries = e.posterQueries
     val heroSeason = watchedSeason(e.item, e.target.file.path)?.season ?: 0
-    var hero by remember(e.item.m.id, e.target.file.path) { mutableStateOf(store.cachedHero(queries, heroSeason)) }
-    LaunchedEffect(e.item.m.id, e.target.file.path) { if (hero?.hasCurrentSchema != true) store.hero(queries, heroSeason)?.let { hero = it } }
+    val collection = isCollection(e.item.playable, e.item.m)
+    var hero by remember(e.item.m.id, e.target.file.path) {
+        mutableStateOf(if (collection) store.cachedCollectionHero(e.target.file) else store.cachedHero(queries, heroSeason))
+    }
+    LaunchedEffect(e.item.m.id, e.target.file.path) {
+        if (hero?.hasCurrentSchema != true) {
+            hero = if (collection) store.collectionHero(e.target.file) else store.hero(queries, heroSeason)
+        }
+    }
 
     // The banners change by themselves, one after another (not while the remote is on the banner)
     LaunchedEffect(entries.map { it.item.m.id }, chosen, focused) {
@@ -127,8 +134,8 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
         ) {
             Column {
                 Text(tr("library.prodolzhit_prosmotr").uppercase(), color = Color(0xFF9AA3B8), fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 1.6.sp)
-                val bannerTitle = if (isCollection(e.item.playable, e.item.m)) {
-                    hero?.title ?: continueItemTitle(e.item, e.target.file)
+                val bannerTitle = if (collection) {
+                    hero?.collectionTitle ?: continueItemTitle(e.item, e.target.file)
                 } else {
                     store.titleOf(e.item)
                 }
@@ -166,7 +173,9 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
             }
             Column {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(episodeSub(e) ?: e.sub, color = Color(0xFFC3C9D6), fontFamily = Onest, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(episodeSub(e) ?: if (collection) hero?.collectionTitle ?: e.sub else e.sub,
+                        color = Color(0xFFC3C9D6), fontFamily = Onest, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     timeLeft(e)?.let { Text(it, color = Color(0xFF8E96A8), fontFamily = Onest, fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                 }
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF))) {
@@ -235,7 +244,9 @@ suspend fun warmHero(store: LibraryStore, context: android.content.Context) {
         val q = e.posterQueries
         runCatching {
             store.poster(q)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).memoryCacheKey(it).build()) }
-            store.hero(q, watchedSeason(e.item, e.target.file.path)?.season ?: 0)?.let { h ->
+            val hero = if (isCollection(e.item.playable, e.item.m)) store.collectionHero(e.target.file)
+                else store.hero(q, watchedSeason(e.item, e.target.file.path)?.season ?: 0)
+            hero?.let { h ->
                 for (u in listOfNotNull(h.backdrop, h.logo)) loader.enqueue(ImageRequest.Builder(context).data(u).memoryCacheKey(u).build())
             }
         }
