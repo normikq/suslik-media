@@ -12,6 +12,17 @@
 /// Перенос android/core/.../core/Model.kt — те же правила (они же на сайте и на ТВ), те же тесты.
 namespace suslik::core {
 
+struct MediaMeta {
+    QString title;
+    QString original;
+    std::optional<int> year;
+    QString kind;
+    QString edition;
+    QString source;
+    QStringList posterQueries;
+    bool operator==(const MediaMeta &) const = default;
+};
+
 /// Элемент дерева файлов раздачи, развёрнутого сервером (папки тоже, чтобы номера совпадали с сервером).
 struct MFile {
     int index = 0;
@@ -20,6 +31,7 @@ struct MFile {
     bool isFolder = false;
     qint64 size = 0;
     std::optional<QString> link;
+    MediaMeta meta;
     bool operator==(const MFile &) const = default;
 };
 
@@ -58,6 +70,7 @@ struct Magnet {
     bool canAiTitle = false; ///< этот пользователь добавил готовую раздачу (или админ)
 
     QString tid;
+    MediaMeta meta;
 
     bool ready() const { return statusCode == 4; }
     bool downloading() const { return statusCode < 4; }

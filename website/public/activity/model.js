@@ -21,6 +21,15 @@
     };
   }
 
+  function parseMeta(meta) {
+    if (!meta || typeof meta !== 'object') return null;
+    return {
+      title: str(meta.title).trim(), original: str(meta.original).trim(), year: num(meta.year) || null,
+      kind: str(meta.kind), edition: str(meta.edition), source: str(meta.source),
+      posterQueries: Array.isArray(meta.posterQueries) ? meta.posterQueries.filter(function (q) { return typeof q === 'string' && q.trim(); }) : []
+    };
+  }
+
   function parseLibrary(json) {
     var arr = json && json.magnets;
     if (!Array.isArray(arr)) return [];
@@ -31,14 +40,14 @@
       (Array.isArray(m.files) ? m.files : []).forEach(function (f, j) {
         if (!f || typeof f !== 'object') return;
         var link = typeof f.sourceLink === 'string' && f.sourceLink.indexOf('https://') === 0 ? f.sourceLink : null;
-        files.push({ index: j, name: str(f.name), path: str(f.path), isFolder: f.type === 'folder', size: num(f.size), link: link });
+        files.push({ index: j, name: str(f.name), path: str(f.path), isFolder: f.type === 'folder', size: num(f.size), link: link, meta: parseMeta(f.meta) });
       });
       var id = num(m.id);
       out.push(magnet({
         id: id, name: str(m.name).trim() ? str(m.name) : 'Magnet ' + id, status: str(m.status),
         statusCode: num(m.statusCode), size: num(m.size), downloaded: num(m.downloaded), files: files,
         canRemove: m.canRemove !== false, favorite: m.favorite === true, mine: m.mine === true,
-        aiTitle: parseAiTitle(m.aiTitle), canAiTitle: m.canAiTitle === true
+        meta: parseMeta(m.meta), aiTitle: parseAiTitle(m.aiTitle), canAiTitle: m.canAiTitle === true
       }));
     });
     return out;
@@ -173,6 +182,7 @@
   /** Принятый тип от ИИ решает сам; иначе фильмы с названиями или сильное слово в имени без пометок сезона. */
   function isCollection(p, m) {
     var ai = m && m.aiTitle;
+    if (m && m.meta && m.meta.kind) return m.meta.kind === 'collection';
     if (ai && ai.status === 'accepted' && ai.base && ai.kind) return ai.kind === 'collection';
     if (p.kind !== 'series') return false;
     if (p.seasons[0] && p.seasons[0].items[0] && p.seasons[0].items[0].title != null) return true;
@@ -202,23 +212,25 @@
    */
   function applyAiTitle(p, m) {
     var ai = m.aiTitle;
-    if (!ai || ai.status !== 'accepted' || !ai.base) return p;
+    if (!ai || ai.status !== 'accepted' || !ai.base) ai = {};
+    var kind = (m.meta && m.meta.kind) || ai.kind;
+    if (!kind && !ai.season) return p;
     var vids = m.files.filter(function (f) { return isVideo(f) && !SAMPLE.test(f.path); });
     var main = vids.filter(function (f) { return !EXTRAS.test(f.path); });
     if (!main.length) main = vids;
     var sorted = function () { return main.slice().sort(byNameNatural); };
     var out = p;
-    if (ai.kind === 'movie' && p.kind === 'series') {
+    if (kind === 'movie' && p.kind === 'series') {
       var mv = mainVideo(m);
       if (mv) out = { kind: 'movie', file: mv };
-    } else if (ai.kind === 'series' && (p.kind === 'movie' || isCollection(p)) && main.length >= 2) {
+    } else if (kind === 'series' && (p.kind === 'movie' || isCollection(p)) && main.length >= 2) {
       var sn = ai.season > 0 ? ai.season : 1;
       out = { kind: 'series', seasons: [{ season: sn, items: sorted().map(function (f, i) {
         return { season: sn, episode: i + 1, file: f, title: null };
       }) }] };
-    } else if (ai.kind === 'collection' && (p.kind === 'movie' || (p.kind === 'series' && !isCollection(p))) && main.length >= 2) {
+    } else if (kind === 'collection' && (p.kind === 'movie' || (p.kind === 'series' && !isCollection(p))) && main.length >= 2) {
       out = { kind: 'series', seasons: [{ season: 1, items: sorted().map(function (f, i) {
-        return { season: 1, episode: i + 1, file: f, title: cleanTitle(basename(f.path)) || 'Фильм ' + (i + 1) };
+        return { season: 1, episode: i + 1, file: f, title: (f.meta && f.meta.title) || cleanTitle(basename(f.path)) || 'Фильм ' + (i + 1) };
       }) }] };
     }
     var s = ai.season;
@@ -289,7 +301,7 @@
     var films = main.filter(function (f) { return f.size >= 300 * MB && f.size >= Math.floor(big.size / 4); });
     if (films.length < 2) return null;
     var items = films.slice().sort(byNameNatural).map(function (f, i) {
-      return { season: 1, episode: i + 1, file: f, title: cleanTitle(basename(f.path)) || 'Фильм ' + (i + 1) };
+      return { season: 1, episode: i + 1, file: f, title: (f.meta && f.meta.title) || cleanTitle(basename(f.path)) || 'Фильм ' + (i + 1) };
     });
     return { kind: 'series', seasons: [{ season: 1, items: items }] };
   }
@@ -387,6 +399,7 @@
   }
 
   function itemYear(item) {
+    if (item && item.m && item.m.meta && item.m.meta.year) return item.m.meta.year;
     if (!item) return null;
     if (item.m && item.m.aiTitle && item.m.aiTitle.status === 'accepted' && item.m.aiTitle.year) {
       return item.m.aiTitle.year;
@@ -675,8 +688,9 @@
   function versionKeys(it, poster) {
     var kind = it.playable.kind === 'movie' ? 'm' : 's';
     var ai = it.m.aiTitle && it.m.aiTitle.status === 'accepted' ? it.m.aiTitle : null;
-    var y = ai && ai.base && ai.year ? [null, String(ai.year)] : YEAR_IN_NAME.exec(it.m.name);
-    var aiEd = ai && ai.edition || '';
+    var year = (it.m.meta && it.m.meta.year) || (ai && ai.base && ai.year);
+    var y = year ? [null, String(year)] : YEAR_IN_NAME.exec(it.m.name);
+    var aiEd = (it.m.meta && it.m.meta.edition) || (ai && ai.edition) || '';
     var rawEd = aiEd ? (aiEd !== 'default' ? aiEd : '') : parseEdition(it.m.name);
     var ed = (rawEd === 'theatrical' || rawEd === 'extended' || rawEd === 'directors_cut' || rawEd === 'unrated' || rawEd === 'remastered') ? rawEd : '';
     var edKey = ed ? '|' + ed : '';
@@ -737,6 +751,7 @@
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
   function episodeLabel(base, s, e) {
+    if (e.file && e.file.meta && e.file.meta.title) return e.file.meta.title;
     if (e.title) return e.title;
     return base + ' · ' + (s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode);
   }
@@ -744,20 +759,20 @@
   /** Всё, что нужно плитке: считается один раз на загрузку медиатеки. */
   function prepareItems(list) {
     return list.map(function (m) {
-      // принятое название ИИ (services/aititle.js) — и в плитке, и в поиске постера (titleOf в Model.kt)
       var ai = m.aiTitle && m.aiTitle.status === 'accepted' && m.aiTitle.base ? m.aiTitle : null;
-      var base = ai ? ai.base : cleanTitle(m.name), main = mainVideo(m), playable = buildPlayable(m);
+      var meta = m.meta;
+      var base = (meta && meta.title) || (ai ? ai.base : cleanTitle(m.name)), main = mainVideo(m), playable = buildPlayable(m);
       var mainName = main ? (main.name.trim() || basename(main.path)) : '';
       var aiQuery = ai && ai.original ? (ai.year ? ai.original + ' (' + ai.year + ')' : ai.original) : null;
-      var year = (!ai || !ai.year) && playable.kind === 'movie' && base.trim() ?
-        extractYear(m.name) || extractYear(mainName) : null;
-      var queries = [];
-      [year ? (aiQuery || base) + ' (' + year + ')' : aiQuery, base, aiQuery, main ? cleanTitle(mainName) : null].forEach(function (q) {
+      var year = (meta && meta.year) || ((!ai || !ai.year) && playable.kind === 'movie' && base.trim() ?
+        extractYear(m.name) || extractYear(mainName) : null);
+      var queries = meta && meta.posterQueries ? meta.posterQueries.slice() : [];
+      if (!queries.length) [year ? (aiQuery || base) + ' (' + year + ')' : aiQuery, base, aiQuery, main ? cleanTitle(mainName) : null].forEach(function (q) {
         if (q !== null && queries.indexOf(q) < 0) queries.push(q);
       });
       return {
         m: m, playable: playable, baseTitle: base, posterQueries: queries,
-        searchText: (m.name + '\n' + m.files.map(function (f) { return f.path; }).join('\n') +
+        searchText: (m.name + '\n' + base + '\n' + (meta && meta.original || '') + '\n' + m.files.map(function (f) { return f.path; }).join('\n') +
           (ai ? '\n' + ai.base + '\n' + (ai.original || '') : '')).toLowerCase()
       };
     });
@@ -851,6 +866,7 @@
    * иначе название раздачи. У сборника — своё: TMDB находит один его фильм. Как tileTitle в Model.kt.
    */
   function tileTitle(item, ruTitleOf) {
+    if (item.m && item.m.meta && item.m.meta.title) return item.m.meta.title;
     var ai = item.m && item.m.aiTitle;
     if ((ai && ai.status === 'accepted' && ai.base) || isCollection(item.playable, item.m)) return item.baseTitle;
     var qs = item.posterQueries || [];

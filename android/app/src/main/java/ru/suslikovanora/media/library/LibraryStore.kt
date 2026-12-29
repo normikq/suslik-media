@@ -509,6 +509,12 @@ class LibraryStore(context: Context) {
         if (n > 0) ru.suslikovanora.media.AppLog.write("posters: $n picture(s) not shown for 7 days removed from the cache")
     }
 
+    private fun posterLookupPath(query: String): String {
+        val id = items.firstOrNull { query in it.posterQueries }?.m?.id
+        val context = id?.let { "&magnetId=$it" }.orEmpty()
+        return "/api/poster?q=" + URLEncoder.encode(query, "UTF-8") + context
+    }
+
     private suspend fun posterFor(query: String): String? {
         val key = query.lowercase()
         if (posterMemory.containsKey(key)) return posterMemory[key]
@@ -526,7 +532,7 @@ class LibraryStore(context: Context) {
         var url: String? = null
         try {
             val j = posterGate.withPermit {
-                Api.get("/api/poster?q=" + URLEncoder.encode(query, "UTF-8"))
+                Api.get(posterLookupPath(query))
             }
             if (j.has("animation")) recordAnimation(key, j)
             recordTitle(key, j)
@@ -725,7 +731,7 @@ class LibraryStore(context: Context) {
         var asked = 0
         for (q in pending) {
             try {
-                val j = posterGate.withPermit { Api.get("/api/poster?q=" + URLEncoder.encode(q, "UTF-8")) }
+                val j = posterGate.withPermit { Api.get(posterLookupPath(q)) }
                 val key = q.lowercase()
                 val url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
                 if (url != null) {

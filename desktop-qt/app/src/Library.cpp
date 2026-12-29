@@ -772,7 +772,7 @@ QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) 
 }
 
 QString Library::playbackTitleOf(const LibraryItem &item) {
-    if (item.m.acceptedAi() || isCollection(item.playable, &item.m)) return titleOf(item);
+    if (!item.m.meta.title.isEmpty() || item.m.acceptedAi() || isCollection(item.playable, &item.m)) return titleOf(item);
     const auto hero = heroFor(item);
     if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
     if (isTmdbTid(item.m.tid))
@@ -857,6 +857,7 @@ std::optional<QString> Library::posterPathOf(const LibraryItem &item) const {
 }
 
 QString Library::yearOf(const LibraryItem &item) const {
+    if (item.m.meta.year) return QString::number(*item.m.meta.year);
     if (!isCollection(item.playable, &item.m)) {
         for (const QString &q : item.posterQueries) {
             const auto poster = m_posters.constFind(q.toLower());
@@ -919,7 +920,13 @@ void Library::lookupWatchTitle(qint64 magnetId, const QString &query, bool serie
 void Library::lookupPoster(const QString &query) {
     const QString key = query.toLower();
     m_posterAsked.insert(key);
-    getWithRetry(m_api, S("/api/poster?q=") + formEncode(query), std::nullopt, [this, key](const ApiResult &r) {
+    QString url = S("/api/poster?q=") + formEncode(query);
+    for (const auto &entry : m_items) {
+        if (!entry.posterQueries.contains(query)) continue;
+        url += S("&magnetId=") + QString::number(entry.m.id);
+        break;
+    }
+    getWithRetry(m_api, url, std::nullopt, [this, key](const ApiResult &r) {
         if (!r.ok()) { m_posterAsked.remove(key); return; }
         const QString p = r.json.value(S("poster")).toString();
         const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
@@ -1125,6 +1132,7 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
 }
 
 QString Library::collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero) {
+    if (file.meta.source == QLatin1String("tmdb") && !file.meta.title.isEmpty()) return file.meta.title;
     if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
     if (hero && !hero->originalTitle.isEmpty()) return hero->originalTitle;
     return collectionFileTitle(item.m, file, item.baseTitle);

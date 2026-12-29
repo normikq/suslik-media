@@ -4,7 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
 const config = require("../config");
-const { fallbackTitle, identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
+const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
+const { parseMediaName, withQueryYear } = require("./title-parser");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -17,6 +18,7 @@ const AVATAR_TTL_MS = 24 * 3600 * 1000;
 const FILM_DETAILS_VERSION = 2;
 const posterLookupCache = new Map(); // query -> { at, body, ref }
 const heroCache = new Map(); // query|season -> { at, body }
+const lookupTtl = entry => entry?.ref || entry?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
 const POSTER_SIZES = new Set(["w185", "w342", "w500", "w1280"]);
 const posterInflight = new Map();
 const avatarInflight = new Map();
@@ -31,7 +33,7 @@ function loadPosterDiskCache() {
     if (Array.isArray(saved?.lookup)) {
       for (const [k, v] of saved.lookup) {
         if (!k || !v || !v.body) continue;
-        const ttl = v.body.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+        const ttl = lookupTtl(v);
         if (now - Number(v.at || 0) < ttl) posterLookupCache.set(k, v);
       }
     }
@@ -52,7 +54,7 @@ const savePosterDiskCache = makeJsonWriter(
     const now = Date.now();
     const lookup = [];
     for (const [k, v] of posterLookupCache) {
-      const ttl = v?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+      const ttl = lookupTtl(v);
       if (now - Number(v?.at || 0) < ttl) lookup.push([k, v]);
     }
     const hero = [];
@@ -296,7 +298,7 @@ async function searchPoster(rawQuery, opts = {}) {
   if (opts.collectionPart) return searchCollectionPart(rawQuery, { hero: Boolean(opts.hero) });
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
-  const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], ...context } = posterIdentity(rawQuery, opts);
+  const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, ...context } = posterIdentity(rawQuery, opts);
   const query = fileName || rawQuery;
   const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
   const linkReleaseNames = (tid, names) => {
@@ -320,19 +322,34 @@ async function searchPoster(rawQuery, opts = {}) {
     }
   }
   const fallbackTid = () => resolveTid(identify({ ...context, name: query, kind: type, skipRaw: Boolean(context.magnetId) }));
+  const release = releaseName && parseMediaName(releaseName);
+  const candidates = [accepted?.original, accepted?.base, ...(release?.queries || [])].filter(Boolean);
+  const transliterated = new Set(candidates.map(latinToCyrillic).filter(Boolean).map(name => rawTid(name, true)));
+  const canLink = ({ body, ref }) => {
+    const matchedYear = Number(body.year);
+    return (!expectedKind || ref?.media_type === expectedKind)
+      && (!expectedYear || ref?.media_type !== "movie" || (matchedYear && Math.abs(matchedYear - expectedYear) <= 1))
+      && (!titleKeys || [body.title, body.original, body.title_ru].some(name => {
+        const key = rawTid(name, true);
+        return titleKeys.has(key) || (ref?.original_language === "ru" && transliterated.has(key));
+      }));
+  };
   let base;
   try {
-    base = await searchBase(rawQuery, type);
+    const year = expectedKind === "tv" ? accepted?.year : expectedYear;
+    const queries = [...new Set([...candidates.map(name => withQueryYear(name, year)), rawQuery])];
+    let unverified;
+    for (const candidate of queries) {
+      base = await searchBase(candidate, expectedKind || type);
+      if (base.ref && canLink(base)) break;
+      if (base.ref && !unverified) unverified = base;
+    }
+    if (!base.ref && unverified) base = unverified;
   } catch (error) {
     if (!opts.magnetId || !(error.status >= 500)) throw error;
     return { poster: null, tid: fallbackTid(), lookupUnavailable: true };
   }
-  const matchedYear = Number(base.body.year);
-  const namedMatch = !titleKeys || [base.body.title, base.body.original].some(name => titleKeys.has(rawTid(name, true)));
-  const safeContext = (expectedKind && base.ref?.media_type !== expectedKind)
-    || (expectedYear && base.ref?.media_type === "movie" && (!matchedYear || Math.abs(matchedYear - expectedYear) > 1))
-    || !namedMatch
-    ? { skipRaw: true } : context;
+  const safeContext = canLink(base) ? context : { skipRaw: true };
   const tid = base.ref
     ? upsertTitleFromTmdb(query, null, base.body, base.ref, safeContext)
     : fallbackTid();
@@ -349,24 +366,29 @@ async function searchPoster(rawQuery, opts = {}) {
   }));
 }
 
+function collectionQueries(query, parsed = parseMediaName(query, { collectionPart: true })) {
+  return parsed.queries.map(name => withQueryYear(name, parsed.year));
+}
+
+function lookupKey(query, type, part) {
+  const prefix = part ? "part\0" : type ? type + "\0" : "";
+  return prefix + query.trim().slice(0, 160).toLowerCase();
+}
+
+function cachedCollectionPart(query, parsed) {
+  const now = Date.now();
+  for (const name of collectionQueries(query, parsed)) {
+    const key = lookupKey(name, "movie", true);
+    for (const entry of [posterLookupCache.get(key), heroCache.get(key)]) {
+      if (entry && now - entry.at < POSTER_HIT_TTL_MS && (entry.ref || entry.body.title)) return entry.body;
+    }
+  }
+  return null;
+}
+
 async function searchCollectionPart(query, { hero }) {
-  const file = String(query || "").split(/[/\\]/).pop().slice(0, 300).trim();
-  const nameWithoutNumber = file.replace(/^(?:0\d[ ._-]+|\d{1,2}(?:\s*-\s*|[._]\s*))(?=\p{L})/u, "");
-  // Год ищем до параметров видео, чтобы числа в разрешении и битрейте не попали в запрос.
-  const quality = /(?<![\p{L}\p{N}])\d+(?:\s*[x×]\s*\d+|\s*(?:[pi]|[km]bps|[km]bit\/s)(?![\p{L}\p{N}]))/iu.exec(nameWithoutNumber);
-  const release = quality ? nameWithoutNumber.slice(0, quality.index) : nameWithoutNumber;
-  const maxYear = new Date().getUTCFullYear() + 2;
-  const year = [...release.matchAll(/(?<![\p{L}\p{N}])(?:19|20)\d{2}(?![\p{L}\p{N}])/gu)]
-    .findLast(match => Number(match[0]) <= maxYear && /[\p{L}\p{N}]/u.test(release.slice(0, match.index)));
-  const title = fallbackTitle(year ? release.slice(0, year.index) : release, true);
-  if (!title) return posterBody(null);
-  // Для «Зов джунглей Jumanji Welcome to the Jungle» пробуем оба языка, а «Форсаж X» ищем целиком.
-  const bilingual = /^((?:(?!\p{Script=Latin}).)*\p{Script=Cyrillic}(?:\s+\d+)?)[^\p{L}\p{N}]+(\p{Script=Latin}.*)$/u.exec(title);
-  const queries = bilingual && !/\p{Script=Cyrillic}/u.test(bilingual[2])
-    && /\p{Script=Latin}[^\p{L}\p{N}]+\p{Script=Latin}/u.test(bilingual[2])
-    ? [bilingual[2], bilingual[1], title] : [title];
-  for (const name of queries) {
-    const base = await searchBase(year ? name + " (" + year[0] + ")" : name, "movie", true);
+  for (const name of collectionQueries(query)) {
+    const base = await searchBase(name, "movie", true);
     if (!base.ref) continue;
     const details = await cachedHero(hero ? base.ck : base.ck + "\0details", async () => {
       const body = { ...base.body };
@@ -397,6 +419,7 @@ async function cachedHero(key, load) {
     heroCache.set(key, { at: Date.now(), body });
     if (heroCache.size > 300) heroCache.delete(heroCache.keys().next().value);
     savePosterDiskCache();
+    if (key.startsWith("part\0") && body.title) require("./library").libraryChanged({ metadataOnly: true });
     return body;
   })().finally(() => heroInflight.delete(key));
   heroInflight.set(key, job);
@@ -416,9 +439,9 @@ async function searchBase(rawQuery, type, part = false) {
     throw err;
   }
 
-  const ck = part ? "part\0" + query.toLowerCase() : type ? type + "\0" + query.toLowerCase() : query.toLowerCase();
+  const ck = lookupKey(query, type, part);
   const hit = posterLookupCache.get(ck);
-  const hitTtl = hit?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+  const hitTtl = lookupTtl(hit);
   if (hit && Date.now() - hit.at < hitTtl) {
     posterLookupCache.delete(ck);
     posterLookupCache.set(ck, hit);
@@ -434,9 +457,9 @@ async function searchBase(rawQuery, type, part = false) {
     // Без совпадения по году в search/multi — search/movie и search/tv с годом (multi отдаёт первые 20 по популярности,
     // нужный фильм может не попасть). Фильм другого года не берётся (pickTmdb, «Айда»): лучше без постера, чем чужой.
     let failed = 0;
-    const ym = /^(.*\S)\s*\((\d{4})\)$/.exec(query);
-    const year = ym ? Number(ym[2]) : null;
-    const title = (ym ? ym[1] : query).trim();
+    const parsed = parseMediaName(query);
+    const year = parsed.year;
+    const title = (year || (parsed.ruTitle && parsed.enTitle)) ? parsed.queries[0] || query : query;
     const normalize = value => String(value || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const pick = (results, query, defaultType) => {
       if (!part) return pickTmdb(results, { query, year, defaultType, needPoster: true });
@@ -534,6 +557,7 @@ async function searchBase(rawQuery, type, part = false) {
     }
 
     if (!trFailed && !fallbackFailed) {
+      if (part && ref) require("./library").libraryChanged({ metadataOnly: true });
       posterLookupCache.delete(ck);
       posterLookupCache.set(ck, { at: Date.now(), body, ref });
       if (posterLookupCache.size > 3000) {
@@ -635,6 +659,7 @@ async function fetchAvatarImage(userId, avatarUrl) {
 module.exports = {
   POSTER_SIZES,
   searchPoster,
+  cachedCollectionPart,
   getPosterImagePath,
   fetchPosterImage,
   fetchAvatarImage

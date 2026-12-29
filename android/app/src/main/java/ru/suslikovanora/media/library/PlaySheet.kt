@@ -181,6 +181,7 @@ fun PlaySheet(
     // The films' names for the picker: computed once per sheet, not on every recomposition
     val fallbackFilmNames = remember(films) {
         films.mapIndexed { idx, ep ->
+            ep.file.meta?.title?.let { return@mapIndexed it }
             val raw = ep.title?.takeIf { it.isNotBlank() } ?: collectionFileTitle(item!!.m, ep.file, item.baseTitle)
             val stripped = cleanCollectionFilmTitle(raw)
             when {
@@ -204,7 +205,10 @@ fun PlaySheet(
             }
         }
     }
-    val filmNames = films.mapIndexed { idx, ep -> collectionHeroes[ep.file.path]?.collectionTitle ?: fallbackFilmNames[idx] }
+    val filmNames = films.mapIndexed { idx, ep ->
+        ep.file.meta?.takeIf { it.source == "tmdb" }?.title
+            ?: collectionHeroes[ep.file.path]?.collectionTitle ?: fallbackFilmNames[idx]
+    }
     val currentSeason = series?.seasons?.firstOrNull { season -> season.items.any { it.file.path == target.file.path } }
     val currentEpisode = currentSeason?.items?.firstOrNull { it.file.path == target.file.path }
     val currentOption = seasons.firstOrNull { it.number == currentSeason?.season && target.magnetId in it.sources }

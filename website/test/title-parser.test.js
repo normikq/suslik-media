@@ -1,0 +1,142 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { parseMediaName, parseEdition } = require("../src/services/title-parser");
+
+const parse = (name, opts) => parseMediaName(name, { currentYear: 2026, ...opts });
+
+// Названия тем RuTracker. Краткие варианты сохраняют название, год, сезон и
+// существенные для разбора маркеры, опуская описания жанров и списки озвучек.
+// https://rutr.life/forum/viewforum.php?f=271
+const films = [
+  ["Дюна", "Dune", 1984, "(Дэвид Линч / David Lynch)", "UHD BDRemux 2160p", "[Theatrical Cut]"],
+  ["Дурная кровь", "Mauvais sang / Bad Blood / The Night Is Young", 1986, "", "UHD BDRemux 2160p", "[Criterion Collection]"],
+  ["Любовники с Нового моста", "Les Amants du Pont-Neuf / The Lovers on the Bridge", 1991],
+  ["Парень встречает девушку", "Boy Meets Girl", 1984],
+  ["Думаю, как всё закончить", "I'm Thinking of Ending Things", 2020, "", "WEB-DL 2160p"],
+  ["Колесо чудес", "Wonder Wheel", 2017, "(Вуди Аллен / Woody Allen)", "WEB-DL 2160p"],
+  ["Беспечный ездок", "Easy Rider", 1969, "", "UHD Blu-ray disc 2160p"],
+  ["Секретный агент", "Тайный агент / O Agente Secreto / The Secret Agent", 2025],
+  ["Носферату: Призрак ночи", "Nosferatu: Phantom der Nacht", 1979],
+  ["Маяк", "The Lighthouse", 2019, "(Роберт Эггерс / Robert Eggers)", "UHD BDRemux 2160p", "Dub (Пифагор)"],
+  ["Простая случайность", "Yek tasadef sadeh", 2025],
+  ["Уитнэйл и Я", "Withnail & I / Withnail and I", 1987],
+  ["Жилец", "The Tenant / Le locataire", 1976],
+  ["2001 год: Космическая одиссея", "2001: A Space Odyssey", 1968, "(Стэнли Кубрик / Stanley Kubrick)"],
+  ["Идеальные дни", "Perfect Days", 2023],
+  ["Земля кочевников", "Nomadland", 2020],
+  ["Сука-любовь", "Amores perros", 2000, "(Алехандро Гонсалес Иньярриту / Alejandro González (Gonzalez) Iñárritu (Inarritu))"],
+  ["Цельнометаллическая оболочка", "Full Metal Jacket", 1987],
+  ["Одержимость", "Одержимая / Одержимая бесом / Possession", 1981],
+  ["Чёрная кошка, белый кот", "Crna mačka, beli mačor / Black Cat, White Cat", 1998],
+  ["Сталкер", "", 1979, "(Андрей Тарковский)", "WEB-DL 2160p"],
+  ["Париж, 13-й округ", "Les Olympiades, Paris 13e", 2021],
+  ["Служанка", "Юная леди / Прислуга / Госпожа / The Handmaiden", 2016, "", "WEB-DL 2160p", "[Театральная версия / Theatrical Cut]"],
+  ["Простая история", "The Straight Story", 1999, "", "UHD BDRemux 2160p", "[4K Restoration 2024]"],
+  ["Сияние", "The Shining", 1980],
+  ["Бедные-несчастные", "Poor Things", 2023],
+  ["Шоссе в никуда", "Lost Highway", 1997],
+  ["На игле", "Trainspotting", 1996],
+  ["Седьмая печать", "Det sjunde inseglet / The Seventh Seal", 1957],
+  ["Бугония", "Bugonia", 2025],
+  ["Пена дней", "L'Écume des jours / Spray of the Days", 1968],
+  ["С широко закрытыми глазами", "Eyes Wide Shut", 1999],
+  ["Жертвоприношение", "Offret / The Sacrifice", 1986],
+  ["Догвилль", "Dogville", 2003],
+  ["Кабинет доктора Калигари", "Das Cabinet des Dr. Caligari / The Cabinet of Dr. Caligari", 1920],
+  ["Олдбой", "Oldeuboi / Oldboy", 2003],
+  ["Небо над Берлином", "Der Himmel über Berlin / Wings of Desire", 1987],
+  ["Двойная жизнь Вероники", "La double vie de Véronique / The Double Life of Veronique", 1991],
+  ["Мы всем чужие", "All of Us Strangers", 2023],
+  ["Исцеление", "Снадобье / Cure / Kyua / キュア", 1997],
+  ["Город потерянных детей", "La cité des enfants perdus / The City of Lost Children", 1995],
+  ["Семь самураев", "Shichinin no samurai / Seven Samurai", 1954]
+];
+
+for (const [title, aliases, year, credits = "", quality = "UHD BDRemux 2160p", suffix = ""] of films) {
+  const name = [title + (aliases ? " / " + aliases : ""), credits, `[${year}, ${quality}]`, suffix].filter(Boolean).join(" ");
+  test(name, () => {
+    const parsed = parse(name);
+    assert.equal(parsed.title, title);
+    assert.equal(parsed.year, year);
+    assert.equal(parsed.collectionHint, false);
+    for (const alias of aliases.split(" / ").filter(Boolean)) {
+      assert.ok(parsed.queries.includes(alias) || parsed.queries.includes(alias.replaceAll(".", " ").replace(/\s+/g, " ").trim()));
+    }
+  });
+}
+
+// https://rutr.life/forum/viewforum.php?f=1803
+const series = [
+  ["Декстер: Воскрешение", "Dexter: Resurrection", 2, 8],
+  ["Элсбет", "Elsbeth", 4, 3],
+  ["12 12 12", "", 1, 8],
+  ["Ноктюрн", "Nocturne", 1, 10],
+  ["Король Фриско", "Frisco King", 1, 2],
+  ["Король Талсы", "Tulsa King", 4, 10],
+  ["Линия огня", "Line of Fire", 1, 9],
+  ["Король гольфа", "Stick", 2, 9],
+  ["Мэйфейрские ведьмы", "Anne Rice's Mayfair Witches", 3, 1],
+  ["Плохая обезьяна", "Bad Monkey", 2, 3],
+  ["911 служба спасения", "9-1-1", 10, 6],
+  ["Страна пожаров", "Fire Country", 5, 7]
+];
+
+for (const [title, original, season, episodes] of series) {
+  const name = [title, original, `Сезон: ${season}`, `Серии: 1-${episodes} [2026, WEB-DL 1080p] MVO`].filter(Boolean).join(" / ");
+  test(name, () => {
+    const parsed = parse(name);
+    assert.equal(parsed.title, title);
+    assert.equal(parsed.enTitle, /\p{Script=Latin}/u.test(original) ? original : null);
+    if (original) assert.ok(parsed.queries.includes(original));
+    assert.equal(parsed.season, season);
+    assert.equal(parsed.episode, 1);
+    assert.equal(parsed.year, 2026);
+  });
+}
+
+const edgeCases = [
+  ["Дюна/Dune", { title: "Дюна", queries: ["Dune", "Дюна"] }],
+  ["Брат / Brother (1997) WEB-DL", { title: "Брат", enTitle: "Brother", year: 1997 }],
+  ["Железный человек 2 Iron Man 2 2010 BDRip", { title: "Железный человек 2", enTitle: "Iron Man 2", year: 2010 }],
+  ["Зов джунглей Jumanji Welcome to the Jungle (2017)", { title: "Зов джунглей", enTitle: "Jumanji Welcome to the Jungle", year: 2017 }],
+  ["Форсаж X", { title: "Форсаж X", enTitle: null }],
+  ["Форсаж X Fast X (2023)", { title: "Форсаж X", enTitle: "Fast X", year: 2023 }],
+  ["Матрица: Reloaded", { title: "Матрица: Reloaded", enTitle: null }],
+  ["1917 (2019).mkv", { title: "1917", year: 2019, partNumber: null }],
+  ["300.mkv", { title: "300", year: null, partNumber: null }],
+  ["2001.mkv", { title: "2001", year: null, partNumber: null }],
+  ["12.Monkeys.1995.BDRip", { title: "12 Monkeys", year: 1995, partNumber: null }, { collectionPart: true }],
+  ["8 Mile (2002).mkv", { title: "8 Mile", year: 2002, partNumber: null }, { collectionPart: true }],
+  ["Show/Season 2/03.mkv", { season: 2, episode: 3 }],
+  ["Blade.Runner.2049.2017.2160p.mkv", { title: "Blade Runner 2049", year: 2017 }],
+  ["Blade Runner 2099 S01E02 (2026) HEVC", { title: "Blade Runner 2099", year: 2026, season: 1, episode: 2 }],
+  ["WALL-E.2008.BDRip.1080i.mkv", { title: "WALL-E", year: 2008 }],
+  ["[SubsPlease] Frieren - 01 (1080p) [ABCD].mkv", { title: "Frieren", episode: 1, year: null }],
+  ["Erai-raws - Dungeon Meshi - 07 [1080p].mkv", { title: "Dungeon Meshi", episode: 7 }],
+  ["Doctor Who 1x02 WEBRip AAC", { title: "Doctor Who", season: 1, episode: 2 }],
+  ["Доктор Кто / Doctor Who / Спецвыпуск 03 [1080p]", { title: "Доктор Кто", season: 0, episode: 3 }],
+  ["Zavod_2018_WEB-DL_1080p.mkv", { title: "Zavod", year: 2018 }],
+  ["Film.2017.2000kbps.mkv", { title: "Film", year: 2017 }],
+  ["Film 1920×1080", { title: "Film", year: null }],
+  ["Коллекция / Collection 4K HDR10+ Dolby Vision", { title: "Коллекция", collectionHint: true }],
+  ["Box\\01. ＷＡＬＬ－Ｅ (2008) 1920x1080.mkv", { title: "WALL-E", year: 2008, partNumber: 1 }, { collectionPart: true }],
+  ["Box/1 - 1917 (2019).mkv", { title: "1917", year: 2019, partNumber: 1 }, { collectionPart: true }],
+  ["Box/10 - The Thing (1982) TrueHD Atmos", { title: "The Thing", year: 1982, partNumber: 10 }, { collectionPart: true }],
+  ["Alien (1979) Director’s Cut DTS-HD", { title: "Alien", year: 1979, edition: "directors_cut" }]
+];
+
+for (const [name, expected, opts] of edgeCases) {
+  test(name, () => {
+    const parsed = parse(name, opts);
+    for (const [key, value] of Object.entries(expected)) assert.deepEqual(parsed[key], value, key);
+  });
+}
+
+test("монтажные версии разбираются по отдельным словам", () => {
+  for (const [name, edition] of [
+    ["Film.Extended.Edition", "extended"], ["Film Theatrical Cut", "theatrical"],
+    ["Film Unrated", "unrated"], ["Film Remastered", "remastered"], ["Unratedness", "default"]
+  ]) assert.equal(parseEdition(name), edition);
+});

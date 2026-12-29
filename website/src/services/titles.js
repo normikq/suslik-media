@@ -4,7 +4,7 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const config = require("../config");
 const { makeJsonWriter, readJsonFile, readVersionedJsonFile } = require("../utils/json-writer");
-const { posterQueryVariants } = require("../../poster-query");
+const { parseMediaName } = require("./title-parser");
 
 const DAY = 86_400_000;
 const MAX_TITLES = 250_000;
@@ -56,8 +56,24 @@ function storeTitle(tid, item) {
 
 const maxReleaseYear = () => new Date().getUTCFullYear() + 2;
 
+// The original normalization is part of the persisted raw:* key format.
+function legacyPosterVariant(query) {
+  const clean = query
+    .replace(/^(?:\[[^\]]*\]\s*)+/, "")
+    .replace(/^[\w.]+-raws?\b[\s-]*/i, "").replace(/^[^\s]*-\s+(?:RAWS?\s+)?/i, "")
+    .replace(/\b(?:TrueHD|Atmos|DTS(?:-HD)?|DDP?\d?(?:\.\d)?|AAC|AC3|FLAC|HDR10?\+?|Dolby|Vision|REMUX|10bit|8bit)\b/gi, " ")
+    .replace(/\s[-~]\s*\d{1,3}\s*[-~]\s*\d{1,3}\b.*$/, "")
+    .replace(/\bS\d{1,2}(?:\s*[-–]\s*S?\d{1,2})?\b.*$/i, "")
+    .replace(/\b(?:Season|Seasons|Сезон)\s*\d+.*$/i, "")
+    .replace(/\b\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:-?й\s*)?(?:сезон\p{L}*|season\p{L}*).*$/iu, "")
+    .replace(/\s+[-–]\s*$/, "").replace(/\s+/g, " ").trim();
+  if (clean.length >= 2 && clean !== query) return clean;
+  const nodash = (clean || query).replace(/[-–_:]+/g, " ").replace(/\s+/g, " ").trim();
+  return nodash.length >= 2 && nodash !== query ? nodash : query;
+}
+
 function cleanReleaseTitle(query, keepYear = false) {
-  const variant = posterQueryVariants(query)[1] || query;
+  const variant = legacyPosterVariant(query);
   const words = variant.normalize("NFKC").replace(/\.(?:mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso)$/i, "")
     .replace(/[._]+/g, " ");
   // Match the cleanup used by escapeTitle() before the web client requests a poster.
@@ -79,10 +95,10 @@ function rawTid(name, keepYear = false) {
   return "raw:" + createHash("sha1").update(clean).digest("hex").slice(0, 12);
 }
 
-function fallbackTitle(name, keepYear = false) {
+function fallbackTitle(name) {
   if (typeof name !== "string" || !name.trim()) return null;
   const query = name.trim().slice(0, 300);
-  return cleanReleaseTitle(query, keepYear).replace(/(?:\s+dub)+$/i, "") || query;
+  return parseMediaName(query).title || query;
 }
 
 function resolveTid(tid) {
@@ -184,16 +200,24 @@ function identify({ magnetId, cid, name, tmdbId, kind, year, trustedYear, skipRa
 
 function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.now()) {
   if (!ref) return;
+  const revision = aliasRevision;
   const kind = ref.media_type;
   const tid = identify({ ...context, name: query, kind, tmdbId: ref.id, year: body.year });
   if (!tid?.startsWith("tmdb:")) return null;
   const previous = titles.items[tid];
+  const localized = body.title_ru || previous?.title_ru;
+  const original = body.original || previous?.origTitle || null;
+  const title = body.title || previous?.title || match?.title || match?.name || query;
+  const year = Number(body.year) || previous?.year || null;
+  const namingChanged = previous?.title_ru !== localized || previous?.title !== title
+    || previous?.origTitle !== original || previous?.year !== year;
   const durationKey = kind === "tv" ? "episodeRuntimeMin" : "runtimeMin";
   const runtime = Number(body.runtime) || null;
   const genres = previous?.[durationKey] && !runtime ? previous.genres : body.genres || [];
   const enriched = (genres.length && String(genres) !== String(previous?.genres))
     || (runtime && !previous?.[durationKey]);
-  if (previous?.updatedAt && now - previous.updatedAt < 30 * DAY) {
+  if (previous?.updatedAt && !namingChanged && now - previous.updatedAt < 30 * DAY) {
+    if (revision !== aliasRevision) invalidateLibraryMetadata();
     if (enriched) {
       if (genres.length) previous.genres = genres;
       if (runtime && !previous[durationKey]) previous[durationKey] = runtime;
@@ -206,10 +230,11 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
     return tid;
   }
   storeTitle(tid, {
-    title: body.title || previous?.title || match?.title || match?.name || query,
-    origTitle: body.original || previous?.origTitle || null,
+    title,
+    ...(localized ? { title_ru: localized } : {}),
+    origTitle: original,
     kind,
-    year: Number(body.year) || previous?.year || null,
+    year,
     tmdbId: Number(ref.id),
     genres: genres.length ? genres : previous?.genres || [],
     [durationKey]: runtime || previous?.[durationKey] || null,
@@ -220,9 +245,15 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
     updatedAt: now
   });
   touchTitles(now);
+  if (namingChanged || revision !== aliasRevision) invalidateLibraryMetadata();
   return tid;
 }
 
+function invalidateLibraryMetadata() {
+  // Avoid loading the library service during standalone metadata maintenance.
+  const library = require.cache[require.resolve("./library")]?.exports;
+  library?.libraryChanged?.({ metadataOnly: true });
+}
 
 function kindOf(tid) {
   if (!tid) return null;
@@ -232,16 +263,7 @@ function kindOf(tid) {
 }
 
 function releaseYear(name, year) {
-  if (Number(year)) return Number(year);
-  const maxYear = maxReleaseYear();
-  const valid = match => Number(match[1]) <= maxYear;
-  const text = String(name || "").trim();
-  const bracketed = [...text.matchAll(/[\[(]((?:19|20)\d{2})[\])]/g)].filter(valid).at(-1);
-  if (bracketed) return Number(bracketed[1]);
-  // A number at the start of the title can be the name itself (2012, 1917),
-  // and future numbers (Blade Runner 2049/2099) are part of the title, not release years.
-  const candidates = [...text.matchAll(/(?<=[ ._-])((?:19|20)\d{2})(?!\d)/g)].filter(valid);
-  return Number(candidates.at(-1)?.[1]) || null;
+  return Number(year) || parseMediaName(name).year;
 }
 
 function snapshot(tid, { name, kind, year } = {}) {

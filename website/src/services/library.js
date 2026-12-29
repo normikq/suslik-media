@@ -3,6 +3,7 @@
 const axios = require("axios");
 const config = require("../config");
 const { identify, resolveTid, releaseYear } = require("./titles");
+const { resolveRelease, resolvePart } = require("./title-resolver");
 const { videoFiles, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
@@ -13,6 +14,8 @@ let libraryLastGoodAt = 0;
 let libraryLastGoodGen = -1;
 let libraryFresh = null; // { at, data } — the last AllDebrid answer, reused for a few seconds
 let libraryGen = 0;
+let metadataRevision = 0;
+const resolvedRevisions = new WeakMap();
 const STATUS_CACHE_MS = 4000;
 let statusRequest;
 let statusSnapshot;
@@ -46,9 +49,11 @@ function noteMagnetReady(id) {
   if (!prev || prev.statusCode !== 4) libraryChanged();
 }
 
-// Bumped on every change: an AllDebrid answer asked for before a change is not kept as fresh (it would hide a torrent
-// that was just added for the next 20 s), and a library load after the change does not wait for that old answer.
-function libraryChanged() {
+// Metadata is reapplied to the current snapshot. Changes to the magnet list
+// also discard in-flight AllDebrid responses from the previous generation.
+function libraryChanged({ metadataOnly = false } = {}) {
+  metadataRevision++;
+  if (metadataOnly) return;
   invalidateLibraryCache();
   statusGen++;
   statusRequest = null;
@@ -134,28 +139,6 @@ async function buildLibrary(gen = libraryGen) {
       treeCache.set(m.id, m.files);
       cacheChanged = true;
     }
-    const ai = require("./aititle").resultFor(m.id);
-    const collection = collectionOf(m, ai);
-    const name = m.name === `Magnet ${m.id}` ? null : m.name;
-    let cid = null;
-    let year = null;
-    if (!collection) {
-      cid = ai?.status === "accepted" ? ai.canonical_id : null;
-      const mainVideo = videoFiles(m.files).reduce(
-        (best, file) => (!best || (Number(file.size) || 0) > (Number(best.size) || 0) ? file : best),
-        null
-      );
-      const mainName = mainVideo?.path ? mainVideo.path.split(/[/\\]/).at(-1) : mainVideo?.name;
-      year = (ai?.status === "accepted" ? ai.year : null)
-        || releaseYear(mainName)
-        || releaseYear(name)
-        || releaseYear(mainVideo?.path);
-    }
-    m.tid = resolveTid(identify({
-      magnetId: m.id, cid, name, kind: releaseKind(m, ai), year,
-      trustedYear: ai?.status === "accepted" && ai.kind === "movie" ? Number(ai.year) : null,
-      skipRaw: collection
-    }));
   }
 
   // Forget trees of magnets that were deleted from the account.
@@ -173,7 +156,52 @@ async function buildLibrary(gen = libraryGen) {
     require("./cleanup").maybeSweep(normalized, libraryChanged).catch(err => console.warn("[cleanup]", err.message));
   }
 
-  return { ok: true, total: normalized.length, magnets: normalized };
+  return withResolvedTitles({ ok: true, total: normalized.length, magnets: normalized });
+}
+
+function withResolvedTitles(data) {
+  if (resolvedRevisions.get(data) === metadataRevision) return data;
+  const magnets = data.magnets.map(magnet => {
+    const m = { ...magnet };
+    const result = require("./aititle").resultFor(m.id);
+    const ai = result?.status === "accepted" ? result : null;
+    const collection = collectionOf(m, ai);
+    const videos = videoFiles(m.files);
+    const name = m.name === `Magnet ${m.id}` ? null : m.name;
+    const mainVideo = collection ? null : videos.reduce(
+      (best, file) => !best || Number(file.size || 0) > Number(best.size || 0) ? file : best,
+      null
+    );
+    const year = collection ? null : ai?.year || releaseYear(mainVideo?.path || mainVideo?.name) || releaseYear(name);
+    const kind = releaseKind(m, ai);
+    m.tid = resolveTid(identify({
+      magnetId: m.id, cid: collection ? null : ai?.canonical_id, name, kind, year,
+      trustedYear: ai?.kind === "movie" ? Number(ai.year) : null,
+      skipRaw: collection
+    }));
+    m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year });
+    const parts = collection ? new Set(videos) : new Set();
+    m.files = m.files.map(file => {
+      if (parts.has(file)) {
+        const part = resolvePart(file.path);
+        return part ? { ...file, meta: part } : file;
+      }
+      if (!file.meta) return file;
+      const { meta, ...plain } = file;
+      return plain;
+    });
+    return m;
+  });
+  const result = { ...data, magnets };
+  resolvedRevisions.set(result, metadataRevision);
+  return result;
+}
+
+function refreshLibraryTitles(data) {
+  const resolved = withResolvedTitles(data);
+  if (libraryFresh?.data === data) libraryFresh.data = resolved;
+  if (libraryLastGood === data) libraryLastGood = resolved;
+  return resolved;
 }
 
 function startLibraryFetch() {
@@ -199,13 +227,13 @@ function startLibraryFetch() {
 async function getLibrary() {
   const now = Date.now();
   if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
-    return { data: libraryFresh.data, stale: false };
+    return { data: refreshLibraryTitles(libraryFresh.data), stale: false };
   }
   // Stale-while-revalidate: если локальных изменений (добавить/удалить раздачу) не было и последний снимок
   // ещё свежий (до LIBRARY_STALE_MS), отдаём его клиенту сразу, а AllDebrid опрашиваем в фоне.
   if (libraryLastGood && libraryLastGoodGen === libraryGen && now - libraryLastGoodAt < config.LIBRARY_STALE_MS) {
     startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
-    return { data: libraryLastGood, stale: false };
+    return { data: refreshLibraryTitles(libraryLastGood), stale: false };
   }
   try {
     const data = await startLibraryFetch();
@@ -213,7 +241,7 @@ async function getLibrary() {
   } catch (err) {
     console.error("Не удалось получить медиатеку:", err.message);
     if (libraryLastGood) {
-      return { data: libraryLastGood, stale: true };
+      return { data: refreshLibraryTitles(libraryLastGood), stale: true };
     }
     throw err;
   }
@@ -222,13 +250,13 @@ async function getLibrary() {
 async function getCachedLibrary() {
   const now = Date.now();
   if (libraryFresh && now - libraryFresh.at < config.LIBRARY_CACHE_MS) {
-    return { data: libraryFresh.data, stale: false };
+    return { data: refreshLibraryTitles(libraryFresh.data), stale: false };
   }
   if (libraryLastGood) {
     if (!libraryFresh || libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_CACHE_MS) {
       startLibraryFetch().catch(err => console.error("Фоновое обновление медиатеки:", err.message));
     }
-    return { data: libraryLastGood, stale: libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_STALE_MS };
+    return { data: refreshLibraryTitles(libraryLastGood), stale: libraryLastGoodGen !== libraryGen || now - libraryLastGoodAt >= config.LIBRARY_STALE_MS };
   }
   return getLibrary();
 }

@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const { parseEdition, parseMediaName } = require("./title-parser");
 const crypto = require("crypto");
 const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
@@ -29,16 +30,6 @@ const VIDEO_EXT = /\.(mkv|mp4|avi|mov|webm|m4v|m2ts|ts|iso|wmv|mpg|mpeg|vob)$/i;
 const STATUSES = new Set(["suggested", "accepted", "rejected", "none"]);
 const KINDS = new Set(["movie", "series", "collection"]);
 const EDITIONS = new Set(["theatrical", "extended", "directors_cut", "unrated", "remastered", "default"]);
-
-function parseEdition(name) {
-  const s = String(name || "").toLowerCase();
-  if (/director(?:'?s)?[\s._-]*cut/i.test(s)) return "directors_cut";
-  if (/extended(?:\s+cut|\s+edition)?/i.test(s)) return "extended";
-  if (/theatrical(?:\s+cut|\s+edition)?/i.test(s)) return "theatrical";
-  if (/unrated/i.test(s)) return "unrated";
-  if (/remaster(?:ed)?/i.test(s)) return "remastered";
-  return "default";
-}
 
 function canonicalNormalize(s) {
   return String(s || "")
@@ -130,6 +121,10 @@ let day = { d: "", calls: 0, e429: 0, e503: 0, fail: 0, inTok: 0, outTok: 0 };
 let totals = { calls: 0, accepted: 0, rejected: 0, none: 0, e429: 0, e503: 0 };
 const inflight = new Map(); // key -> Promise
 
+function invalidateLibraryMetadata() {
+  require.cache[require.resolve("./library")]?.exports.libraryChanged?.({ metadataOnly: true });
+}
+
 function load(saved) {
   try {
     if (!saved) saved = JSON.parse(fs.readFileSync(config.AI_TITLE_FILE, "utf8")) || {};
@@ -184,7 +179,7 @@ const NOT_SEASON = /(?:2160|1080|720|480|576)[pi]|[xh][ .]?26[45]|\d+(?:[.,]\d+)
 
 /** Пометки сезона есть в названии или путях (тогда сезон от ИИ должен с ними совпадать). */
 function hasSeasonMarks(name, paths) {
-  return [name, ...paths].some(t => ANY_SEASON.test(t));
+  return [name, ...paths].some(t => parseMediaName(t).season !== null || ANY_SEASON.test(t));
 }
 
 // Число после «Part», «Часть», «Cour», «Vol», «Том» — часть сезона, а не его номер («Final Season Part 2»)
@@ -434,7 +429,11 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
     const known = force ? null : (fresh(byId.get(id)) ? byId.get(id) : (fresh(key) ? key : null));
     if (known) {
       out.set(id, known);
-      if (byId.get(id) !== known) { byId.set(id, known); persist(); }
+      if (byId.get(id) !== known) {
+        byId.set(id, known);
+        if (results.get(known)?.status === "accepted") invalidateLibraryMetadata();
+        persist();
+      }
     } else if (!todo.has(key) && todo.size < MAX_BATCH) {
       todo.set(key, m);
     }
@@ -500,6 +499,9 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         ? { base: ok.base, season: ok.season, kind: ok.kind, original: ok.original, year: ok.year, edition: ok.edition, model: config.AI_TITLE_MODEL, at: now, status: "suggested", by: owner, v: VERSION }
         : { base: "", season: null, kind: null, model: config.AI_TITLE_MODEL, at: now, status: "none", by: owner, v: VERSION };
       if (!ok) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
+      if (results.get(key)?.status === "accepted" || results.get(byId.get(String(m.id)))?.status === "accepted") {
+        invalidateLibraryMetadata();
+      }
       results.set(key, r);
       byId.set(String(m.id), key);
       out.set(String(m.id), key);
@@ -535,6 +537,7 @@ function decide(m, accept) {
     totals[next] = (totals[next] || 0) + 1;
     r.status = next;
     persist();
+    invalidateLibraryMetadata();
   }
   return statsView(id, r);
 }

@@ -354,7 +354,7 @@
       s.items.forEach(function (e) {
         out.push({
           file: e.file, label: model.episodeLabel(name, s, e), season: s.season, episode: e.episode, title: e.title,
-          short: e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
+          short: (e.file.meta && e.file.meta.title) || e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
         });
       });
     });
@@ -390,7 +390,9 @@
   }
   function entryTitle(it, entry, part) {
     if (part === undefined) part = collectionPart(it, entry);
-    return (part && (part.title_ru || part.original)) || entry.label;
+    var meta = entry.file.meta;
+    if (meta && meta.source === 'tmdb' && meta.title) return meta.title;
+    return (part && (part.title_ru || part.original)) || (meta && meta.title) || entry.label;
   }
 
   function roomMediaName(media) {
@@ -439,7 +441,7 @@
     function queryKey(it, q) { return it.posterType ? it.posterType + '\0' + q : q; }
     function itemKey(it) { return queryKey(it, it.posterQueries.join('\n')); }
     function posterUrl(it, q) {
-      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '');
+      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '') + '&magnetId=' + it.m.id;
     }
     function pathOf(it) {
       var qs = it.posterQueries;

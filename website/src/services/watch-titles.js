@@ -1,8 +1,8 @@
 "use strict";
 
-const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE } = require("./titles");
+const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE, titles } = require("./titles");
 
-const RELEASE_COLLECTION = /(?:collection|trilogy|quadrilogy|anthology|трилогия|тетралогия|антология|коллекция|сборник)/iu;
+const { parseMediaName } = require("./title-parser");
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/i;
 const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailer|bonus|extras|featurettes)(?:$|[\/\\._ -])/i;
 const basename = path => path.split(/[/\\]/).at(-1);
@@ -12,8 +12,11 @@ function videoFiles(files) {
 }
 
 function episodeOf(path) {
+  const parsed = parseMediaName(path);
+  if (parsed.episode !== null && parsed.season !== null) return { season: parsed.season, episode: parsed.episode };
   const ep = require("./custom-audio").videoEpisode(path);
   if (ep) return ep;
+  if (parsed.episode !== null) return { season: parsed.season, episode: parsed.episode };
   const number = /^(\d{1,3})(?:v\d)?\.[a-z0-9]+$/i.exec(basename(path));
   if (!number) return null;
   const season = /(?:^|[/\\])(?:season|сезон|s)[ ._-]*(\d{1,2})(?:[/\\]|$)/iu.exec(path);
@@ -21,10 +24,11 @@ function episodeOf(path) {
 }
 
 function collectionOf(magnet, ai) {
-  if (ai?.kind === "collection") return true;
-  if (ai?.kind === "movie" || ai?.kind === "series") return false;
+  if (ai?.status === "accepted" && ai.kind) return ai.kind === "collection";
   const videos = videoFiles(magnet?.files);
-  if (videos.length !== 1 && RELEASE_COLLECTION.test(magnet?.name || "")) return true;
+  const parsed = parseMediaName(magnet?.name);
+  if (parsed.season !== null || parsed.episode !== null) return false;
+  if (videos.length !== 1 && parsed.collectionHint) return true;
   return videos.length > 1 && videos.every(file => !episodeOf(file.path))
     && new Set(videos.map(file => rawTid(basename(file.path), true))).size > 1;
 }
@@ -41,11 +45,16 @@ function collectionPart(magnet, path) {
 }
 
 function releaseKind(magnet, ai) {
-  if (ai?.kind === "series") return "tv";
-  if (ai?.kind === "movie" || ai?.kind === "collection") return "movie";
+  if (ai?.status === "accepted" && ai.kind) return ai.kind === "series" ? "tv" : "movie";
+  const parsed = parseMediaName(magnet.name);
+  if (parsed.season !== null || parsed.episode !== null) return "tv";
   const files = videoFiles(magnet.files);
-  if (!files.length) return null;
-  return files.some(file => episodeOf(file.path)) ? "tv" : "movie";
+  if (files.length === 1) {
+    const file = parseMediaName(files[0].path);
+    const episode = episodeOf(files[0].path);
+    return file.season !== null || file.episode !== null || episode?.season != null ? "tv" : "movie";
+  }
+  return files.length ? files.some(file => episodeOf(file.path)) ? "tv" : "movie" : null;
 }
 
 function watchIdentity(fileKey, cid) {
@@ -54,10 +63,11 @@ function watchIdentity(fileKey, cid) {
   const path = fileKey.slice(split + 1);
   const { watchMagnet } = require("./library");
   const magnet = watchMagnet(magnetId);
-  const ai = require("./aititle").resultFor(magnetId);
+  const result = require("./aititle").resultFor(magnetId);
+  const ai = result?.status === "accepted" ? result : null;
   const episode = episodeOf(path);
   const collection = collectionOf(magnet, ai);
-  const releaseCid = ai?.status === "accepted" ? ai.canonical_id : null;
+  const releaseCid = ai?.canonical_id;
   const kind = collection || ai?.kind === "movie" ? "movie"
     : ai?.kind === "series" || episode ? "tv" : kindOf(resolveTid("magnet:" + magnetId)) || "movie";
   const file = basename(path);
@@ -89,30 +99,31 @@ function posterIdentity(query, opts) {
   const { watchMagnet } = require("./library");
   const magnet = watchMagnet(opts.magnetId);
   if (!magnet) return { skipRaw: true };
-  const ai = require("./aititle").resultFor(magnet.id, { link: false });
+  const result = require("./aititle").resultFor(magnet.id, { link: false });
+  const ai = result?.status === "accepted" ? result : null;
   const files = videoFiles(magnet?.files);
   const precise = rawTid(query, true);
   if (!precise) return { skipRaw: true };
   if (!collectionOf(magnet, ai)) {
-    const accepted = ai?.status === "accepted" ? ai : null;
     const primary = files.reduce((best, file) => !best || Number(file.size || 0) > Number(best.size || 0) ? file : best, null);
-    const names = [primary && basename(primary.path), magnet.name, accepted?.base, accepted?.original].filter(Boolean);
-    const expectedYear = releaseYear(null, accepted?.year) || names.map(name => releaseYear(name)).find(Boolean);
+    const releaseTid = resolveTid("magnet:" + magnet.id);
+    const known = releaseTid?.startsWith("tmdb:") ? titles.items[releaseTid] : null;
+    const names = [primary && basename(primary.path), magnet.name, ai?.base, ai?.original,
+      known?.title_ru, known?.title, known?.origTitle].filter(Boolean);
+    const expectedYear = releaseYear(null, ai?.year) || known?.year || names.map(name => releaseYear(name)).find(Boolean);
     const queryYear = releaseYear(query);
-    const withoutReleaseYear = name => rawTid(name.trim().replace(/[\[(]((?:19|20)\d{2})[\])]|[.\s]+((?:19|20)\d{2})(?=[.\s]|$)/g,
-      (match, bracketed, separated) => Number(bracketed || separated) === expectedYear ? " " : match), true);
-    // Keep the full release name and the two titles around a spaced slash.
-    const titleKeys = new Set(names.flatMap(name => [name, ...name.split(/\s+\/\s+/)]).map(withoutReleaseYear).filter(Boolean));
-    const queryTitle = withoutReleaseYear(query);
-    if ((!titleKeys.has(queryTitle) && !names.some(name => rawTid(name, true) === precise))
+    const keys = name => parseMediaName(name).queries.map(title => rawTid(title, true));
+    const titleKeys = new Set(names.flatMap(keys).filter(Boolean));
+    const queryMatches = keys(query).some(key => titleKeys.has(key));
+    if ((!queryMatches && !names.some(name => rawTid(name, true) === precise))
       || (queryYear && (!expectedYear || Math.abs(expectedYear - queryYear) > 1))) return { skipRaw: true };
-    const expectedKind = releaseKind(magnet, accepted);
+    const expectedKind = releaseKind(magnet, ai);
     const releaseNames = expectedKind === "tv"
       ? [magnet.name, primary && basename(primary.path)].filter(Boolean)
       : [];
     return {
-      magnetId: magnet.id, cid: accepted?.canonical_id, expectedYear, expectedKind, releaseNames,
-      titleKeys, skipRaw: true
+      magnetId: magnet.id, cid: ai?.canonical_id, expectedYear, expectedKind, releaseNames,
+      titleKeys, accepted: ai, releaseName: magnet.name, skipRaw: true
     };
   }
   const key = rawTid(query);
