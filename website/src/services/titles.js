@@ -157,6 +157,36 @@ function onAliasLinked(fn) {
   return () => listeners.delete(fn);
 }
 
+function normTitle(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  return parseMediaName(value).title.toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function tmdbConflictsWithAi(resolved, ai) {
+  if (!resolved?.startsWith("tmdb:") || !ai) return false;
+  if (ai.kind === "collection") return true;
+  const targetKind = kindOf(resolved);
+  const aiKind = ai.kind === "series" ? "tv" : ai.kind === "movie" ? "movie" : null;
+  if (aiKind && targetKind && aiKind !== targetKind) return true;
+  const item = titles.items[resolved];
+  if (aiKind === "movie" && ai.year && item?.year && Math.abs(item.year - Number(ai.year)) > 1) return true;
+  const existing = [item?.title, item?.title_ru, item?.origTitle].map(normTitle).filter(Boolean);
+  const wanted = [ai.base, ai.original].map(normTitle).filter(Boolean);
+  return existing.length > 0 && wanted.length > 0 && !wanted.some(name => existing.includes(name));
+}
+
+function unlinkMagnet(magnetId, ai = null, now = Date.now()) {
+  if (!/^\d{1,20}$/.test(String(magnetId))) return false;
+  const key = "magnet:" + magnetId;
+  if (!titles.aliases[key]) return false;
+  if (ai && !tmdbConflictsWithAi(resolveTid(key), ai)) return false;
+  delete titles.aliases[key];
+  aliasCount--;
+  aliasRevision++;
+  touchTitles(now);
+  return true;
+}
+
 function identify({ magnetId, cid, name, tmdbId, kind, year, trustedYear, skipRaw = false, rawKey } = {}) {
   const magnet = /^\d{1,20}$/.test(String(magnetId)) ? "magnet:" + magnetId : null;
   const canonical = typeof cid === "string" && cid.trim() && TID_RE.test("cid:" + cid) ? "cid:" + cid : null;
@@ -284,7 +314,7 @@ function snapshot(tid, { name, kind, year } = {}) {
 }
 
 module.exports = {
-  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot, fallbackTitle,
+  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, unlinkMagnet, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot, fallbackTitle,
   aliasVersion: () => aliasRevision
 };
 

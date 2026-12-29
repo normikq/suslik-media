@@ -16,9 +16,13 @@ process.env.PASSWORD_AUTH_ENABLED = "true";
 process.env.SITE_PASSWORD = "test-password";
 
 const key = "a".repeat(40);
+const key97 = "b".repeat(40);
 fs.writeFileSync(path.join(process.env.DATA_DIR, "ai-titles.json"), JSON.stringify({
-  r: { [key]: { status: "suggested", base: "Дюна (ИИ)", original: "Dune", year: 2021, kind: "movie" } },
-  i: { 91: key }
+  r: {
+    [key]: { status: "suggested", base: "Дюна (ИИ)", original: "Dune", year: 2021, kind: "movie" },
+    [key97]: { status: "suggested", base: "Правильный фильм", original: "Right Movie", year: 2024, kind: "movie", edition: "default" }
+  },
+  i: { 91: key, 97: key97 }
 }));
 
 const ai = require("../src/services/aititle");
@@ -346,4 +350,63 @@ test("searchPoster backfills title_ru for legacy tmdb entries without hero=1", a
   assert.equal(tile.tid, "tmdb:movie:9601");
   assert.equal(tile.title_ru, "Прибытие (TMDB)");
   assert.equal(titles.items["tmdb:movie:9601"].title_ru, "Прибытие (TMDB)");
+});
+
+test("accepting AI title unlinks conflicting same-year TMDB alias and reloads poster/hero", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify, resolveTid, titles } = require("../src/services/titles");
+  const library = require("../src/services/library");
+  const magnet = {
+    id: 97,
+    name: "Mislabeled.Release.2024.1080p.mkv",
+    files: [{ name: "Mislabeled.Release.2024.1080p.mkv", path: "Mislabeled.Release.2024.1080p.mkv", type: "file", size: 2_000_000_000 }]
+  };
+  treeCache.set(97, magnet.files);
+  t.after(() => treeCache.delete(97));
+
+  // Previously misidentified as a different movie from the same year.
+  identify({ magnetId: 97, tmdbId: 9700, kind: "movie", name: "Wrong Movie (2024)", year: 2024, skipRaw: true });
+  titles.items["tmdb:movie:9700"] = {
+    title: "Неверный фильм", origTitle: "Wrong Movie", kind: "movie", year: 2024, updatedAt: Date.now()
+  };
+  assert.equal(resolveTid("magnet:97"), "tmdb:movie:9700");
+
+  // AI suggests the actual movie (same year 2024) and owner accepts it.
+  const decided = ai.decide(magnet, true);
+  assert.equal(decided.status, "accepted");
+  assert.equal(resolveTid("magnet:97"), "cid:" + decided.canonical_id);
+  assert.equal(library.magnetTid({ ...magnet, tid: "tmdb:movie:9700" }, decided), "cid:" + decided.canonical_id);
+
+  // Subsequent poster/hero request searches TMDB for the new AI title instead of returning the old wrong TMDB ID.
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (url.endsWith("/search/multi")) {
+      return {
+        data: {
+          results: params.query.toLowerCase().includes("right movie")
+            ? [{
+              id: 9701, media_type: "movie", title: "Right Movie", original_title: "Right Movie",
+              release_date: "2024-05-10", poster_path: "/right9701.jpg", backdrop_path: "/bg9701.jpg",
+              overview: "Right overview", vote_average: 8.2, vote_count: 150
+            }]
+            : []
+        }
+      };
+    }
+    if (url.endsWith("/movie/9701/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Правильный фильм" } }] } };
+    }
+    if (url.endsWith("/movie/9701")) {
+      return { data: { id: 9701, overview: "Описание правильного фильма", runtime: 124, credits: { cast: [], crew: [] }, production_countries: [] } };
+    }
+    if (url.endsWith("/movie/9701/images")) {
+      return { data: { backdrops: [], logos: [] } };
+    }
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+
+  const result = await searchPoster("Right Movie (2024)", { magnetId: 97, hero: true });
+  assert.equal(result.tid, "tmdb:movie:9701");
+  assert.equal(result.poster, "/api/poster/img/w500/right9701.jpg");
+  assert.equal(result.overview, "Описание правильного фильма");
+  assert.equal(resolveTid("magnet:97"), "tmdb:movie:9701");
 });

@@ -500,6 +500,7 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         : { base: "", season: null, kind: null, model: config.AI_TITLE_MODEL, at: now, status: "none", by: owner, v: VERSION };
       if (!ok) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
       if (results.get(key)?.status === "accepted" || results.get(byId.get(String(m.id)))?.status === "accepted") {
+        require("./titles").unlinkMagnet(m.id);
         invalidateLibraryMetadata();
       }
       results.set(key, r);
@@ -533,9 +534,18 @@ function decide(m, accept) {
   if (!r || r.status === "none") return null;
   const next = accept ? "accepted" : "rejected";
   if (r.status !== next) {
-    if (r.status === "accepted" || r.status === "rejected") totals[r.status] = Math.max(0, (totals[r.status] || 0) - 1);
+    const prev = r.status;
+    if (prev === "accepted" || prev === "rejected") totals[prev] = Math.max(0, (totals[prev] || 0) - 1);
     totals[next] = (totals[next] || 0) + 1;
     r.status = next;
+    if (next === "accepted") {
+      const { identify, unlinkMagnet } = require("./titles");
+      unlinkMagnet(id, r);
+      if (r.kind !== "collection") {
+        const kind = r.kind === "series" ? "tv" : r.kind === "movie" ? "movie" : null;
+        identify({ magnetId: id, cid: canonicalIdOf(r), name: r.base || r.original, kind, year: r.year, skipRaw: true });
+      }
+    }
     persist();
     invalidateLibraryMetadata();
   }

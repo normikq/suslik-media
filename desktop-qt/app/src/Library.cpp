@@ -612,9 +612,36 @@ void Library::setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const 
     for (auto &i : m_items) {
         const auto a = answers.constFind(i.m.id);
         if (a == answers.cend()) continue;
+        const QString oldTid = i.m.tid;
+        const QStringList oldQueries = i.posterQueries;
         i = i.withAiTitle(*a);
         const auto tid = tids.constFind(i.m.id);
         if (tid != tids.cend()) i.m.tid = *tid;
+        if (tid != tids.cend() || i.m.tid != oldTid || i.posterQueries != oldQueries) {
+            for (const QString &q : i.posterQueries) {
+                const QString k = q.toLower();
+                m_posters.remove(k);
+                m_posterAsked.remove(k);
+                m_posterIndex.put(k, std::nullopt);
+                m_titleIndex.put(k, std::nullopt);
+                m_animIndex.put(k, std::nullopt);
+            }
+            if (isTmdbTid(oldTid)) {
+                const QString heroPrefix = S("id:") + oldTid + S("|");
+                for (auto it = m_heroes.begin(); it != m_heroes.end(); ) {
+                    if (it.key().startsWith(heroPrefix)) {
+                        m_heroIndex.put(it.key(), std::nullopt);
+                        it = m_heroes.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                for (auto it = m_heroAsked.begin(); it != m_heroAsked.end(); ) {
+                    if (it->startsWith(heroPrefix)) it = m_heroAsked.erase(it);
+                    else ++it;
+                }
+            }
+        }
     }
     bump();
 }
