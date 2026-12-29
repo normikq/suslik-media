@@ -143,14 +143,25 @@ QVariantList SearchModel::pageRange() const {
 QVariantList SearchModel::rows() const {
     QVariantList out;
     const QString pc = tx(S("search.pc_source_suffix"));
-    for (int i = fromIndex(); i < toIndex(); ++i) {
+    const int first = fromIndex();
+    const int end = toIndex();
+    QSet<qint64> shownDownloads;
+    for (int i = 0; i < end; ++i) {
         const SearchHit &h = m_shown[i];
+        const auto note = m_notes.constFind(h.id);
+        const bool hasNote = note != m_notes.constEnd();
+        bool sharedDownload = false;
+        if (hasNote && note->ok && note->magnetId > 0 && !note->inLibrary) {
+            sharedDownload = shownDownloads.contains(note->magnetId);
+            shownDownloads.insert(note->magnetId);
+        }
+        if (i < first) continue;
         const QString clean = h.release.cleanTitle.trimmed();
         QString kindText;
         if (h.kind == S("series")) kindText = tx(S("search.serial"));
         else if (h.kind == S("movie")) kindText = tx(S("search.film"));
         else if (h.kind == S("cartoon")) kindText = tx(S("search.multfilm"));
-        const auto note = m_notes.constFind(h.id);
+        const QString noteText = sharedDownload ? tx(S("search.same_download")) : hasNote ? note->text : QString();
         out << QVariantMap{
             {S("id"), h.id},
             {S("title"), clean.isEmpty() ? h.title : clean},
@@ -163,9 +174,9 @@ QVariantList SearchModel::rows() const {
             {S("kind"), kindText},
             {S("source"), h.source + (h.localTrackerId && !h.source.contains(pc) ? pc : QString())},
             {S("date"), h.date},
-            {S("note"), note != m_notes.constEnd() ? note->text : QString()},
-            {S("noteOk"), note != m_notes.constEnd() ? note->ok : true},
-            {S("canAdd"), note == m_notes.constEnd() || !note->ok},
+            {S("note"), noteText},
+            {S("noteOk"), !hasNote || note->ok},
+            {S("canAdd"), !hasNote || !note->ok},
         };
     }
     return out;
