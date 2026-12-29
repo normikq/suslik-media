@@ -15,7 +15,7 @@ Item {
     readonly property bool compact: width < 880
     readonly property bool narrow: width < 680
     readonly property int btn: narrow ? 34 : compact ? 38 : 42
-    property string picker: ""          // "", "audio", "spu", "more"
+    property string picker: ""          // "", "audio", "spu", "quality", "more"
     property bool barVisible: true
     property real hoverAt: -1          // время под мышью на полосе
     property real scrubAt: -1          // тянут ползунок
@@ -43,7 +43,7 @@ Item {
         player.surfaceChanged()
     }
 
-    // проверка вёрстки: SM_PLAYER_UI=audio|spu|more|info|bars — меню открыто, панели видны
+    // проверка вёрстки: SM_PLAYER_UI=audio|spu|quality|more|info|bars — меню открыто, панели видны
     Connections {
         target: player
         enabled: Ui.env("SM_PLAYER_UI") !== ""
@@ -572,92 +572,35 @@ Item {
                 }
             }
 
-            // выбор качества
+            // качество, аудиодорожки и субтитры
             Panel_ {
-                id: qualityPanel
-                shown: pv.picker === "quality"
-                Column {
-                    width: parent.width
-                    spacing: 10
-                    Item {
-                        width: parent.width; height: 28
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: Ui.tx("player.kachestvo"); color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
-                        GlassBtn { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; size: 26; onClicked: pv.picker = ""; PlayerIcon { anchors.centerIn: parent; name: "cross"; size: 11; color: "#99FFFFFF" } }
-                    }
-                    Flow {
-                        width: parent.width
-                        spacing: 6
-                        Repeater {
-                            model: player.qualityVariants
-                            Chip_ {
-                                required property var modelData
-                                label: {
-                                    var txt = modelData.label || (modelData.quality + (modelData.bitrate > 0 ? " (" + modelData.bitrate.toFixed(1) + " Мбит/с)" : ""))
-                                    if (modelData.isHost) txt += " [Хост]"
-                                    return txt
-                                }
-                                on: modelData.isActive
-                                onClicked: {
-                                    player.switchVariant(modelData.key)
-                                    pv.picker = ""
-                                }
-                            }
-                        }
-                    }
-                    // Гость на другой раздаче, чем ведущий: подстроить время (запоминается для пары раздач)
-                    Column {
-                        width: parent.width
-                        spacing: 6
-                        visible: partySync.canNudge
-                        Text {
-                            width: parent.width
-                            text: {
-                                var s = partySync.shift / 1000
-                                return Ui.tx("player.sdvig_k_vedushchemu", { shift: (s > 0 ? "+" : s < 0 ? "−" : "") + Math.abs(s).toFixed(1) + " с" })
-                            }
-                            color: "white"; font.family: Theme.onest; font.pixelSize: 13
-                        }
-                        Flow {
-                            width: parent.width
-                            spacing: 6
-                            visible: partySync.suggestedShift !== 0
-                            readonly property real absMs: Math.abs(partySync.suggestedShift)
-                            readonly property string diffText: (absMs / 1000).toFixed(1) + " с"
-                            Chip_ { label: Ui.tx("player.sdvinut_vpered", { diff: parent.diffText }); onClicked: partySync.setShift(parent.absMs) }
-                            Chip_ { label: Ui.tx("player.sdvinut_nazad", { diff: parent.diffText }); onClicked: partySync.setShift(-parent.absMs) }
-                            Chip_ { label: Ui.tx("player.ostavit_nol"); onClicked: partySync.setShift(0) }
-                        }
-                        Flow {
-                            width: parent.width
-                            spacing: 6
-                            Chip_ { label: Ui.tx("player.ya_otstayu") + " +1 с"; onClicked: partySync.nudge(1000) }
-                            Chip_ { label: "+0,1 с"; onClicked: partySync.nudge(100) }
-                            Chip_ { label: Ui.tx("player.ya_speshu") + " −1 с"; onClicked: partySync.nudge(-1000) }
-                            Chip_ { label: "−0,1 с"; onClicked: partySync.nudge(-100) }
-                        }
-                        Text { width: parent.width; wrapMode: Text.WordWrap; text: Ui.tx("player.sdvig_podskazka"); color: "#73FFFFFF"; font.family: Theme.onest; font.pixelSize: 12 }
-                    }
-                }
-            }
-
-            // аудиодорожки и субтитры
-            Panel_ {
-                id: tracks
+                id: choices
                 width: Math.min(parent.width, 420)
                 anchors.right: parent.right
-                shown: pv.picker === "audio" || pv.picker === "spu"
+                shown: pv.picker === "audio" || pv.picker === "spu" || pv.picker === "quality"
                 property string kind: "audio"
-                Connections { target: pv; function onPickerChanged() { if (pv.picker === "audio" || pv.picker === "spu") tracks.kind = pv.picker } }
+                Connections {
+                    target: pv
+                    function onPickerChanged() {
+                        if (pv.picker === "audio" || pv.picker === "spu" || pv.picker === "quality")
+                            choices.kind = pv.picker
+                    }
+                }
                 readonly property bool audio: kind === "audio"
-                readonly property var items: audio ? player.engine.audioTracks
+                readonly property bool quality: kind === "quality"
+                readonly property var items: quality ? player.qualityVariants : audio ? player.engine.audioTracks
                     : [{ id: -1, label: Ui.tx("player.vyklyuchit"), selected: !player.engine.subTracks.some(t => t.selected) }].concat(player.engine.subTracks)
-                readonly property int pending: audio ? player.engine.pendingAudio : player.engine.pendingSubs + player.subsFetching
+                readonly property int pending: quality ? 0 : audio ? player.engine.pendingAudio : player.engine.pendingSubs + player.subsFetching
                 Column {
                     width: parent.width
                     spacing: 10
                     Item {
                         width: parent.width; height: 28
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: tracks.audio ? Ui.tx("player.audiodorozhki") : Ui.tx("player.subtitry"); color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: choices.quality ? Ui.tx("player.kachestvo") : choices.audio ? Ui.tx("player.audiodorozhki") : Ui.tx("player.subtitry")
+                            color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14
+                        }
                         GlassBtn { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; size: 26; onClicked: pv.picker = ""; PlayerIcon { anchors.centerIn: parent; name: "cross"; size: 11; color: "#99FFFFFF" } }
                     }
                     Flickable {
@@ -681,7 +624,7 @@ Item {
                             }
                         }
                         Connections {
-                            target: tracks
+                            target: choices
                             function onKindChanged() { trackScroll.contentY = 0 }
                         }
                         Column {
@@ -689,50 +632,92 @@ Item {
                             width: trackScroll.width - 10
                             spacing: 6
                             Text {
-                                visible: tracks.items.filter(t => t.id !== -1).length === 0 && tracks.pending === 0 && !player.engine.loaded
+                                visible: !choices.quality && choices.items.filter(t => t.id !== -1).length === 0 && choices.pending === 0 && !player.engine.loaded
                                 text: Ui.tx("player.dorozhki_esche_ne_opredeleny"); color: "#80FFFFFF"; font.family: Theme.onest; font.pixelSize: 13
                             }
                             Repeater {
-                                model: tracks.items
+                                model: choices.items
                                 Btn {
-                                    id: trackRow
+                                    id: choiceRow
+                                    required property var modelData
+                                    readonly property bool selected: choices.quality ? modelData.isActive : modelData.selected
                                     width: parent.width; height: 40; hoverUp: 1
                                     Rectangle {
                                         anchors.fill: parent; radius: 10
-                                        color: trackRow.modelData.selected ? Theme.accentSoft : trackRow.hovered ? Theme.glassFillHover : "transparent"
+                                        color: choiceRow.selected ? Theme.accentSoft : choiceRow.hovered ? Theme.glassFillHover : "transparent"
                                     }
                                     Text {
                                         x: 12; width: parent.width - 48; anchors.verticalCenter: parent.verticalCenter
-                                        text: trackRow.modelData.label
+                                        text: {
+                                            const item = choiceRow.modelData
+                                            if (!choices.quality) return item.label
+                                            const bitrate = item.bitrate > 0 ? " (" + item.bitrate.toFixed(1) + " Мбит/с)" : ""
+                                            return (item.label || item.quality + bitrate) + (item.isHost ? " [Хост]" : "")
+                                        }
                                         font.family: Theme.onest; font.pixelSize: 14
-                                        color: trackRow.modelData.selected ? Theme.accentHover : Theme.text
+                                        color: choiceRow.selected ? Theme.accentHover : Theme.text
                                         elide: Text.ElideRight
                                     }
                                     Text {
-                                        visible: trackRow.modelData.selected
+                                        visible: choiceRow.selected
                                         anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
                                         text: "✓"; color: Theme.accentHover; font.pixelSize: 16
                                     }
-                                    required property var modelData
                                     onClicked: {
-                                        if (tracks.audio) player.selectAudio(modelData.id, modelData.label)
+                                        if (choices.quality) player.switchVariant(modelData.key)
+                                        else if (choices.audio) player.selectAudio(modelData.id, modelData.label)
                                         else player.selectSub(modelData.id, modelData.label)
                                         pv.picker = ""
                                     }
                                 }
                             }
                             Repeater {
-                                model: tracks.pending
+                                model: choices.pending
                                 Rectangle {
                                     width: 70 + (index % 3) * 22; height: 32; radius: 16
                                     color: "#14FFFFFF"; border.color: "#1FFFFFFF"
                                     SequentialAnimation on opacity { loops: Animation.Infinite; NumberAnimation { to: 0.45; duration: 700 } NumberAnimation { to: 1; duration: 700 } }
                                 }
                             }
+                            // Гость на другой раздаче, чем ведущий: подстроить время (запоминается для пары раздач)
+                            Column {
+                                width: parent.width
+                                spacing: 6
+                                visible: choices.quality && partySync.canNudge
+                                Rectangle { width: parent.width; height: 1; color: Theme.line }
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.WordWrap
+                                    text: {
+                                        var s = partySync.shift / 1000
+                                        return Ui.tx("player.sdvig_k_vedushchemu", { shift: (s > 0 ? "+" : s < 0 ? "−" : "") + Math.abs(s).toFixed(1) + " с" })
+                                    }
+                                    color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13
+                                }
+                                Flow {
+                                    width: parent.width
+                                    spacing: 6
+                                    visible: partySync.suggestedShift !== 0
+                                    readonly property real absMs: Math.abs(partySync.suggestedShift)
+                                    readonly property string diffText: (absMs / 1000).toFixed(1) + " с"
+                                    SyncButton { text: Ui.tx("player.sdvinut_vpered", { diff: parent.diffText }); onClicked: partySync.setShift(parent.absMs) }
+                                    SyncButton { text: Ui.tx("player.sdvinut_nazad", { diff: parent.diffText }); onClicked: partySync.setShift(-parent.absMs) }
+                                    SyncButton { text: Ui.tx("player.ostavit_nol"); onClicked: partySync.setShift(0) }
+                                }
+                                Flow {
+                                    width: parent.width
+                                    spacing: 6
+                                    SyncButton { text: Ui.tx("player.ya_otstayu") + " +1 с"; onClicked: partySync.nudge(1000) }
+                                    SyncButton { text: "+0,1 с"; onClicked: partySync.nudge(100) }
+                                    SyncButton { text: Ui.tx("player.ya_speshu") + " −1 с"; onClicked: partySync.nudge(-1000) }
+                                    SyncButton { text: "−0,1 с"; onClicked: partySync.nudge(-100) }
+                                }
+                                Text { width: parent.width; wrapMode: Text.WordWrap; text: Ui.tx("player.sdvig_podskazka"); color: "#73FFFFFF"; font.family: Theme.onest; font.pixelSize: 12 }
+                            }
                         }
                     }
-                    Chip_ { visible: tracks.audio && player.saveDelayText !== ""; label: player.saveDelayText; onClicked: player.saveDelay() }
-                    Chip_ { visible: tracks.audio && player.deleteTrackText !== ""; label: player.deleteTrackText; onClicked: player.deleteTrack() }
+                    Chip_ { visible: choices.audio && player.saveDelayText !== ""; label: player.saveDelayText; onClicked: player.saveDelay() }
+                    Chip_ { visible: choices.audio && player.deleteTrackText !== ""; label: player.deleteTrackText; onClicked: player.deleteTrack() }
                 }
             }
 
@@ -1052,6 +1037,13 @@ Item {
             Behavior on color { ColorAnimation { duration: 140 } }
         }
         Text { id: chipText; anchors.centerIn: parent; text: ch.label; color: ch.on ? Theme.accentHover : "white"; font.family: Theme.onest; font.pixelSize: 13; font.weight: ch.on ? Font.DemiBold : Font.Normal }
+    }
+
+    component SyncButton: OutlineButton {
+        height: 32
+        cornerRadius: 8
+        horizontalPadding: 12
+        hoverUp: 1
     }
 
     component Pill: Btn {
