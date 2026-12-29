@@ -154,6 +154,7 @@ function resolveAuth(req) {
     if (!user) return false;
     req.user = user;
     req.activity = true;
+    req.activityToken = deviceToken;
     touchUser(user.id);
     return true;
   }

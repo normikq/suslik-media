@@ -116,6 +116,7 @@ const RESPONSE_SCHEMA = {
 
 let results = new Map(); // key -> { base, season, model, at, status, by }
 let byId = new Map(); // magnet id (строка) -> key
+const rejectedCids = new Map(); // magnet id -> Set of rejected CIDs, even after re-suggestion
 let cooldowns = new Map(); // owner -> когда последний раз звал модель
 let day = { d: "", calls: 0, e429: 0, e503: 0, fail: 0, inTok: 0, outTok: 0 };
 let totals = { calls: 0, accepted: 0, rejected: 0, none: 0, e429: 0, e503: 0 };
@@ -125,11 +126,29 @@ function invalidateLibraryMetadata() {
   require.cache[require.resolve("./library")]?.exports.libraryChanged?.({ metadataOnly: true });
 }
 
+function rememberRetiredCid(id, result) {
+  if (result.kind === "collection") return;
+  const cids = rejectedCids.get(id) || new Set();
+  cids.add(publicView(result).canonical_id);
+  rejectedCids.set(id, cids);
+}
+
+function bindResult(id, key) {
+  byId.set(id, key);
+  const result = results.get(key);
+  if (result?.status === "rejected") rememberRetiredCid(id, result);
+}
+
 function load(saved) {
   try {
     if (!saved) saved = JSON.parse(fs.readFileSync(config.AI_TITLE_FILE, "utf8")) || {};
     for (const [k, r] of Object.entries(saved.r || {})) if (/^[a-f0-9]{40}$/.test(k) && r && STATUSES.has(r.status)) results.set(k, r);
-    for (const [id, k] of Object.entries(saved.i || {})) if (/^\d{1,20}$/.test(id) && results.has(k)) byId.set(id, k);
+    for (const [id, cids] of Object.entries(saved.rejectedCids || {})) {
+      if (!/^\d{1,20}$/.test(id) || !Array.isArray(cids)) continue;
+      const valid = cids.filter(cid => typeof cid === "string" && cid.length > 0 && cid.length <= 200);
+      if (valid.length) rejectedCids.set(id, new Set(valid));
+    }
+    for (const [id, k] of Object.entries(saved.i || {})) if (/^\d{1,20}$/.test(id) && results.has(k)) bindResult(id, k);
     for (const [o, at] of Object.entries(saved.c || {})) if (OWNER_RE.test(o) && Number.isFinite(at)) cooldowns.set(o, at);
     if (saved.d && typeof saved.d.d === "string") day = { ...day, ...saved.d };
     if (saved.s && typeof saved.s === "object") totals = { ...totals, ...saved.s };
@@ -142,6 +161,7 @@ const persist = makeJsonWriter(
   () => ({
     r: Object.fromEntries(results),
     i: Object.fromEntries(byId),
+    rejectedCids: Object.fromEntries([...rejectedCids].map(([id, cids]) => [id, [...cids]])),
     c: Object.fromEntries(cooldowns),
     d: day,
     s: totals
@@ -334,6 +354,17 @@ function resultFor(id, { link = true } = {}) {
   return link ? statsView(id, result) : publicView(result);
 }
 
+function isRejectedCid(id, cid) {
+  const magnetId = String(id);
+  if (!rejectedCids.get(magnetId)?.has(cid)) return false;
+  const result = results.get(byId.get(magnetId));
+  return result?.status !== "accepted" || publicView(result).canonical_id !== cid;
+}
+
+function retiredCidsFor(id) {
+  return [...(rejectedCids.get(String(id)) || [])].filter(cid => isRejectedCid(id, cid));
+}
+
 function statsView(id, result) {
   const view = publicView(result);
   if (view?.status === "accepted" && view.canonical_id && view.kind !== "collection") {
@@ -343,6 +374,7 @@ function statsView(id, result) {
       magnetId: id, cid: view.canonical_id,
       kind: view.kind === "series" ? "tv" : view.kind === "movie" ? "movie" : null, year: view.year,
       trustedYear: view.kind === "movie" && Number.isInteger(view.year) ? view.year : null,
+      skipRaw: true,
       name: query && (view.year ? `${query} (${view.year})` : query)
     });
   }
@@ -420,6 +452,7 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
   for (const [o, at] of cooldowns) if (at + cdMs <= now) cooldowns.delete(o); // отсидевшие кулдаун не храним
   const out = new Map(); // id -> key
   const todo = new Map(); // key -> magnet
+  const batchByKey = new Map(); // key -> [magnet, ...]
   for (const m of magnets) {
     const id = String(m.id);
     const key = keyOf(m.name, m.files);
@@ -430,19 +463,24 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
     if (known) {
       out.set(id, known);
       if (byId.get(id) !== known) {
-        byId.set(id, known);
+        bindResult(id, known);
         if (results.get(known)?.status === "accepted") invalidateLibraryMetadata();
         persist();
       }
-    } else if (!todo.has(key) && todo.size < MAX_BATCH) {
-      todo.set(key, m);
+    } else {
+      const group = batchByKey.get(key);
+      if (group) group.push(m);
+      else if (todo.size < MAX_BATCH) {
+        todo.set(key, m);
+        batchByKey.set(key, [m]);
+      }
     }
   }
   const answer = cached => {
     // Ответ привязывается ко всем раздачам запроса, и к копиям (тот же ключ: одинаковые название и файлы), которые
     // в вызов не ушли: иначе «Принять» у копии не найдёт его (byId)
     let linked = false;
-    for (const [id, k] of out) if (results.has(k) && byId.get(id) !== k) { byId.set(id, k); linked = true; }
+    for (const [id, k] of out) if (results.has(k) && byId.get(id) !== k) { bindResult(id, k); linked = true; }
     if (linked) persist();
     return {
       results: [...out].filter(([, k]) => results.has(k)).map(([id, k]) => ({ id: Number(id), aiTitle: publicView(results.get(k)) })),
@@ -499,13 +537,37 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         ? { base: ok.base, season: ok.season, kind: ok.kind, original: ok.original, year: ok.year, edition: ok.edition, model: config.AI_TITLE_MODEL, at: now, status: "suggested", by: owner, v: VERSION }
         : { base: "", season: null, kind: null, model: config.AI_TITLE_MODEL, at: now, status: "none", by: owner, v: VERSION };
       if (!ok) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
-      if (results.get(key)?.status === "accepted" || results.get(byId.get(String(m.id)))?.status === "accepted") {
-        require("./titles").unlinkMagnet(m.id);
-        invalidateLibraryMetadata();
+      const batch = batchByKey.get(key) || [m];
+      const batchById = new Map(batch.map(item => [String(item.id), item]));
+      const replaced = results.get(key);
+      let invalidated = false;
+      const { watchMagnet } = require("./library");
+      if (replaced?.status === "accepted") {
+        for (const [id, resultKey] of byId) {
+          if (resultKey !== key) continue;
+          const release = batchById.get(id) || mergeCopyInfo(watchMagnet(id), m, id);
+          rememberRetiredCid(id, replaced);
+          removeAcceptedTitle(release, replaced);
+          invalidated = true;
+        }
       }
+      for (const item of batch) {
+        const itemId = String(item.id);
+        const itemKey = byId.get(itemId);
+        const previous = results.get(itemKey);
+        if (itemKey !== key && previous?.status === "accepted") {
+          rememberRetiredCid(itemId, previous);
+          removeAcceptedTitle(item, previous);
+          invalidated = true;
+        }
+      }
+      if (invalidated) invalidateLibraryMetadata();
       results.set(key, r);
-      byId.set(String(m.id), key);
-      out.set(String(m.id), key);
+      for (const item of batch) {
+        const itemId = String(item.id);
+        bindResult(itemId, key);
+        out.set(itemId, key);
+      }
     });
     trim();
     persist();
@@ -521,6 +583,26 @@ async function suggest(m, owner, now = Date.now(), opts = {}) {
   return { aiTitle: r.results[0] ? r.results[0].aiTitle : null, cached: r.cached };
 }
 
+function mergeCopyInfo(release, fallback, id) {
+  if (!release) return { ...fallback, id };
+  return {
+    ...fallback,
+    ...release,
+    id,
+    name: release.name || fallback.name,
+    files: Array.isArray(release.files) && release.files.length ? release.files : fallback.files
+  };
+}
+
+function removeAcceptedTitle(magnet, result) {
+  if (result.kind === "collection") return;
+  const { unlinkRejectedTitle } = require("./titles");
+  const { releaseKind, videoFiles } = require("./watch-titles");
+  const main = videoFiles(magnet.files).reduce((best, file) =>
+    !best || Number(file.size || 0) > Number(best.size || 0) ? file : best, null);
+  unlinkRejectedTitle(magnet, publicView(result).canonical_id, releaseKind(magnet), main?.path);
+}
+
 /** Владелец подтвердил или отклонил предложение. Возвращает новый результат или null (нечего решать). */
 function decide(m, accept) {
   const id = String(typeof m === "object" ? m.id : m);
@@ -528,7 +610,7 @@ function decide(m, accept) {
   let key = byId.get(id);
   if (!results.has(key) && typeof m === "object" && m.name) {
     key = keyOf(m.name, m.files);
-    if (results.has(key)) { byId.set(id, key); persist(); }
+    if (results.has(key)) { bindResult(id, key); persist(); }
   }
   const r = key && results.get(key);
   if (!r || r.status === "none") return null;
@@ -538,12 +620,26 @@ function decide(m, accept) {
     if (prev === "accepted" || prev === "rejected") totals[prev] = Math.max(0, (totals[prev] || 0) - 1);
     totals[next] = (totals[next] || 0) + 1;
     r.status = next;
+    if (next === "rejected") {
+      for (const [magnetId, resultKey] of byId) {
+        if (resultKey === key) rememberRetiredCid(magnetId, r);
+      }
+    }
     if (next === "accepted") {
       const { identify, unlinkMagnet } = require("./titles");
       unlinkMagnet(id, r);
       if (r.kind !== "collection") {
         const kind = r.kind === "series" ? "tv" : r.kind === "movie" ? "movie" : null;
         identify({ magnetId: id, cid: canonicalIdOf(r), name: r.base || r.original, kind, year: r.year, skipRaw: true });
+      }
+    } else if (prev === "accepted" && r.kind !== "collection") {
+      const { watchMagnet } = require("./library");
+      for (const [magnetId, resultKey] of byId) {
+        if (resultKey !== key) continue;
+        const release = magnetId === id && typeof m === "object"
+          ? m
+          : (typeof m === "object" ? mergeCopyInfo(watchMagnet(magnetId), m, magnetId) : watchMagnet(magnetId) || { id: magnetId });
+        removeAcceptedTitle(release, r);
       }
     }
     persist();
@@ -564,7 +660,10 @@ function trim() {
 
 /** Раздача удалена из AllDebrid: связь id → результат больше не нужна (сам результат остаётся по ключу). */
 function dropMagnet(id) {
-  if (byId.delete(String(id))) persist();
+  const key = String(id);
+  const removedResult = byId.delete(key);
+  const removedRejections = rejectedCids.delete(key);
+  if (removedResult || removedRejections) persist();
 }
 
 /** Счётчики для админа (этап замера). */
@@ -578,6 +677,7 @@ function stats(now = Date.now()) {
 function _reset() {
   results = new Map();
   byId = new Map();
+  rejectedCids.clear();
   cooldowns = new Map();
   day = { d: "", calls: 0, e429: 0, e503: 0, fail: 0, inTok: 0, outTok: 0 };
   totals = { calls: 0, accepted: 0, rejected: 0, none: 0, e429: 0, e503: 0 };
@@ -595,6 +695,8 @@ module.exports = {
   cooldownLeft,
   readyAt,
   resultFor,
+  isRejectedCid,
+  retiredCidsFor,
   suggest,
   suggestMany,
   _load: load,

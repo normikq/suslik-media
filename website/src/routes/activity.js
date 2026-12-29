@@ -171,18 +171,8 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
 
 router.post("/api/auth/discord/activity/logout", (req, res) => {
   const token = (req.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  // При закрытии Activity (pagehide/CLOSE) снимаем активных говорящих в том же keepalive-запросе до отзыва токена
-  const roomId = typeof req.body?.room_id === "string" ? req.body.room_id : "";
-  const stopSpeakers = Array.isArray(req.body?.stop_speakers) ? req.body.stop_speakers : null;
-  if (roomId && stopSpeakers && stopSpeakers.length > 0) {
-    const user = verifyActivityToken(token);
-    if (user) {
-      for (const raw of stopSpeakers.slice(0, 50)) {
-        const discordId = String(raw ?? "");
-        if (/^\d{5,25}$/.test(discordId)) rooms.reportSpeaking(roomId, user, `u_${discordId}`, false);
-      }
-    }
-  }
+  // The window can close before its last stop event reaches the server.
+  if (verifyActivityToken(token)) rooms.clearSpeakingSource(token);
   revokeActivityToken(token);
   res.json({ ok: true });
 });
@@ -345,7 +335,9 @@ router.post("/api/activity/rooms/:id/speaking", requireLogin, speakingLimiter, a
   // Конец фразы не проверяем: он только возвращает громкость
   const known = speaking ? knownVoiceChannel(discordId) : null;
   if (known && known.channel !== room.channel_id) return res.json({ ok: true, changed: false });
-  const r = rooms.reportSpeaking(room.id, req.user, `u_${discordId}`, speaking);
+  // The token may have been revoked by logout while we waited for Discord.
+  if (!verifyActivityToken(req.activityToken)) return res.status(401).json({ error: "Требуется вход." });
+  const r = rooms.reportSpeaking(room.id, req.user, `u_${discordId}`, speaking, Date.now(), req.activityToken);
   if (!r.ok) return res.status(r.status || 400).json({ error: r.error });
   if (speaking && !known) checkSpeakerLater(discordId, room.id, room.channel_id);
   res.json({ ok: true, changed: r.changed });

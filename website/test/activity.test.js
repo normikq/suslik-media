@@ -632,7 +632,9 @@ test("приглушение: говорящие сводятся в один с
   assert.equal(rooms.reportSpeaking(room.id, dan, dan.id, false).changed, false);
 
   // конец фразы: ещё 1,5 с в списке (паузы между словами не дёргают громкость), потом voice_changed пустой
-  rooms.reportSpeaking(room.id, dan, eve.id, false);
+  assert.equal(rooms.reportSpeaking(room.id, dan, eve.id, false).changed, false);
+  assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+  assert.equal(rooms.reportSpeaking(room.id, eve, eve.id, false).changed, true);
   assert.equal(room.speakers.has(eve.id), true);
   // замолчала: ещё в speakers, но уже не в talking — плеер, чей порог не набран, не глушит
   assert.deepEqual(events.at(-1).data, { active: true, speakers: [eve.id], talking: [] });
@@ -751,13 +753,39 @@ test("приглушение на опросе: GET комнаты (touchWatcher
     assert.equal(ok.status, 200);
     assert.equal((await ok.json()).changed, true);
     assert.deepEqual(rooms.getRoomPublicData(room).voice.speakers, [eve.id]);
-    // Закрытие Activity: logout со stop_speakers снимает говорящего до отзыва токена без гонки с 401
-    const bye = await fetch(`${base}/api/auth/discord/activity/logout`, {
-      method: "POST", headers: auth, body: JSON.stringify({ room_id: room.id, stop_speakers: [eve.discord_id] })
+    // Два окна с одной учётной записью сообщают об одном говорящем.
+    const { token: secondToken } = issueActivityToken(dan.id);
+    const secondAuth = { ...auth, Authorization: `Bearer ${secondToken}` };
+    const repeated = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: secondAuth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
     });
-    assert.equal(bye.status, 200);
-    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+    assert.equal(repeated.status, 200);
+    assert.equal((await repeated.json()).changed, false);
+    const logout = headers => fetch(`${base}/api/auth/discord/activity/logout`, {
+      method: "POST", headers, body: JSON.stringify({})
+    });
+    assert.equal((await logout(auth)).status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
     assert.equal(verifyActivityToken(token), null);
+
+    // One window logged out before its queued stop arrived, so its request lacked a stop list.
+    const stop = headers => fetch(base + "/api/activity/rooms/" + room.id + "/speaking", {
+      method: "POST", headers, body: JSON.stringify({ user_id: eve.discord_id, speaking: false })
+    });
+    assert.equal((await stop(auth)).status, 401);
+    const stopped = await stop(secondAuth);
+    assert.equal(stopped.status, 200);
+    assert.equal((await stopped.json()).changed, true);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+
+    const resumed = await fetch(base + "/api/activity/rooms/" + room.id + "/speaking", {
+      method: "POST", headers: secondAuth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(resumed.status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+    assert.equal((await logout(secondAuth)).status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+    assert.equal(verifyActivityToken(secondToken), null);
     rooms.dropSpeaker(room.id, eve.id);
     clearTimeout(w.expire);
     room.watchers.delete(dan.id);

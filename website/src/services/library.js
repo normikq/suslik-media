@@ -2,7 +2,7 @@
 
 const axios = require("axios");
 const config = require("../config");
-const { identify, resolveTid, releaseYear } = require("./titles");
+const { identify, resolveTid, releaseYear, releaseCanonicalId } = require("./titles");
 const { resolveRelease, resolvePart } = require("./title-resolver");
 const { videoFiles, collectionVideos, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
@@ -185,7 +185,7 @@ function withResolvedTitles(data) {
     m.tid = resolveTid(identify({
       magnetId: m.id, cid: collection ? null : ai?.canonical_id, name, kind, year,
       trustedYear: ai?.kind === "movie" ? Number(ai.year) : null,
-      skipRaw: collection
+      skipRaw: collection || Boolean(ai)
     }));
     m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year });
     const parts = collection ? new Set(collectionVideos(m, ai)) : new Set();
@@ -285,9 +285,12 @@ function watchMagnet(id) {
 function magnetTid(magnet, ai) {
   const key = "magnet:" + magnet.id;
   const resolved = resolveTid(key);
-  // An accepted title can replace or clear an alias after the library snapshot was built.
+  // Prefer the live alias after an AI decision changes the release identity.
   if (resolved !== key || (ai?.status === "accepted" && (ai.canonical_id || ai.kind === "collection"))) return resolved;
-  return magnet.tid && !magnet.tid.startsWith("tmdb:") ? resolveTid(magnet.tid) : resolved;
+  const snapshotTid = magnet.tid;
+  if (!snapshotTid || snapshotTid.startsWith("tmdb:")) return resolved;
+  if (snapshotTid.startsWith("cid:") && !releaseCanonicalId(magnet.id, snapshotTid.slice(4))) return resolved;
+  return resolveTid(snapshotTid);
 }
 
 module.exports = {

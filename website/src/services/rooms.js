@@ -190,7 +190,7 @@ function createRoom(hostUser, file = null, controls = "all", hostClientId = null
     candidates: [], // [{ key, name, by, by_name, at }]
     poll: null, // { ends_at, votes: Map(user.id -> key), timer }
     spin: null, // «Рулетка»: { key, name, started_at, ends_at, timer } — барабан крутится у всех, потом победитель включается
-    speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { until, timer } (reportSpeaking)
+    speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { reports, until, timer, talking } (reportSpeaking)
   };
 
   room._statsDev = meta.dev || null;
@@ -1170,24 +1170,45 @@ function removeSpeaker(room, id, entry) {
  * Событие речи от пульта комнаты голосового канала. userId — участник канала (u_<discord id>), speaking — начал
  * или закончил говорить. Сообщить может только тот, кто сейчас у пульта этой комнаты.
  */
-function reportSpeaking(roomId, reporter, userId, speaking, now = Date.now()) {
+function reportSpeaking(roomId, reporter, userId, speaking, now = Date.now(), source = reporter?.id) {
   const room = rooms.get(roomId);
   if (!room || !room.channel_id) return { ok: false, status: 404, error: "Комната не найдена." };
   if (!reporter || !room.watchers.has(reporter.id)) return { ok: false, status: 403, error: "Только у пульта комнаты." };
   const id = String(userId || "");
   if (!/^u_\d{5,25}$/.test(id)) return { ok: false, status: 400, error: "Нет участника канала." };
+  const changed = updateSpeakingReport(room, id, source, speaking, now);
+  if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
+  return { ok: true, changed };
+}
+
+function updateSpeakingReport(room, id, source, speaking, now) {
   const old = room.speakers.get(id);
-  if (!old && !speaking) return { ok: true, changed: false };
-  if (!old && room.speakers.size >= MAX_SPEAKERS) return { ok: true, changed: false };
+  if (!old && (!speaking || room.speakers.size >= MAX_SPEAKERS)) return false;
+  const reports = old?.reports || new Map();
+  if (!speaking && !reports.has(source)) return false;
+  for (const [reportSource, until] of reports) if (until <= now) reports.delete(reportSource);
+  if (speaking) reports.set(source, now + SPEAK_TTL_MS);
+  else reports.delete(source);
+
   if (old) clearTimeout(old.timer);
-  const entry = { until: now + (speaking ? SPEAK_TTL_MS : SPEAK_LINGER_MS), timer: null, talking: speaking };
-  entry.timer = setTimeout(() => removeSpeaker(room, id, entry), entry.until - now);
+  const talking = reports.size > 0;
+  const until = talking ? Math.max(...reports.values()) : now + SPEAK_LINGER_MS;
+  const entry = { reports, until, timer: null, talking };
+  entry.timer = setTimeout(() => removeSpeaker(room, id, entry), until - now);
   entry.timer.unref?.();
   room.speakers.set(id, entry);
   // Повтор «говорит» без перемены — без события; начал, замолчал, заговорил снова — событие
-  const changed = !old || old.talking !== speaking;
-  if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
-  return { ok: true, changed };
+  return !old || old.talking !== talking;
+}
+
+function clearSpeakingSource(source, now = Date.now()) {
+  for (const room of rooms.values()) {
+    let changed = false;
+    for (const id of room.speakers.keys()) {
+      if (updateSpeakingReport(room, id, source, false, now)) changed = true;
+    }
+    if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
+  }
 }
 
 /** Снять говорящего сразу, без задержки (бот сказал: его нет в голосовом канале комнаты). */
@@ -1693,6 +1714,7 @@ module.exports = {
   getOrCreateChannelRoom,
   hasChannelRoom,
   reportSpeaking,
+  clearSpeakingSource,
   dropSpeaker,
   notifyUserSettings,
   addWatcher,

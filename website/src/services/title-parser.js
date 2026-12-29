@@ -3,6 +3,9 @@
 const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i;
 const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv|rip)|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
 const POST_YEAR_SCENE = /(?<=(?:19|20)\d{2}[\s._\])-]+)(?:proper|repack|limited|internal)(?![\p{L}\p{N}]).*$/iu;
+const POST_YEAR_LANGUAGES = /(?<=(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
+const COLLECTION_PREFIX = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[._–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu;
+const LEADING_BIT_TITLE = /^\d+[ ._-]?bit(?![\p{L}\p{N}])/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
 const EDITIONS = [
   ["directors_cut", /director(?:['’]?s)?[ ._-]+cut|режисс[её]рская[ ._-]+версия/iu],
@@ -63,16 +66,25 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   let name = mediaBasename(input).replace(VIDEO_EXT, "");
   name = name.replace(/^(?:\[[^\]]+\][ ._-]*)+/, "")
     .replace(/^[\w.]+-raws?\b[\s-]*/i, "");
-  const prefix = collectionPart
-    ? /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[._–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu.exec(name)
-    : null;
-  // A separator without an explicit label can also belong to a numeric film title.
+  const prefix = collectionPart ? COLLECTION_PREFIX.exec(name) : null;
+  // Keep bare numbers and numeric title prefixes such as 12.Monkeys and 9-я рота.
   const part = prefix?.groups;
   const spacedDash = part && /(?:\s+[–—-]\s*|\s*[–—-]\s+)/.test(part.separator);
   const numbered = part && (part.label || spacedDash || /^0\d$/.test(part.number)
     || /[._]\s+$/.test(part.separator));
   const partNumber = numbered && !/^\d{1,2}[ ._-]+(?:19|20)\d{2}$/.test(name) ? Number(part.number) : null;
-  if (partNumber !== null) name = name.slice(prefix[0].length).replace(/^\d{1,2}\s*[._–—-]\s*(?=\p{L})/u, "");
+  if (partNumber !== null) name = name.slice(prefix[0].length);
+  // Keep the remaining title first, including numeric titles like 12 Monkeys.
+  // After an explicit part number, also try the legacy second-number separators.
+  const remainingPrefix = partNumber === null ? prefix : COLLECTION_PREFIX.exec(name);
+  const marker = remainingPrefix?.groups;
+  const numberedVariant = marker && !marker.label && (partNumber === null
+    ? marker.number.length === 1 && /^[.-]$/.test(marker.separator)
+    : /^\s*[._–—-]\s*$/.test(marker.separator));
+  const unnumbered = numberedVariant && /^\p{L}/u.test(name.slice(remainingPrefix[0].length))
+    && !/^\d{1,2}[-–—](?:[яйе]|ая|яя|ый|ий|ой|ое|ее)(?!\p{L})/iu.test(name)
+    ? parseMediaName(name.slice(remainingPrefix[0].length), { currentYear })
+    : null;
 
   const edition = parseEdition(name);
   const collectionHint = COLLECTION.test(name.replace(/\[[^\]]*\]/g, " "));
@@ -94,9 +106,12 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     }
   }
   name = name.split(/\s+\/\s+/).map(segment => {
-    const tech = segment.search(TECH);
+    // A bit-depth token at the start can belong to the title. Scan past it for release tags.
+    const start = LEADING_BIT_TITLE.exec(segment)?.[0].length || 0;
+    const tag = segment.slice(start).search(TECH);
+    const tech = tag === -1 ? -1 : start + tag;
     const trimmed = tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech)) ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
-    return trimmed.replace(POST_YEAR_SCENE, "").trimEnd();
+    return trimmed.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trimEnd();
   }).join(" / ");
   // Episode markers are read before removing them from the display name.
   const se = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu.exec(name);
@@ -135,12 +150,29 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   }
 
   const { alternatives = [], ...titles } = bilingualTitles(cleanTitle(name) || cleanTitle(mediaBasename(input).replace(VIDEO_EXT, "")));
-  const queries = [...new Set([titles.enTitle, titles.ruTitle, titles.title, ...alternatives].filter(Boolean))];
+  const queries = [...new Set([titles.enTitle, titles.ruTitle, titles.title, ...alternatives, ...(unnumbered?.queries || [])].filter(Boolean))];
   return { ...titles, year, season, episode, partNumber, edition, collectionHint, queries };
+}
+
+const CYRILLIC_BY_LATIN = {
+  shch: "щ", sch: "щ", yo: "ё", zh: "ж", kh: "х", ts: "ц", ch: "ч", sh: "ш",
+  yu: "ю", ya: "я", ye: "е", iy: "ий", yj: "ый",
+  a: "а", b: "б", c: "ц", d: "д", e: "е", f: "ф", g: "г", h: "х", i: "и", j: "й",
+  k: "к", l: "л", m: "м", n: "н", o: "о", p: "п", r: "р", s: "с", t: "т", u: "у",
+  v: "в", w: "в", y: "ы", z: "з"
+};
+
+function latinToCyrillic(query) {
+  if (!/[a-z]/i.test(query) || /[qx]/i.test(query) || /\p{L}/u.test(query.replace(/[a-z]/gi, ""))) return null;
+  return query.replace(/shch|sch|yo|zh|kh|ts|ch|sh|yu|ya|ye|iy|yj|[a-z]/gi, token => {
+    const mapped = CYRILLIC_BY_LATIN[token.toLowerCase()];
+    if (token === token.toUpperCase()) return mapped.toUpperCase();
+    return token[0] === token[0].toUpperCase() ? mapped[0].toUpperCase() + mapped.slice(1) : mapped;
+  });
 }
 
 function withQueryYear(title, year) {
   return year ? `${title} (${year})` : title;
 }
 
-module.exports = { parseMediaName, parseEdition, withQueryYear };
+module.exports = { parseMediaName, parseEdition, withQueryYear, latinToCyrillic };

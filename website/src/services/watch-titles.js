@@ -1,6 +1,6 @@
 "use strict";
 
-const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE, titles } = require("./titles");
+const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE, titles, releaseCanonicalId, releaseRawTid } = require("./titles");
 
 const { parseMediaName } = require("./title-parser");
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/i;
@@ -130,7 +130,7 @@ function watchIdentity(fileKey, cid) {
   const ai = result?.status === "accepted" ? result : null;
   const episode = episodeOf(path);
   const collection = collectionOf(magnet, ai);
-  const releaseCid = ai?.canonical_id;
+  const releaseCid = releaseCanonicalId(magnetId, cid) || ai?.canonical_id;
   const kind = collection || ai?.kind === "movie" ? "movie"
     : ai?.kind === "series" || episode ? "tv" : kindOf(resolveTid("magnet:" + magnetId)) || "movie";
   const file = basename(path);
@@ -138,7 +138,7 @@ function watchIdentity(fileKey, cid) {
   const name = collection ? file : magnet?.name || episodeName;
   const tid = collection
     ? identify({ ...collectionPart(magnet, path), kind: "movie" })
-    : identify({ magnetId, cid: cid || releaseCid, name, kind });
+    : identify({ magnetId, cid: releaseCid, name, kind, skipRaw: Boolean(ai) });
   return { tid, kind: kindOf(resolveTid(tid)) || kind || "movie", s: collection ? null : episode?.season ?? ai?.season ?? null, e: collection ? null : episode?.episode ?? null };
 }
 
@@ -146,15 +146,16 @@ function roomFileTid(file) {
   if (!file) return null;
   const magnetId = file.ad_id || file.key?.split("|")[0];
   const magnet = require("./library").watchMagnet(magnetId);
-  const ai = magnet && require("./aititle").resultFor(magnetId);
+  const result = require("./aititle").resultFor(magnetId);
+  const ai = result?.status === "accepted" ? result : null;
   if (collectionOf(magnet, ai)) {
     const separator = file.key?.indexOf("|") ?? -1;
     return resolveTid(collectionPart(magnet, separator >= 0 ? file.key.slice(separator + 1) : file.name || "").rawKey);
   }
-  const supplied = "cid:" + (file.canonical_id || ai?.canonical_id || "");
+  const supplied = "cid:" + (releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id || "");
   const cid = TID_RE.test(supplied) ? resolveTid(supplied) : null;
   const release = /^\d{1,20}$/.test(String(magnetId)) ? resolveTid("magnet:" + magnetId) : null;
-  const name = resolveTid(rawTid(file.name));
+  const name = resolveTid(releaseRawTid(magnetId, rawTid(file.name)));
   return [release, cid, name].find(tid => tid?.startsWith("tmdb:")) || cid || release || name;
 }
 

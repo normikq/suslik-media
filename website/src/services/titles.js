@@ -4,7 +4,7 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const config = require("../config");
 const { makeJsonWriter, readJsonFile, readVersionedJsonFile } = require("../utils/json-writer");
-const { parseMediaName } = require("./title-parser");
+const { parseMediaName, latinToCyrillic } = require("./title-parser");
 
 const DAY = 86_400_000;
 const MAX_TITLES = 250_000;
@@ -175,11 +175,8 @@ function tmdbConflictsWithAi(resolved, ai) {
   return existing.length > 0 && wanted.length > 0 && !wanted.some(name => existing.includes(name));
 }
 
-function unlinkMagnet(magnetId, ai = null, now = Date.now()) {
-  if (!/^\d{1,20}$/.test(String(magnetId))) return false;
-  const key = "magnet:" + magnetId;
+function unlinkAlias(key, now) {
   if (!titles.aliases[key]) return false;
-  if (ai && !tmdbConflictsWithAi(resolveTid(key), ai)) return false;
   delete titles.aliases[key];
   aliasCount--;
   aliasRevision++;
@@ -187,10 +184,67 @@ function unlinkMagnet(magnetId, ai = null, now = Date.now()) {
   return true;
 }
 
+function unlinkMagnet(magnetId, ai = null, now = Date.now()) {
+  if (!/^\d{1,20}$/.test(String(magnetId))) return false;
+  const key = "magnet:" + magnetId;
+  if (ai && !tmdbConflictsWithAi(resolveTid(key), ai)) return false;
+  return unlinkAlias(key, now);
+}
+
+function unlinkRejectedTitle(magnet, cid, kind, mainFile, now = Date.now()) {
+  const key = "magnet:" + magnet.id;
+  const canonical = "cid:" + cid;
+  const target = resolveTid(key);
+  if (!titles.aliases[key] || target !== resolveTid(canonical)) return;
+  const names = [mainFile, magnet.name].filter(Boolean).map(name => parseMediaName(name));
+  const item = target.startsWith("tmdb:") && titles.items[target];
+  const year = names.find(name => name.year)?.year;
+  if (item && (!kind || kind === kindOf(target))
+    && (kindOf(target) !== "movie" || !year || !item.year || Math.abs(year - item.year) <= 1)) {
+    const knownNames = [item.title, item.title_ru, item.origTitle].map(normTitle).filter(Boolean);
+    const originalLanguage = item.originalLanguage || (/\p{Script=Cyrillic}/u.test(item.origTitle || "") ? "ru" : null);
+    if (names.some(name => name.queries.some(query => knownNames.includes(normTitle(query))
+      || (originalLanguage === "ru" && knownNames.includes(normTitle(latinToCyrillic(query))))))) {
+      // A verified release can still point through the shared AI CID.
+      if (titles.aliases[key] !== target) {
+        unlinkAlias(key, now);
+        linkAlias(key, target, now);
+      }
+      return;
+    }
+  }
+
+  unlinkAlias(key, now);
+  // Older versions also linked the release's raw title to the accepted CID.
+  // Remove that route back to the rejected film, leaving the shared CID intact.
+  for (const name of [magnet.name, mainFile]) {
+    const raw = rawTid(name);
+    if (raw && resolveTid(raw) === target) unlinkAlias(raw, now);
+  }
+}
+
+function releaseCanonicalId(magnetId, cid) {
+  if (typeof cid !== "string" || !cid.trim()) return null;
+  const canonical = cid.trim();
+  if (!magnetId) return canonical;
+  // Progress and room files can outlive the AI decision that assigned this ID.
+  return require("./aititle").isRejectedCid(magnetId, canonical) ? null : canonical;
+}
+
+function releaseRawTid(magnetId, raw) {
+  if (!magnetId || !raw || !titles.aliases[raw]) return raw;
+  const target = resolveTid(raw);
+  if (!target.startsWith("tmdb:") && !target.startsWith("cid:")) return raw;
+  // A legacy alias may use a copy's torrent name, which is absent from the file cache.
+  const retired = require("./aititle").retiredCidsFor(magnetId);
+  return retired.some(cid => resolveTid("cid:" + cid) === target) ? null : raw;
+}
+
 function identify({ magnetId, cid, name, tmdbId, kind, year, trustedYear, skipRaw = false, rawKey } = {}) {
   const magnet = /^\d{1,20}$/.test(String(magnetId)) ? "magnet:" + magnetId : null;
-  const canonical = typeof cid === "string" && cid.trim() && TID_RE.test("cid:" + cid) ? "cid:" + cid : null;
-  const raw = skipRaw ? null : rawKey || rawTid(name);
+  const supplied = releaseCanonicalId(magnet ? magnetId : null, cid);
+  const canonical = supplied && TID_RE.test("cid:" + supplied) ? "cid:" + supplied : null;
+  const raw = skipRaw ? null : releaseRawTid(magnetId, rawKey || rawTid(name));
   const tmdb = (kind === "movie" || kind === "tv") && /^\d{1,16}$/.test(String(tmdbId)) ? `tmdb:${kind}:${tmdbId}` : null;
   const tid = tmdb || canonical || magnet || raw;
   const currentYear = releaseYear(name, year);
@@ -239,14 +293,16 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
   const original = body.original || previous?.origTitle || null;
   const title = body.title || previous?.title || match?.title || match?.name || query;
   const year = Number(body.year) || previous?.year || null;
+  const originalLanguage = ref.original_language || previous?.originalLanguage || null;
   const namingChanged = previous?.title_ru !== localized || previous?.title !== title
     || previous?.origTitle !== original || previous?.year !== year;
+  const languageChanged = Boolean(originalLanguage && originalLanguage !== previous?.originalLanguage);
   const durationKey = kind === "tv" ? "episodeRuntimeMin" : "runtimeMin";
   const runtime = Number(body.runtime) || null;
   const genres = previous?.[durationKey] && !runtime ? previous.genres : body.genres || [];
   const enriched = (genres.length && String(genres) !== String(previous?.genres))
     || (runtime && !previous?.[durationKey]);
-  if (previous?.updatedAt && !namingChanged && now - previous.updatedAt < 30 * DAY) {
+  if (previous?.updatedAt && !namingChanged && !languageChanged && now - previous.updatedAt < 30 * DAY) {
     if (revision !== aliasRevision) invalidateLibraryMetadata();
     if (enriched) {
       if (genres.length) previous.genres = genres;
@@ -263,6 +319,7 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
     title,
     ...(localized ? { title_ru: localized } : {}),
     origTitle: original,
+    ...(originalLanguage ? { originalLanguage } : {}),
     kind,
     year,
     tmdbId: Number(ref.id),
@@ -314,7 +371,7 @@ function snapshot(tid, { name, kind, year } = {}) {
 }
 
 module.exports = {
-  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, unlinkMagnet, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot, fallbackTitle,
+  TID_RE, titles, rawTid, resolveTid, identify, linkAlias, unlinkMagnet, unlinkRejectedTitle, releaseCanonicalId, releaseRawTid, onAliasLinked, upsertTitleFromTmdb, kindOf, releaseYear, snapshot, fallbackTitle,
   aliasVersion: () => aliasRevision
 };
 
