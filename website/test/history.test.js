@@ -311,3 +311,98 @@ test("old deletion tombstones expire with the sync acceptance window", () => {
   history.onWatchProgress(uid, key, null, { p: 120_000, l: len, a: now }, { tid: "magnet:621" });
   assert.equal(history.get(uid, "magnet:621").posMs, 120_000);
 });
+
+test("marking a series without episode numbers only changes the latest known episode", () => {
+  const uid = "u_301";
+  const tid = "tmdb:tv:3011";
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 1 }, now);
+  history.markWatched(uid, tid, { completed: true, s: 1, e: 2 }, now + 1);
+  const item = history.markWatched(uid, tid, { completed: false }, now + 2);
+  assert.equal(item.episodes.S1E1.completed, true);
+  assert.equal(item.episodes.S1E2, undefined);
+  assert.equal(item.completed, true);
+});
+
+test("a manual title-only series completion survives progress on the first episode", () => {
+  const uid = "u_302";
+  const tid = "tmdb:tv:3021";
+  titles.linkAlias("magnet:3021", tid);
+  history.markWatched(uid, tid, { completed: true }, now);
+  send(uid, "3021|Signal.S01E01.mkv", 120_000, now + 120_000);
+  const item = history.get(uid, tid);
+  assert.equal(item.episodes.S1E1.completed, false);
+  assert.equal(item.completed, true);
+  assert.equal(item.completedAt, now);
+  assert.equal(item.watchCount, 1);
+});
+
+test("unmark publishes a zero position even after sync has evicted the file", async t => {
+  const users = require("../src/services/users");
+  const user = users.findOrCreateUser({ id: 30301, username: "Expired resume" });
+  const allowed = config.DISCORD_ALLOWED_USERS;
+  config.DISCORD_ALLOWED_USERS = [...allowed, "30301"];
+  t.after(() => { config.DISCORD_ALLOWED_USERS = allowed; });
+  const uid = user.id;
+  const tid = "magnet:3031";
+  const key = "3031|Expired.mkv";
+  const at = Date.now() - 1_200_000;
+  send(uid, key, 120_000, at, "m:expired", 1_200_000);
+  send(uid, key, 1_150_000, at + 1_030_000, "m:expired", 1_200_000);
+  const canonical = titles.resolveTid(tid);
+  assert.equal(history.get(uid, canonical).completed, true);
+  const resetAt = at + (config.SYNC_IDLE_DAYS + 1) * 86_400_000;
+  sync.sweep(resetAt);
+  assert.equal(sync.getProgress(uid, key), null);
+
+  t.mock.method(Date, "now", () => resetAt);
+  const app = require("../src/app").createApp();
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const pairing = users.createDevicePairing();
+  users.authorizeDevicePairing(pairing.user_code, uid);
+  const token = users.pollDevicePairing(pairing.code).device_token;
+  const post = (route, body) => fetch("http://127.0.0.1:" + server.address().port + route, {
+    method: "POST",
+    headers: { "X-Device-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  assert.equal((await post("/api/history/" + canonical + "/watched", { completed: false })).status, 200);
+  const stale = { key, pos: 1_150_000, at: resetAt - 100, len: 1_200_000, cid: "m:expired" };
+  const response = await post("/api/sync", { since: resetAt, watch: [stale] });
+  const synced = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(synced));
+  assert.equal(synced.accepted.watch, 0);
+  assert.deepEqual(synced.watch, [{ key, pos: 0, len: 1_200_000, at: resetAt, cid: "m:expired" }]);
+});
+
+test("legacy title metadata is migrated out of the stats directory", () => {
+  const saved = JSON.parse(fs.readFileSync(path.join(config.DATA_DIR, "titles.json"), "utf8"));
+  assert.equal(saved.v, 1);
+  assert.equal(saved.items["tmdb:movie:111"].title, "Blade Runner 2049");
+});
+
+test("newer data files are backed up before an older server writes them", t => {
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-newer-data-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const original = JSON.stringify({ v: 2, future: ["preserve me"] });
+  for (const file of ["history.json", "ratings.json", "titles.json"]) fs.writeFileSync(path.join(dir, file), original);
+  const result = spawnSync(process.execPath, ["-e", `
+    const titles = require("./src/services/titles");
+    const history = require("./src/services/history");
+    const ratings = require("./src/services/ratings");
+    titles.snapshot("tmdb:movie:1", { name: "One" });
+    history.markWatched("u_1", "tmdb:movie:1", { completed: true });
+    ratings.set("u_1", "tmdb:movie:1", 6);
+    for (const writer of require("./src/utils/json-writer").pendingWriters) writer.flush();
+  `], { cwd: path.join(__dirname, ".."), env: { ...process.env, DATA_DIR: dir }, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const files = fs.readdirSync(dir);
+  for (const file of ["history.json", "ratings.json", "titles.json"]) {
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")).v, 1);
+    const backup = files.find(name => name.startsWith(file + ".v2-") && name.endsWith(".bak"));
+    assert.ok(backup, file);
+    assert.equal(fs.readFileSync(path.join(dir, backup), "utf8"), original);
+  }
+});

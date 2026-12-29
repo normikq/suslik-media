@@ -74,6 +74,7 @@ public:
     explicit WatchSync(SyncStore &store) : m_store(store) {}
 
     void noteWatch(const WatchEntry &e);
+    bool resetLocalWatch(const QString &key, qint64 requestedAt);
     /// Поле, которое не меняли, — пусто (второй выбор дополняет первый, а не стирает).
     void noteTrack(const TrackEntry &e);
     bool hasPending() const;

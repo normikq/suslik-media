@@ -170,6 +170,8 @@ public:
     std::optional<QString> lastEpisode(qint64 id) const;
     void saveEpisode(qint64 id, const QString &path);
     /// Прогресс изменился (плеер, другое устройство): плитки пересчитываются.
+    void resetWatchProgress(const QString &tid, qint64 magnetId, const QString &fileKey,
+                            const QString &lastFileKey, int season, int episode, qint64 requestedAt);
     Q_INVOKABLE void bumpWatch() { bump(); }
     /// Файл картинки в кэше на диске; без состояния — можно звать из любого потока.
     static QString posterFile(const QString &path);

@@ -3,7 +3,7 @@
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const config = require("../config");
-const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
+const { makeJsonWriter, readJsonFile, readVersionedJsonFile } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
 
 const DAY = 86_400_000;
@@ -11,14 +11,22 @@ const MAX_TITLES = 250_000;
 const MAX_ALIASES = 250_000;
 const TID_RE = /^(?:tmdb:(?:movie|tv):[0-9]{1,16}|cid:[^\p{C}]{1,200}|magnet:[0-9]{1,20}|raw:[a-f0-9]{12})$/u;
 const listeners = new Set();
-const titlesPath = path.join(config.STATS_DIR, "titles.json");
-const saved = readJsonFile(titlesPath);
+const VERSION = 1;
+const titlesPath = path.join(config.DATA_DIR, "titles.json");
+const current = readVersionedJsonFile(titlesPath, VERSION);
+const stored = current ?? readJsonFile(path.join(config.STATS_DIR, "titles.json"));
+const migrations = new Map([[0, data => ({ ...data, v: 1 })]]);
+let saved = stored;
+while (saved && migrations.has(saved.v ?? 0)) saved = migrations.get(saved.v ?? 0)(saved);
+if (saved?.v !== VERSION) saved = null;
 const titles = {
+  v: VERSION,
   metaUpdatedAt: Number(saved?.metaUpdatedAt) || 0,
   items: Object.assign(Object.create(null), saved?.items),
   aliases: Object.assign(Object.create(null), saved?.aliases)
 };
 const titlesWriter = makeJsonWriter(titlesPath, () => titles);
+if (saved && saved !== current) titlesWriter.flush(true);
 let itemCount = Object.keys(titles.items).length;
 let aliasCount = Object.keys(titles.aliases).length;
 let aliasRevision = 0;

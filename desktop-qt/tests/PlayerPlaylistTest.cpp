@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrlQuery>
@@ -127,6 +128,80 @@ private slots:
         qputenv("TEMP", directory.path().toUtf8());
         qputenv("TMP", directory.path().toUtf8());
         Store::setDirectory(directory.path());
+    }
+
+    void ratingPromptAfterPlayback_data() {
+        QTest::addColumn<qint64>("position");
+        QTest::addColumn<int>("playedSeconds");
+        QTest::addColumn<bool>("series");
+        QTest::addColumn<bool>("shared");
+        QTest::addColumn<int>("prompts");
+        QTest::newRow("movie 90 percent") << qint64(2'160'000) << 121 << false << false << 1;
+        QTest::newRow("movie credits before 90 percent") << qint64(2'130'000) << 121 << false << false << 1;
+        QTest::newRow("series needs 90 percent or at most two minutes") << qint64(2'130'000) << 121 << true << false << 0;
+        QTest::newRow("seek to credits") << qint64(2'320'000) << 5 << false << false << 0;
+        QTest::newRow("shared password") << qint64(2'320'000) << 121 << false << true << 0;
+    }
+
+    void ratingPromptAfterPlayback() {
+        QFETCH(qint64, position);
+        QFETCH(int, playedSeconds);
+        QFETCH(bool, series);
+        QFETCH(bool, shared);
+        QFETCH(int, prompts);
+        Fixture f;
+        f.sync.setUserId(shared ? QStringLiteral("shared") : QStringLiteral("u_9"));
+        auto &player = f.player;
+        player.m_req.watchKeys = {QStringLiteral("80|Film.mkv")};
+        player.m_req.tid = series ? QStringLiteral("tmdb:tv:9") : QStringLiteral("tmdb:movie:9");
+        player.m_req.series = series;
+        QSignalSpy prompt(&player, &PlayerModel::ratePromptRequested);
+        for (int i = 0; i <= playedSeconds; ++i)
+            player.observeRatePlayback(position - (playedSeconds - i) * 1000, 1000 + i * 1000, true);
+        player.savePos(position, 2'400'000);
+        // Switching variants reuses the watch key and does not request another prompt.
+        player.m_activeVariantKey = QStringLiteral("81|Film.4K.mkv");
+        player.savePos(position, 2'400'000);
+        player.m_activeVariantKey.clear();
+        player.savePos(position, 2'400'000);
+        QCOMPARE(prompt.size(), 0);
+        player.m_closing = true;
+        player.finishClose();
+        player.finishClose();
+        QCOMPARE(prompt.size(), prompts);
+    }
+
+    void roomWatchNotesIncludeUnratedMembersAndActivityWatchers() {
+        QFile strings(QFINDTESTDATA("../resources/strings/ru.json"));
+        QVERIFY(strings.open(QIODevice::ReadOnly));
+        Strings::load(strings.readAll());
+        const auto restoreStrings = qScopeGuard([] { Strings::load({}); });
+        Fixture f;
+        Party party(f.api);
+        auto snapshot = room(1);
+        snapshot.insert("members", QJsonArray{QJsonObject{{"key", "bob-device"}, {"id", "u_20"}, {"name", "Bob"}}});
+        const QJsonObject bob{{"id", "u_20"}, {"name", "Bob"}, {"watched", true}, {"score", QJsonValue::Null}};
+        const QJsonObject watcher{{"id", "u_21"}, {"name", "Discord viewer"}, {"watched", true}, {"score", 8}};
+        const QJsonArray viewers{bob, watcher};
+        snapshot.insert("watch_activity", QJsonObject{
+            {"current", QJsonObject{{"key", key(1)}, {"viewers", viewers}}},
+            {"candidates", QJsonArray{QJsonObject{{"key", key(2)}, {"name", "Next"}, {"viewers", viewers}}}}
+        });
+        f.server.respond = [snapshot](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", "host"}}}});
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+        };
+        party.join(QStringLiteral("123456"));
+        QTRY_COMPARE(party.members().size(), 1);
+        const auto member = party.members().first().toMap();
+        QVERIFY(member.value(QStringLiteral("watched")).toBool());
+        QCOMPARE(member.value(QStringLiteral("score")).toInt(), 0);
+        const auto current = party.currentWatchNotes();
+        QVERIFY(current.contains(QStringLiteral("Bob")));
+        QVERIFY(current.contains(QStringLiteral("Discord viewer")));
+        QVERIFY(current.contains(QStringLiteral("8/10")));
+        QCOMPARE(party.queueEntries().first().toMap().value(QStringLiteral("watchNotes")).toString(), current);
     }
 
     void playbackControllerUsesTrimmedHostName() {

@@ -1354,6 +1354,46 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     return best;
 }
 
+void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QString &fileKey,
+                                 const QString &lastFileKey, int season, int episode, qint64 requestedAt) {
+    const qint64 lastMagnet = before(lastFileKey, QLatin1Char('|')).toLongLong();
+    const auto *selected = item(magnetId > 0 ? magnetId : lastMagnet);
+    const bool collection = selected && isCollection(selected->playable, &selected->m);
+    QSet<qint64> magnets;
+    QSet<QString> cids;
+    if (!collection) {
+        if (magnetId > 0) magnets.insert(magnetId);
+        if (lastMagnet > 0) magnets.insert(lastMagnet);
+        for (const auto &version : versionsOf(magnetId > 0 ? magnetId : lastMagnet)) magnets.insert(version.m.id);
+        for (const auto &entry : m_items)
+            if (!tid.isEmpty() && entry.m.tid == tid && !isCollection(entry.playable, &entry.m))
+                magnets.insert(entry.m.id);
+        for (const qint64 id : magnets) {
+            if (const auto *entry = item(id)) {
+                if (const auto ai = entry->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty())
+                    cids.insert(*ai->canonicalId);
+            }
+        }
+        if (tid.startsWith(S("cid:"))) cids.insert(tid.mid(4));
+    }
+
+    bool changed = false;
+    const auto entries = m_watch.all();
+    for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+        const QString &key = it.key();
+        const qint64 id = before(key, QLatin1Char('|')).toLongLong();
+        if (key != fileKey && key != lastFileKey) {
+            if (!magnets.contains(id) && !cids.contains(it.value().section(QLatin1Char('|'), 3, 3))) continue;
+            const auto *entry = item(id);
+            if (entry && isCollection(entry->playable, &entry->m)) continue;
+            if (episode >= 0 && core::episodePair(after(key, QLatin1Char('|')), season) != std::pair{season, episode})
+                continue;
+        }
+        changed |= m_sync.resetLocalWatch(key, requestedAt);
+    }
+    if (changed) bump();
+}
+
 void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid) {
     const qint64 at = QDateTime::currentMSecsSinceEpoch();
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
@@ -1378,7 +1418,7 @@ std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m)
     for (const MFile &f : m.files) {
         if (f.isFolder) continue;
         const auto w = watchInfo(watchKey(m.id, f));
-        if (!w) continue;
+        if (!w || w->pos == 0) continue;
         if (!best || w->at > best->second.at) best = std::make_pair(f, *w);
     }
     return best;

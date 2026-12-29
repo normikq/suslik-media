@@ -14,6 +14,9 @@ const write = [requireLogin, requireDiscord, userMutationLimiter];
 router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req, res) => {
   const { filter = "all", q } = req.query;
   if (!["all", "completed", "in_progress"].includes(filter)) return badRequest(res);
+  const pagination = page(req.query, 30);
+  if (!pagination) return badRequest(res);
+  const { limit, offset } = pagination;
   const items = history.all(req.user.id)
     .map(({ episodes, ...item }) => {
       const current = item.e == null ? item : episodes?.[`S${item.s ?? 1}E${item.e}`];
@@ -22,7 +25,6 @@ router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req,
     .filter(item => filter === "all" || item.currentCompleted === (filter === "completed"))
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt || a.tid.localeCompare(b.tid))
     .map(item => ({ ...metadata(item.tid), ...item, myRating: ratings.get(req.user.id, item.tid)?.s ?? null, serverRating: ratings.serverRating(item.tid) }));
-  const { limit, offset } = page(req.query, 30);
   const filtered = yearFilter(req, find(items, q), item => item.lastWatchedAt);
   if (!filtered) return badRequest(res);
   res.set("Cache-Control", "private, no-store").json({

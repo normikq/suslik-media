@@ -1,7 +1,7 @@
 "use strict";
 
 const config = require("../config");
-const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
+const { makeJsonWriter, readVersionedJsonFile } = require("../utils/json-writer");
 const { getUser } = require("./users");
 const { TID_RE, resolveTid, onAliasLinked } = require("./titles");
 const { OWNER_RE, get: watchedItem, prompted } = require("./history");
@@ -51,8 +51,9 @@ function boundUsers() {
   return evicted;
 }
 
-const loaded = readJsonFile(config.RATINGS_FILE);
-if (loaded?.v === 1) {
+const VERSION = 1;
+const loaded = readVersionedJsonFile(config.RATINGS_FILE, VERSION);
+if (loaded?.v === VERSION) {
   for (const [source, voters] of Object.entries(loaded.items || {})) {
     if (!TID_RE.test(source)) continue;
     const tid = resolveTid(source);
@@ -65,7 +66,7 @@ if (loaded?.v === 1) {
 }
 
 const save = makeJsonWriter(config.RATINGS_FILE, () => ({
-  v: 1,
+  v: VERSION,
   items: Object.fromEntries([...byTid].map(([tid, voters]) => [tid, Object.fromEntries(voters)]))
 }));
 
@@ -139,14 +140,14 @@ onAliasLinked((alias, target) => {
   }
 });
 
-function serverRating(tid, details = false) {
+function serverRating(tid, details = false, excludeUid = null) {
   let total = 0;
   let count = 0;
   let hiddenCount = 0;
   const voters = [];
   for (const [uid, rating] of byTid.get(resolveTid(tid)) || []) {
     const user = getUser(uid);
-    if (user?.role === "denied") continue;
+    if (uid === excludeUid || user?.role === "denied") continue;
     total += rating.s;
     count++;
     if (!user || user.ratings_private) hiddenCount++;

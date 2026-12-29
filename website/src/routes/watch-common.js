@@ -22,8 +22,13 @@ function parseTid(req, res, next) {
 }
 
 function page(query, defaultLimit) {
-  const number = (value, fallback) => typeof value === "string" && /^\d{1,9}$/.test(value) ? Number(value) : fallback;
-  return { limit: Math.max(1, Math.min(100, number(query.limit, defaultLimit))), offset: number(query.offset, 0) };
+  const number = (value, fallback) => {
+    if (value === undefined) return fallback;
+    return typeof value === "string" && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+  };
+  const limit = number(query.limit, defaultLimit);
+  const offset = number(query.offset, 0);
+  return limit > 0 && offset !== null ? { limit: Math.min(100, limit), offset } : null;
 }
 
 function metadata(tid) {

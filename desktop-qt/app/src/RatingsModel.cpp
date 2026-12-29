@@ -1,5 +1,6 @@
 #include "RatingsModel.h"
 
+#include <QDateTime>
 #include <QPointer>
 #include <QTimer>
 #include <QUrl>
@@ -93,18 +94,27 @@ void RatingsModel::setPrivate(bool value) {
         });
 }
 
-void RatingsModel::markWatched(const QString &tid, bool completed, const QString &title, qint64 magnetId, int season, int episode) {
+void RatingsModel::markWatched(const QString &tid, bool completed, const QString &title, qint64 magnetId, int season, int episode,
+                               const QString &fileKey) {
     if (!discordAccount() || tid.isEmpty()) return;
     QJsonObject body{{u"completed"_s, completed}, {u"title"_s, title}};
     if (magnetId > 0) body.insert(u"magnetId"_s, magnetId);
     if (season >= 0) body.insert(u"s"_s, season);
     if (episode >= 0) body.insert(u"e"_s, episode);
+    const auto watched = m_detail.value(u"tid"_s).toString() == tid ? m_detail.value(u"watched"_s).toObject() : QJsonObject{};
+    const int resetEpisode = episode >= 0 ? episode : watched.value(u"e"_s).toInt(-1);
+    const int resetSeason = season >= 0 ? season : watched.value(u"s"_s).toInt(1);
+    const auto unit = resetEpisode >= 0
+        ? watched.value(u"episodes"_s).toObject().value(u"S%1E%2"_s.arg(resetSeason).arg(resetEpisode)).toObject() : watched;
+    const QString lastFileKey = unit.value(u"lastFileKey"_s).toString();
+    const qint64 requestedAt = QDateTime::currentMSecsSinceEpoch();
     m_api.post(u"/api/history/"_s + encoded(tid) + u"/watched"_s, body,
-        [self = QPointer(this), session = m_session, tid, completed](const core::ApiResult &result) {
+        [self = QPointer(this), session = m_session, tid, completed, magnetId, fileKey, lastFileKey,
+         resetSeason, resetEpisode, requestedAt](const core::ApiResult &result) {
             if (!self || self->m_session != session) return;
             self->report(result);
             if (!result.ok()) return;
-            if (!completed) emit self->progressReset();
+            if (!completed) emit self->progressReset(tid, magnetId, fileKey, lastFileKey, resetSeason, resetEpisode, requestedAt);
             if (self->m_tid == tid || self->m_detail.value(u"tid"_s).toString() == tid)
                 self->loadTitle(self->m_tid);
             emit self->historyChanged();
@@ -126,7 +136,7 @@ void RatingsModel::checkPrompt(const QString &tid, const QString &title, quint64
                 if (claim.json.value(u"ok"_s).toBool()) {
                     self->m_prompt = {{u"tid"_s, canonical}, {u"title"_s, title}};
                     emit self->promptChanged();
-                } else if (retries > 0) {
+                } else if (retries > 0 && claim.json.value(u"reason"_s).toString() == u"not_completed"_s) {
                     QTimer::singleShot(1000, self, [self, canonical, title, generation, retries] {
                         if (self->m_promptRequest == generation) self->checkPrompt(canonical, title, generation, retries - 1);
                     });

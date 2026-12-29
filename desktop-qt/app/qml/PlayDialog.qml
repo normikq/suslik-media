@@ -21,11 +21,13 @@ Sheet {
     readonly property string rateTid: open ? m.tid : ""
     onRateTidChanged: ratingsModel.loadTitle(rateTid)
     function showStandalone(entry) { m.loadStandalone(entry); open = true; updateArtwork() }
-    readonly property var watchedUnit: {
-        const watched = ratingsModel.detail.watched
-        if (!watched || m.episodeNumber < 0) return watched
-        return watched.episodes?.["S" + m.seasonNumber + "E" + m.episodeNumber]
-    }
+    readonly property var watchedDetail: ratingsModel.detail.watched
+    readonly property int watchedEpisode: m.episodeNumber >= 0 ? m.episodeNumber
+        : m.standalone ? (watchedDetail?.e ?? -1) : -1
+    readonly property int watchedSeason: m.seasonNumber >= 0 ? m.seasonNumber
+        : watchedEpisode >= 0 ? (watchedDetail?.s ?? 1) : -1
+    readonly property var watchedUnit: watchedEpisode < 0 ? watchedDetail
+        : watchedDetail?.episodes?.["S" + watchedSeason + "E" + watchedEpisode]
     signal changeVersion(string title, var ids)
     maxWidth: m.kind === 2 ? 620 : 840
     pad: 18
@@ -539,7 +541,7 @@ Sheet {
                 canRate: ratingsModel.discordAccount && !!detail.tid
                 watched: !!d.watchedUnit?.completed
                 onPicked: score => ratingsModel.rate(detail.tid, score, m.heading)
-                onToggleWatched: ratingsModel.markWatched(detail.tid, !watched, m.heading, m.magnetId, m.seasonNumber, m.episodeNumber)
+                onToggleWatched: ratingsModel.markWatched(detail.tid, !watched, m.heading, m.magnetId, d.watchedSeason, d.watchedEpisode, m.currentWatchKey)
                 onRemoveScore: ratingsModel.removeRating(detail.tid)
             }
             Item { visible: m.standalone; width: 1; height: 12 }

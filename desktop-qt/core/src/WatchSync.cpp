@@ -117,6 +117,18 @@ static std::optional<QString> nonEmpty(const QJsonObject &o, const QString &k) {
     return v.isEmpty() ? std::nullopt : std::optional<QString>(v);
 }
 
+bool WatchSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
+    QMutexLocker lock(&m_lock);
+    auto entry = m_store.watch(key);
+    if (!entry || entry->at > requestedAt) return false;
+    m_watch.remove(key);
+    if (entry->pos == 0) return false;
+    entry->pos = 0;
+    entry->at = requestedAt;
+    m_store.putWatch(*entry);
+    return true;
+}
+
 int WatchSync::onResponse(const Sent &sent, const QJsonObject &res) {
     QMutexLocker l(&m_lock);
     for (const auto &e : sent.watch)

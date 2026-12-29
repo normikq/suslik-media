@@ -1,7 +1,12 @@
 #include "FakeServer.h"
 #include "RatingsModel.h"
+#include "Library.h"
+#include "suslik/core/CloudSync.h"
+#include "suslik/core/Store.h"
 
 #include <QJsonDocument>
+#include <QTemporaryDir>
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 using namespace suslik::app;
@@ -12,6 +17,43 @@ class RatingsModelTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void unmarkResetsLocalEpisodeEvenWhenServerSyncIsEmpty() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        FakeServer server;
+        server.respond = [](const FakeServer::Request &request) {
+            const QByteArray header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+            if (request.path == "/api/sync")
+                return FakeServer::Response{header + "{\"watch\":[],\"now\":100}"};
+            return FakeServer::Response{header + "{\"ok\":true}"};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        RatingsModel model(api);
+        SessionInfo session;
+        session.authenticated = true;
+        session.user = UserProfile{u"u_123"_s};
+        model.applySession(session);
+        sync.setUserId(session.user->id);
+        connect(&model, &RatingsModel::progressReset, &library, &Library::resetWatchProgress);
+        connect(&model, &RatingsModel::progressReset, &sync, &CloudSync::kick);
+        const auto first = u"700|Series.S01E01.mkv"_s;
+        const auto second = u"700|Series.S01E02.mkv"_s;
+        const auto alt = u"701|Series.S01E02.4K.mkv"_s;
+        Store::of(u"watch"_s).put(first, u"2300000|2400000|100|s:series"_s);
+        Store::of(u"watch"_s).put(second, u"2300000|2400000|100|s:series"_s);
+        Store::of(u"watch"_s).put(alt, u"2300000|2400000|100|s:series"_s);
+        model.markWatched(u"cid:s:series"_s, false, u"Series"_s, 700, 1, 2, second);
+        QTRY_COMPARE(library.watchInfo(second)->pos, 0);
+        QCOMPARE(library.watchInfo(alt)->pos, 0);
+        QCOMPARE(library.watchInfo(first)->pos, 2'300'000);
+        QTRY_VERIFY(std::any_of(server.requests.cbegin(), server.requests.cend(), [](const auto &req) {
+            return req.path == "/api/sync";
+        }));
+    }
+
     void markingWatchedKeepsOpenTitle() {
         FakeServer server;
         bool completed = false;
@@ -49,6 +91,27 @@ private slots:
         model.loadTitle(u"tmdb:movie:3"_s);
         QVERIFY(model.detail().isEmpty());
         QTRY_COMPARE(model.detail().value(u"tid"_s).toString(), u"tmdb:movie:3"_s);
+    }
+
+    void terminalPromptDenialIsNotRetried() {
+        FakeServer server;
+        server.respond = [](const FakeServer::Request &request) {
+            const QByteArray header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+            if (request.path.endsWith("/prompt-seen"))
+                return FakeServer::Response{header + "{\"ok\":false,\"reason\":\"already_prompted\"}"};
+            return FakeServer::Response{header + "{\"tid\":\"tmdb:movie:2\",\"myRating\":null}"};
+        };
+        ApiClient api(server.base());
+        RatingsModel model(api);
+        SessionInfo session;
+        session.authenticated = true;
+        session.user = UserProfile{u"u_123"_s};
+        model.applySession(session);
+        model.requestPrompt(u"tmdb:movie:2"_s, u"Title"_s);
+        QTRY_COMPARE(server.requests.size(), 2);
+        QTest::qWait(1100);
+        QCOMPARE(server.requests.size(), 2);
+        QVERIFY(model.prompt().isEmpty());
     }
 
     void scorePrivacyAndPrompt() {

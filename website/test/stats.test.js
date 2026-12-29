@@ -551,6 +551,9 @@ test("API рекапа проверяет сезон, аккаунт и публ
     next();
   });
   app.use(recapRouter);
+  app.use(require("../src/routes/history"));
+  app.use(require("../src/routes/sync"));
+  t.mock.method(require("../src/services/library"), "getLibrary", async () => ({ data: { magnets: [] } }));
   const server = app.listen(0, "127.0.0.1");
   t.after(() => new Promise(resolve => server.close(resolve)));
   await once(server, "listening");
@@ -602,8 +605,27 @@ test("API рекапа проверяет сезон, аккаунт и публ
   now = Date.UTC(2030, 11, 15, 21);
   assert.deepEqual(recapWindow(now, tz), { open: true, maxYear: 2030 });
   assert.deepEqual(await (await list()).json(), { years: [2030, 2029] });
+  const history = require("../src/services/history");
+  const ratings = require("../src/services/ratings");
+  const personalTid = "tmdb:movie:50901";
+  ratings.set(uid, personalTid, 8, Date.UTC(2029, 11, 31, 23));
+  ratings.set(uid, "tmdb:movie:50902", 5, Date.UTC(2030, 0, 1));
+  ratings.set(uid, "tmdb:movie:50903", 2, Date.UTC(2030, 11, 31, 23));
+  history.onWatchProgress(uid, "510|Film.mkv", null, { p: 180_000, l: 2_400_000, a: Date.UTC(2030, 0, 5) },
+    { tid: "magnet:510", kind: "movie" });
   const response = await read(2030);
   const result = await response.json();
+  assert.deepEqual(result.ratingsSummary, { count: 2, average: 6.5 });
+  assert.equal(result.totalWatchedSec, 7200);
+  const journal = fs.readFileSync(path.join(config.STATS_DIR, "events-2030.jsonl"), "utf8");
+  const eraseHistory = route => client(base + route, { method: "DELETE", headers: session });
+  assert.equal((await eraseHistory("/api/history/magnet:510")).status, 200);
+  assert.equal(history.get(uid, "magnet:510"), null);
+  history.markWatched(uid, personalTid, { completed: true });
+  assert.equal((await eraseHistory("/api/history")).status, 200);
+  assert.deepEqual(history.all(uid), []);
+  assert.equal(fs.readFileSync(path.join(config.STATS_DIR, "events-2030.jsonl"), "utf8"), journal);
+  assert.equal((await (await read(2030)).json()).totalWatchedSec, 7200);
   assert.equal(result.totalHours, 2);
   assert.ok(result.archetype.title);
   assert.equal((await client(base + "/api/admin/stats-health", { headers: session })).status, 200);
@@ -662,7 +684,21 @@ test("API рекапа проверяет сезон, аккаунт и публ
   });
   assert.deepEqual(await opt.json(), { enabled: true });
   assert.equal(users.getUser(uid).recap_opt_out, true);
+  const key = "50901|Personal.mkv";
+  const synced = await client(base + "/api/sync", {
+    method: "POST", headers: { ...session, "Content-Type": "application/json" },
+    body: JSON.stringify({ watch: [{ key, pos: 180_000, len: 2_400_000, at: now }] })
+  });
+  assert.equal(synced.status, 200);
+  assert.equal((await synced.json()).accepted.watch, 1);
+  const historyResponse = await client(base + "/api/history", { headers: session });
+  assert.equal(historyResponse.status, 200);
+  assert.equal((await historyResponse.json()).items[0].tid, "magnet:50901");
+  await stats.flushJournal();
+  assert.equal(events(2031).some(event => event.fileKey === key), false);
   assert.equal((await client(base + "/api/recap/history", { method: "DELETE", headers: session })).status, 204);
+  assert.equal(history.get(uid, "magnet:50901").watchedSec, 180);
+  assert.equal(ratings.get(uid, personalTid).s, 8);
 });
 
 test("платформа определяется для привязанных устройств, Activity и веб-сессий", () => {
