@@ -34,6 +34,7 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #endif
 
@@ -266,7 +267,7 @@ using pfnNtQueryInformationProcess = NTSTATUS(NTAPI *)(
     PULONG ReturnLength
 );
 
-QString getProcessCommandLine(DWORD pid) {
+QString getProcessCommandLine(HANDLE process) {
     static auto pNtQuery = []() -> pfnNtQueryInformationProcess {
         HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
         if (!ntdll) ntdll = LoadLibraryW(L"ntdll.dll");
@@ -274,20 +275,13 @@ QString getProcessCommandLine(DWORD pid) {
     }();
     if (!pNtQuery) return {};
 
-    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!hProc) return {};
-
     ULONG retLen = 0;
     // ProcessCommandLineInformation = 60
-    pNtQuery(hProc, 60, nullptr, 0, &retLen);
-    if (retLen == 0) {
-        CloseHandle(hProc);
-        return {};
-    }
+    pNtQuery(process, 60, nullptr, 0, &retLen);
+    if (retLen == 0) return {};
 
     QByteArray buf(int(retLen), 0);
-    NTSTATUS status = pNtQuery(hProc, 60, buf.data(), retLen, &retLen);
-    CloseHandle(hProc);
+    NTSTATUS status = pNtQuery(process, 60, buf.data(), retLen, &retLen);
 
     if (status != 0) return {};
     auto *uStr = reinterpret_cast<SM_UNICODE_STRING *>(buf.data());
@@ -295,25 +289,34 @@ QString getProcessCommandLine(DWORD pid) {
     return QString::fromWCharArray(uStr->Buffer, int(uStr->Length / sizeof(wchar_t)));
 }
 
-void cleanOrphanTrackerProcesses() {
-    static const QStringList kProfiles = {
-        S("edge_tracker_profile"),
-        S("chrome_tracker_profile"),
-        S("yandex_tracker_profile"),
-        S("brave_tracker_profile"),
-        S("opera_tracker_profile"),
-        S("opera_gx_tracker_profile"),
-        S("vivaldi_tracker_profile"),
-        S("chromium_tracker_profile"),
-        S("_tracker_profile")
-    };
+bool usesTrackerProfile(const QString &commandLine, const QString &appDir) {
+    if (commandLine.isEmpty()) return false;
+    int argc = 0;
+    auto argv = CommandLineToArgvW(reinterpret_cast<LPCWSTR>(commandLine.utf16()), &argc);
+    if (!argv) return false;
 
+    const auto flag = S("--user-data-dir=");
+    QString profile;
+    for (int i = 1; i < argc; ++i) {
+        const auto arg = QString::fromWCharArray(argv[i]);
+        if (arg.startsWith(flag)) profile = arg.mid(flag.size());
+    }
+    LocalFree(argv);
+    if (profile.isEmpty() || QDir::isRelativePath(profile)) return false;
+
+    const QFileInfo dir(QDir::cleanPath(QDir::fromNativeSeparators(profile)));
+    return dir.fileName().endsWith(S("_tracker_profile"), Qt::CaseInsensitive)
+        && dir.absolutePath().compare(appDir, Qt::CaseInsensitive) == 0;
+}
+
+void cleanOrphanTrackerProcesses() {
+    // У обычной и Debug-сборок разные каталоги данных, но одинаковые имена профилей.
+    const QString appDir = QDir(AppDir::dir()).absolutePath();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
 
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof pe;
-    QList<DWORD> pidsToKill;
     const DWORD myPid = GetCurrentProcessId();
     const DWORD activeVis = s_activeVisiblePid.load();
 
@@ -321,30 +324,17 @@ void cleanOrphanTrackerProcesses() {
         do {
             if (pe.th32ProcessID == 0 || pe.th32ProcessID == myPid) continue;
             if (activeVis != 0 && (pe.th32ProcessID == activeVis || pe.th32ParentProcessID == activeVis)) continue;
-            const QString cmd = getProcessCommandLine(pe.th32ProcessID);
-            if (cmd.isEmpty()) continue;
-            for (const auto &prof : kProfiles) {
-                if (cmd.contains(prof, Qt::CaseInsensitive)) {
-                    pidsToKill.append(pe.th32ProcessID);
-                    break;
-                }
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                                         FALSE, pe.th32ProcessID);
+            if (!process) continue;
+            if (usesTrackerProfile(getProcessCommandLine(process), appDir)) {
+                PlayerLog::write(S("[trackers] cleanOrphanTrackerProcesses: terminating orphan pid %1").arg(pe.th32ProcessID));
+                TerminateProcess(process, 0);
             }
+            CloseHandle(process);
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
-
-    for (DWORD pid : pidsToKill) {
-        if (activeVis != 0 && pid == activeVis) continue;
-        PlayerLog::write(S("[trackers] cleanOrphanTrackerProcesses: terminating orphan pid %1").arg(pid));
-        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-        if (h) {
-            TerminateProcess(h, 0);
-            CloseHandle(h);
-        } else {
-            // нет прав открыть процесс — тогда taskkill (отдельный процесс, ждём его: только в этом редком случае)
-            QProcess::execute(S("taskkill"), {S("/F"), S("/PID"), QString::number(pid)});
-        }
-    }
 }
 #else
 void cleanOrphanTrackerProcesses() {}
@@ -1486,7 +1476,7 @@ QString BrowserBridge::profileDir(BrowserType t) {
     case BrowserType::VIVALDI: name = S("vivaldi_tracker_profile"); break;
     default: name = S("chromium_tracker_profile"); break;
     }
-    const QString dir = AppDir::file(name);
+    const QString dir = QDir(AppDir::dir()).absoluteFilePath(name);
     QDir().mkpath(dir);
     return dir;
 }
