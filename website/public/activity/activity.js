@@ -70,13 +70,13 @@
     clientId: '', token: '', site: '', me: null, recapLinkId: null, roomLinkId: null,
     room: null, linkedRoom: false, roomVoice: false, rpcVoice: null, offset: 0,
     items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {},
-    tab: 'now', query: '', sheet: null,
+    tab: 'now', query: '', sheet: null, pollMode: 'poll',
     // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
     find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: null, busy: 0, notes: {},
       page: 0, filtersOpen: false, f: null },
     stream: null, streamOk: false, pollTimer: 0, retry: 0,
     // приглушение фильма, когда говорят в Discord: настройка аккаунта ({ enabled, level }) и видит ли страница говорящих
-    duck: null, duckSaving: false, voiceState: 'off',
+    duck: null, duckSaving: false, voiceState: 'off', soundOpen: false,
     // библиотека: категория и сортировка (помнятся в браузере)
     lib: { cat: 'all', sort: 'new' },
     // моя медиатека: категория и сортировка
@@ -162,7 +162,7 @@
       recap.refreshLabels();
     }).catch(function () {});
 
-  var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]));
+  var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]), 'entry');
   var recapSettings = recap.settingsButton();
   recapSettings.replaceChildren(icon('settings'));
 
@@ -838,6 +838,7 @@
     stopPolling();
     S.room = null;
     S.roomVoice = false;
+    S.soundOpen = false;
     voice.clear();
     S.sheet = null;
     cancelSheetLoad();
@@ -1049,21 +1050,37 @@
 
 
   // ---- отрисовка ----
+  var navigation = {
+    now: ['film', 'Смотреть вместе', 'Комната'],
+    library: ['search', 'Поиск', 'Поиск'],
+    mine: ['bookmark', 'Моя медиатека', 'Мои'],
+    poll: ['vote', 'Голосование', 'Опрос']
+  };
+
   function render() {
     syncReel();
     if (!S.room) { if (S.closed) renderClosed(); return; }
-    var top = h('div', { class: 'top' }, [
+    var activeTab = app.querySelector('.tabs .tab.on');
+    var sectionChanged = activeTab && activeTab.dataset.section !== S.tab;
+    if (sectionChanged) S.soundOpen = false;
+    var focusedSection = document.activeElement?.dataset.section;
+    var title = S.tab === 'now' ? 'Совместный просмотр' : S.tab === 'poll' ? 'Выбор фильма' : navigation[S.tab][1];
+    var code = prettyCode(S.room.id);
+    var sidebar = h('aside', { class: 'activity-sidebar' }, [
       h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Suslik Media' })]),
-      h('div', { class: 'grow' }),
-      tabs(),
+      tabs()
+    ]);
+    var top = h('header', { class: 'workspace-header' }, [
+      h('h1', { id: 'workspace-title', text: title }),
       h('div', { class: 'top-room-actions' }, [
-        recapEntry,
+        viewSoundControl(),
         recapSettings,
-        h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
-          [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
+        h('button', { class: 'code-pill', type: 'button', title: 'Скопировать код комнаты',
+          'aria-label': 'Скопировать код комнаты ' + code, on: { click: copyCode } },
+          [icon('tv'), h('small', { text: 'Код комнаты' }), h('b', { text: code })])
       ])
     ]);
-    var page = h('div', { class: 'page' });
+    var page = h('main', { class: 'page', 'aria-labelledby': 'workspace-title' });
     if (S.tab === 'library') page.appendChild(viewLibrary());
     else if (S.tab === 'mine') page.appendChild(viewMine());
     else if (S.tab === 'poll') page.appendChild(viewPoll());
@@ -1071,7 +1088,14 @@
     var focusId = document.activeElement && document.activeElement.id, focusSearch = focusId === 'q' || focusId === 'mine-q' || focusId === 'aiq';
     var caret = focusSearch ? document.activeElement.selectionStart : 0;
     var oldSheet = app.querySelector('.sheet');
-    app.replaceChildren(top, page);
+    var railScroll = app.querySelector('#library-fresh .rail')?.scrollLeft || 0;
+    app.replaceChildren(h('div', { class: 'activity-shell' }, [
+      sidebar, h('div', { class: 'activity-workspace' }, [top, page])
+    ]));
+    var rail = page.querySelector('#library-fresh .rail');
+    if (rail && railScroll) rail.scrollLeft = railScroll;
+    if (sectionChanged) window.scrollTo(0, 0);
+    if (focusedSection) sidebar.querySelector('[data-section="' + focusedSection + '"]')?.focus({ preventScroll: true });
     if (S.sheet) {
       var overlay = viewSheet();
       app.appendChild(overlay);
@@ -1088,20 +1112,25 @@
 
   function tabs() {
     var n = S.room.candidates ? S.room.candidates.length : 0;
-    function tab(id, ico, text, badge, shortText) {
-      return h('button', { class: 'tab' + (S.tab === id ? ' on' : ''), type: 'button', 'aria-pressed': String(S.tab === id), on: { click: function () { S.tab = id; render(); } } },
+    function tab(id, badge, stateLabel, stateIcon) {
+      var item = navigation[id], label = stateLabel || item[1];
+      return h('button', { class: 'tab' + (S.tab === id ? ' on' : ''), type: 'button', 'data-section': id,
+        'aria-label': label + (badge && badge !== '!' ? ' · ' + badge : ''), 'aria-pressed': String(S.tab === id),
+        on: { click: function () { if (S.tab !== id) { S.tab = id; render(); } } } },
         [
-          icon(ico),
-          shortText ? h('span', { class: 'tab-long', text: text }) : text,
-          shortText ? h('span', { class: 'tab-short', text: shortText }) : null,
+          icon(stateIcon || item[0]),
+          h('span', { class: 'tab-long', text: label }),
+          h('span', { class: 'tab-short', text: stateLabel || item[2] }),
           badge ? h('span', { class: 'badge', text: String(badge) }) : null
         ]);
     }
-    return h('div', { class: 'tabs' }, [
-      tab('now', 'film', 'Сейчас'),
-      tab('library', 'search', 'Поиск'),
-      tab('mine', 'bookmark', 'Моя медиатека', null, 'Мои'),
-      tab('poll', S.room.spin || reel ? 'dice' : 'vote', S.room.spin || reel ? 'Рулетка' : S.room.poll ? 'Голосуем' : 'Голосование', S.room.poll || S.room.spin || reel ? '!' : n)
+    var roulette = S.room.spin || reel;
+    return h('nav', { class: 'tabs', 'aria-label': 'Разделы Suslik Media' }, [
+      tab('now'),
+      tab('library'),
+      tab('mine'),
+      tab('poll', S.room.poll || roulette ? '!' : n, roulette ? 'Рулетка' : S.room.poll ? 'Голосуем' : null, roulette ? 'dice' : null),
+      recapEntry
     ]);
   }
 
@@ -1146,7 +1175,7 @@
   function viewNow() {
     var r = S.room, f = r.file, info = f ? resolve(f.key) : null, host = isHost();
     var hostName = (r.host_name || '').trim();
-    var card = h('div', { class: 'panel' });
+    var card = h('section', { class: 'panel room-hero', 'aria-labelledby': 'room-film' });
     if (f) {
       var bg = h('div', { class: 'now-bg' });
       if (info) posterInto(bg, info.it, true);
@@ -1159,7 +1188,7 @@
         bg,
         h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
         h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
-        h('h1', { class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
+        h('h2', { id: 'room-film', class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
         info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
         !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
       ]);
@@ -1171,7 +1200,7 @@
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
           }) : null,
           host && info && info.next ? btn('', 'next', 'Далее · ' + info.next.short, function () { putEntry(info.it, info.next); }, { title: 'Следующая серия' }) : null,
-          btn(host ? '' : 'lamp', 'devices', 'Смотреть вместе', openInApp, { title: 'Открыть комнату в приложении' })
+          btn(host ? '' : 'lamp', 'devices', 'Открыть в приложении', openInApp)
         ]),
         h('div', { class: 'small muted', text: host
           ? 'Вы ведущий: фильм, пауза и перемотка — у вас. Видео идёт в приложении Suslik Media.'
@@ -1180,20 +1209,23 @@
       card.appendChild(scene);
       card.appendChild(body);
     } else {
-      card.appendChild(h('div', { class: 'now' }, [h('div', { class: 'now-body' }, [
-        h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
-        h('h1', { class: 'now-title', text: 'Фильм ещё не выбран' }),
-        h('div', { class: 'now-sub', text: host
-          ? 'Выберите фильм в библиотеке и нажмите «Включить в комнате» — или соберите варианты и устройте голосование.'
-          : (hostName ? 'Ведущий — ' + hostName + '. ' : '') + 'Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
-        h('div', { class: 'spacer' }),
-        h('div', { class: 'row' }, [
-          btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { goSearch('library'); }),
-          btn('', 'dice', 'Случайный фильм', function () { rollRandom(); }),
-          btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); }),
-          S.linkedRoom ? btn('', 'devices', 'Открыть в приложении', openInApp) : null
+      card.classList.add('room-hero-empty');
+      card.appendChild(h('div', { class: 'now' }, [
+        h('div', { class: 'room-art', 'aria-hidden': 'true' }, [h('span', { class: 'room-art-icon' }, [icon('play')])]),
+        h('div', { class: 'now-body' }, [
+          h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
+          h('h2', { id: 'room-film', class: 'now-title', text: 'Фильм ещё не выбран' }),
+          h('div', { class: 'now-sub', text: host
+            ? 'Включите фильм из медиатеки или соберите варианты для голосования.'
+            : (hostName ? 'Ведущий — ' + hostName + '. ' : '') + 'Предложите фильм из медиатеки для голосования.' }),
+          h('div', { class: 'row room-hero-actions' }, [
+            btn('lamp', 'grid', host ? 'Выбрать в медиатеке' : 'Предложить фильм', function () { goSearch('library'); }),
+            btn('', 'dice', 'Случайный фильм', function () { rollRandom(); }),
+            btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); }),
+            S.linkedRoom ? btn('', 'devices', 'Открыть в приложении', openInApp) : null
+          ])
         ])
-      ])]));
+      ]));
     }
     var main = [card];
     if (f) main.push(h('div', { class: 'row shortcuts' }, [
@@ -1210,29 +1242,18 @@
       ])]));
     }
     if (!f) main.push(viewFresh());
-    card = h('div', {}, main);
+    card = h('div', { class: 'room-main' }, main);
 
     var side = h('div', { class: 'panel room-side' }, [
       h('div', { class: 'now-label', text: 'Код комнаты' }),
       h('div', { class: 'row' }, [h('div', { class: 'tv-code', text: prettyCode(r.id) }),
         btn('small', 'copy', null, copyCode, { title: 'Скопировать код', 'aria-label': 'Скопировать код' })]),
       h('div', { class: 'small muted', text: 'Для входа с ТВ, ПК или телефона' }),
-      h('div', { class: 'row', style: 'margin-top:12px' }, [
+      h('div', { class: 'row room-invite' }, [
         btn('small', 'chat', 'Пригласить в чат', inviteInChat)]),
       viewPeople()
     ]);
-    var sound = viewDuck();
-    var toggleSound = btn('small', 'sound', 'Звук', function () {
-      S.soundOpen = !S.soundOpen;
-      toggleSound.setAttribute('aria-expanded', String(S.soundOpen));
-      sound.hidden = !S.soundOpen;
-    }, { 'aria-expanded': String(!!S.soundOpen) });
-    if (sound) sound.hidden = !S.soundOpen;
-    var sidebar = h('div', {}, [
-      side,
-      sound ? h('div', { class: 'row shortcuts' }, [toggleSound]) : null,
-      sound
-    ]);
+    var sidebar = h('aside', { class: 'room-sidebar', 'aria-label': 'Комната и участники' }, [side]);
     var choices = (r.candidates || []).map(function (candidate) {
       var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
       if (entry) posterInto(mini, entry.it, true);
@@ -1242,9 +1263,11 @@
       ]);
     });
     function showPoll() { S.tab = 'poll'; render(); }
-    card.appendChild(h('div', { class: 'h next-up', text: 'Что смотрим дальше?' }));
-    card.appendChild(choices.length ? h('div', { class: 'choices' }, choices)
-      : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); }));
+    card.appendChild(h('section', { class: 'next-up', 'aria-labelledby': 'next-up-title' }, [
+      h('h2', { class: 'h', id: 'next-up-title', text: 'Что смотрим дальше?' }),
+      choices.length ? h('div', { class: 'choices' }, choices)
+        : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); })
+    ]));
     return h('div', { class: 'grid2' }, [card, sidebar]);
   }
 
@@ -1297,6 +1320,21 @@
   }
 
   // Меню «Приглушение»: своя настройка аккаунта, действует на свои ПК и телефон в комнате канала
+  function viewSoundControl() {
+    var panel = viewDuck();
+    if (!panel) return null;
+    panel.hidden = !S.soundOpen;
+    var toggle = h('button', { type: 'button', class: 'btn small sound-toggle', title: 'Настройки звука',
+      'aria-label': 'Настройки звука', 'aria-controls': panel.id, 'aria-expanded': String(S.soundOpen),
+      on: { click: function () {
+        S.soundOpen = !S.soundOpen;
+        panel.hidden = !S.soundOpen;
+        toggle.setAttribute('aria-expanded', String(S.soundOpen));
+      } }
+    }, [icon('sound'), h('span', { text: 'Звук' })]);
+    return h('div', { class: 'sound-control' }, [toggle, panel]);
+  }
+
   function duckText(v) { return v === 100 ? 'тишина' : v === 0 ? 'не тише' : 'тише на ' + v + ' %'; }
   function delayText(ms) { return ms === 0 ? 'сразу' : (ms / 1000).toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' с'; }
   /** Ползунок настройки: подпись меняется на ходу, сохраняется, когда отпустили. */
@@ -1321,8 +1359,8 @@
     var note = S.voiceState === 'denied' ? 'Discord не разрешил этой странице видеть, кто говорит: с вашего пульта речь не учитывается. Приглушение работает, если Activity открыта у кого-то ещё в канале.'
       : S.voiceState === 'failed' ? 'Discord не прислал, кто говорит: с вашего пульта речь не учитывается.'
       : 'Пока кто-то в канале говорит, фильм у вас на ПК и телефоне становится тише. Ваш собственный голос ваш фильм не глушит. Работает, пока Activity открыта хотя бы у одного в канале.';
-    return h('div', { class: 'panel' }, [
-      h('div', { class: 'h', text: 'Приглушение' }),
+    return h('section', { class: 'panel sound-panel', id: 'sound-panel', 'aria-labelledby': 'sound-title' }, [
+      h('h2', { class: 'h', id: 'sound-title', text: 'Приглушение' }),
       check(d.enabled, 'Приглушать фильм, когда говорят в Discord', function (on) { var next = duckCopy(d); next.enabled = on; saveDuck(next); }),
       duckSlider(d, { key: 'level', min: 0, max: 100, step: 10, title: 'Насколько тише', aria: 'Насколько тише', text: duckText }),
       duckSlider(d, { key: 'min_ms', min: 0, max: 2000, step: 100, title: 'Глушить, если говорят дольше', aria: 'Глушить, если говорят дольше',
@@ -1668,9 +1706,9 @@
   function viewFresh() {
     var list = S.shown.filter(function (it) { return it.playable.kind !== 'none'; }).slice(0, 8);
     if (!list.length) return null;
-    return h('div', { class: 'panel', id: 'library-fresh' }, [
-      h('div', { class: 'row', style: 'margin-bottom:12px' }, [
-        h('div', { class: 'h', style: 'margin:0', text: 'Новое в библиотеке' }), h('div', { class: 'spacer' }),
+    return h('section', { class: 'fresh-section', id: 'library-fresh', 'aria-labelledby': 'fresh-title' }, [
+      h('div', { class: 'row fresh-heading' }, [
+        h('h2', { class: 'h', id: 'fresh-title', text: 'Новое в библиотеке' }), h('div', { class: 'spacer' }),
         btn('small', 'grid', 'Вся библиотека', function () { S.tab = 'library'; S.find.mode = 'library'; render(); })
       ]),
       h('div', { class: 'rail' }, list.map(tileOf))
@@ -2046,6 +2084,21 @@
     var r = S.room, host = isHost(), p = r.poll, spin = r.spin || reel, cands = r.candidates || [];
     // Барабан рисуется по своему снимку списка: сервер очищает предложенные сразу после итога
     if (reel) { p = null; cands = reel.cands; }
+    var mode = spin ? 'roulette' : p ? 'poll' : S.pollMode;
+    var roulette = mode === 'roulette';
+    function modeButton(value, ico, label) {
+      var selected = value === mode, id = 'poll-mode-' + value;
+      return btn('poll-mode', ico, label, function () {
+        if (selected) return;
+        S.pollMode = value;
+        render();
+        document.getElementById(id)?.focus({ preventScroll: true });
+      }, { id: id, 'aria-pressed': String(selected), disabled: !!(spin || p) && !selected });
+    }
+    var modeSwitch = h('div', { class: 'poll-mode-switch', role: 'group', 'aria-label': 'Режим выбора фильма' }, [
+      modeButton('poll', 'vote', 'Голосование'),
+      modeButton('roulette', 'dice', 'Рулетка')
+    ]);
     var lit = reel ? reelIndex() : -1, landed = !!reel && reel.phase === 'win';
     var myVote = p && p.votes && S.me ? p.votes[S.me.id] : null;
     var total = 0;
@@ -2088,21 +2141,29 @@
         host ? btn('small', 'close', 'Отменить', function () { roomCall('poll/cancel'); }) : null
       ]);
     } else {
+      var hint = roulette
+        ? 'Случайный фильм из списка сразу включится в комнате.'
+        : 'Участники голосуют 45 секунд. Фильм с наибольшим числом голосов включится в комнате.';
       head = h('div', { class: 'row' }, [
-        h('div', {}, [h('div', { class: 'h', text: 'Что посмотреть?' }), h('div', { class: 'muted', text: host
-          ? 'Когда наберётся 2–4 варианта, начните голосование (45 секунд) или доверьтесь рулетке — победитель включится у всех.'
-          : 'Предлагайте фильмы из библиотеки — ведущий запустит голосование или рулетку.' })]),
+        h('div', {}, [h('div', { class: 'h', text: 'Что посмотреть?' }),
+          h('div', { class: 'muted', text: cands.length < 2 ? 'Добавьте хотя бы два фильма. ' + hint : hint })]),
         h('div', { class: 'spacer' }),
-        host ? btn('lamp', 'vote', 'Начать голосование', function () { roomCall('poll'); }, { disabled: cands.length < 2 }) : null,
-        host ? btn('', 'dice', 'Рулетка', function () { roomCall('roulette', { seconds: spinSeconds() }); }, { disabled: cands.length < 2, title: 'Случайный фильм из предложенных' }) : null,
-        host ? select(String(spinSeconds()), SPIN_CHOICES.map(function (n) { return [String(n), n + ' с']; }),
+        host && roulette ? select(String(spinSeconds()), SPIN_CHOICES.map(function (n) { return [String(n), n + ' с']; }),
           function (v) { setSpinSeconds(v); }, 'Сколько крутится рулетка') : null,
+        host ? btn('lamp', roulette ? 'dice' : 'vote', roulette ? 'Запустить рулетку' : 'Начать голосование', function () {
+          if (roulette) roomCall('roulette', { seconds: spinSeconds() });
+          else roomCall('poll');
+        }, { disabled: cands.length < 2 }) : null,
         btn('', 'plus', 'Предложить', function () { S.tab = 'library'; render(); }),
-        muteButton()
+        roulette ? muteButton() : null
       ]);
     }
-    return h('div', { class: 'panel' }, [head, h('div', { style: 'height:14px' }),
-      rows.length ? h('div', { class: 'cands' + (reel ? ' reel' : '') + (landed ? ' landed' : '') }, rows) : h('div', { class: 'empty', text: 'Пока ничего не предложено. Откройте фильм в библиотеке и нажмите «Предложить».' })]);
+    return h('div', {}, [
+      modeSwitch,
+      h('div', { class: 'panel' }, [head, h('div', { style: 'height:14px' }),
+        rows.length ? h('div', { class: 'cands' + (reel ? ' reel' : '') + (landed ? ' landed' : '') }, rows)
+          : h('div', { class: 'empty', text: 'Пока ничего не предложено. Откройте фильм в библиотеке и нажмите «Предложить».' })])
+    ]);
   }
 
   // ---- «Рулетка»: барабан, звук и эффект победителя ----
@@ -2433,7 +2494,10 @@
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     cancelSheetLoad();
-    if (S.sheet) { S.sheet = null; render(); }
+    if (S.sheet) { S.sheet = null; render(); return; }
+    if (!S.soundOpen || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    var sound = app.querySelector('.sound-toggle');
+    if (sound) { sound.click(); sound.focus(); }
   });
   boot();
 })();
