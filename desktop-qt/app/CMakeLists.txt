@@ -84,6 +84,7 @@ qt_add_resources(suslik_media sm_shared_res
     ${SM_RES}/changelog.json
     ${SM_RES}/libmpv.properties
     ${SM_RES}/sounds/party-notification.wav
+    ${SM_RES}/artwork/login-still.jpg
     ${SM_RES}/fonts/onest_regular.ttf
     ${SM_RES}/fonts/onest_medium.ttf
     ${SM_RES}/fonts/onest_semibold.ttf
