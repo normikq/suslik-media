@@ -306,13 +306,13 @@ test("2.5 сборник / трилогия в одной раздаче даё�
 // 3. Метаданные: качество, озвучка, субтитры (trackMeta)
 // =============================================================================
 
-test("3.1-3.6 ffprobe главнее кривого имени 4K, смена дорожек/сабов и custom audio", () => {
+test("3.1-3.6 приоритет имени файла над папкой/ffprobe, файл без разрешения из ffprobe, смена дорожек/сабов и custom audio", () => {
   const year = 2040;
   const t0 = Date.UTC(year, 4, 1, 12, 0, 0);
   const uid = "u_301";
 
-  // 3.4 Кривой релиз: в имени 4K, а ffprobe видит 1920x1080 -> должно быть 1080p
-  mediatags.store.set("30101", { t: [], meta: { w: 1920, h: 1080 }, at: t0 });
+  // 3.1/3.4 Имя конкретного файла (1080p) главнее ffprobe главного файла раздачи (4K) и имени папки
+  mediatags.store.set("30101", { t: [], meta: { w: 3840, h: 2160 }, at: t0 });
   // 3.3 Файл без разрешения в имени (The Father.mkv), ffprobe видит 3840x2160 + DV
   mediatags.store.set("30102", { t: ["Dolby Vision"], meta: { w: 3840, h: 2160 }, at: t0 });
 
@@ -325,7 +325,7 @@ test("3.1-3.6 ffprobe главнее кривого имени 4K, смена д
   });
 
   try {
-    const fake4k = "30101|Fake.Movie.2160p.4K.mkv";
+    const fake4k = "30101|Collection.2160p/Episode.1080p.mkv";
     const noRes = "30102|The Father.mkv";
     const switchKey = "30103|CustomFilm.1080p.mkv";
     const folderConflict = "30104|1080p/Real.2160p.HDR10.mkv";
@@ -366,7 +366,7 @@ test("3.1-3.6 ffprobe главнее кривого имени 4K, смена д
 
   const evs = readYearEvents(year).filter(e => e.uid === uid);
   const byFile = key => evs.filter(e => e.fileKey === key);
-  assert.equal(byFile("30101|Fake.Movie.2160p.4K.mkv")[0].qual, "1080p");
+  assert.equal(byFile("30101|Collection.2160p/Episode.1080p.mkv")[0].qual, "1080p");
   assert.equal(byFile("30102|The Father.mkv")[0].qual, "4k-hdr");
   assert.equal(byFile("30104|1080p/Real.2160p.HDR10.mkv")[0].qual, "4k-hdr");
   const sw = byFile("30103|CustomFilm.1080p.mkv");

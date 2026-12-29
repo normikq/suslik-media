@@ -143,7 +143,7 @@ function trackMeta(tracks, fileKey, magnetId) {
     ? [{ codec_type: "video", width: dimensions.w, height: dimensions.h }] : [];
   const trackQuality = tracks?.quality || "";
   const trackResolution = parseResolution(trackQuality);
-  const resolution = parseResolution(path.win32.basename(filePath), streams) || parseResolution(filePath) || trackResolution;
+  const resolution = parseResolution(path.win32.basename(filePath)) || parseResolution(filePath, streams) || trackResolution;
   const trackTech = parseVideoTech(trackQuality);
   const useTrackTech = (!trackResolution || trackResolution === resolution)
     && (/\bSDR\b/i.test(trackQuality) || trackTech !== "SDR");
