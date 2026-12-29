@@ -18,11 +18,11 @@
   // Ключи LibraryPage на ПК: один фильм для всех монтажей, у сериалов учитывается версия.
   var SEASON_NOISE = /(?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}])/giu;
   var EDITIONS = [
-    ['extended', /(?<![\p{L}\p{N}])(?:extended|ext[\s._-]?cut|расширенн\p{L}*)(?![\p{L}\p{N}])/iu, 'Расширенная'],
-    ['directors_cut', /(?<![\p{L}\p{N}])(?:director'?s?[\s._-]?cut|dc|режиссерск\p{L}*)(?![\p{L}\p{N}])/iu, 'Режиссёрская'],
-    ['unrated', /(?<![\p{L}\p{N}])(?:unrated|uncut|без[\s._-]?цензур\p{L}*)(?![\p{L}\p{N}])/iu, 'Без цензуры'],
-    ['remastered', /(?<![\p{L}\p{N}])(?:remaster(?:ed)?|ремастер\p{L}*)(?![\p{L}\p{N}])/iu, 'Ремастер'],
-    ['theatrical', /(?<![\p{L}\p{N}])(?:theatrical|театральн\p{L}*)(?![\p{L}\p{N}])/iu, 'Театральная']
+    ['extended', /(?<![\p{L}\p{N}])(?:extended|ext[\s._-]?cut|расширенн\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['directors_cut', /(?<![\p{L}\p{N}])(?:director'?s?[\s._-]?cut|dc|режиссерск\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['unrated', /(?<![\p{L}\p{N}])(?:unrated|uncut|без[\s._-]?цензур\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['remastered', /(?<![\p{L}\p{N}])(?:remaster(?:ed)?|ремастер\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['theatrical', /(?<![\p{L}\p{N}])(?:theatrical|театральн\p{L}*)(?![\p{L}\p{N}])/iu]
   ];
   function acceptedAi(it) {
     var ai = it.m.aiTitle;
@@ -353,7 +353,7 @@
     p.seasons.forEach(function (s) {
       s.items.forEach(function (e) {
         out.push({
-          file: e.file, label: model.episodeLabel(name, s, e), season: s.season,
+          file: e.file, label: model.episodeLabel(name, s, e), season: s.season, episode: e.episode, title: e.title,
           short: e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
         });
       });
@@ -361,6 +361,12 @@
     return out;
   }
   function keyOf(it, entry) { return model.watchKey(it.m.id, entry.file); }
+
+  function roomMediaName(media) {
+    var name = (media && media.name || '').trim();
+    return /\.(?:mkv|mp4|m4v|avi|mov|wmv|webm|mpg|mpeg|ts|m2ts|iso|flv|vob)$/i.test(name)
+      ? model.cleanTitle(model.basename(name)) : name;
+  }
 
   /** Файл комнаты в медиатеке: раздача, серия, следующая серия. null — такого у нас нет. */
   function resolve(key) {
@@ -570,7 +576,7 @@
         a.state = 'В комнате: ' + people + ' чел.';
         return a;
       }
-      var title = info ? titleOf(info.it) : f.name || 'Фильм', year = info ? model.itemYear(info.it) : null;
+      var title = info ? titleOf(info.it) : roomMediaName(f) || 'Фильм', year = info ? model.itemYear(info.it) : null;
       var st = r.state || {}, playing = st.playing && !st.waiting, ep = info && info.series ? info.entry.short : '';
       a.details = cut(title + (year && title.indexOf(String(year)) < 0 ? ' (' + year + ')' : ''));
       if (playing) {
@@ -901,7 +907,8 @@
         // Барабан уже крутится у нас: победителя он покажет сам, в момент остановки (и потом переведёт на «Сейчас»)
         if (p.roulette && reel && reel.key === p.key) break;
         if (p.key) {
-          toast((p.roulette ? 'Рулетка выбрала «' : 'Победил «') + (p.name || 'фильм') + '» — включаем в комнате.');
+          var info = resolve(p.key);
+          toast((p.roulette ? 'Рулетка выбрала «' : 'Победил «') + (info ? info.entry.label : roomMediaName(p) || 'фильм') + '» — включаем в комнате.');
           S.tab = 'now';
         } else toast(p.roulette ? 'Рулетка не выбрала фильм.' : 'Никто не проголосовал: фильм не сменился.');
         render();
@@ -1030,7 +1037,7 @@
     var button = event.currentTarget;
     var customId = 'room:' + S.room.id;
     var file = S.room.file, info = file && resolve(file.key);
-    var film = info ? titleOf(info.it) : file && file.name;
+    var film = info ? titleOf(info.it) : roomMediaName(file);
     button.disabled = true;
     shareInDiscord({
       message: film ? 'Смотрим «' + film + '» вместе. Присоединяйся!' : 'Присоединяйся к киновечеру в Suslik Media!',
@@ -1188,7 +1195,7 @@
         bg,
         h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
         h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
-        h('h2', { id: 'room-film', class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
+        h('h2', { id: 'room-film', class: 'now-title', text: info ? titleOf(info.it) : roomMediaName(f) || 'Фильм' }),
         info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
         !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
       ]);
@@ -1258,7 +1265,7 @@
       var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
       if (entry) posterInto(mini, entry.it, true);
       return h('button', { class: 'cand', type: 'button', on: { click: showPoll } }, [
-        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entry.entry.label : candidate.name }),
+        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entry.entry.label : roomMediaName(candidate) || 'Фильм' }),
           h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key, true)])
       ]);
     });
@@ -1942,7 +1949,9 @@
 
   function openSheet(it, opts) {
     var versions = catalogGroupOf(it);
-    loadSheetDetails({ versions: versions, v: 0, season: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine) });
+    var current = S.room.file && resolve(S.room.file.key);
+    var preferred = isMovie(it) && current && versions.includes(current.it) ? current.it : versions[0];
+    loadSheetDetails({ it: preferred, season: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine) });
   }
 
   function loadSheetDetails(sh) {
@@ -1962,7 +1971,7 @@
     app.setAttribute('aria-busy', 'true');
     // Если источник недоступен, не блокируем выбор серии и запуск фильма.
     sh.timeout = setTimeout(function () { show(null); }, 5000);
-    posters.details(sh.versions[sh.v]).then(show, function () { show(null); });
+    posters.details(sh.it).then(show, function () { show(null); });
   }
 
   function runtimeText(min, series) {
@@ -1985,17 +1994,36 @@
     });
   }
 
+  // Соседние сезоны могут храниться в разных раздачах. На экране у каждой серии один источник.
+  function sheetSeasons(it, currentKey) {
+    var seasons = new Map();
+    catalogGroupOf(it).forEach(function (source) {
+      entriesOf(source).forEach(function (entry) {
+        var season = seasons.get(entry.season);
+        if (!season) { season = new Map(); seasons.set(entry.season, season); }
+        var key = entry.title ? normTitle(entry.title) : entry.episode;
+        if (!season.has(key) || keyOf(source, entry) === currentKey) {
+          season.set(key, Object.assign({ it: source }, entry));
+        }
+      });
+    });
+    return Array.from(seasons, function (pair) {
+      return { season: pair[0], items: Array.from(pair[1].values()).sort(function (a, b) { return a.episode - b.episode; }) };
+    }).sort(function (a, b) { return a.season - b.season; });
+  }
+
   function viewSheet() {
-    var sh = S.sheet, it = sh.versions[sh.v], host = isHost(), entries = entriesOf(it), series = it.playable.kind === 'series';
+    var sh = S.sheet, it = sh.it, host = isHost(), series = it.playable.kind === 'series';
     var mine = onShelf(it);
-    var seasons = [];
-    entries.forEach(function (e) { if (e.season != null && seasons.indexOf(e.season) < 0) seasons.push(e.season); });
     var curKey = S.room.file ? S.room.file.key : '';
-    if (sh.season == null || seasons.indexOf(sh.season) < 0) {
-      var cur = resolve(curKey);
-      sh.season = cur && cur.it === it && cur.entry.season != null ? cur.entry.season : seasons[0];
+    var seasons = series ? sheetSeasons(it, curKey) : [];
+    var selectedSeason = seasons.find(function (s) { return s.season === sh.season; });
+    if (!selectedSeason && seasons.length) {
+      selectedSeason = seasons.find(function (s) {
+        return s.items.some(function (e) { return keyOf(e.it, e) === curKey; });
+      }) || seasons[0];
+      sh.season = selectedSeason.season;
     }
-    var shownEntries = seasons.length > 1 ? entries.filter(function (e) { return e.season === sh.season; }) : entries;
     var d = sh.det || {}, mt = posters.meta(it) || {}, name = titleOf(it);
     var poster = h('div', { class: 'sheet-poster' + (sh.random ? ' rolled' : '') });
     posterInto(poster, it);
@@ -2006,9 +2034,9 @@
     var facts = [h('span', { class: 'tag' + (series ? '' : ' lamp'), text: typeLabel(it) }),
       year ? h('span', { text: String(year) }) : null,
       d.runtime ? h('span', { text: runtimeText(d.runtime, series) }) : null,
-      series ? h('span', { text: model.seriesLine(it.playable) }) : null,
+      series ? h('span', { text: model.seriesLine({ seasons: seasons }) }) : null,
       rating ? h('span', { class: 'ai-rating' }, [icon('star'), rating.toFixed(1)]) : null];
-    var one = entries.length === 1 ? entries[0] : null, oneKey = one ? keyOf(it, one) : '';
+    var one = isMovie(it) ? entriesOf(it)[0] : null, oneKey = one ? keyOf(it, one) : '';
     var oneIn = one && inCandidates(it, oneKey);
     var busy = S.room.poll || S.room.spin;
     var kids = [
@@ -2021,6 +2049,7 @@
         h('p', { class: 'overview' + (d.overview ? '' : ' muted'), text: d.overview || 'Описания нет.' }),
         h('div', { class: 'row' }, [
           one && host && oneKey !== curKey ? btn('lamp', 'play', 'Включить в комнате', function () { putEntry(it, one); }) : null,
+          one && oneKey === curKey ? h('span', { class: 'tag lamp', text: 'Сейчас в комнате' }) : null,
           one && !busy && !oneIn ? btn('', 'vote', 'Предложить', function () { suggest(it, one); }) : null,
           oneIn ? h('span', { class: 'tag', text: 'В списке' }) : null,
           btn(mine ? 'blue' : '', 'bookmark', mine ? 'Из моей медиатеки' : 'В мою медиатеку', function () { toggleMine(it); }),
@@ -2028,40 +2057,22 @@
         ])
       ]), btn('icon close', 'close', null, close, { title: 'Закрыть' })])
     ];
-    if (sh.versions.length > 1) {
-      kids.push(h('div', { class: 'h', text: 'Версия' }));
-      kids.push(h('div', { class: 'chips' }, sh.versions.map(function (v, i) {
-        var edition = isMovie(v) && editionOf(v);
-        var line = [model.versionLine(v), edition && edition[2], model.formatBytes(v.m.size)].filter(Boolean).join(' · ');
-        return h('button', { class: 'chip' + (i === sh.v ? ' on' : ''), type: 'button', title: v.m.name,
-          on: { click: function () { if (sh.v !== i) loadSheetDetails(Object.assign({}, sh, { v: i, season: null })); } } }, [line]);
-      })));
-    }
-    kids.push(entries.length
-      ? h('div', { class: 'h', style: 'margin-top:6px', text: series ? 'Серии' : 'Файл' })
-      : h('div', { class: 'small muted', text: 'Нет доступных видеофайлов.' }));
+    if (selectedSeason) kids.push(h('div', { class: 'h', text: model.isCollection(it.playable, it.m) ? 'Фильмы' : 'Серии' }));
     if (seasons.length > 1) {
-      kids.push(h('div', { class: 'chips' }, seasons.map(function (s) {
+      kids.push(h('div', { class: 'chips' }, seasons.map(function (season) {
+        var s = season.season;
         return h('button', { class: 'chip' + (s === sh.season ? ' on' : ''), type: 'button', on: { click: function () { sh.season = s; render(); } } },
           [s === 0 ? 'Спецвыпуски' : 'Сезон ' + s]);
       })));
     }
-    kids.push(h('div', { class: 'files' }, shownEntries.map(function (e) {
-      var key = keyOf(it, e), current = key === curKey;
-      var inList = inCandidates(it, key);
-      // У фильма кнопки — выше, здесь сведения о файле
-      if (one) {
-        return h('div', { class: 'file' + (current ? ' current' : '') }, [
-          h('span', { class: 'fname', text: model.basename(e.file.path), title: e.file.path }),
-          h('span', { class: 'small muted', text: model.formatBytes(e.file.size) }),
-          current ? h('span', { class: 'tag lamp', text: 'Сейчас' }) : null
-        ]);
-      }
+    if (selectedSeason) kids.push(h('div', { class: 'files' }, selectedSeason.items.map(function (e) {
+      var key = keyOf(e.it, e), current = key === curKey;
+      var inList = inCandidates(e.it, key);
       return h('div', { class: 'file' + (current ? ' current' : '') }, [
-        h('span', { class: 'fname', text: series ? e.short : e.label, title: e.file.path }),
+        h('span', { class: 'fname', text: e.title || (e.season === 0 ? 'Спецвыпуск ' : 'Серия ') + e.episode }),
         current ? h('span', { class: 'tag lamp', text: 'Сейчас' }) : null,
-        !inList && !busy ? btn('small', 'vote', 'Предложить', function () { suggest(it, e); }) : inList ? h('span', { class: 'tag', text: 'В списке' }) : null,
-        host && !current ? btn('lamp small', 'play', 'Включить в комнате', function () { putEntry(it, e); }) : null
+        !inList && !busy ? btn('small', 'vote', 'Предложить', function () { suggest(e.it, e); }) : inList ? h('span', { class: 'tag', text: 'В списке' }) : null,
+        host && !current ? btn('lamp small', 'play', 'Включить в комнате', function () { putEntry(e.it, e); }) : null
       ]);
     })));
     return h('div', { class: 'scrim', on: { click: function (ev) { if (ev.target === ev.currentTarget) close(); } } }, [h('div', { class: 'sheet' }, kids)]);
@@ -2112,7 +2123,7 @@
       var row = h('div', { class: 'cand' + (mine ? ' mine' : '') + (isWin ? ' winner' : '') + (!landed && cands.indexOf(c) === lit ? ' lit' : ''), 'data-key': c.key }, [
         p ? h('div', { class: 'bar', style: 'width:' + (total ? Math.round(n / total * 100) : 0) + '%' }) : null,
         mini,
-        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? info.entry.label : c.name }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
+        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? info.entry.label : roomMediaName(c) || 'Фильм' }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
         p ? h('div', { class: 'votes', text: String(n) }) : null,
         isWin ? h('span', { class: 'win-badge' }, [icon('star'), 'Выпал']) : null,
         spin ? null : p ? btn(mine ? 'blue small' : 'small', 'vote', mine ? 'Ваш голос' : 'Голосую', function () { roomCall('vote', { key: c.key }); })
@@ -2125,7 +2136,7 @@
       var win = landed ? (resolve(reel.key) || null) : null;
       head = h('div', { class: 'row' }, [
         h('div', {}, landed
-          ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? win.entry.label : reel.name || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
+          ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? win.entry.label : roomMediaName(reel) || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
           : [h('div', { class: 'h', text: 'Рулетка' }), h('div', { class: 'muted', text: 'Крутим барабан… Выпавший фильм сразу включится в комнате.' })]),
         h('div', { class: 'spacer' }), muteButton(),
         host && !landed && r.spin ? btn('small', 'close', 'Отменить', function () { roomCall('roulette/cancel'); }, { title: 'Остановить барабан: фильм не включится' }) : null,
@@ -2244,7 +2255,7 @@
     reel.phase = 'win';
     sfx.win();
     var info = resolve(reel.key);
-    toast('Рулетка выбрала «' + (info ? info.entry.label : reel.name || 'фильм') + '» — включаем в комнате.');
+    toast('Рулетка выбрала «' + (info ? info.entry.label : roomMediaName(reel) || 'фильм') + '» — включаем в комнате.');
     render();
     var el = document.querySelector('.cand.winner');
     if (el) confetti(el.getBoundingClientRect());
