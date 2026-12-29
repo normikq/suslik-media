@@ -511,21 +511,19 @@ Sheet {
                     Grid {
                         visible: !m.standalone && m.kind !== 2
                         width: parent.width
-                        columns: width < 380 ? 1 : 2
+                        columns: width < 410 ? 1 : 2
                         topPadding: 8
                         spacing: 10
                         ShelfButton {
                             width: (parent.width - parent.spacing * (parent.columns - 1)) / parent.columns
-                            on: m.mine
                             text: m.mine ? Ui.tx("library.det_iz_moey_mediateki") : Ui.tx("library.det_v_moyu_mediateku")
-                            icon: "bookmark"; iconColor: m.mine ? d.controlAccent : "#c4cbd8"
+                            icon: "bookmark"; iconColor: m.mine ? Theme.accent : Theme.muted
                             onClicked: m.toggleMine()
                         }
                         ShelfButton {
                             width: (parent.width - parent.spacing * (parent.columns - 1)) / parent.columns
-                            on: m.favorite
-                            text: m.favorite ? Ui.tx("library.iz_izbrannogo") : Ui.tx("library.det_v_izbrannoe")
-                            icon: "heart"; iconColor: m.favorite ? "#FF6B8A" : "#C4CBD8"
+                            text: m.favorite ? Ui.tx("library.det_iz_izbrannogo") : Ui.tx("library.det_v_izbrannoe")
+                            icon: "heart"; filledIcon: m.favorite; iconColor: m.favorite ? "#EC7293" : Theme.muted
                             onClicked: m.toggleFavorite()
                         }
                     }
@@ -644,20 +642,34 @@ Sheet {
     component ShelfButton: Btn {
         id: sb
         property string text
-        property bool on: false
         property string icon
+        property bool filledIcon: false
         property color iconColor
         height: 40; hoverUp: 1
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Accessible.onPressAction: if (enabled_) clicked()
         Rectangle {
             anchors.fill: parent; radius: 10
-            color: sb.enabled_ && sb.hovered ? d.controlHover : sb.on ? "#1b2030" : "#171c28"
-            border.color: sb.on || sb.enabled_ && sb.hovered ? "#3d4359" : d.controlEdge
+            color: sb.enabled_ && sb.hovered ? d.controlHover : "#171B25"
+            border.color: sb.enabled_ && sb.hovered ? "#3D4359" : d.controlEdge
         }
         Row {
             anchors.centerIn: parent
-            spacing: 7
-            Icon { visible: !!name; name: sb.icon; filled: sb.on; size: 15; color: sb.enabled_ ? sb.iconColor : Theme.dim; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: sb.text; color: sb.enabled_ ? "white" : Theme.dim; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13 }
+            spacing: 8
+            Icon {
+                id: shelfIcon
+                visible: !!name; name: sb.icon; filled: sb.filledIcon; size: 17
+                color: sb.enabled_ ? sb.iconColor : Theme.dim
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                width: Math.min(implicitWidth, Math.max(0, sb.width - 24 - (shelfIcon.visible ? shelfIcon.width + parent.spacing : 0)))
+                elide: Text.ElideRight
+                text: sb.text; color: sb.enabled_ ? "#DBDFEA" : Theme.dim
+                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 14
+                anchors.verticalCenter: parent.verticalCenter
+            }
         }
     }
 

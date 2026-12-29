@@ -363,12 +363,14 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: v.mine ? Ui.tx("library.moi_filmy") : Ui.tx("library.moya_biblioteka_alldebrid")
                         color: Theme.text
-                        font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 24
+                        font.family: lp.viewMode === 1 ? Theme.onest : Theme.unbounded
+                        font.weight: lp.viewMode === 1 ? Font.DemiBold : Font.Medium
+                        font.pixelSize: lp.viewMode === 1 ? 28 : 24
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: lp.total
-                        color: Theme.accent
+                        color: lp.viewMode === 1 ? Theme.muted : Theme.accent
                         font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
                     }
                 }

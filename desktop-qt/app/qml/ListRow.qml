@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as C
 
 // Строка вида «Список» (LibraryView.kt: ListRow); правая кнопка — то же меню, что у плитки.
 Btn {
@@ -14,8 +15,8 @@ Btn {
     Rectangle {
         anchors.fill: parent
         radius: 12
-        color: row.hovered ? "#181B26" : "#141720"
-        border.color: row.hovered ? "#40485C" : "#242A38"
+        color: row.hovered ? "#191E2A" : "#141821"
+        border.color: row.hovered ? "#343B4C" : "#272D3B"
         Behavior on color { ColorAnimation { duration: 200 } }
     }
     Item {
@@ -32,53 +33,68 @@ Btn {
         }
     }
     Column {
-        anchors { left: thumb.right; leftMargin: 16; right: badge.left; rightMargin: 16; verticalCenter: parent.verticalCenter }
+        anchors { left: thumb.right; leftMargin: 16; right: badge.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
         Text { width: parent.width; elide: Text.ElideRight; text: row.t.title || ""; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 17 }
-        Text { topPadding: 2; text: row.t.subtitle || ""; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 14 }
-        Text { topPadding: 3; width: parent.width; elide: Text.ElideRight; text: row.t.specs1 || ""; color: "#C0C7D5"; font.family: Theme.onest; font.pixelSize: 13 }
+        Text { topPadding: 2; width: parent.width; elide: Text.ElideRight; text: row.t.subtitle || ""; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 14 }
+        Text { topPadding: 3; width: parent.width; elide: Text.ElideRight; text: row.t.specs1 || ""; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13 }
         Text { topPadding: 1; width: parent.width; elide: Text.ElideRight; text: row.t.specs2 || ""; color: "#7A8294"; font.family: Theme.onest; font.pixelSize: 12 }
     }
     Rectangle {
         id: badge
-        anchors { right: mineBtn.left; rightMargin: 16; verticalCenter: parent.verticalCenter }
-        width: bt.implicitWidth + 18; height: bt.implicitHeight + 8
+        visible: !row.t.ready && !!row.t.listStatus
+        anchors { right: actions.left; rightMargin: visible ? 12 : 0; verticalCenter: parent.verticalCenter }
+        width: visible ? Math.min(bt.implicitWidth + 18, row.width * 0.25) : 0
+        height: bt.implicitHeight + 8
         radius: 6; color: "#181B24"; border.color: "#2A3040"
-        Text { id: bt; anchors.centerIn: parent; text: row.t.listStatus || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12 }
+        Text { id: bt; anchors.centerIn: parent; width: Math.max(0, parent.width - 18); elide: Text.ElideRight; text: row.t.listStatus || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12 }
     }
-    Btn {
-        id: mineBtn
-        anchors { right: favBtn.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
-        width: 38; height: 38; hoverUp: 1.12
-        Icon { anchors.centerIn: parent; name: "bookmark"; filled: !!row.t.ownMine; size: 18; color: row.t.ownMine ? "#7FB2FF" : mineBtn.hovered ? "white" : Theme.muted }
-        onClicked: lib.setMine(row.t.id, !row.t.ownMine)
-    }
-    GlowButton {
-        id: favBtn
-        anchors { right: playBtn.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
-        Text { anchors.centerIn: parent; text: row.t.ownFavorite ? "★" : "☆"; color: row.t.ownFavorite || favBtn.hovered ? "white" : Theme.muted; font.pixelSize: 21 }
-        onClicked: lib.setFavorite(row.t.id, !row.t.ownFavorite)
-    }
-    GlowButton {
-        id: playBtn
-        anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
-        Icon { anchors.centerIn: parent; name: "play"; size: 20; color: playBtn.hovered ? "white" : "#C0C7D5" }
-        onClicked: if (row.t.canPlay) { Theme.fromContinue = false; row.page.open(row.t.id) }
+    Row {
+        id: actions
+        anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+        spacing: 12
+        ListAction {
+            icon: "bookmark"
+            selected: !!row.t.ownMine
+            label: Ui.tx(selected ? "library.det_iz_moey_mediateki" : "library.det_v_moyu_mediateku")
+            onClicked: lib.setMine(row.t.id, !row.t.ownMine)
+        }
+        ListAction {
+            icon: "star"
+            selected: !!row.t.ownFavorite
+            label: Ui.tx(selected ? "library.det_iz_izbrannogo" : "library.det_v_izbrannoe")
+            onClicked: lib.setFavorite(row.t.id, !row.t.ownFavorite)
+        }
+        ListAction {
+            icon: "play"
+            label: Ui.tx("library.smotret")
+            enabled_: !!row.t.canPlay
+            onClicked: { Theme.fromContinue = false; row.page.open(row.t.id) }
+        }
     }
 
-    // круглая кнопка без круга: белое свечение при наведении
-    component GlowButton: Btn {
-        id: g
-        width: 38; height: 38; hoverUp: 1.12
-        Repeater {
-            model: 4
-            Rectangle {
-                required property int index
-                anchors.centerIn: parent
-                width: 34 * (1 - index / 4); height: width; radius: width / 2
-                color: "white"
-                opacity: g.hovered ? [0.04, 0.07, 0.12, 0.2][index] : 0
-                Behavior on opacity { NumberAnimation { duration: 180 } }
-            }
+    component ListAction: Btn {
+        id: action
+        required property string icon
+        required property string label
+        property bool selected: false
+        width: 34; height: 34; hoverUp: 1
+        opacity: enabled_ ? 1 : 0.5
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.onPressAction: if (enabled_) clicked()
+        C.ToolTip.visible: hovered && enabled_
+        C.ToolTip.delay: 450
+        C.ToolTip.text: label
+        Rectangle {
+            anchors.fill: parent
+            radius: 8
+            color: action.selected ? "#2C2840" : action.hovered && action.enabled_ ? "#2A3040" : "#232938"
+            border.color: action.selected ? "#51486C" : action.hovered && action.enabled_ ? "#4A5369" : "#353D50"
+        }
+        Icon {
+            anchors.centerIn: parent
+            name: action.icon; filled: action.selected; size: 18
+            color: action.selected ? Theme.accentHover : action.hovered && action.enabled_ ? Theme.text : Theme.muted
         }
     }
 }
