@@ -79,10 +79,10 @@ function rawTid(name, keepYear = false) {
   return "raw:" + createHash("sha1").update(clean).digest("hex").slice(0, 12);
 }
 
-function fallbackTitle(name) {
+function fallbackTitle(name, keepYear = false) {
   if (typeof name !== "string" || !name.trim()) return null;
   const query = name.trim().slice(0, 300);
-  return cleanReleaseTitle(query).replace(/(?:\s+dub)+$/i, "") || query;
+  return cleanReleaseTitle(query, keepYear).replace(/(?:\s+dub)+$/i, "") || query;
 }
 
 function resolveTid(tid) {

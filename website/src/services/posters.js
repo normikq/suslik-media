@@ -168,10 +168,10 @@ function applyBannerImages(body, match, images) {
   if (logo) body.logo = `/api/poster/img/w500/${name(logo)}`;
 }
 
-async function addBannerExtras(body, match, rawQuery) {
+async function addBannerExtras(body, match, rawQuery, hero = true) {
   const base = `https://api.themoviedb.org/3/${match.media_type}/${match.id}`;
   const [images, details] = await Promise.all([
-    fetchBannerImages(base, match),
+    hero ? fetchBannerImages(base, match) : null,
     axios.get(base, { params: { api_key: config.TMDB_API_KEY, language: "ru-RU", append_to_response: "credits" }, timeout: 5000 }).then(r => r.data).catch(() => null)
   ]);
   applyBannerImages(body, match, images);
@@ -293,7 +293,7 @@ function heroByTid(tid, requestedSeason) {
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
 async function searchPoster(rawQuery, opts = {}) {
-  if (opts.collectionPart) return searchCollectionPart(rawQuery);
+  if (opts.collectionPart) return searchCollectionPart(rawQuery, { hero: Boolean(opts.hero) });
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], ...context } = posterIdentity(rawQuery, opts);
@@ -349,22 +349,28 @@ async function searchPoster(rawQuery, opts = {}) {
   }));
 }
 
-async function searchCollectionPart(query) {
-  const file = String(query || "").split(/[/\\]/).pop().slice(0, 300);
-  const title = fallbackTitle(file.replace(/^(?:0\d[ ._-]+|\d{1,2}[._-]\s*)(?=\p{L})/u, ""));
-  if (!title) return posterBody(null);
+async function searchCollectionPart(query, { hero }) {
+  const file = String(query || "").split(/[/\\]/).pop().slice(0, 300).trim();
+  const nameWithoutNumber = file.replace(/^(?:0\d[ ._-]+|\d{1,2}(?:\s*-\s*|[._]\s*))(?=\p{L})/u, "");
+  // Год ищем до параметров видео, чтобы числа в разрешении и битрейте не попали в запрос.
+  const quality = /(?<![\p{L}\p{N}])\d+(?:\s*[x×]\s*\d+|\s*(?:[pi]|[km]bps|[km]bit\/s)(?![\p{L}\p{N}]))/iu.exec(nameWithoutNumber);
+  const release = quality ? nameWithoutNumber.slice(0, quality.index) : nameWithoutNumber;
   const maxYear = new Date().getUTCFullYear() + 2;
-  const year = [...file.matchAll(/(?<=\D|^)(?:19|20)\d{2}(?!\d)/g)].map(match => match[0])
-    .findLast(value => Number(value) <= maxYear);
-  // Встречаются имена вроде «Зов джунглей Jumanji Welcome to the Jungle.2017».
-  const bilingual = /^(.*\p{Script=Cyrillic})[^\p{L}\p{N}]+(\p{Script=Latin}.*)$/u.exec(title);
-  const queries = bilingual ? [bilingual[2], bilingual[1], title] : [title];
+  const year = [...release.matchAll(/(?<![\p{L}\p{N}])(?:19|20)\d{2}(?![\p{L}\p{N}])/gu)]
+    .findLast(match => Number(match[0]) <= maxYear && /[\p{L}\p{N}]/u.test(release.slice(0, match.index)));
+  const title = fallbackTitle(year ? release.slice(0, year.index) : release, true);
+  if (!title) return posterBody(null);
+  // Для «Зов джунглей Jumanji Welcome to the Jungle» пробуем оба языка, а «Форсаж X» ищем целиком.
+  const bilingual = /^((?:(?!\p{Script=Latin}).)*\p{Script=Cyrillic}(?:\s+\d+)?)[^\p{L}\p{N}]+(\p{Script=Latin}.*)$/u.exec(title);
+  const queries = bilingual && !/\p{Script=Cyrillic}/u.test(bilingual[2])
+    && /\p{Script=Latin}[^\p{L}\p{N}]+\p{Script=Latin}/u.test(bilingual[2])
+    ? [bilingual[2], bilingual[1], title] : [title];
   for (const name of queries) {
-    const base = await searchBase(year ? name + " (" + year + ")" : name, "movie", true);
+    const base = await searchBase(year ? name + " (" + year[0] + ")" : name, "movie", true);
     if (!base.ref) continue;
-    const details = await cachedHero(base.ck, async () => {
+    const details = await cachedHero(hero ? base.ck : base.ck + "\0details", async () => {
       const body = { ...base.body };
-      await addBannerExtras(body, base.ref, name);
+      await addBannerExtras(body, base.ref, name, hero);
       return body;
     });
     return { ...details, title: base.body.title, title_ru: base.body.title_ru, original: base.body.original };

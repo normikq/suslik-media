@@ -317,10 +317,9 @@ internal fun roomPlayTarget(items: List<LibraryItem>, file: ru.suslikovanora.med
 }
 
 /** «Фильм 2 · Властелин колец: Две крепости» — which film of a collection the banner continues. */
-private fun filmSub(item: LibraryItem, file: MFile): String {
+internal fun filmSub(item: LibraryItem, file: MFile, title: String = collectionFileTitle(item.m, file, item.baseTitle)): String {
     val films = collectionFilms(item)
     val idx = films.indexOfFirst { it.file.path == file.path }
-    val title = collectionFileTitle(item.m, file, item.baseTitle)
     return if (films.size > 1 && idx >= 0) tr("library.film_p", "p" to (idx + 1)) + " · " + title else title
 }
 

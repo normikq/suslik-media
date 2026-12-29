@@ -488,8 +488,8 @@ void LibraryPage::rebuild() {
             const auto &item = *entry.item;
             const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
             auto &e = entry.map;
-            e[S("poster")] = m_lib->posterPath(continueItemPosterQueries(item, entry.target));
-            if (entry.collection && hero && !hero->poster.isEmpty()) e[S("poster")] = hero->poster;
+            e[S("poster")] = entry.collection && hero && !hero->poster.isEmpty()
+                ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, entry.target));
             e[S("backdrop")] = hero ? hero->backdrop : QString();
             e[S("logo")] = hero ? hero->logo : QString();
             e[S("overview")] = hero ? hero->overview : QString();

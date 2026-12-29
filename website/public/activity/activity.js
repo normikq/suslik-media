@@ -364,30 +364,32 @@
 
   var collectionParts = new Map(), partQueue = [], partRequests = 0, partRender = 0;
   function loadCollectionParts() {
-    while (partRequests < 3 && partQueue.length) {
-      const part = partQueue.shift();
+    partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
       api('api/poster?part=1&q=' + encodeURIComponent(part.name)).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
-      }).catch(function () {}).finally(function () {
+      }).catch(function () {
+        collectionParts.delete(part.key);
+      }).finally(function () {
         partRequests--;
         loadCollectionParts();
       });
-    }
+    });
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
     var name = entry.file.name || model.basename(entry.file.path), key = name.toLowerCase();
     if (!collectionParts.has(key)) {
-      var part = { name: name, data: null };
+      var part = { key: key, name: name, data: null };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();
     }
     return collectionParts.get(key).data;
   }
-  function entryTitle(it, entry, part = collectionPart(it, entry)) {
+  function entryTitle(it, entry, part) {
+    if (part === undefined) part = collectionPart(it, entry);
     return (part && (part.title_ru || part.original)) || entry.label;
   }
 
@@ -997,7 +999,7 @@
   }
   function suggest(it, entry) {
     var key = keyOf(it, entry);
-    if (inCandidates(it, key)) { toast('«' + entry.label + '» уже в списке.'); return; }
+    if (inCandidates(it, key)) { toast('«' + entryTitle(it, entry) + '» уже в списке.'); return; }
     var file = { key: key, name: entryTitle(it, entry) };
     var cid = canonicalOf(it);
     if (cid) {
@@ -2131,9 +2133,10 @@
     if (selectedSeason) kids.push(h('div', { class: 'files' }, selectedSeason.items.map(function (e) {
       var key = keyOf(e.it, e), current = key === curKey;
       var inList = inCandidates(e.it, key);
-      var part = e.title && collectionPart(e.it, e);
+      var part = collection ? collectionPart(e.it, e) : null;
+      var title = (collection || e.title) ? entryTitle(e.it, e, part) : '';
       return h('div', { class: 'file' + (current ? ' current' : '') }, [
-        h('span', { class: 'fname', text: e.title ? entryTitle(e.it, e, part) : (e.season === 0 ? 'Спецвыпуск ' : 'Серия ') + e.episode }),
+        h('span', { class: 'fname', text: title || (e.season === 0 ? 'Спецвыпуск ' : 'Серия ') + e.episode }),
         part && part.runtime > 0 ? h('span', { class: 'small muted', text: runtimeText(part.runtime, false) }) : null,
         current ? h('span', { class: 'tag lamp', text: 'Сейчас' }) : null,
         !inList && !busy ? btn('small', 'vote', 'Предложить', function () { suggest(e.it, e); }) : inList ? h('span', { class: 'tag', text: 'В списке' }) : null,
@@ -2201,7 +2204,7 @@
       var win = landed ? (resolve(reel.key) || null) : null;
       head = h('div', { class: 'poll-head' }, [
         h('div', {}, landed
-          ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? win.entry.label : roomMediaName(reel) || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
+          ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? entryTitle(win.it, win.entry) : roomMediaName(reel) || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
           : [h('div', { class: 'h', text: 'Рулетка' }), h('div', { class: 'muted', text: 'Крутим барабан… Выпавший фильм сразу включится в комнате.' })]),
         h('div', { class: 'row poll-tools' }, [
           muteButton(),

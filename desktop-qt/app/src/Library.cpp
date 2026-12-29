@@ -36,6 +36,14 @@ constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aitit
 
 QString S(const char *s) { return QString::fromUtf8(s); }
 
+QString collectionHeroQuery(const MFile &file) {
+    return file.name.isEmpty() ? QFileInfo(file.path).fileName() : file.name;
+}
+
+QString collectionHeroKey(const QString &query, int season = 0) {
+    return S("part|%1|").arg(season) + query.toLower();
+}
+
 bool isTransient(const ApiResult &r) {
     return r.code == 502 || r.code == 503 || r.code == 504 ||
            r.error.kind == ApiError::Kind::Timeout || r.error.kind == ApiError::Kind::Network;
@@ -1067,13 +1075,14 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     const bool series = item.playable.isSeries() && !collection;
     const QString tid = !collection && !collectionFile && isTmdbTid(item.m.tid) ? item.m.tid : QString();
     const QStringList queries = !tid.isEmpty() ? QStringList{} : series ? seriesHeroQueries(item)
-        : collectionFile ? QStringList{collectionFile->name.isEmpty() ? QFileInfo(collectionFile->path).fileName() : collectionFile->name}
+        : collectionFile ? QStringList{collectionHeroQuery(*collectionFile)}
         : item.posterQueries;
     if (queries.isEmpty() && tid.isEmpty()) return std::nullopt;
     const int heroSeason = tid.isEmpty() || tid.startsWith(QLatin1String("tmdb:tv:")) ? season : 0;
     // Keep exact metadata separate from text lookups for same-named releases.
     const QString key = !tid.isEmpty() ? S("id:") + tid + S("|s") + QString::number(heroSeason)
-        : (collectionFile ? S("part") : QString::number(series)) + S("|") + QString::number(season) + S("|")
+        : collectionFile ? collectionHeroKey(queries.first(), season)
+        : QString::number(series) + S("|") + QString::number(season) + S("|")
             + queries.join(QChar(0x1f)).toLower();
     if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
     if (const auto stored = m_heroIndex.get(key)) {
@@ -1132,7 +1141,13 @@ QVariantList Library::roomChoices() const {
         const int year = collection ? 0 : yearOf(entry).toInt();
         auto append = [&](const MFile &file, const QString &name, const QString &canonicalId) {
             if (file.path.isEmpty()) return;
-            QVariantMap choice{{S("key"), watchKey(entry.m.id, file)}, {S("name"), name}, {S("file"), file.name}};
+            std::optional<Hero> hero;
+            if (collection) {
+                const auto hit = m_heroes.constFind(collectionHeroKey(collectionHeroQuery(file)));
+                if (hit != m_heroes.cend()) hero = *hit;
+            }
+            const QString choiceName = collection ? collectionTitle(entry, file, hero) : name;
+            QVariantMap choice{{S("key"), watchKey(entry.m.id, file)}, {S("name"), choiceName}, {S("file"), file.name}};
             if (!collection && !canonicalId.isEmpty()) choice.insert(S("canonical_id"), canonicalId);
             QString filePoster = poster;
             int fileYear = year;

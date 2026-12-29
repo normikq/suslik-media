@@ -129,7 +129,8 @@ private:
     core::PartyFileRef roomFile(const core::MFile &file) const;
     QString roomTitle(const core::MFile &file) const;
     QList<core::Episode> filmList() const;
-    std::pair<QString, QString> filmInfo(const core::Episode &ep, int index) const;
+    struct FilmInfo { QString title, details, poster; };
+    FilmInfo filmInfo(const core::Episode &ep, int index) const;
     QList<core::MFile> queueFiles() const;
     Presence presenceOf(const core::MFile &f) const;
     std::optional<MarkerQuery> markerQueryOf(const core::MFile &f) const;

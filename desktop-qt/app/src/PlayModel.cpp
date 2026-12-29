@@ -173,7 +173,7 @@ void PlayModel::setEpisodeIndex(int i) {
     fetch();
 }
 
-std::pair<QString, QString> PlayModel::filmInfo(const Episode &ep, int index) const {
+PlayModel::FilmInfo PlayModel::filmInfo(const Episode &ep, int index) const {
     const LibraryItem *it = item();
     const auto hero = it ? m_lib->heroFor(*it, 0, &ep.file) : std::nullopt;
     QString title = it ? Library::collectionTitle(*it, ep.file, hero) : cleanCollectionFilmTitle(fileName(ep.file));
@@ -186,7 +186,7 @@ std::pair<QString, QString> PlayModel::filmInfo(const Episode &ep, int index) co
     if (hero && !hero->year.isEmpty()) details << hero->year;
     else if (year) details << num(*year);
     if (duration > 0) details << clockText(duration);
-    return {title, details.join(S(" • "))};
+    return {title, details.join(S(" • ")), hero ? hero->poster : QString()};
 }
 
 QString PlayModel::currentTitle() const {
@@ -197,7 +197,7 @@ QString PlayModel::currentTitle() const {
         const auto films = filmList();
         if (films.isEmpty()) return base;
         const int i = std::clamp(m_film, 0, int(films.size()) - 1);
-        return filmInfo(films[i], i).first;
+        return filmInfo(films[i], i).title;
     }
     // раздачу удалили или пересобрали (m_series — от прошлого load): привязки окна пересчитываются и после этого
     if (m_series && it && !it->playable.seasons.isEmpty()) {
@@ -296,11 +296,9 @@ QString PlayModel::collectionHint() const {
 QVariantList PlayModel::films() const {
     QVariantList out;
     const auto list = filmList();
-    const auto *it = item();
     for (int i = 0; i < list.size(); ++i) {
-        const auto [title, details] = filmInfo(list[i], i);
-        const auto hero = it ? m_lib->heroFor(*it, 0, &list[i].file) : std::nullopt;
-        out << QVariantMap{{S("title"), title}, {S("details"), details}, {S("poster"), hero ? hero->poster : QString()}};
+        const auto [title, details, poster] = filmInfo(list[i], i);
+        out << QVariantMap{{S("title"), title}, {S("details"), details}, {S("poster"), poster}};
     }
     return out;
 }
@@ -525,7 +523,7 @@ Presence PlayModel::presenceOf(const MFile &f) const {
         const auto films = filmList();
         for (int i = 0; i < films.size(); ++i)
             if (films[i].file.path == f.path) {
-                const QString t = filmInfo(films[i], i).first;
+                const QString t = filmInfo(films[i], i).title;
                 return {t.trimmed().isEmpty() ? base : t, std::nullopt};
             }
         return {base, std::nullopt};

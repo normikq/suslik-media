@@ -95,7 +95,7 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
     }
     LaunchedEffect(e.item.m.id, e.target.file.path) {
         if (hero?.hasCurrentSchema != true) {
-            hero = if (collection) store.collectionHero(e.target.file) else store.hero(queries, heroSeason)
+            (if (collection) store.collectionHero(e.target.file) else store.hero(queries, heroSeason))?.let { hero = it }
         }
     }
 
@@ -173,7 +173,12 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
             }
             Column {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(episodeSub(e) ?: if (collection) hero?.collectionTitle ?: e.sub else e.sub,
+                    val collectionSub = if (collection) hero?.collectionTitle?.let { title ->
+                        val next = tr("library.dalshe")
+                        val prefix = if (e.sub.startsWith(next)) next else ""
+                        prefix + filmSub(e.item, e.target.file, title)
+                    } else null
+                    Text(if (collection) collectionSub ?: e.sub else episodeSub(e) ?: e.sub,
                         color = Color(0xFFC3C9D6), fontFamily = Onest, fontSize = 12.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     timeLeft(e)?.let { Text(it, color = Color(0xFF8E96A8), fontFamily = Onest, fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
