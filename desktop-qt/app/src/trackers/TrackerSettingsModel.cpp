@@ -41,10 +41,10 @@ QByteArray readFirefoxCookieDb(const QString &file, QString *error) {
     return bytes;
 }
 
-std::optional<QString> firefoxCookies(const QString &file, QString *error) {
+std::optional<QString> firefoxCookies(const QString &file, const QString &baseUrl, QString *error) {
     const QByteArray bytes = readFirefoxCookieDb(file, error);
     if (bytes.isEmpty()) return std::nullopt;
-    return RuTracker::extractFirefoxCookies(bytes, S("rutracker"), error);
+    return RuTracker::extractFirefoxCookies(bytes, RuTracker::cookieDomain(baseUrl), error);
 }
 
 std::optional<QString> firefoxKinozalCookies(const QString &file, const QString &baseUrl, QString *error) {
@@ -192,7 +192,7 @@ void TrackerSettingsModel::capture() {
     }
     if (target.type == BrowserType::FIREFOX) {
         QString err;
-        const auto c = firefoxCookies(target.cookieFile, &err);
+        const auto c = firefoxCookies(target.cookieFile, rtUrl, &err);
         m_busy = false;
         if (c) captured(target.type, *c);
         else {

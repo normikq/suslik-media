@@ -693,14 +693,19 @@ public:
         Tab tab(this, port);
         if (!tab.ok) return {false, S("Не удалось подключиться к браузеру"), {}};
         setCookies(tab, baseUrl, cookies, true);
-        tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/forum/index.php")}});
+        const auto nr = tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/forum/index.php")}}, 10000);
+        QString navNote = nr ? nr->value(S("result")).toObject().value(S("errorText")).toString() : S("nav-timeout");
+        if (navNote.isEmpty()) navNote = S("ok");
         static const QString js = S("(() => { "
+            "if (location.protocol === 'chrome-error:') return '__NETERR__'; "
             "const u = document.querySelector('#logged-in-username, .logged-in-username, a[href*=\"mode=viewprofile\"] b'); "
             "if (u && u.innerText.trim()) return 'USER:' + u.innerText.trim(); "
             "if (document.querySelector('input[name=\"login_username\"]')) return '__LOGIN__'; "
-            "if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*=\"challenges.cloudflare.com\"]')) return '__CF__'; "
+            "if (/just a moment|один момент|attention required|access denied|sorry, you have been blocked|подождите/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, #cf-wrapper, #cf-error-details, iframe[src*=\"challenges.cloudflare.com\"]')) return '__CF__'; "
             "return ''; })()");
+        QString last;
         for (int i = 0; i < 28 && !aborting; ++i) {
+            if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) break;
             sleepMs(500);
             const QString v = evalString(tab.cdp, js);
             if (v.startsWith(S("USER:"))) {
@@ -709,8 +714,19 @@ public:
                     updated = RuTracker::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl).value_or(QString());
                 return {true, v.mid(5).trimmed(), updated};
             }
-            if (v == S("__LOGIN__")) return {false, S("Сессия не принята (обновите bb_session в %1)").arg(BrowserBridge::activeBrowserName()), {}};
+            if (v == S("__LOGIN__")) {
+                PlayerLog::write(S("[trackers] rutracker check: session rejected (%1)").arg(pageSummary(tab.cdp)));
+                return {false, S("Сессия не принята (обновите bb_session в %1)").arg(BrowserBridge::activeBrowserName()), {}};
+            }
+            if (v == S("__NETERR__")) {
+                PlayerLog::write(S("[trackers] rutracker check: browser network error (%1)").arg(pageSummary(tab.cdp)));
+                return {false, S("Не удалось открыть сайт через браузер (таймаут/ошибка сети)"), {}};
+            }
+            if (!v.isEmpty()) last = v;
         }
+        PlayerLog::write(S("[trackers] rutracker check: failed (nav=%1, last=%2, %3)")
+                             .arg(navNote, last.isEmpty() ? S("empty") : last, pageSummary(tab.cdp)));
+        if (last == S("__CF__")) return {false, S("Cloudflare не пропустил проверку — попробуйте позже"), {}};
         return {false, S("Не удалось проверить авторизацию (таймаут ответа)"), {}};
     }
 
@@ -752,10 +768,23 @@ public:
         const QString exe = Browsers::executable(type);
         const QString name = Browsers::displayName(type);
         if (exe.isEmpty()) return {false, tx(S("trackers.browser_not_found"), {{"browser", name}})};
-        if (const auto have = existing(type, baseUrl); have && have->contains(S("bb_session"))) {
-            PlayerLog::write(S("[trackers] login() found valid existing cookies in profile"));
+        auto sessionOf = [](const QString &cookieHeader) -> QString {
+            for (const auto &[k, v] : RuTracker::parseCookieMap(cookieHeader))
+                if (k == S("bb_session")) return v;
+            return {};
+        };
+        QString revokedSession;
+        if (const auto have = existing(type, baseUrl); have && !sessionOf(*have).isEmpty()) {
+            const BrowserType prevType = BrowserBridge::preferredType();
             BrowserBridge::setPreferredType(type);
-            return {true, *have};
+            const auto chk = check(baseUrl, RuTracker::parseCookieMap(*have));
+            if (chk.ok) {
+                PlayerLog::write(S("[trackers] login() verified existing cookies in profile"));
+                return {true, chk.cookie.isEmpty() ? *have : chk.cookie};
+            }
+            BrowserBridge::setPreferredType(prevType);
+            revokedSession = sessionOf(*have);
+            PlayerLog::write(S("[trackers] login() existing cookies rejected by server, opening login page"));
         }
         stopInternal(); // фоновый браузер держит профиль
         sleepMs(300);   // даём ОС гарантированно освободить файловые блокировки SingletonLock профиля
@@ -809,7 +838,8 @@ public:
             const auto r = cdp.send(S("Storage.getCookies"), {});
             if (!r) continue;
             const auto header = RuTracker::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
-            if (header && header->contains(S("bb_session"))) {
+            const QString newSession = header ? sessionOf(*header) : QString();
+            if (header && !newSession.isEmpty() && newSession != revokedSession) {
                 PlayerLog::write(S("[trackers] visible %1 login successful (cookie %2 chars)").arg(name).arg(header->size())); // сами cookie в журнал не пишем
                 status(tx(S("trackers.browser_login_success")));
                 BrowserBridge::setPreferredType(type);
