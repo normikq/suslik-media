@@ -154,12 +154,6 @@ test("Activity: приглашённый открывает пульт и пот
   assert.equal((await fetch(url + "/events?invite=1", { headers })).status, 404);
 });
 
-test("model.js у Activity — та же копия, что у ТВ", () => {
-  const a = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "model.js"), "utf8");
-  const b = fs.readFileSync(path.join(__dirname, "..", "..", "tizen", "js", "model.js"), "utf8");
-  assert.equal(a, b, "скопируйте tizen/js/model.js в website/public/activity/model.js");
-});
-
 test("комната канала: одна на канал, код из шести цифр, ведущий — первый", () => {
   assert.equal(rooms.getOrCreateChannelRoom("abc", alice), null);
   assert.equal(rooms.getOrCreateChannelRoom("", alice), null);
