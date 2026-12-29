@@ -130,6 +130,43 @@ private slots:
         Store::setDirectory(directory.path());
     }
 
+    void movieHeadingUsesTmdbTitlesBeforeReleaseName() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        const QString russian = QStringLiteral("Русское название");
+        const QString original = QStringLiteral("Original title");
+        const QString release = QStringLiteral("Release title");
+        const QString path = release + QStringLiteral(".mkv");
+        f.server.respond = [responses, russian, original, release, path](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (int id = 101; id <= 103; ++id) {
+                    const QJsonObject file{{"type", "file"}, {"path", path}, {"name", path},
+                        {"size", 600000000}, {"sourceLink", link(1, id)}};
+                    magnets.append(QJsonObject{{"id", id}, {"name", release}, {"statusCode", 4},
+                        {"tid", QStringLiteral("tmdb:movie:%1").arg(id)}, {"files", QJsonArray{file}}});
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path.startsWith("/api/poster?hero=1")) {
+                const QUrlQuery query(QUrl::fromEncoded(req.path));
+                const QString tid = query.queryItemValue(QStringLiteral("tid"), QUrl::FullyDecoded);
+                const int id = tid.section(QLatin1Char(':'), -1).toInt();
+                return json({{"tid", tid}, {"overview", "Description"}, {"title", "Search title"},
+                    {"title_ru", id == 101 ? russian : QString()}, {"original", id < 103 ? original : QString()}});
+            }
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(103));
+
+        for (const int id : {101, 102, 103}) {
+            f.play.load(id, path);
+            QTRY_COMPARE(f.play.overview(), QStringLiteral("Description"));
+            const QString expected = id == 101 ? russian : id == 102 ? original : release;
+            QCOMPARE(f.play.heading(), expected);
+        }
+    }
+
     void ratingPromptAfterPlayback_data() {
         QTest::addColumn<qint64>("position");
         QTest::addColumn<int>("playedSeconds");

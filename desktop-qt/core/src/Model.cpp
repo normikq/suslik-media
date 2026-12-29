@@ -812,11 +812,12 @@ QString statusRu(const Magnet &m) {
     return m.status;
 }
 
-QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf) {
+QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf,
+                  const QString &originalTitle) {
     if (item.m.acceptedAi() || isCollection(item.playable, &item.m)) return item.baseTitle;
     for (const QString &q : item.posterQueries)
         if (auto t = ruTitleOf(q.toLower()); t && !isBlank(*t)) return *t;
-    return item.baseTitle;
+    return originalTitle.isEmpty() ? item.baseTitle : originalTitle;
 }
 
 QString episodeLabel(const QString &base, const Season &s, const Episode &e) {

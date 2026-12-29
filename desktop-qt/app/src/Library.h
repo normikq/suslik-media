@@ -109,7 +109,7 @@ public:
     // ---- категории и подписи ----
     Category category(const LibraryItem &item) const;
     QString typeLabel(const LibraryItem &item) const;
-    QString titleOf(const LibraryItem &item) const;
+    QString titleOf(const LibraryItem &item, const QString &originalTitle = {}) const;
     bool isCartoon(const LibraryItem &item) const;
     bool isAnime(const LibraryItem &item) const;
     /// Отметки для постера: от сервера (ffprobe), а пока он не ответил — по именам.
@@ -140,6 +140,7 @@ public:
     /// «Продолжить просмотр»: широкий кадр, описание, год, оценка, логотип названия.
     struct Hero {
         QString backdrop, overview, year, logo, title, poster;
+        QString russianTitle, originalTitle;
         double rating = 0;
         QVariantMap details;
     };

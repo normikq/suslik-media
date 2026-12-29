@@ -756,11 +756,11 @@ QString Library::typeLabel(const LibraryItem &item) const {
     }
 }
 
-QString Library::titleOf(const LibraryItem &item) const {
+QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) const {
     return tileTitle(item, [this](const QString &q) -> std::optional<QString> {
         const auto it = m_ruTitles.constFind(q);
         return it == m_ruTitles.cend() ? std::nullopt : std::optional<QString>(*it);
-    });
+    }, originalTitle);
 }
 
 QStringList Library::tagsOf(const LibraryItem &item) const {
@@ -1076,13 +1076,17 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.overview = j.value(S("overview")).toString();
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
+            h.russianTitle = j.value(S("title_ru")).toString();
+            h.originalTitle = j.value(S("original")).toString();
             h.rating = j.value(S("rating")).toDouble();
             h.details = j.value(S("details")).toObject().toVariantMap();
-            if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty() || h.rating > 0) {
+            if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty()
+                || !h.russianTitle.isEmpty() || !h.originalTitle.isEmpty() || h.rating > 0) {
                 m_heroes.insert(key, h);
                 // Keep the existing artwork visible while upgrading an older cached record.
                 const auto details = j.value(S("details")).toObject();
-                const bool complete = details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
+                const bool complete = j.contains(S("title_ru")) && j.contains(S("original"))
+                    && details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
                     && details.value(S("cast")).isString() && details.value(S("country")).isString()
                     && details.value(S("directors")).isString();
                 if (!complete && !m_heroAsked.contains(key)) {
@@ -1216,14 +1220,18 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         for (const auto field : {"cast", "country", "directors", "creators", "runtime", "genres", "details_version"})
             h.details.insert(S(field), r.json.value(S(field)).toVariant());
         h.title = r.json.value(S("title")).toString();
-        if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty() && h.rating <= 0) {
+        h.russianTitle = r.json.value(S("title_ru")).toString().trimmed();
+        h.originalTitle = r.json.value(S("original")).toString().trimmed();
+        if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty()
+            && h.russianTitle.isEmpty() && h.originalTitle.isEmpty() && h.rating <= 0) {
             tryNextQuery();
             return;
         }
         if (tid.isEmpty() && !r.json.value(S("title_ru")).toString().trimmed().isEmpty()) recordTitle(q.toLower(), r.json);
         m_heroes.insert(key, h);
         const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
-                                {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating}};
+                                {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},
+                                {S("title_ru"), h.russianTitle}, {S("original"), h.originalTitle}};
         m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
         emit heroReady();
     });

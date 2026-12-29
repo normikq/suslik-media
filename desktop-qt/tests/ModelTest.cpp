@@ -583,7 +583,13 @@ private slots:
         for (const QString &status : {S("suggested"), S("rejected"), S("none")}) {
             const LibraryItem item = prepareItems(parseLibrary(aiLibrary(status)))[1];
             const QString q = item.posterQueries.first().toLower();
-            QCOMPARE(tileTitle(item, [&](const QString &x) -> std::optional<QString> { if (x == q) return S("Русское"); return std::nullopt; }), S("Русское"));
+            const auto russian = [&](const QString &x) -> std::optional<QString> {
+                if (x == q) return S("Русское");
+                return std::nullopt;
+            };
+            const auto missing = [](const QString &) -> std::optional<QString> { return std::nullopt; };
+            QCOMPARE(tileTitle(item, russian, S("Original")), S("Русское"));
+            QCOMPARE(tileTitle(item, missing, S("Original")), S("Original"));
             QCOMPARE(tileTitle(item, [](const QString &) -> std::optional<QString> { return S(""); }), item.baseTitle);
         }
         const LibraryItem accepted = prepareItems(parseLibrary(aiLibrary(S("accepted"))))[1];

@@ -169,7 +169,8 @@ QString cleanTitle(const QString &value);
 QString titleKey(const QString &baseTitle);
 QString formatBytes(qint64 value);
 QString statusRu(const Magnet &m);
-QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf);
+QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf,
+                  const QString &originalTitle = {});
 QString episodeLabel(const QString &base, const Season &s, const Episode &e);
 std::optional<Season> watchedSeason(const LibraryItem &item, const QString &path);
 QList<LibraryItem> prepareItems(const QList<Magnet> &list);
