@@ -365,14 +365,6 @@ Column {
                         wrapMode: Text.Wrap
                         font.family: Theme.onest; font.pixelSize: 13
                     }
-                    Label {
-                        visible: film.hasFilm && !!text
-                        width: parent.width
-                        text: party.currentWatchNotes
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: Theme.lamp; font.pixelSize: 13
-                    }
                     Flow {
                         visible: film.hasFilm || party.isHost
                         width: parent.width
@@ -614,12 +606,6 @@ Column {
                                     visible: !!text
                                     wrapMode: Text.Wrap; maximumLineCount: 2
                                     text: entry.modelData.addedBy ? Ui.tx("party.room_added", { name: entry.modelData.addedBy }) : ""
-                                }
-                                Label {
-                                    width: parent.width; visible: !!text
-                                    text: entry.modelData.watchNotes
-                                    textFormat: Text.PlainText
-                                    color: Theme.lamp; font.pixelSize: 13; wrapMode: Text.Wrap
                                 }
                             }
                         }
