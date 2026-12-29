@@ -357,17 +357,28 @@ void Library::logout() {
     m_sync.setUserId(std::nullopt);
     cancelDeviceAuth();
     QFile::remove(AppDir::file(S("library.json")));
+    m_refreshQueued = false;
+    m_refreshWaiters.clear();
+    m_queuedRefreshWaiters.clear();
     setAuth(0);
     bump();
 }
 
 void Library::refreshThen(std::function<void()> done) {
+    if (m_loading) {
+        m_queuedRefreshWaiters.push_back(std::move(done));
+        m_refreshQueued = true;
+        return;
+    }
     m_refreshWaiters.push_back(std::move(done));
     refresh();
 }
 
 void Library::refresh() {
-    if (m_loading) return;
+    if (m_loading) {
+        m_refreshQueued = true;
+        return;
+    }
     if (m_auth == -1) {
         const bool hasSnapshot = !m_items.isEmpty();
         if (!hasSnapshot) {
@@ -413,7 +424,18 @@ void Library::loadLibrary() {
         // кто ждал свежего списка — после этого ответа (как бы он ни кончился)
         struct Notify {
             Library *l;
-            ~Notify() { l->notifyRefreshWaiters(); }
+            ~Notify() {
+                l->notifyRefreshWaiters();
+                if (!l->m_refreshQueued) return;
+                l->m_refreshQueued = false;
+                if (l->m_auth == 0) {
+                    l->m_queuedRefreshWaiters.clear();
+                    return;
+                }
+                for (auto &w : l->m_queuedRefreshWaiters) l->m_refreshWaiters.push_back(std::move(w));
+                l->m_queuedRefreshWaiters.clear();
+                if (!l->m_loading) l->loadLibrary();
+            }
         } notify{this};
         if (m_auth == 0) return;
         if (!r.ok()) {
@@ -559,12 +581,21 @@ void Library::remove(qint64 id) {
     const QString path = S("/api/magnets/%1/%2").arg(id).arg(it->m.downloading() ? S("cancel") : S("delete"));
     m_api.post(path, {}, [this, id](const ApiResult &r) {
         if (!r.ok()) { emit actionFailed(ApiClient::describe(r.error)); return; }
-        m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
+        noteMagnetRemoved(id);
+    });
+}
+
+void Library::noteMagnetRemoved(qint64 id) {
+    if (id <= 0) return;
+    const auto oldSize = m_items.size();
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
+    const bool removed = m_items.size() != oldSize;
+    if (removed) {
         m_sameEditionGroups.reset();
         m_allMovieEditionGroups.reset();
-        emit magnetRemoved(id);
-        bump();
-    });
+    }
+    emit magnetRemoved(id);
+    if (removed) bump();
 }
 
 // ---- ИИ ----

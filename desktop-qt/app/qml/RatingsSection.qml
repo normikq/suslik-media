@@ -244,8 +244,9 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 240
         bottomMargin: 40
-        cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 164)))
-        cellHeight: Math.round(Math.min(200, cellWidth - 14) * 1.5) + 77
+        readonly property real posterWidth: Math.max(0, Math.min(220, cellWidth - 16))
+        cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 208)))
+        cellHeight: Math.ceil(posterWidth * 1.5) + 82
         model: ratingsModel.discordAccount ? view.entries : []
 
         delegate: Item {
@@ -254,12 +255,13 @@ Item {
             width: grid.cellWidth
             height: grid.cellHeight
             readonly property var entry: modelData
-            readonly property var friends: entry.friendsRating
+            readonly property var otherRatings: entry.friendsRating
+            readonly property bool hasOtherRatings: (otherRatings?.count ?? 0) > 0
 
             Btn {
                 id: openTile
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(200, parent.width - 14)
+                width: grid.posterWidth
                 height: width * 1.5
                 hoverUp: 1
                 Accessible.name: tile.entry.title
@@ -302,58 +304,84 @@ Item {
             }
 
             Column {
-                anchors { top: openTile.bottom; topMargin: 6; left: openTile.left; right: openTile.right }
-                spacing: 4
+                anchors { top: openTile.bottom; topMargin: 10; left: openTile.left; right: openTile.right }
+                spacing: 7
                 Row {
                     width: parent.width
-                    spacing: tile.entry.year ? 6 : 0
+                    spacing: releaseYear.visible ? 10 : 0
                     Text {
-                        width: Math.max(0, parent.width - releaseYear.width - parent.spacing)
+                        width: Math.max(0, parent.width - (releaseYear.visible ? releaseYear.width + parent.spacing : 0))
                         text: tile.entry.title || ""
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: Theme.text
-                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14
+                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 17
+                        anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         id: releaseYear
+                        visible: Boolean(tile.entry.year)
                         text: tile.entry.year ? String(tile.entry.year) : ""
-                        color: Theme.muted
-                        font.family: Theme.onest; font.pixelSize: 12
+                        color: "#989CAA"
+                        font.family: Theme.onest; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
-                Row {
+                Item {
                     width: parent.width
-                    spacing: 6
+                    height: removeBtn.height
                     Item {
-                        width: parent.width - removeBtn.width - parent.spacing
-                        height: removeBtn.height
+                        anchors { left: parent.left; right: removeBtn.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                        height: parent.height
+                        Text {
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+                            visible: !tile.hasOtherRatings
+                            text: Ui.tx("mine_tabs.no_other_ratings")
+                            elide: Text.ElideRight
+                            color: "#858896"
+                            font.family: Theme.onest; font.pixelSize: 13
+                        }
                         Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(parent.width, friendsScore.implicitWidth + 12)
-                            height: 22
-                            radius: 5
-                            color: tile.friends?.count > 0 ? "#30263A" : "transparent"
+                            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                            visible: tile.hasOtherRatings
+                            width: Math.min(parent.width, otherScore.implicitWidth + ratingStar.width + 19)
+                            height: 26
+                            radius: 7
+                            border.color: "#493C43"
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: "#2B221A" }
+                                GradientStop { position: 1; color: "#251D2C" }
+                            }
+                            Icon {
+                                id: ratingStar
+                                anchors { left: parent.left; leftMargin: 7; verticalCenter: parent.verticalCenter }
+                                name: "star"; filled: true; size: 12; color: "#E6B45D"
+                            }
                             Text {
-                                id: friendsScore
-                                anchors { left: parent.left; right: parent.right; margins: 6; verticalCenter: parent.verticalCenter }
+                                id: otherScore
+                                anchors {
+                                    left: ratingStar.right; leftMargin: 5
+                                    right: parent.right; rightMargin: 7
+                                    verticalCenter: parent.verticalCenter
+                                }
                                 elide: Text.ElideRight
-                                text: tile.friends?.count > 0
-                                    ? Ui.tx("mine_tabs.friends_score", { avg: Number(tile.friends.avg).toFixed(1) })
-                                    : Ui.tx("mine_tabs.no_friends_scores")
-                                color: tile.friends?.count > 0 ? Theme.lamp : Theme.muted
-                                font.family: Theme.onest; font.pixelSize: 12
+                                text: tile.hasOtherRatings
+                                    ? Ui.tx("mine_tabs.other_ratings_average", { avg: Number(tile.otherRatings.avg).toFixed(1) })
+                                    : ""
+                                color: "#E6B45D"
+                                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
                             }
                         }
                     }
                     Btn {
                         id: removeBtn
+                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                         width: 28; height: 28
                         hoverUp: 1
                         Accessible.name: Ui.tx("mine_tabs.remove_score")
                         onClicked: ratingsModel.removeRating(tile.entry.tid)
-                        Icon { anchors.centerIn: parent; name: "close"; size: 13; color: removeBtn.hovered ? Theme.text : Theme.muted }
+                        Icon { anchors.centerIn: parent; name: "close"; size: 15; color: removeBtn.hovered ? Theme.text : "#989CAA" }
                     }
                 }
             }

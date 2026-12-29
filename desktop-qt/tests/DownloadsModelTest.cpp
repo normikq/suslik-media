@@ -1,0 +1,296 @@
+#include "DownloadsModel.h"
+#include "FakeServer.h"
+#include "Library.h"
+#include "LibraryPage.h"
+#include "suslik/core/ApiClient.h"
+#include "suslik/core/CloudSync.h"
+#include "suslik/core/Store.h"
+
+#include <QTemporaryDir>
+#include <QTest>
+#include <atomic>
+
+using namespace Qt::StringLiterals;
+using namespace suslik::app;
+using namespace suslik::core;
+using testutil::FakeServer;
+
+namespace {
+QByteArray jsonResponse(const QByteArray &body, const QByteArray &status = "200 OK") {
+    return "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+}
+} // namespace
+
+class DownloadsModelTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void finishedDownloadLeavesQueueAndAppearsInLibrary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<bool> finished{false};
+        FakeServer server;
+        server.respond = [&finished](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads") {
+                if (finished.load()) return FakeServer::Response{jsonResponse(R"({"downloads":[]})")};
+                return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":501,"name":"Test.Movie.2026.1080p","statusCode":1,"status":"Downloading","size":1000,"downloaded":500,"downloadSpeed":100,"seeders":5}]})")};
+            }
+            if (req.path == "/api/library") {
+                if (finished.load()) {
+                    return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":501,"name":"Test.Movie.2026.1080p","status":"Ready","statusCode":4,"size":1000,"downloaded":1000,"mine":true,"files":[{"path":"Test.Movie.2026.1080p.mkv","size":1000}]}]})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":501,"name":"Test.Movie.2026.1080p","status":"Downloading","statusCode":1,"size":1000,"downloaded":500,"mine":true,"files":[]}]})")};
+            }
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        LibraryPage page;
+        page.setLibrary(&lib);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_COMPARE(downloads.count(), 1);
+        QTRY_COMPARE(page.total(), 0);
+
+        finished.store(true);
+        downloads.refresh();
+
+        QTRY_COMPARE(downloads.count(), 0);
+        QTRY_VERIFY(lib.item(501) != nullptr && lib.item(501)->m.ready());
+        QTRY_COMPARE(page.total(), 1);
+    }
+
+    void retriesLibraryWhenFirstRefreshIsStale() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<bool> finished{false};
+        std::atomic<int> staleAfterFinish{1};
+        FakeServer server;
+        server.respond = [&finished, &staleAfterFinish](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads") {
+                if (finished.load()) return FakeServer::Response{jsonResponse(R"({"downloads":[]})")};
+                return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":502,"name":"Stale.Movie.2026.1080p","statusCode":1,"status":"Downloading","size":1000,"downloaded":900,"downloadSpeed":100,"seeders":5}]})")};
+            }
+            if (req.path == "/api/library") {
+                if (finished.load() && staleAfterFinish.fetch_sub(1) <= 0) {
+                    return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":502,"name":"Stale.Movie.2026.1080p","status":"Ready","statusCode":4,"size":1000,"downloaded":1000,"mine":true,"files":[{"path":"Stale.Movie.2026.1080p.mkv","size":1000}]}]})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":502,"name":"Stale.Movie.2026.1080p","status":"Downloading","statusCode":1,"size":1000,"downloaded":900,"mine":true,"files":[]}]})")};
+            }
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_COMPARE(downloads.count(), 1);
+
+        finished.store(true);
+        downloads.refresh();
+
+        QTRY_COMPARE(downloads.count(), 0);
+        // Первый /api/library вернул устаревший statusCode=1; DownloadsModel должен сам повторить refresh.
+        QTRY_VERIFY_WITH_TIMEOUT(lib.item(502) != nullptr && lib.item(502)->m.ready(), 6000);
+        QCOMPARE(downloads.count(), 0);
+    }
+
+    void legacyServerPollsMagnetAndMovesFinishedToLibrary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<bool> finished{false};
+        FakeServer server;
+        server.respond = [&finished](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads")
+                return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+            if (req.path == "/api/magnets/601") {
+                if (finished.load()) {
+                    return FakeServer::Response{jsonResponse(R"({"id":601,"filename":"Legacy.Movie.2026.1080p.mkv","status":"Ready","statusCode":4,"size":1000,"downloaded":1000,"ready":true})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"id":601,"filename":"Legacy.Movie.2026.1080p.mkv","status":"Downloading","statusCode":1,"size":1000,"downloaded":400,"ready":false})")};
+            }
+            if (req.path == "/api/library") {
+                if (finished.load()) {
+                    return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":601,"name":"Legacy.Movie.2026.1080p","status":"Ready","statusCode":4,"size":1000,"downloaded":1000,"mine":true,"files":[{"path":"Legacy.Movie.2026.1080p.mkv","size":1000}]}]})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":601,"name":"Legacy.Movie.2026.1080p","status":"Downloading","statusCode":1,"size":1000,"downloaded":400,"mine":true,"files":[]}]})")};
+            }
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_VERIFY(downloads.legacy());
+        QTRY_COMPARE(downloads.count(), 1);
+
+        finished.store(true);
+        downloads.refresh();
+
+        QTRY_COMPARE(downloads.count(), 0);
+        QTRY_VERIFY(lib.item(601) != nullptr && lib.item(601)->m.ready());
+    }
+
+    void sharedDownloadDisablesManageActions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<int> postCount{0};
+        FakeServer server;
+        server.respond = [&postCount](const FakeServer::Request &req) {
+            if (req.method == "POST" && req.path.startsWith("/api/downloads/")) ++postCount;
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_2","name":"Guest","role":"user"}})")};
+            if (req.path == "/api/downloads")
+                return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":701,"name":"Shared.Movie.2026.1080p","statusCode":15,"status":"No seeds","size":1000,"downloaded":100,"canManage":false}]})")};
+            if (req.path == "/api/library")
+                return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_COMPARE(downloads.count(), 1);
+        const QVariantMap job = downloads.data(downloads.index(0), Qt::UserRole + 1).toMap();
+        QCOMPARE(job.value(u"canCancel"_s).toBool(), false);
+        QCOMPARE(job.value(u"canRetry"_s).toBool(), false);
+
+        downloads.cancel(701);
+        downloads.retry(701);
+        QTest::qWait(100);
+        QCOMPARE(postCount.load(), 0);
+    }
+
+    void externallyCancelledDownloadStopsPollingLibrary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<bool> cancelled{false};
+        std::atomic<int> libraryCallsAfterCancel{0};
+        FakeServer server;
+        server.respond = [&cancelled, &libraryCallsAfterCancel](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads") {
+                if (cancelled.load()) return FakeServer::Response{jsonResponse(R"({"downloads":[]})")};
+                return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":702,"name":"Cancelled.Movie.2026.1080p","statusCode":1,"status":"Downloading","size":1000,"downloaded":200}]})")};
+            }
+            if (req.path == "/api/library") {
+                if (cancelled.load()) {
+                    ++libraryCallsAfterCancel;
+                    return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":702,"name":"Cancelled.Movie.2026.1080p","status":"Downloading","statusCode":1,"size":1000,"downloaded":200,"mine":true,"files":[]}]})")};
+            }
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_COMPARE(downloads.count(), 1);
+        QTRY_VERIFY(lib.item(702) != nullptr);
+
+        cancelled.store(true);
+        downloads.refresh();
+
+        QTRY_COMPARE(downloads.count(), 0);
+        QTRY_COMPARE(libraryCallsAfterCancel.load(), 1);
+        QTest::qWait(3200);
+        QCOMPARE(libraryCallsAfterCancel.load(), 1);
+    }
+
+    void reentrantRefreshInWaiterDoesNotDoubleLoadLibrary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<int> libraryCalls{0};
+        FakeServer server;
+        server.respond = [&libraryCalls](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/library") {
+                ++libraryCalls;
+                return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
+            }
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        lib.start();
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_VERIFY(!lib.loading());
+
+        const int before = libraryCalls.load();
+        bool waiterRan = false;
+        lib.refreshThen([&lib, &waiterRan] {
+            waiterRan = true;
+            lib.refresh();
+        });
+        // Ставим m_refreshQueued = true, пока первый запрос в полёте
+        lib.refresh();
+
+        QTRY_VERIFY(waiterRan);
+        QTRY_VERIFY(!lib.loading());
+        QTest::qWait(100);
+        // Первый refresh + один повторный (а не два параллельных)
+        QCOMPARE(libraryCalls.load() - before, 2);
+    }
+};
+
+QTEST_MAIN(DownloadsModelTest)
+#include "DownloadsModelTest.moc"

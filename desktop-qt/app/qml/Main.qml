@@ -108,7 +108,15 @@ Window {
                     }
                 }
                 Page { index: 4; TogetherView { anchors.fill: parent; onLibrary: win.select(0); onPlayRequested: (id, path) => dialogs.play_(id, path); onWatchTogether: partyFollow.joinCurrent() } }
-                Page { index: 3; AddView { id: addPage; anchors.fill: parent; active: win.tab === 3; onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) } } }
+                Page {
+                    index: 3
+                    AddView {
+                        id: addPage; anchors.fill: parent; active: win.tab === 3
+                        onPreviewRequested: (video, a, offset, title) => { if (party.guest) dialogs.say(Ui.tx("party.svoy_film_gostyu")); else player.startPreview(video, a, offset, title) }
+                        onDownloadAccepted: (id, name) => downloadQueue.track(id, name)
+                        onDownloadStatusReceived: (id, status) => downloadQueue.observe(id, status)
+                    }
+                }
                 Page {
                     index: 5
                     DownloadsView {

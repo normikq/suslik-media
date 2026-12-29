@@ -167,14 +167,22 @@ function reserveDownloadSlot(req, res) {
       if (completed) return;
       completed = true;
       state.pending = Math.max(0, state.pending - 1);
+      const key = id !== undefined && id !== null ? String(id) : null;
+      const existingOwner = key !== null ? magnetOwners.get(key) : null;
+      const existingSlots = key !== null ? slotKeysByDownloadId.get(key) : null;
+      const ownedByOther = Boolean(
+        !restarting && (
+          (existingOwner && existingOwner.dev !== dev) ||
+          (existingSlots && [...existingSlots].some(k => k !== slotKey))
+        )
+      );
       if (!restarting) {
         recordOwner(id, dev, ip, submittedName);
         // require внутри: shelf сам зависит от этого модуля.
-        if (id !== undefined && id !== null) require("./shelf").setOnShelf(dev, id, true);
+        if (key !== null) require("./shelf").setOnShelf(dev, id, true);
       }
       libraryChangedHook(); // a library answer already on its way does not know this torrent: it must not free the slot
-      if (!ready && id !== undefined && id !== null) {
-        const key = String(id);
+      if (!ready && key !== null && !ownedByOther) {
         state.ids.add(key);
         if (!slotKeysByDownloadId.has(key)) slotKeysByDownloadId.set(key, new Set());
         slotKeysByDownloadId.get(key).add(slotKey);

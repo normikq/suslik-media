@@ -8,12 +8,19 @@ Item {
     property int mode: 0            // 0 — фильм, 1 — озвучка
     property bool active: false     // вкладка открыта; ушли — не привязанные озвучки удаляются
     signal previewRequested(string video, string audio, var offsetMs, string title)
+    signal downloadAccepted(var id, string name)
+    signal downloadStatusReceived(var id, var status)
 
     onActiveChanged: if (!active) audio.leave()
 
     // Не «add»: у Column (InputBlock) есть своё свойство add (переход), и внутри него add.submit(...) брал его —
     // null, «Добавить magnet» молча не работал (TypeError: Cannot call method 'submit' of null, 06.11)
-    AddModel { id: addModel; library: lib }
+    AddModel {
+        id: addModel
+        library: lib
+        onDownloadAccepted: (id, name) => v.downloadAccepted(id, name)
+        onDownloadStatusReceived: (id, status) => v.downloadStatusReceived(id, status)
+    }
     readonly property alias audioModel: audio
     AudioAttachModel {
         id: audio

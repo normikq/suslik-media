@@ -14,32 +14,44 @@ process.env.PASSWORD_AUTH_ENABLED = "true";
 process.env.SITE_PASSWORD = "downloads-test";
 process.env.ALLDEBRID_API_KEY = "downloads-test";
 const { cleanupFinishedDownloads, recordOwner, reserveDownloadSlot } = require("../src/services/downloads");
+const libraryRoutes = require("../src/routes/library");
 const routes = require("../src/routes/magnets");
+const { withRemovable } = require("../src/services/favorites");
 const searchRoutes = require("../src/routes/search");
 const search = require("../search");
 
-test("Завершение общей раздачи освобождает слот у каждого пользователя", () => {
+test("Чужая уже качающаяся раздача не занимает слот второго пользователя и не ограничивает его загрузки", () => {
   const res = {
     status(code) { assert.equal(code, 429); return this; },
     json() {}
   };
-  const users = ["u_1001", "u_1002"].map(id => ({
+  const [ownerReq, otherReq] = ["u_1001", "u_1002"].map(id => ({
     user: { id },
     ip: "127.0.0.1"
   }));
   const downloadId = 301;
 
-  for (const req of users) {
-    reserveDownloadSlot(req, res).attach(downloadId, false);
-    const pending = reserveDownloadSlot(req, res);
-    assert.ok(pending);
-    assert.equal(reserveDownloadSlot(req, res), null);
-    pending.release();
-  }
+  // Первый пользователь начал загрузку — у него занят 1 из 2 слотов.
+  reserveDownloadSlot(ownerReq, res).attach(downloadId, false);
+  const ownerSecond = reserveDownloadSlot(ownerReq, res);
+  assert.ok(ownerSecond);
+  assert.equal(reserveDownloadSlot(ownerReq, res), null);
+  ownerSecond.release();
 
+  // Второй пользователь добавил ту же раздачу — его слот не занят, он всё ещё может начать две свои загрузки.
+  reserveDownloadSlot(otherReq, res).attach(downloadId, false);
+  const otherFirst = reserveDownloadSlot(otherReq, res);
+  const otherSecond = reserveDownloadSlot(otherReq, res);
+  assert.ok(otherFirst);
+  assert.ok(otherSecond);
+  assert.equal(reserveDownloadSlot(otherReq, res), null);
+  otherFirst.release();
+  otherSecond.release();
+
+  // После завершения раздачи слот первого пользователя освобождается.
   cleanupFinishedDownloads(new Map([[String(downloadId), 4]]));
 
-  for (const req of users) {
+  for (const req of [ownerReq, otherReq]) {
     const first = reserveDownloadSlot(req, res);
     const second = reserveDownloadSlot(req, res);
     assert.ok(first);
@@ -111,4 +123,200 @@ test("Личная очередь: реальные счётчики, повто
   assert.equal((await request("/api/downloads/101/cancel", owner, "POST")).status, 200);
   assert.deepEqual((await (await request("/api/downloads", owner)).json()).downloads, []);
   assert.deepEqual(actions, [["restart", 101], ["delete", 101]]);
+});
+
+test("Завершение загрузки сбрасывает кеш медиатеки и сразу показывает фильм в /api/library", async t => {
+  const owner = "c".repeat(32);
+  recordOwner(401, owner, "127.0.0.1");
+  recordOwner(402, owner, "127.0.0.1");
+  const magnets = [
+    { id: 401, filename: "Film.One.2026.1080p.mkv", statusCode: 1, size: 1000, downloaded: 500 },
+    { id: 402, filename: "Film.Two.2026.1080p.mkv", statusCode: 1, size: 2000, downloaded: 1000 }
+  ];
+  t.mock.method(axios, "post", async (url, form) => {
+    if (url.endsWith("/magnet/status")) {
+      const id = form?.get?.("id");
+      if (id) {
+        const hit = magnets.find(m => String(m.id) === String(id));
+        return { status: 200, data: { data: { magnets: hit ? [structuredClone(hit)] : [] } } };
+      }
+      return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+    }
+    if (url.endsWith("/magnet/files")) {
+      const ids = form?.getAll?.("id[]") || [];
+      return {
+        status: 200,
+        data: {
+          data: {
+            magnets: ids.map(id => {
+              const hit = magnets.find(m => String(m.id) === String(id));
+              return {
+                id: Number(id),
+                files: hit && hit.statusCode === 4 ? [{ n: hit.filename, s: hit.size, l: `https://example.com/${id}` }] : []
+              };
+            })
+          }
+        }
+      };
+    }
+    assert.fail(`Unexpected upstream operation ${url}`);
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    if (req.get("cookie")) req.session = { authenticated: true };
+    next();
+  });
+  app.use(libraryRoutes, routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const request = url => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+    headers: { cookie: `sdev=${owner}` }
+  });
+
+  // Прогреваем кеш /api/library, пока обе раздачи ещё качаются
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const libBefore = await (await request("/api/library")).json();
+  assert.equal(libBefore.magnets.find(m => m.id === 401).statusCode, 1);
+  assert.equal(libBefore.magnets.find(m => m.id === 402).statusCode, 1);
+
+  // 401 завершилась (спустя 5 с, когда /api/downloads опрашивает AllDebrid, но /api/library ещё в кеше 20 с)
+  now += 5000;
+  magnets[0].statusCode = 4;
+  magnets[0].downloaded = 1000;
+  const dl1 = await (await request("/api/downloads")).json();
+  assert.deepEqual(dl1.downloads.map(d => d.id), [402]);
+
+  const libAfter401 = await (await request("/api/library")).json();
+  const ready401 = libAfter401.magnets.find(m => m.id === 401);
+  assert.equal(ready401.statusCode, 4);
+  assert.equal(ready401.files.length, 1);
+
+  // 402 завершилась: опрос /api/magnets/402 тоже сбрасывает кеш библиотеки (даже внутри LIBRARY_CACHE_MS)
+  now += 1000;
+  magnets[1].statusCode = 4;
+  magnets[1].downloaded = 2000;
+  const status402 = await (await request("/api/magnets/402")).json();
+  assert.equal(status402.ready, true);
+
+  const libAfter402 = await (await request("/api/library")).json();
+  const ready402 = libAfter402.magnets.find(m => m.id === 402);
+  assert.equal(ready402.statusCode, 4);
+  assert.equal(ready402.files.length, 1);
+});
+
+test("Участник может отменить общую загрузку для себя", async t => {
+  const userA = "d".repeat(32);
+  const userB = "e".repeat(32);
+  const magnets = [];
+  t.mock.method(axios, "post", async (url) => {
+    if (url.endsWith("/magnet/upload")) {
+      if (!magnets.length) {
+        magnets.push({ id: 505, filename: "Shared.Movie.2026.mkv", statusCode: 1, size: 1000, downloaded: 200 });
+      }
+      return { status: 200, data: { data: { magnets: [{ id: 505, name: "Shared.Movie.2026.mkv", ready: false }] } } };
+    }
+    if (url.endsWith("/magnet/status")) {
+      return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+    }
+    assert.fail(`Unexpected upstream operation ${url}`);
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    if (req.get("cookie")) req.session = { authenticated: true };
+    next();
+  });
+  app.use(routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const request = (url, dev, method = "GET", json) => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+    method,
+    headers: { cookie: `sdev=${dev}`, "content-type": "application/json" },
+    body: json ? JSON.stringify(json) : undefined
+  });
+
+  const magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Shared+Movie";
+  assert.equal((await request("/api/magnets", userA, "POST", { magnet })).status, 200);
+  assert.equal((await request("/api/magnets", userB, "POST", { magnet })).status, 200);
+
+  const dlA = await (await request("/api/downloads", userA)).json();
+  const dlB = await (await request("/api/downloads", userB)).json();
+  assert.deepEqual(dlA.downloads.map(d => [d.id, d.canManage]), [[505, true]]);
+  assert.deepEqual(dlB.downloads.map(d => [d.id, d.canManage]), [[505, false]]);
+  assert.equal((await request("/api/downloads/505/retry", userB, "POST")).status, 403);
+  assert.equal((await request("/api/downloads/505/cancel", "a".repeat(32), "POST")).status, 403);
+  assert.equal((await request("/api/downloads/505/cancel", userB, "POST")).status, 200);
+  assert.deepEqual((await (await request("/api/downloads", userB)).json()).downloads, []);
+  assert.deepEqual((await (await request("/api/downloads", userA)).json()).downloads.map(d => d.id), [505]);
+
+  const readyLibrary = { magnets: [{ ...magnets[0], name: "Shared Movie 2026", statusCode: 4, files: [] }] };
+  const personalLibrary = dev => withRemovable(readyLibrary, { headers: { cookie: "sdev=" + dev } });
+  assert.equal(personalLibrary(userA).magnets[0].mine, true);
+  assert.equal(personalLibrary(userB).magnets[0].mine, false);
+});
+
+test("POST /api/downloads/:id/cancel с ответом 409 при завершившейся раздаче тоже сбрасывает кеш /api/library", async t => {
+  const owner = "f".repeat(32);
+  recordOwner(601, owner, "127.0.0.1");
+  const magnets = [
+    { id: 601, filename: "Action.Movie.2026.1080p.mkv", statusCode: 1, size: 1000, downloaded: 900 }
+  ];
+  t.mock.method(axios, "post", async (url, form) => {
+    if (url.endsWith("/magnet/status")) {
+      return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+    }
+    if (url.endsWith("/magnet/files")) {
+      const ids = form?.getAll?.("id[]") || [];
+      return {
+        status: 200,
+        data: {
+          data: {
+            magnets: ids.map(id => ({
+              id: Number(id),
+              files: [{ n: "Action.Movie.2026.1080p.mkv", s: 1000, l: "https://example.com/601" }]
+            }))
+          }
+        }
+      };
+    }
+    assert.fail(`Unexpected upstream operation ${url}`);
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    if (req.get("cookie")) req.session = { authenticated: true };
+    next();
+  });
+  app.use(libraryRoutes, routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const request = (url, method = "GET") => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+    method,
+    headers: { cookie: `sdev=${owner}` }
+  });
+
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const libBefore = await (await request("/api/library")).json();
+  assert.equal(libBefore.magnets.find(m => m.id === 601).statusCode, 1);
+
+  now += 1000;
+  magnets[0].statusCode = 4;
+  magnets[0].downloaded = 1000;
+  assert.equal((await request("/api/downloads/601/cancel", "POST")).status, 409);
+
+  // В пределах STATUS_CACHE_MS и LIBRARY_CACHE_MS: /api/library уже должен пересобраться
+  now += 500;
+  const libAfter = await (await request("/api/library")).json();
+  const ready601 = libAfter.magnets.find(m => m.id === 601);
+  assert.equal(ready601.statusCode, 4);
+  assert.equal(ready601.files.length, 1);
 });

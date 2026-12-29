@@ -317,41 +317,78 @@ QList<SearchHit> RuTracker::parseJsonResults(const QString &jsonStr) {
 }
 
 std::optional<QString> RuTracker::formatTrackerCookies(const QJsonArray &cookies, const QString &baseUrl) {
-    QString domain = QUrl(baseUrl).host();
-    if (domain.isEmpty()) domain = S("rutracker.org");
-    if (domain.startsWith(S("www."))) domain = domain.mid(4);
-    const QString pattern = domain.contains(S("rutracker")) ? S("rutracker") : domain;
-    CookieList map;
-    for (const auto &v : cookies) {
-        const QJsonObject c = v.toObject();
-        const QString d = json::str(c, S("domain")), name = json::str(c, S("name")), value = json::str(c, S("value"));
-        if (d.contains(pattern, Qt::CaseInsensitive) && !name.trimmed().isEmpty() && !value.trimmed().isEmpty()) {
-            bool replaced = false;
-            for (auto &p : map)
-                if (p.first == name) { p.second = value; replaced = true; }
-            if (!replaced) map.append({name, value});
+    const QString exact = cookieDomain(baseUrl);
+    const QString broad = exact.contains(S("rutracker"), Qt::CaseInsensitive) ? S("rutracker") : exact;
+    auto collect = [&](const QString &pat) -> CookieList {
+        CookieList map;
+        for (const auto &v : cookies) {
+            const QJsonObject c = v.toObject();
+            const QString d = json::str(c, S("domain")), name = json::str(c, S("name")), value = json::str(c, S("value"));
+            if (d.contains(pat, Qt::CaseInsensitive) && !name.trimmed().isEmpty() && !value.trimmed().isEmpty()) {
+                bool replaced = false;
+                for (auto &p : map)
+                    if (p.first == name) { p.second = value; replaced = true; }
+                if (!replaced) map.append({name, value});
+            }
         }
-    }
-    bool session = false, ssl = false;
-    for (const auto &p : map) { session = session || p.first == S("bb_session"); ssl = ssl || p.first == S("bb_ssl"); }
-    if (!session) return std::nullopt;
+        return map;
+    };
+    auto hasSession = [](const CookieList &m) {
+        for (const auto &p : m)
+            if (p.first == S("bb_session")) return true;
+        return false;
+    };
+    CookieList map = collect(exact);
+    if (!hasSession(map) && broad != exact) map = collect(broad);
+    if (!hasSession(map)) return std::nullopt;
+    bool ssl = false;
+    for (const auto &p : map) ssl = ssl || p.first == S("bb_ssl");
     if (!ssl) map.append({S("bb_ssl"), S("1")});
     return cookieHeader(map);
 }
 
 std::optional<QString> RuTracker::extractFirefoxCookies(const QByteArray &bytes, const QString &domainKeyword, QString *error) {
-    const QString text = QString::fromUtf8(bytes);
-    if (!text.contains(domainKeyword, Qt::CaseInsensitive)) {
+    const QString text = QString::fromLatin1(bytes);
+    const QString fallbackKeyword = domainKeyword.contains(S("rutracker"), Qt::CaseInsensitive) ? S("rutracker") : domainKeyword;
+    if (!text.contains(domainKeyword, Qt::CaseInsensitive) && !text.contains(fallbackKeyword, Qt::CaseInsensitive)) {
         if (error) *error = S("В этом профиле Firefox не найдено кук для %1").arg(domainKeyword);
         return std::nullopt;
     }
+    const auto lastMatch = [&](const QString &pattern) -> QString {
+        const QRegularExpression rx(pattern, QRegularExpression::CaseInsensitiveOption);
+        QString val;
+        auto it = rx.globalMatch(text);
+        while (it.hasNext()) val = it.next().captured(1);
+        return val;
+    };
+    auto extractForHost = [&](const QString &hostRx) -> CookieList {
+        CookieList out;
+        const QString s = lastMatch(S(R"((?<![a-zA-Z0-9_])bb_session[\x00-\x1F]*([0-9a-zA-Z\-_]{15,80}?))") + hostRx);
+        const QString g = lastMatch(S(R"((?<![a-zA-Z0-9_])bb_guid[\x00-\x1F]*([0-9a-zA-Z]{6,30}?))") + hostRx);
+        const QString cf = lastMatch(S(R"((?<![a-zA-Z0-9_])cf_clearance[\x00-\x1F]*([0-9a-zA-Z._\-]{80,800}?))") + hostRx);
+        if (!s.isEmpty()) out.append({S("bb_session"), s});
+        if (!g.isEmpty()) out.append({S("bb_guid"), g});
+        if (!cf.isEmpty()) out.append({S("cf_clearance"), cf});
+        return out;
+    };
+
     CookieList cookies;
-    static const QRegularExpression session(S(R"(bb_session[\x00-\x1F]*([0-9a-zA-Z\-_]{15,80}))"));
-    static const QRegularExpression guid(S(R"(bb_guid[\x00-\x1F]*([0-9a-zA-Z]{6,30}))"));
-    static const QRegularExpression clearance(S(R"(cf_clearance[\x00-\x1F]*([0-9a-zA-Z._\-]{80,800}))"));
-    if (const auto m = session.match(text); m.hasMatch()) cookies.append({S("bb_session"), m.captured(1)});
-    if (const auto m = guid.match(text); m.hasMatch()) cookies.append({S("bb_guid"), m.captured(1)});
-    if (const auto m = clearance.match(text); m.hasMatch()) cookies.append({S("cf_clearance"), m.captured(1)});
+    if (domainKeyword.contains(QLatin1Char('.'))) {
+        cookies = extractForHost(S(R"(\.?(?:(?:www|m)\.)?)") + QRegularExpression::escape(domainKeyword) + S("/"));
+    }
+    if (cookies.isEmpty() || cookies.first().first != S("bb_session")) {
+        const QString base = domainKeyword.section(QLatin1Char('.'), 0, 0);
+        cookies = extractForHost(S(R"(\.?(?:(?:www|m)\.)?)") + QRegularExpression::escape(base) + S(R"(\.[a-z]{2,6}/)"));
+    }
+    if (cookies.isEmpty() || cookies.first().first != S("bb_session")) {
+        cookies.clear();
+        const QString s = lastMatch(S(R"(bb_session[\x00-\x1F]*([0-9a-zA-Z\-_]{15,80}))"));
+        const QString g = lastMatch(S(R"(bb_guid[\x00-\x1F]*([0-9a-zA-Z]{6,30}))"));
+        const QString cf = lastMatch(S(R"(cf_clearance[\x00-\x1F]*([0-9a-zA-Z._\-]{80,800}))"));
+        if (!s.isEmpty()) cookies.append({S("bb_session"), s});
+        if (!g.isEmpty()) cookies.append({S("bb_guid"), g});
+        if (!cf.isEmpty()) cookies.append({S("cf_clearance"), cf});
+    }
     cookies.append({S("bb_ssl"), S("1")});
     if (cookies.first().first != S("bb_session")) {
         if (error) *error = S("В профиле найден домен %1, но bb_session отсутствует").arg(domainKeyword);

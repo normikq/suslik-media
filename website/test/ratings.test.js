@@ -111,6 +111,7 @@ test("watch lists calculate available years and rating totals before pagination"
   assert.deepEqual(scores.years, [2026, 2025]);
   assert.deepEqual([scores.count, scores.average, scores.total, scores.hasMore], [2, 7, 2, true]);
   assert.equal(scores.items[0].tid, recent);
+  assert.deepEqual(scores.items[0].friendsRating, { avg: null, count: 0 });
   for (const [year, count, average] of [["", 2, 6], ["&year=2026", 1, 9]]) {
     const filtered = await (await request("/api/ratings/me?q=shared+title&limit=1" + year)).json();
     assert.deepEqual([filtered.count, filtered.average, filtered.total, filtered.items.length], [count, average, count, 1]);
