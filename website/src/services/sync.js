@@ -151,14 +151,18 @@ function apply(owner, body, now = Date.now(), meta) {
   // Точка отсчёта может прийти вместе с прогрессом, накопленным за предыдущий сетевой запрос.
   for (const it of watchAnchors) {
     const key = typeof it?.key === "string" ? it.key : "";
+    const m = WATCH_KEY_RE.exec(key);
     const pos = num(it?.pos);
     const len = num(it?.len) ?? 0;
     const at = Math.min(num(it?.at) ?? 0, now);
-    if (!WATCH_KEY_RE.test(key) || pos === null || at <= 0 || at < oldest) continue;
+    if (!m || pos === null || at <= 0 || at < oldest) continue;
     const old = d.w.get(key);
     if (old && old.a >= at) continue;
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : old?.cid;
-    history.onWatchProgress(owner, key, old, { p: pos, l: len, a: at, c: now, cid, anchor: true });
+    const anchor = { p: pos, l: len, a: at, c: now, cid, anchor: true };
+    const identity = watchIdentity(key, cid);
+    history.onWatchProgress(owner, key, old, anchor, identity);
+    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, anchor, getTracks(owner, "m" + m[1], cid), { ...meta, tid: identity.tid });
   }
   d.ci = null;
   for (const it of watch) {

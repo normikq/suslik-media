@@ -20,8 +20,12 @@ const DEVICES = new Set(["desktop-qt", "android", "android-tv", "tizen", "web", 
 const ACTIONS = new Set(["add_magnet", "favorite", "custom_audio", "ai_discovery", "recap_share"]);
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
 const VARIANT_TIMESTAMP_TOLERANCE_MS = 20;
+const ACTION_DEDUP_MS = 60_000;
+const ACTION_DEDUP_LIMIT = 2000;
+const GMT_OFFSET_RE = /^(?:GMT|UTC)([+-])(\d{1,2})(?::?00)?$/i;
 const sessions = new Map();
 const anchorsAfter = new Map();
+const recentActions = new Map();
 const queue = new Map();
 const cutoffs = new Map();
 const counters = {
@@ -63,8 +67,18 @@ function normalizeTz(value) {
   if (cached !== undefined) return cached;
 
   let resolved = null;
+  const gmt = GMT_OFFSET_RE.exec(value);
+  let candidate = value;
+  if (gmt) {
+    const sign = gmt[1];
+    const hours = Number(gmt[2]);
+    if (hours === 0) candidate = "UTC";
+    else if ((sign === "+" && hours <= 14) || (sign === "-" && hours <= 12)) {
+      candidate = `Etc/GMT${sign === "+" ? "-" : "+"}${hours}`;
+    }
+  }
   try {
-    const zone = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
+    const zone = new Intl.DateTimeFormat("en-US", { timeZone: candidate }).resolvedOptions().timeZone;
     // Intl can also return numeric offsets. Stats uses named zones.
     if (zone && !/^[+-]/.test(zone)) resolved = zone;
   } catch {
@@ -129,7 +143,7 @@ function trackMeta(tracks, fileKey, magnetId) {
     ? [{ codec_type: "video", width: dimensions.w, height: dimensions.h }] : [];
   const trackQuality = tracks?.quality || "";
   const trackResolution = parseResolution(trackQuality);
-  const resolution = parseResolution(path.win32.basename(filePath)) || parseResolution(filePath, streams) || trackResolution;
+  const resolution = parseResolution(path.win32.basename(filePath), streams) || parseResolution(filePath) || trackResolution;
   const trackTech = parseVideoTech(trackQuality);
   const useTrackTech = (!trackResolution || trackResolution === resolution)
     && (/\bSDR\b/i.test(trackQuality) || trackTech !== "SDR");
@@ -152,7 +166,16 @@ function enqueue(event) {
 }
 
 function onAction(uid, act, tid, ts = Date.now()) {
-  if (canRecord(uid) && ACTIONS.has(act)) enqueue({ type: "action", uid, ts, act, tid });
+  if (!canRecord(uid) || !ACTIONS.has(act)) return;
+  if ((act === "favorite" || act === "add_magnet") && tid) {
+    const key = `${uid}|${act}|${resolveTid(tid)}`;
+    const prev = recentActions.get(key);
+    if (prev !== undefined && Math.abs(ts - prev) < ACTION_DEDUP_MS) return;
+    recentActions.delete(key);
+    recentActions.set(key, ts);
+    if (recentActions.size > ACTION_DEDUP_LIMIT) recentActions.delete(recentActions.keys().next().value);
+  }
+  enqueue({ type: "action", uid, ts, act, tid });
 }
 
 function episodeOf(fileKey) {
@@ -207,6 +230,17 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const key = uid + ":" + fileKey;
   let session = sessions.get(key);
   if (session && next.a < session.prevAtMs) return;
+  if (next.anchor) {
+    if (session || isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) return;
+    sessions.set(key, {
+      type: "watch", uid, fileKey, tid, ...episode,
+      ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
+      lastProgress: { p: next.p, l: next.l },
+      watchedSec: 0, maxPosSec: posSec, durSec,
+      ...trackMeta(tracks, fileKey, magnetId), dev, tz: normalizeTz(meta.tz)
+    });
+    return;
+  }
   if (isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) {
     // Close the old interval so the next update can use the mirrored sync entry as its anchor.
     if (session && next.a > session.prevAtMs) {
