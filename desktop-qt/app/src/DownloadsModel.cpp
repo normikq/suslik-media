@@ -77,6 +77,7 @@ void DownloadsModel::resetSession() {
     m_awaitingLibrary.clear();
     m_cancelledIds.clear();
     m_legacyInflight.clear();
+    m_legacyRepoll.clear();
     m_titleHints.clear();
     m_legacyPoll.invalidate();
     m_legacyProbe.invalidate();
@@ -132,7 +133,11 @@ QString DownloadsModel::summary() const {
 }
 
 void DownloadsModel::refresh() {
-    if (!m_library || m_library->authenticated() != 1 || m_pending || !m_actions.isEmpty()) return;
+    if (!m_library || m_library->authenticated() != 1 || !m_actions.isEmpty()) return;
+    if (m_pending) {
+        m_refreshAfterRequest = true;
+        return;
+    }
     if (m_legacy && m_legacyProbe.isValid() && m_legacyProbe.elapsed() < LegacyProbeInterval) {
         pollLegacyItems();
         const int interval = m_active ? ActiveInterval : BackgroundInterval;
@@ -178,20 +183,33 @@ void DownloadsModel::refresh() {
 
 void DownloadsModel::pollLegacyItems() {
     if (!m_library || m_library->authenticated() != 1) return;
-    const auto session = m_session;
-    QPointer<DownloadsModel> self(this);
     for (const auto &row : std::as_const(m_rows)) {
         const int code = row.download.value(S("statusCode")).toInt(-1);
-        if (code >= 4 || m_legacyInflight.contains(row.id)) continue;
-        const qint64 id = row.id;
-        m_legacyInflight.insert(id);
-        m_library->api().get(S("/api/magnets/%1").arg(id), [self, session, id](const ApiResult &r) {
-            if (!self || self->m_session != session) return;
-            self->m_legacyInflight.remove(id);
-            if (!r.ok()) return;
-            self->observe(id, r.json.toVariantMap());
-        });
+        if (code >= 4) continue;
+        pollLegacyItem(row.id);
     }
+}
+
+void DownloadsModel::pollLegacyItem(qint64 id) {
+    if (!m_library || m_library->authenticated() != 1 || !m_legacy) return;
+    if (m_legacyInflight.contains(id)) {
+        m_legacyRepoll.insert(id);
+        return;
+    }
+    m_legacyRepoll.remove(id);
+    m_legacyInflight.insert(id);
+    const auto session = m_session;
+    QPointer<DownloadsModel> self(this);
+    m_library->api().get(S("/api/magnets/%1").arg(id), [self, session, id](const ApiResult &r) {
+        if (!self || self->m_session != session) return;
+        self->m_legacyInflight.remove(id);
+        if (r.ok()) self->observe(id, r.json.toVariantMap());
+        if (!self->m_legacyRepoll.remove(id) || !self->m_legacy) return;
+        const auto row = std::find_if(self->m_rows.cbegin(), self->m_rows.cend(),
+                                      [id](const Row &x) { return x.id == id; });
+        if (row != self->m_rows.cend() && row->download.value(S("statusCode")).toInt(-1) < 4)
+            self->pollLegacyItem(id);
+    });
 }
 
 QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
@@ -274,6 +292,7 @@ void DownloadsModel::track(qint64 id, const QString &name) {
     m_finished.remove(id);
     m_awaitingLibrary.remove(id);
     m_cancelledIds.remove(id);
+    m_legacyRepoll.remove(id);
     if (const auto title = usableName(name); !title.isEmpty()) m_titleHints.insert(id, title);
     const QJsonObject queued{{S("id"), id}, {S("statusCode"), 0}};
     m_recent.insert(id, {queued, QDeadlineTimer(120000)});
@@ -289,6 +308,7 @@ void DownloadsModel::observe(qint64 id, const QVariantMap &status) {
     if (reported.value(S("statusCode")).toInt() == 4 || reported.value(S("ready")).toBool()) {
         m_recent.remove(id);
         m_observed.remove(id);
+        m_legacyRepoll.remove(id);
         m_finished.insert(id, QDeadlineTimer(FinishedHoldMs));
         if (const LibraryItem *it = m_library->item(id); !it || !it->m.ready())
             enqueueAwaitingLibrary(id);
@@ -304,6 +324,7 @@ void DownloadsModel::onMagnetRemoved(qint64 id) {
     m_observed.remove(id);
     m_finished.remove(id);
     m_awaitingLibrary.remove(id);
+    m_legacyRepoll.remove(id);
     if (std::any_of(m_rows.cbegin(), m_rows.cend(), [id](const Row &r) { return r.id == id; }))
         m_cancelledIds.insert(id);
     if (m_awaitingLibrary.isEmpty()) m_libraryRetryTimer.stop();

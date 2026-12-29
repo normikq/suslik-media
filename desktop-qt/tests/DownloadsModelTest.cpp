@@ -163,6 +163,57 @@ private slots:
         QTRY_VERIFY(lib.item(601) != nullptr && lib.item(601)->m.ready());
     }
 
+    void legacyRefreshQueuesRepollWhileMagnetRequestInFlight() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        std::atomic<bool> finished{false};
+        std::atomic<int> magnetCalls{0};
+        FakeServer server;
+        server.respond = [&finished, &magnetCalls](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads")
+                return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found"), 80};
+            if (req.path == "/api/magnets/602") {
+                const int call = ++magnetCalls;
+                if (finished.load()) {
+                    return FakeServer::Response{jsonResponse(R"({"id":602,"filename":"Legacy.Race.2026.1080p.mkv","status":"Ready","statusCode":4,"size":1000,"downloaded":1000,"ready":true})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"id":602,"filename":"Legacy.Race.2026.1080p.mkv","status":"Downloading","statusCode":1,"size":1000,"downloaded":400,"ready":false})"), call == 1 ? 200 : 0};
+            }
+            if (req.path == "/api/library") {
+                if (finished.load()) {
+                    return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":602,"name":"Legacy.Race.2026.1080p","status":"Ready","statusCode":4,"size":1000,"downloaded":1000,"mine":true,"files":[{"path":"Legacy.Race.2026.1080p.mkv","size":1000}]}]})")};
+                }
+                return FakeServer::Response{jsonResponse(R"({"magnets":[{"id":602,"name":"Legacy.Race.2026.1080p","status":"Downloading","statusCode":1,"size":1000,"downloaded":400,"mine":true,"files":[]}]})")};
+            }
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(lib.authenticated(), 1);
+        QTRY_VERIFY(downloads.legacy());
+        QTRY_COMPARE(downloads.count(), 1);
+        QTRY_VERIFY(magnetCalls.load() >= 1);
+
+        // Первый запрос /api/magnets/602 ещё в полёте (delay 200 мс); refresh() должен поставить повторный опрос.
+        finished.store(true);
+        downloads.refresh();
+
+        QTRY_COMPARE(downloads.count(), 0);
+        QTRY_VERIFY(lib.item(602) != nullptr && lib.item(602)->m.ready());
+    }
+
     void sharedDownloadCanBeRemovedFromPersonalQueue() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

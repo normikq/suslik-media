@@ -54,6 +54,7 @@ private:
     void apply(const QJsonArray &downloads);
     void syncLegacy();
     void pollLegacyItems();
+    void pollLegacyItem(qint64 id);
     void renderRows();
     void onMagnetRemoved(qint64 id);
     void enqueueAwaitingLibrary(qint64 id);
@@ -81,6 +82,7 @@ private:
     QHash<qint64, Awaiting> m_awaitingLibrary;
     QSet<qint64> m_cancelledIds;
     QSet<qint64> m_legacyInflight;
+    QSet<qint64> m_legacyRepoll;
     QHash<qint64, QString> m_titleHints;
     QElapsedTimer m_legacyPoll;
     QElapsedTimer m_legacyProbe;
