@@ -850,6 +850,15 @@ class PlayerActivity : ComponentActivity() {
     private var ownVariantsKey: String? = null
     private var ownVariants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
 
+    private fun cachedOwnVariants(wk: String?): List<ru.suslikovanora.media.core.party.PartyVariant> {
+        if (wk == null) return emptyList()
+        if (wk != ownVariantsKey || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
+            ownVariantsKey = wk
+            ownVariants = variantsForWatchKey(wk)
+        }
+        return ownVariants
+    }
+
     private val partySync: PlayerPartySync by lazy {
         PlayerPartySync(handler, object : PlayerPartySync.Callback {
             override fun watchKey(): String? = watchProgress.currentWatchKey()
@@ -883,15 +892,12 @@ class PlayerActivity : ComponentActivity() {
                         // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
                         // из комнаты добавляем только те ключи, которых нет локально.
                         val wk = watchProgress.currentWatchKey()
-                        if (wk != ownVariantsKey || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
-                            ownVariantsKey = wk
-                            ownVariants = wk?.let { variantsForWatchKey(it) }.orEmpty()
-                        }
-                        val ownKeys = ownVariants.mapTo(HashSet()) { it.key }
+                        val localVariants = cachedOwnVariants(wk)
+                        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
                         val extra = rf.variants.filter { it.key !in ownKeys }
-                        val merged = if (ownVariants.isEmpty()) rf.variants
-                            else if (extra.isEmpty()) ownVariants
-                            else (ownVariants + extra).sortedByDescending { it.score }
+                        val merged = if (localVariants.isEmpty()) rf.variants
+                            else if (extra.isEmpty()) localVariants
+                            else (localVariants + extra).sortedByDescending { it.score }
                         if (merged != ui.variants) ui.variants = merged
                         if (ui.activeVariantKey == null) {
                             ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
@@ -904,7 +910,8 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
             override fun close() = leave()
-            override fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> = variantsForWatchKey(key)
+            override fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
+                if (key == watchProgress.currentWatchKey()) cachedOwnVariants(key) else variantsForWatchKey(key)
         })
     }
 
@@ -945,7 +952,7 @@ class PlayerActivity : ComponentActivity() {
         f.key == Party.playerHandlingFile ||
             f.matches(ui.activeVariantKey, canonicalId) ||
             f.matches(wk, canonicalId) ||
-            (wk != null && variantsForWatchKey(wk).any { v -> f.matches(v.key, canonicalId) })
+            cachedOwnVariants(wk).any { v -> f.matches(v.key, canonicalId) }
     } == true
     /** The host holds the pause (or the room waits for someone loading): a guest cannot lift it. */
     private fun partyPlayLocked(): Boolean = partyGuest() && Party.state.let { !it.playing || it.waiting }

@@ -706,20 +706,12 @@
     function clear() {
       Object.keys(talking).forEach(function (id) { clearInterval(talking[id]); delete talking[id]; });
     }
-    function flushStop() {
+    function takeTalking() {
       var ids = Object.keys(talking);
       clear();
-      if (!ids.length || !S.room || !S.roomVoice || !S.token) return;
-      var url = 'api/activity/rooms/' + S.room.id + '/speaking';
-      var headers = { Authorization: 'Bearer ' + S.token, 'Content-Type': 'application/json' };
-      ids.forEach(function (id) {
-        try {
-          fetch(url, { method: 'POST', headers: headers, body: JSON.stringify({ user_id: id, speaking: false }), keepalive: true })
-            .catch(function () {});
-        } catch (e) { /* выгрузка */ }
-      });
+      return ids;
     }
-    return { start: start, unavailable: unavailable, clear: clear, flushStop: flushStop };
+    return { start: start, unavailable: unavailable, clear: clear, takeTalking: takeTalking };
   })();
 
   function loadDuck() {
@@ -2599,17 +2591,24 @@
   // на сервере, а не ждём, пока истечёт. Каждый запуск всё равно входит заново; вернулись из кэша страницы — api()
   // на 401 войдёт сам
   function logout() {
+    var stopSpeakers = voice.takeTalking();
     var token = S.token;
     if (!token) return;
+    var roomId = S.room && S.roomVoice ? S.room.id : '';
     S.token = null;
     recap.setSession({});
     try {
-      fetch('api/auth/discord/activity/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true })
-        .catch(function () {});
+      var headers = { Authorization: 'Bearer ' + token };
+      var opts = { method: 'POST', headers: headers, keepalive: true };
+      if (roomId && stopSpeakers.length) {
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify({ room_id: roomId, stop_speakers: stopSpeakers });
+      }
+      fetch('api/auth/discord/activity/logout', opts).catch(function () {});
     } catch (e) { /* выгрузка */ }
   }
-  D.onClose(function () { voice.flushStop(); if (S.stream) S.stream.abort(); logout(); });
-  window.addEventListener('pagehide', function (e) { if (!e.persisted) { voice.flushStop(); logout(); } });
+  D.onClose(function () { if (S.stream) S.stream.abort(); logout(); });
+  window.addEventListener('pagehide', function (e) { if (!e.persisted) logout(); });
 
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;

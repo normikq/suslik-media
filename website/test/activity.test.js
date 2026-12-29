@@ -751,6 +751,13 @@ test("приглушение на опросе: GET комнаты (touchWatcher
     assert.equal(ok.status, 200);
     assert.equal((await ok.json()).changed, true);
     assert.deepEqual(rooms.getRoomPublicData(room).voice.speakers, [eve.id]);
+    // Закрытие Activity: logout со stop_speakers снимает говорящего до отзыва токена без гонки с 401
+    const bye = await fetch(`${base}/api/auth/discord/activity/logout`, {
+      method: "POST", headers: auth, body: JSON.stringify({ room_id: room.id, stop_speakers: [eve.discord_id] })
+    });
+    assert.equal(bye.status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+    assert.equal(verifyActivityToken(token), null);
     rooms.dropSpeaker(room.id, eve.id);
     clearTimeout(w.expire);
     room.watchers.delete(dan.id);

@@ -14,7 +14,7 @@ const { activityAuthLimiter, roomLimiter, roomLookupLimiter, apiLimiter, searchL
 const { DISCORD_FRAME_ANCESTORS, isActivityPage } = require("../middleware/security");
 const { exchangeOAuthCode, fetchMe, revokeOAuthToken, checkGuildMember, inviteMessage, sendChannelMessage, userVoiceChannel } = require("../services/discord");
 const { findOrCreateUser } = require("../services/users");
-const { issueActivityToken, revokeActivityToken } = require("../services/activity");
+const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../services/activity");
 const { basePath, sseSender } = require("../utils/helpers");
 const { recapSession, recapUser } = require("../utils/recap-session");
 const { validateTz } = require("../services/stats");
@@ -170,7 +170,20 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
 });
 
 router.post("/api/auth/discord/activity/logout", (req, res) => {
-  revokeActivityToken((req.get("Authorization") || "").replace(/^Bearer\s+/i, ""));
+  const token = (req.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  // При закрытии Activity (pagehide/CLOSE) снимаем активных говорящих в том же keepalive-запросе до отзыва токена
+  const roomId = typeof req.body?.room_id === "string" ? req.body.room_id : "";
+  const stopSpeakers = Array.isArray(req.body?.stop_speakers) ? req.body.stop_speakers : null;
+  if (roomId && stopSpeakers && stopSpeakers.length > 0) {
+    const user = verifyActivityToken(token);
+    if (user) {
+      for (const raw of stopSpeakers.slice(0, 50)) {
+        const discordId = String(raw ?? "");
+        if (/^\d{5,25}$/.test(discordId)) rooms.reportSpeaking(roomId, user, `u_${discordId}`, false);
+      }
+    }
+  }
+  revokeActivityToken(token);
   res.json({ ok: true });
 });
 
