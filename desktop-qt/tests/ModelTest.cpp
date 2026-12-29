@@ -598,6 +598,42 @@ private slots:
         QCOMPARE(tileTitle(accepted, [](const QString &x) -> std::optional<QString> { return x == S("тачки 2") ? S("Тачки 2 (TMDB)") : S("Другое"); }), S("Тачки 2"));
     }
 
+    void tileTitleRespectsMetaSource() {
+        auto itemWithSource = [](const QString &source) {
+            Magnet m = magnet(1, S("Dune.2021.2160p"), S("Ready"), 4, 0, 0, {aiFile(0, S("Dune.2021.mkv"), 4000)});
+            m.meta.title = S("Dune");
+            m.meta.source = source;
+            m.meta.kind = S("movie");
+            m.meta.posterQueries = {S("Dune (2021)"), S("Dune")};
+            return prepareItems({m}).first();
+        };
+        const auto ru = [](const QString &) -> std::optional<QString> { return S("Дюна"); };
+        const auto none = [](const QString &) -> std::optional<QString> { return std::nullopt; };
+        QCOMPARE(tileTitle(itemWithSource(S("parser")), ru), S("Дюна"));
+        QCOMPARE(tileTitle(itemWithSource(S("parser")), none), S("Dune"));
+        QCOMPARE(tileTitle(itemWithSource(S("ai")), ru), S("Dune"));
+        QCOMPARE(tileTitle(itemWithSource(S("tmdb")), ru), S("Dune"));
+    }
+
+    void applyAiTitleDoesNotCollapseSeriesForParserMeta() {
+        auto seriesWithMeta = [](const QString &source) {
+            Magnet m = magnet(2, S("Show.S01.1080p"), S("Ready"), 4, 0, 0, {
+                aiFile(0, S("Show/Show.S01E01.mkv"), 500),
+                aiFile(1, S("Show/Show.S01E02.mkv"), 500)
+            });
+            m.meta.title = S("Show");
+            m.meta.kind = S("movie");
+            m.meta.source = source;
+            return m;
+        };
+        const Playable parserPlayable = buildPlayable(seriesWithMeta(S("parser")));
+        QVERIFY(parserPlayable.isSeries());
+        QCOMPARE(parserPlayable.seasons.first().items.size(), 2);
+
+        QVERIFY(buildPlayable(seriesWithMeta(S("ai"))).isMovie());
+        QVERIFY(buildPlayable(seriesWithMeta(S("tmdb"))).isMovie());
+    }
+
     void smartQualityScoreAndQualityScore() {
         QCOMPARE(qualityScore(S("Movie.2160p.mkv")), 4);
         QCOMPARE(qualityScore(S("Movie.1080p.mkv")), 3);

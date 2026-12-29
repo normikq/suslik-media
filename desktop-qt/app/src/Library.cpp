@@ -772,7 +772,7 @@ QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) 
 }
 
 QString Library::playbackTitleOf(const LibraryItem &item) {
-    if (!item.m.meta.title.isEmpty() || item.m.acceptedAi() || isCollection(item.playable, &item.m)) return titleOf(item);
+    if ((item.m.meta.authoritative() && !item.m.meta.title.isEmpty()) || item.m.acceptedAi() || isCollection(item.playable, &item.m)) return titleOf(item);
     const auto hero = heroFor(item);
     if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
     if (isTmdbTid(item.m.tid))

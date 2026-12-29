@@ -210,6 +210,10 @@
    * порядку имён серий одного сезона, «сборник» — отдельные фильмы, «фильм» — главный файл. Сезон — только если сезон
    * в раздаче один (applyAiTitle в Model.kt).
    */
+  function isAuthoritativeMeta(meta) {
+    return !!(meta && (meta.source === 'ai' || meta.source === 'tmdb'));
+  }
+
   function applyAiTitle(p, m) {
     var ai = m.aiTitle;
     if (!ai || ai.status !== 'accepted' || !ai.base) ai = {};
@@ -220,7 +224,7 @@
     if (!main.length) main = vids;
     var sorted = function () { return main.slice().sort(byNameNatural); };
     var out = p;
-    if (kind === 'movie' && p.kind === 'series') {
+    if (kind === 'movie' && p.kind === 'series' && (isAuthoritativeMeta(m.meta) || ai.kind === 'movie')) {
       var mv = mainVideo(m);
       if (mv) out = { kind: 'movie', file: mv };
     } else if (kind === 'series' && (p.kind === 'movie' || isCollection(p)) && main.length >= 2) {
@@ -866,7 +870,8 @@
    * иначе название раздачи. У сборника — своё: TMDB находит один его фильм. Как tileTitle в Model.kt.
    */
   function tileTitle(item, ruTitleOf) {
-    if (item.m && item.m.meta && item.m.meta.title) return item.m.meta.title;
+    var meta = item.m && item.m.meta;
+    if (isAuthoritativeMeta(meta) && meta.title) return meta.title;
     var ai = item.m && item.m.aiTitle;
     if ((ai && ai.status === 'accepted' && ai.base) || isCollection(item.playable, item.m)) return item.baseTitle;
     var qs = item.posterQueries || [];

@@ -20,6 +20,7 @@ struct MediaMeta {
     QString edition;
     QString source;
     QStringList posterQueries;
+    bool authoritative() const { return source == QLatin1String("ai") || source == QLatin1String("tmdb"); }
     bool operator==(const MediaMeta &) const = default;
 };
 

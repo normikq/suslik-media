@@ -147,3 +147,43 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   assert.equal(tmdbRequests, beforeRead);
   assert.equal(statusRequests, 1);
 });
+
+test("activity model: tileTitle respects meta.source and falls back to ruTitleOf for parser", () => {
+  const model = require("../public/activity/model");
+  const make = source => model.prepareItems(model.parseLibrary({
+    magnets: [{
+      id: 1, name: "Dune.2021.2160p", statusCode: 4,
+      meta: { title: "Dune", source, kind: "movie", posterQueries: ["Dune (2021)", "Dune"] },
+      files: [{ name: "Dune.2021.mkv", path: "Dune.2021.mkv", type: "file", size: 4_000_000_000 }]
+    }]
+  }))[0];
+
+  assert.equal(model.tileTitle(make("parser"), () => "Дюна"), "Дюна");
+  assert.equal(model.tileTitle(make("parser"), () => ""), "Dune");
+  assert.equal(model.tileTitle(make("ai"), () => "Дюна"), "Dune");
+  assert.equal(model.tileTitle(make("tmdb"), () => "Дюна"), "Dune");
+});
+
+test("activity model: applyAiTitle only collapses series to movie for authoritative meta", () => {
+  const model = require("../public/activity/model");
+  const make = source => model.parseLibrary({
+    magnets: [{
+      id: 2, name: "Show.S01.1080p", statusCode: 4,
+      meta: { title: "Show", kind: "movie", source },
+      files: [
+        { name: "Show.S01E01.mkv", path: "Show/Show.S01E01.mkv", type: "file", size: 500_000_000 },
+        { name: "Show.S01E02.mkv", path: "Show/Show.S01E02.mkv", type: "file", size: 500_000_000 }
+      ]
+    }]
+  })[0];
+
+  const parserPlayable = model.buildPlayable(make("parser"));
+  assert.equal(parserPlayable.kind, "series");
+  assert.equal(parserPlayable.seasons[0].items.length, 2);
+
+  const aiPlayable = model.buildPlayable(make("ai"));
+  assert.equal(aiPlayable.kind, "movie");
+
+  const tmdbPlayable = model.buildPlayable(make("tmdb"));
+  assert.equal(tmdbPlayable.kind, "movie");
+});

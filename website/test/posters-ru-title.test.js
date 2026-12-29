@@ -74,7 +74,12 @@ axios.get = async (url, { params }) => {
   if (url.endsWith("/movie/11")) return { data: { runtime: 119, credits: {} } };
   if (url.endsWith("/images")) {
     imageCalls.push(url);
-    return { data: { logos: [{ file_path: "/logo.png", iso_639_1: "ru" }] } };
+    return {
+      data: {
+        backdrops: [{ file_path: "/bg.jpg", iso_639_1: null, width: 1920 }],
+        logos: [{ file_path: "/logo.png", iso_639_1: "ru" }]
+      }
+    };
   }
   if (/\/3\/\w+\/\d+$/.test(url)) return { data: {} };
   throw new Error("HTTP 500");
@@ -181,10 +186,13 @@ test("posters: данные части доступны без запроса и
   assert.equal(part.year, "2017");
   assert.equal(part.title_ru, "Джуманджи: Зов джунглей");
   assert.equal(part.original, "Jumanji: Welcome to the Jungle");
+  assert.equal(part.backdrop, null);
+  assert.equal(part.logo, undefined);
   assert.equal(imageCalls.length, start);
 
   const hero = await searchPoster(file, { collectionPart: true, hero: true });
   assert.equal(hero.runtime, 119);
+  assert.equal(hero.backdrop, "/api/poster/img/w1280/bg.jpg");
   assert.equal(hero.logo, "/api/poster/img/w500/logo.png");
   assert.deepEqual(imageCalls.slice(start), ["https://api.themoviedb.org/3/movie/11/images"]);
 });

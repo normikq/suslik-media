@@ -11,7 +11,9 @@ data class MediaMeta(
     val edition: String?,
     val source: String?,
     val posterQueries: List<String>
-)
+) {
+    val authoritative get() = source == "ai" || source == "tmdb"
+}
 
 private fun parseMediaMeta(json: JSONObject?): MediaMeta? {
     if (json == null) return null
@@ -436,7 +438,7 @@ fun applyAiTitle(p: Playable, m: Magnet): Playable {
     val sorted = { main.sortedWith(compareBy(natural) { basename(it.path) }) }
     var out = p
     when (kind) {
-        "movie" -> if (p is Playable.Series) mainVideo(m)?.let { out = Playable.Movie(it) }
+        "movie" -> if (p is Playable.Series && (m.meta?.authoritative == true || ai?.kind == "movie")) mainVideo(m)?.let { out = Playable.Movie(it) }
         "series" -> if ((p is Playable.Movie || isCollection(p)) && main.size >= 2) {
             val s = ai?.season?.takeIf { it > 0 } ?: 1
             out = Playable.Series(listOf(Season(s, sorted().mapIndexed { i, f -> Episode(s, i + 1, f) })))
@@ -587,7 +589,9 @@ fun statusRu(m: Magnet): String = when {
  * TMDB finds one film of it.
  */
 fun tileTitle(item: LibraryItem, ruTitleOf: (String) -> String?): String {
-    if (item.m.meta?.title != null || item.m.aiTitle?.accepted == true || isCollection(item.playable, item.m)) return item.baseTitle
+    val meta = item.m.meta
+    if (meta?.authoritative == true && meta.title != null) return meta.title
+    if (item.m.aiTitle?.accepted == true || isCollection(item.playable, item.m)) return item.baseTitle
     return item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { it.isNotBlank() } } ?: item.baseTitle
 }
 

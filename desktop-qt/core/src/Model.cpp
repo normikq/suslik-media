@@ -781,7 +781,7 @@ Playable applyAiTitle(const Playable &p, const Magnet &m) {
     if (main.isEmpty()) main = vids;
     Playable out = p;
     if (kind == QLatin1String("movie")) {
-        if (p.isSeries())
+        if (p.isSeries() && (m.meta.authoritative() || (ai && ai->kind == QLatin1String("movie"))))
             if (auto v = mainVideo(m)) out = Playable::movie(*v);
     } else if (kind == QLatin1String("series")) {
         if ((p.isMovie() || isCollection(p)) && main.size() >= 2) {
@@ -843,7 +843,8 @@ QString statusRu(const Magnet &m) {
 
 QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf,
                   const QString &originalTitle) {
-    if (!item.m.meta.title.isEmpty() || item.m.acceptedAi() || isCollection(item.playable, &item.m)) return item.baseTitle;
+    if (item.m.meta.authoritative() && !item.m.meta.title.isEmpty()) return item.m.meta.title;
+    if (item.m.acceptedAi() || isCollection(item.playable, &item.m)) return item.baseTitle;
     for (const QString &q : item.posterQueries)
         if (auto t = ruTitleOf(q.toLower()); t && !isBlank(*t)) return *t;
     return !isBlank(originalTitle) ? originalTitle.trimmed() : item.baseTitle;

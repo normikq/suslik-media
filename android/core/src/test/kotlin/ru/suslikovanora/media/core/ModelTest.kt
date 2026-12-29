@@ -818,4 +818,32 @@ class ModelTest {
         assertTrue(matchesLibrarySearch(ruFile, "Завод", "zavod 2018"))
         assertTrue(matchesLibrarySearch(ruFile, "Завод", ""))
     }
+
+    @Test
+    fun tileTitleRespectsMetaSource() {
+        fun itemWithSource(source: String): LibraryItem {
+            val meta = MediaMeta("Dune", null, 2021, "movie", null, source, listOf("Dune (2021)", "Dune"))
+            val m = Magnet(1L, "Dune.2021.2160p", "Ready", 4, 0, 0, listOf(aiFile(0, "Dune.2021.mkv", 4000)), true, meta = meta)
+            return prepareItems(listOf(m)).single()
+        }
+        assertEquals("Дюна", tileTitle(itemWithSource("parser")) { "Дюна" })
+        assertEquals("Dune", tileTitle(itemWithSource("parser")) { null })
+        assertEquals("Dune", tileTitle(itemWithSource("ai")) { "Дюна" })
+        assertEquals("Dune", tileTitle(itemWithSource("tmdb")) { "Дюна" })
+    }
+
+    @Test
+    fun applyAiTitleDoesNotCollapseSeriesForParserMeta() {
+        fun seriesWithMeta(source: String): Magnet {
+            val meta = MediaMeta("Show", null, null, "movie", null, source, emptyList())
+            val files = listOf(aiFile(0, "Show/Show.S01E01.mkv", 500), aiFile(1, "Show/Show.S01E02.mkv", 500))
+            return Magnet(2L, "Show.S01.1080p", "Ready", 4, 0, 0, files, true, meta = meta)
+        }
+        val parserPlayable = buildPlayable(seriesWithMeta("parser"))
+        assertIs<Playable.Series>(parserPlayable)
+        assertEquals(2, parserPlayable.seasons.single().items.size)
+
+        assertIs<Playable.Movie>(buildPlayable(seriesWithMeta("ai")))
+        assertIs<Playable.Movie>(buildPlayable(seriesWithMeta("tmdb")))
+    }
 }
