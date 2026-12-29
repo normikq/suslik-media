@@ -110,7 +110,10 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
 
     private fun matchesRoomFilm(): Boolean {
         val film = Party.file ?: return false
-        return film.matches(cb.activeVariantKey(), cb.canonicalId()) || film.matches(cb.watchKey(), cb.canonicalId())
+        val cid = cb.canonicalId()
+        val key = cb.watchKey()
+        if (film.matches(cb.activeVariantKey(), cid) || film.matches(key, cid)) return true
+        return key != null && cb.variantsFor(key).any { film.matches(it.key, cid) }
     }
 
     /** The host's player went behind the lock screen / another app: the room waits for them on pause. */
@@ -152,6 +155,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         val rk = rf?.key
         val roomEpIdx = if (rf != null) findEpisodeIndex(keys, rf) else -1
         val matchesFilm = rf?.matches(activeKey, cid) == true || rf?.matches(key, cid) == true ||
+            (rf != null && key != null && cb.variantsFor(key).any { rf.matches(it.key, cid) }) ||
             (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
         Party.reportWatching(Party.inRoom && matchesFilm)
         val follow = episodeFollow(cb.queueState(), roomEpIdx)

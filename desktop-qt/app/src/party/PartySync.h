@@ -38,6 +38,7 @@ signals:
 
 private:
     QString myVariantKey() const;
+    bool matchesRoomFile() const;
     // core::SyncPlayer
     qint64 timeMs() const override;
     bool busy() const override;

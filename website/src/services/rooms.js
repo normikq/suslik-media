@@ -1221,9 +1221,10 @@ function addWatcher(room, user) {
 }
 
 // Страница на опросе (прокси Discord держит поток пачкой или поток всё время рвётся): каждый GET комнаты держит
-// человека «у пульта» ещё WATCHER_POLL_MS — иначе без потока он пропал бы из голосования, «Позвать в чат»
-// и проверки ведущего, а комната считалась бы пустой
-const WATCHER_POLL_MS = 15 * 1000;
+// человека «у пульта» ещё WATCHER_POLL_MS — иначе без потока он пропал бы из голосования, «Позвать в чат»,
+// приглушения звука (/speaking) и проверки ведущего. 90 с — с запасом на троттлинг таймеров Chromium (~60 с),
+// когда поверх Discord открыт полноэкранный плеер
+const WATCHER_POLL_MS = 90 * 1000;
 function touchWatcher(room, user) {
   adoptIfHostAbsent(room, user, null);
   const w = watcherOf(room, user);

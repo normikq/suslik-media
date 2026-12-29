@@ -657,7 +657,9 @@
       var roomId = S.room.id, body = { user_id: userId, speaking: speaking };
       var prev = queue[userId] || Promise.resolve();
       var next = prev.then(function () {
-        return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () { /* не дошло — громкость не главное */ });
+        return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function (e) {
+          if (e && e.status === 403 && S.room && S.room.id === roomId) refreshRoom();
+        });
       });
       queue[userId] = next;
       next.then(function () { if (queue[userId] === next) delete queue[userId]; });
@@ -967,12 +969,39 @@
   function action(body) {
     return api('api/rooms/' + S.room.id + '/action', body).then(function (r) { if (r.room) setRoom(r.room); }, function (e) { toast(errText(e), true); });
   }
+  function roomFilePayload(it, entry, forSuggest) {
+    var name = entryTitle(it, entry);
+    var file = { key: keyOf(it, entry), name: name, ad_id: it.m.id };
+    var ai = it.m.aiTitle;
+    var cid = canonicalOf(it) || (ai && ai.status === 'accepted' && ai.canonicalId ? ai.canonicalId : null);
+    if (cid) file.canonical_id = cid;
+    if (ai && ai.status === 'accepted' && ai.edition) file.edition = ai.edition;
+    if (forSuggest) {
+      var y = model.itemYear(it);
+      if (y) file.year = y;
+      if (ai && ai.status === 'accepted' && ai.original) file.original = ai.original;
+    }
+    var grp = groupOf(it);
+    if (isMovie(it) && (cid || grp.length > 1)) {
+      file.variants = grp.map(function (v) {
+        var e = entriesOf(v)[0];
+        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
+      }).filter(Boolean);
+    } else if (!isMovie(it) && entry && entry.short && grp.length > 1) {
+      var vars = grp.map(function (v) {
+        var e = entriesOf(v).find(function (x) { return x.short === entry.short; });
+        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
+      }).filter(Boolean);
+      if (vars.length > 1) file.variants = vars;
+    }
+    return file;
+  }
   function putEntry(it, entry) {
     S.sheet = null;
     S.tab = 'now';
-    var name = entryTitle(it, entry);
-    return action({ type: 'change_file', file: { key: keyOf(it, entry), name: name, ad_id: it.m.id } }).then(function () {
-      toast('«' + name + '» — в комнате. Откройте его в приложении.');
+    var file = roomFilePayload(it, entry, false);
+    return action({ type: 'change_file', file: file }).then(function () {
+      toast('«' + file.name + '» — в комнате. Откройте его в приложении.');
     });
   }
   /** Все раздачи этого фильма (другие релизы, озвучки): одна плитка, один вариант в списке. */
@@ -1002,20 +1031,7 @@
   function suggest(it, entry) {
     var key = keyOf(it, entry);
     if (inCandidates(it, key)) { toast('«' + entryTitle(it, entry) + '» уже в списке.'); return; }
-    var file = { key: key, name: entryTitle(it, entry) };
-    var cid = canonicalOf(it);
-    if (cid) {
-      file.canonical_id = cid;
-      var ai = it.m.aiTitle, y = model.itemYear(it);
-      if (ai && ai.status === 'accepted' && ai.edition) file.edition = ai.edition;
-      if (y) file.year = y;
-      if (ai && ai.status === 'accepted' && ai.original) file.original = ai.original;
-      // остальные релизы того же фильма — как пресеты качества кандидата
-      file.variants = groupOf(it).map(function (v) {
-        var e = entriesOf(v)[0];
-        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
-      }).filter(Boolean);
-    }
+    var file = roomFilePayload(it, entry, true);
     api('api/activity/rooms/' + S.room.id + '/suggest', { file: file })
       .then(function () { toast('Предложено: «' + file.name + '»'); }, function (e) { toast(errText(e), true); });
   }
