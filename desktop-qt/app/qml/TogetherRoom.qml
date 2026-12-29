@@ -11,7 +11,6 @@ Column {
     spacing: 22
     readonly property bool wide: width >= 780
     readonly property var host: party.members.find(m => m.host)
-    readonly property var me: party.members.find(m => m.self)
     readonly property bool selectionActive: party.pollActive || party.spinActive
     property int heroRevision: 0
     onVisibleChanged: if (!visible) picker.close()
@@ -366,11 +365,13 @@ Column {
                         wrapMode: Text.Wrap
                         font.family: Theme.onest; font.pixelSize: 13
                     }
-                    Badge {
-                        visible: film.hasFilm && (!!text || score > 0)
-                        score: room.me ? room.me.score : 0
-                        text: room.me && room.me.watched ? Ui.tx("party.room_watched") + (score ? " ·" : "") : ""
-                        color: "#663F2A08"; ink: Theme.lamp; size: 14
+                    Label {
+                        visible: film.hasFilm && !!text
+                        width: parent.width
+                        text: party.currentWatchNotes
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.lamp; font.pixelSize: 13
                     }
                     Flow {
                         visible: film.hasFilm || party.isHost
@@ -456,7 +457,7 @@ Column {
                         RowLayout {
                             id: member
                             required property var modelData
-                            x: 17; width: people.width - 34; height: 43; spacing: 8
+                            x: 17; width: people.width - 34; height: Math.max(43, memberInfo.implicitHeight); spacing: 8
                             Avatar {
                                 url: member.modelData.avatar; name: member.modelData.name; size: 37
                                 Layout.rightMargin: 3
@@ -470,11 +471,17 @@ Column {
                                 }
                             }
                             Column {
+                                id: memberInfo
                                 Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
                                 Label { width: parent.width; text: member.modelData.displayName; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignLeft }
                                 Label {
                                     width: parent.width; visible: member.modelData.self || member.modelData.buffering
                                     text: member.modelData.role; color: Theme.muted; font.pixelSize: 12
+                                }
+                                Label {
+                                    width: parent.width; visible: member.modelData.watched
+                                    text: Ui.tx("mine_tabs.already_watched")
+                                    color: Theme.lamp; font.pixelSize: 12; wrapMode: Text.Wrap
                                 }
                             }
                             Badge {
@@ -607,6 +614,12 @@ Column {
                                     visible: !!text
                                     wrapMode: Text.Wrap; maximumLineCount: 2
                                     text: entry.modelData.addedBy ? Ui.tx("party.room_added", { name: entry.modelData.addedBy }) : ""
+                                }
+                                Label {
+                                    width: parent.width; visible: !!text
+                                    text: entry.modelData.watchNotes
+                                    textFormat: Text.PlainText
+                                    color: Theme.lamp; font.pixelSize: 13; wrapMode: Text.Wrap
                                 }
                             }
                         }

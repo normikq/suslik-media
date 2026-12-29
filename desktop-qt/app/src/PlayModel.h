@@ -18,6 +18,7 @@ class PlayModel : public QObject {
     /// 0 — фильм, 1 — сериал, 2 — сборник.
     Q_PROPERTY(int kind READ kind NOTIFY changed)
     Q_PROPERTY(QString heading READ heading NOTIFY changed)
+    Q_PROPERTY(QString currentWatchKey READ currentWatchKey NOTIFY changed)
     Q_PROPERTY(QString tid READ tid NOTIFY changed)
     Q_PROPERTY(bool standalone READ standalone NOTIFY changed)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY changed)
@@ -123,6 +124,7 @@ private:
     void setSource(qint64 magnetId, const QString &path);
     const core::LibraryItem *item() const;
     core::MFile currentFile() const;
+    QString currentWatchKey() const;
     QList<core::PartyVariant> partyVariants(const core::MFile &file) const;
     core::PartyFileRef roomFile(const core::MFile &file) const;
     QString roomTitle(const core::MFile &file) const;

@@ -31,12 +31,13 @@ void WatchListModel::applySession(const core::SessionInfo &session) {
     emit changed();
 }
 
-void WatchListModel::load(const QString &option, const QString &query, int year) {
+void WatchListModel::load(const QString &option, const QString &query, int year, const QString &kind) {
     if (!discordAccount()) return;
-    const bool changedFilter = m_value != option || m_query != query || m_year != year;
+    const bool changedFilter = m_value != option || m_query != query || m_year != year || m_kind != kind;
     m_value = option;
     m_query = query;
     m_year = year;
+    m_kind = kind;
     if (changedFilter) {
         m_offset = 0;
         m_items.clear();
@@ -67,6 +68,7 @@ void WatchListModel::requestPage(bool append, int minimum) {
 void WatchListModel::fetchPage(quint64 generation, int offset, int minimum, QVariantList entries) {
     QString url = m_route + u"?"_s + m_optionName + u"="_s + core::formEncode(m_value)
         + u"&q="_s + core::formEncode(m_query) + u"&offset="_s + QString::number(offset);
+    if (!m_kind.isEmpty()) url += u"&kind="_s + core::formEncode(m_kind);
     if (m_year > 0) url += u"&year="_s + QString::number(m_year);
     if (minimum > offset) url += u"&limit="_s + QString::number(std::min(100, minimum - offset));
     m_api.get(url, [self = QPointer(this), generation, offset, minimum, entries = std::move(entries)](const core::ApiResult &result) mutable {

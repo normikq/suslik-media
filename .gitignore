@@ -10,6 +10,7 @@ website/data/
 website/stats/
 website/changelog/
 website/*.json
+website/*.json.*.bak
 !website/package.json
 !website/package-lock.json
 dist/

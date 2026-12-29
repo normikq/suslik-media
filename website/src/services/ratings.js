@@ -1,7 +1,7 @@
 "use strict";
 
 const config = require("../config");
-const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
+const { makeJsonWriter, readVersionedJsonFile } = require("../utils/json-writer");
 const { getUser } = require("./users");
 const { TID_RE, resolveTid, onAliasLinked } = require("./titles");
 const { OWNER_RE, get: watchedItem, prompted } = require("./history");
@@ -51,8 +51,9 @@ function boundUsers() {
   return evicted;
 }
 
-const loaded = readJsonFile(config.RATINGS_FILE);
-if (loaded?.v === 1) {
+const VERSION = 1;
+const loaded = readVersionedJsonFile(config.RATINGS_FILE, VERSION);
+if (loaded?.v === VERSION) {
   for (const [source, voters] of Object.entries(loaded.items || {})) {
     if (!TID_RE.test(source)) continue;
     const tid = resolveTid(source);
@@ -65,7 +66,7 @@ if (loaded?.v === 1) {
 }
 
 const save = makeJsonWriter(config.RATINGS_FILE, () => ({
-  v: 1,
+  v: VERSION,
   items: Object.fromEntries([...byTid].map(([tid, voters]) => [tid, Object.fromEntries(voters)]))
 }));
 

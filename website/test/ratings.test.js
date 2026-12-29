@@ -53,9 +53,18 @@ test("ratings API validates scores and enforces Discord mutations and independen
   assert.equal(detail.myRating, null);
   assert.equal(detail.serverRating.avg, 6);
   assert.equal(detail.serverRating.hiddenCount, 1);
+  const claim = await request("/api/ratings/" + tid + "/prompt-seen", token, "POST", { dismissed: false });
+  assert.deepEqual(await claim.json(), { ok: false, reason: "already_rated" });
+  const sharedClaim = await request("/api/ratings/" + tid + "/prompt-seen", shared, "POST", { dismissed: false });
+  assert.equal(sharedClaim.status, 403);
   assert.deepEqual(detail.serverRating.voters.map(voter => voter.name), ["Visible"]);
   assert.equal((await (await request("/api/session", other)).json()).user.ratings_private, true);
   assert.notEqual(hidden.recap_opt_out, true);
+  history.markWatched(visible.id, "tmdb:movie:701", { completed: true });
+  const claimPath = "/api/ratings/tmdb:movie:701/prompt-seen";
+  assert.deepEqual(await (await request(claimPath, token, "POST", { dismissed: false })).json(), { ok: true });
+  assert.deepEqual(await (await request(claimPath, token, "POST", { dismissed: false })).json(),
+    { ok: false, reason: "already_prompted" });
   const summary = await request("/api/ratings/summary", token);
   assert.equal((await summary.json()).my[tid], 9);
   assert.equal((await request("/api/ratings/summary", token, "GET", undefined, { "If-None-Match": summary.headers.get("etag"), "Cache-Control": "max-age=0" })).status, 304);
@@ -116,6 +125,14 @@ test("watch lists calculate available years and rating totals before pagination"
   assert.deepEqual([watched.items[0].s, watched.items[0].e, watched.items[0].currentCompleted], [1, 2, true]);
   assert.equal(Object.hasOwn(watched.items[0], "episodes"), false);
   assert.equal((await request("/api/history?year=invalid")).status, 400);
+  const ratedSeries = await (await request("/api/ratings/me?kind=tv")).json();
+  assert.equal(ratedSeries.total, 1);
+  assert.deepEqual([ratedSeries.items[0].s, ratedSeries.items[0].e], [1, 2]);
+  assert.deepEqual(ratedSeries.items[0].friendsRating, { avg: null, count: 0 });
+  for (const route of ["/api/history", "/api/ratings/me"]) {
+    for (const invalid of ["limit=abc", "limit=-5", "limit=0", "limit=1.5", "offset=-10", "offset=", "offset=0&offset=1"])
+      assert.equal((await request(route + "?" + invalid)).status, 400, invalid);
+  }
 });
 
 test("the rating limit evicts the oldest vote from both indexes", () => {
@@ -125,4 +142,25 @@ test("the rating limit evicts the oldest vote from both indexes", () => {
   assert.equal(ratings.get(uid, "tmdb:movie:88001"), null);
   assert.equal(ratings.serverRating("tmdb:movie:88001").count, 0);
   assert.equal(ratings.get(uid, "tmdb:movie:93001").s, 8);
+});
+
+test("history and ratings mutations share the 45 per minute Discord account limit", async t => {
+  const user = findOrCreateUser({ id: 45, username: "Rate Limit" });
+  const token = tokenFor(user.id);
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+
+  const address = "http://127.0.0.1:" + server.address().port;
+  const mutate = route => fetch(address + route, {
+    method: "DELETE", headers: { "X-Device-Token": token }
+  });
+  for (let i = 0; i < 45; i++) {
+    const route = i % 2 ? "/api/history/tmdb:movie:45" : "/api/ratings/tmdb:movie:45";
+    const response = await mutate(route);
+    assert.equal(response.status, 200);
+    await response.json();
+  }
+  assert.equal((await mutate("/api/history")).status, 429);
+  assert.equal((await mutate("/api/ratings/tmdb:movie:45")).status, 429);
 });

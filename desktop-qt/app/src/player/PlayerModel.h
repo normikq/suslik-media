@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 
+class PlayerPlaylistTest;
 class QNetworkAccessManager;
 class QVariantAnimation;
 
@@ -260,6 +261,7 @@ signals:
     void seeked();
 
 private:
+    friend class ::PlayerPlaylistTest;
     struct Entry {
         QString title, url;
     };
@@ -288,6 +290,7 @@ private:
     void openWithCustom(quint64 gen, const QString &url, qint64 startAt, const Sides &sides, const QList<core::CustomTrack> &custom);
     void fetchSubtitles(quint64 gen, const QStringList &urls, const QString &videoUrl);
     void doSeek(qint64 t);
+    void observeRatePlayback(qint64 position, qint64 at, bool playing);
     void savePos(qint64 t, qint64 len, int i = -1);
     void syncWatchAnchor(qint64 t);
     bool canMirrorWatch(const QString &key) const;
@@ -340,7 +343,8 @@ private:
     std::optional<core::CustomTrack> m_preview;
     QList<core::CustomTrack> m_variantCustom;
     QString m_poster;
-    QString m_rateKey, m_rateTitle;
+    QString m_rateKey, m_rateTitle, m_rateSampleKey;
+    qint64 m_rateSampleAt = 0, m_rateSamplePosition = 0, m_ratePlayedMs = 0;
     QList<Entry> m_queue;
     QueueState m_queueState = QueueState::Idle;
     Sides m_variantSides;

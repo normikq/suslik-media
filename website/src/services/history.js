@@ -1,7 +1,7 @@
 "use strict";
 
 const config = require("../config");
-const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
+const { makeJsonWriter, readVersionedJsonFile } = require("../utils/json-writer");
 const { TID_RE, resolveTid, onAliasLinked, kindOf } = require("./titles");
 
 const OWNER_RE = /^u_\d{1,25}$/;
@@ -14,12 +14,13 @@ const MAX_ITEMS = 5000;
 const MAX_EPISODES = 2000;
 const MAX_TOMBSTONES = 20_000;
 const MAX_PROMPTS = 10_000;
-const loaded = readJsonFile(config.HISTORY_FILE);
-const users = Object.assign(Object.create(null), loaded?.v === 1 ? loaded.users : null);
-const promptRecords = Object.assign(Object.create(null), loaded?.v === 1 ? loaded.prompts : null);
+const VERSION = 1;
+const loaded = readVersionedJsonFile(config.HISTORY_FILE, VERSION);
+const users = Object.assign(Object.create(null), loaded?.v === VERSION ? loaded.users : null);
+const promptRecords = Object.assign(Object.create(null), loaded?.v === VERSION ? loaded.prompts : null);
 const sessions = new Map();
 const listeners = new Set();
-const save = makeJsonWriter(config.HISTORY_FILE, () => ({ v: 1, users, prompts: promptRecords }));
+const save = makeJsonWriter(config.HISTORY_FILE, () => ({ v: VERSION, users, prompts: promptRecords }));
 
 function onChange(fn) {
   listeners.add(fn);
@@ -200,14 +201,14 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   entry.firstWatchedAt = Math.min(entry.firstWatchedAt, session.start);
   unit = ep ? entry.episodes[ep] ||= empty(session.start) : entry;
   const wasCompleted = unit.completed;
+  if (ep && entry.manual && entry.completed && entry.e == null && !entry.manualTitleAt)
+    entry.manualTitleAt = entry.completedAt;
   unitProgress(unit, next, session.pending, session.restart, kind);
   unit.lastFileKey = fileKey;
   if (ep) unit.lastCid = next.cid || null;
   if (ep) {
     entry.watchedSec += session.pending;
-    entry.completed = Object.values(entry.episodes).some(episode => episode.completed);
-    entry.completedAt = Math.max(0, ...Object.values(entry.episodes).map(episode => episode.completedAt || 0)) || null;
-    entry.watchCount = Object.values(entry.episodes).reduce((sum, episode) => sum + episode.watchCount, 0);
+    Object.assign(entry, episodeTotals(entry));
     if (next.a >= entry.lastWatchedAt) {
       for (const field of ["lastWatchedAt", "posMs", "lenMs", "progress", "rewatching"]) entry[field] = unit[field];
     }
@@ -226,9 +227,9 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
 function episodeTotals(item) {
   const episodes = Object.values(item.episodes);
   return {
-    completed: episodes.some(unit => unit.completed),
-    completedAt: Math.max(0, ...episodes.map(unit => unit.completedAt || 0)) || null,
-    watchCount: episodes.reduce((sum, unit) => sum + unit.watchCount, 0)
+    completed: Boolean(item.manualTitleAt) || episodes.some(unit => unit.completed),
+    completedAt: Math.max(item.manualTitleAt || 0, ...episodes.map(unit => unit.completedAt || 0)) || null,
+    watchCount: episodes.reduce((sum, unit) => sum + unit.watchCount, 0) + (item.manualTitleAt ? 1 : 0)
   };
 }
 
@@ -243,23 +244,20 @@ function unmarkWatched(uid, tid, s, e, at) {
   const unit = key ? item?.episodes[key] : item;
   if (!unit) return item || null;
   const lastFileKey = unit.lastFileKey || (item.e === e ? item.lastFileKey : null);
-  require("./sync").resetWatch(uid, tid, lastFileKey, s, e, at);
+  require("./sync").resetWatch(uid, tid, lastFileKey, s, e, at, unit.lastCid || null, unit.lenMs);
   for (const [sessionKey, session] of sessions) {
     if (session.uid === uid && session.tid === tid
       && (!key || episodeKey(session.s, session.e) === key)) sessions.delete(sessionKey);
   }
 
   const manualOnly = unit.watchedSec === 0 && unit.posMs === 0;
-  if (manualOnly && (!key || Object.keys(item.episodes).length === 1)) {
+  if (manualOnly && (!key || (Object.keys(item.episodes).length === 1 && !item.manualTitleAt))) {
     remove(uid, tid, at);
     return null;
   }
   resetUnit(unit, at);
   if (!key && item.kind === "tv") {
-    for (const [episode, previous] of Object.entries(item.episodes)) {
-      if (previous.watchedSec === 0 && previous.posMs === 0) delete item.episodes[episode];
-      else resetUnit(previous, at);
-    }
+    delete item.manualTitleAt;
     Object.assign(item, episodeTotals(item));
   }
   if (key) {
@@ -286,14 +284,19 @@ function unmarkWatched(uid, tid, s, e, at) {
 function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } = {}, at = Date.now()) {
   if (!OWNER_RE.test(uid) || !TID_RE.test(tid) || typeof completed !== "boolean") return null;
   tid = resolveTid(tid);
+  const previous = get(uid, tid);
+  const kind = kindOf(tid) || previous?.kind || (e == null ? "movie" : "tv");
+  if (kind === "tv" && e == null && previous?.e != null) {
+    ({ s, e } = previous);
+  }
   if (!completed) return unmarkWatched(uid, tid, s, e, at);
-  const kind = kindOf(tid) || (e == null ? "movie" : "tv");
   const data = bucket(uid, at);
   const item = data.items[tid] ||= newItem(tid, kind, at);
   const key = episodeKey(s, e);
   const unit = key ? item.episodes[key] ||= empty(at) : item;
   if (completed && !unit.completed) unit.watchCount++;
   Object.assign(unit, { completed, completedAt: completed ? unit.completedAt || at : null, lastWatchedAt: at, manual: true, rewatching: false });
+  if (kind === "tv" && !key) item.manualTitleAt = unit.completedAt;
   if (key) {
     Object.assign(item, { s, e, posMs: unit.posMs, lenMs: unit.lenMs, progress: unit.progress,
       lastFileKey: unit.lastFileKey || null, lastCid: unit.lastCid || null, ...episodeTotals(item) });
@@ -327,14 +330,22 @@ function remove(uid, tid, at = Date.now()) {
   changed(uid, tid);
 }
 
+function promptBlockReason(uid, tid) {
+  const item = get(uid, tid);
+  const record = promptRecords[uid]?.[resolveTid(tid)];
+  if (record?.dismissed || item?.promptDismissed
+    || (item?.kind === "tv" && (record?.count || item.promptedCount > 0))
+    || (item?.completed && item.promptedCount >= item.watchCount)) return "already_prompted";
+  return item?.completed ? null : "not_completed";
+}
+
 function markPrompt(uid, tid, dismissed) {
   if (!OWNER_RE.test(uid)) return false;
   tid = resolveTid(tid);
   const item = get(uid, tid);
   const record = promptRecords[uid]?.[tid];
   if (!item && !record) return false;
-  if (!dismissed && (!item?.completed || record?.dismissed || item.promptDismissed
-    || (item.kind === "tv" ? record?.count || item.promptedCount > 0 : item.promptedCount >= item.watchCount))) return false;
+  if (!dismissed && promptBlockReason(uid, tid)) return false;
   if (item) {
     if (dismissed) item.promptDismissed = true;
     else item.promptedCount++;
@@ -393,6 +404,7 @@ function mergeAlias(alias, target) {
       const units = Object.values(episodes);
       data.items[target] = {
         ...merged, tid: target, episodes,
+        manualTitleAt: Math.max(old.manualTitleAt || 0, current?.manualTitleAt || 0) || undefined,
         completed: merged.completed || units.some(episode => episode.completed),
         completedAt: Math.max(merged.completedAt || 0, ...units.map(episode => episode.completedAt || 0)) || null,
         watchCount: Math.max(merged.watchCount, units.reduce((sum, episode) => sum + episode.watchCount, 0)),
@@ -461,5 +473,5 @@ setInterval(sweep, 60_000).unref();
 
 module.exports = {
   OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, onWatchProgress,
-  markWatched, remove, markPrompt, prompted, onChange, episodeKey, sweep
+  markWatched, remove, markPrompt, promptBlockReason, prompted, onChange, episodeKey, sweep
 };

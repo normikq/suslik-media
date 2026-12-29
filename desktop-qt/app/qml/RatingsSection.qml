@@ -20,9 +20,11 @@ Item {
         if (!ratingsModel.discordAccount) return
         queryTimer.stop()
         account = true
-        ratingsModel.load(sorts[sortIndex], field.text, selectedYear)
+        ratingsModel.load(sorts[sortIndex], field.text, selectedYear, kind)
     }
 
+    property string kind: "all"
+    readonly property var kinds: ["all", "movie", "tv"]
     property int sortIndex: 0
     property int selectedYear: 0
     readonly property var sorts: ["score_desc", "recent", "score_asc"]
@@ -65,15 +67,14 @@ Item {
 
         WatchSignIn { visible: !ratingsModel.discordAccount; width: parent.width }
 
-        // Панель сортировки, «Все годы», поиск
+        // Панель сортировки, фильтры и поиск
         Item {
             width: parent.width
-            height: 40
+            height: 84
             visible: ratingsModel.discordAccount
 
             Rectangle {
                 id: sortGroup
-                anchors.verticalCenter: parent.verticalCenter
                 height: 38
                 width: sortRow.implicitWidth + 6
                 radius: 10
@@ -137,7 +138,7 @@ Item {
 
             Btn {
                 id: yearBtn
-                anchors { left: sortGroup.right; leftMargin: 14; verticalCenter: parent.verticalCenter }
+                anchors { left: sortGroup.right; leftMargin: 14 }
                 hoverUp: 1
                 height: 38
                 width: yearRow.implicitWidth + 26
@@ -187,10 +188,31 @@ Item {
                 }
             }
 
+            Row {
+                id: kindGroup
+                y: 46
+                spacing: 4
+                Repeater {
+                    model: view.kinds
+                    PillButton {
+                        required property string modelData
+                        height: 38
+                        active: view.kind === modelData
+                        text: Ui.tx("mine_tabs.kind_" + modelData)
+                        onClicked: if (view.kind !== modelData) {
+                            view.kind = modelData
+                            view.resetScroll()
+                            view.reload()
+                        }
+                    }
+                }
+            }
+
             Field {
                 id: field
-                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                width: Math.max(180, Math.min(300, parent.width - (yearBtn.x + yearBtn.width) - 16))
+                y: kindGroup.y
+                anchors.right: parent.right
+                width: Math.max(0, Math.min(300, parent.width - kindGroup.width - 12))
                 height: 38
                 radius: 10
                 icon: "search"

@@ -335,6 +335,8 @@ void PlayerModel::begin() {
     Reserve::proxy(m_lib ? &m_lib->api() : nullptr);
     m_rateKey.clear();
     m_rateTitle.clear();
+    m_rateSampleKey.clear();
+    m_rateSampleAt = m_ratePlayedMs = 0;
     m_engine->handle(); // ядро mpv — до первого кадра: вывод в окне берёт его готовым
     m_open = true;
     m_closing = false;
@@ -1052,7 +1054,7 @@ void PlayerModel::finishClose() {
     emit stateChanged();
     emit statusChanged();
     emit closed();
-    if (!m_rateKey.isEmpty() && m_lib && m_lib->sync().userId()) {
+    if (!m_rateKey.isEmpty() && m_lib && WatchSync::eligible(m_lib->sync().userId())) {
         const QString title = m_rateTitle;
         const QString tid = m_req.tid;
         const bool sameMember = !m_req.collection || m_rateKey == m_req.watchKeys.value(m_req.startIndex);
@@ -1147,6 +1149,7 @@ void PlayerModel::evTime(qint64 t) {
         m_time = t;
         emit timeChanged();
     }
+    observeRatePlayback(t, now(), !m_engine->paused() && !m_engine->buffering() && !m_scrubbing && !m_pendingSeek);
     m_lastGood = t;
     // Серверная озвучка длиннее видео: когда видео кончилось, остаток дорожки не играем.
     if (m_activeCustom && !m_endCut && m_length > 0 && t >= m_length + 300) {
@@ -1252,6 +1255,7 @@ void PlayerModel::seekTo(qint64 t) {
     m_bufferingShown = 0;
     m_time = m_lastGood = std::max<qint64>(0, t);
     m_lastSeekAt = now();
+    m_rateSampleAt = 0;
     m_supervisor.seeked();
     PlayerLog::write(S("seek to %1s").arg(t / 1000));
     emit timeChanged();
@@ -2070,10 +2074,28 @@ void PlayerModel::syncWatchAnchor(qint64 t) {
         m_lib->sync().noteWatchAnchor({m_activeVariantKey, t, len, at, cid});
 }
 
+void PlayerModel::observeRatePlayback(qint64 position, qint64 at, bool playing) {
+    const QString key = watchKey();
+    if (m_rateSampleKey != key) {
+        m_rateSampleKey = key;
+        m_rateSampleAt = m_ratePlayedMs = 0;
+    }
+    const qint64 elapsed = at - m_rateSampleAt;
+    const qint64 advanced = position - m_rateSamplePosition;
+    // Count advancing playback samples. A seek or jump between variants contributes no time.
+    if (playing && m_rateSampleAt > 0 && elapsed > 0 && elapsed <= 5000 && advanced > 0 && advanced <= elapsed * 3)
+        m_ratePlayedMs += advanced;
+    m_rateSampleAt = playing ? at : 0;
+    m_rateSamplePosition = position;
+}
+
 void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     const QString key = watchKey(i);
     if (key.isEmpty() || !m_lib || t < 5000) return;
-    if (len > 0 && double(t) / double(len) > 0.9 && !m_preview) {
+    const qint64 minimum = (m_req.series ? 20 : 30) * 60'000;
+    const qint64 remainder = (m_req.series ? 2 : 5) * 60'000;
+    const bool finished = len > 0 && (t >= len * 0.9 || (len >= minimum && len - t <= remainder));
+    if (finished && !m_preview && key == m_rateSampleKey && m_ratePlayedMs >= 120'000) {
         m_rateKey = key;
         m_rateTitle = m_req.seriesTitle.value_or(m_req.title);
         if (m_req.collection) {
@@ -2081,6 +2103,9 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
             const QString file = key.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1);
             m_rateTitle = title.isEmpty() ? cleanCollectionFilmTitle(file) : title;
         }
+    } else if (m_rateKey == key && !finished) {
+        m_rateKey.clear();
+        m_rateTitle.clear();
     }
     const bool done = len > 0 && t > len - 15000;
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);

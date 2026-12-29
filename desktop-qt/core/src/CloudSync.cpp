@@ -116,6 +116,13 @@ void CloudSync::noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at,
     if (WatchSync::eligible(m_user)) m_sync->noteWatch({key, pos, len, at, cid});
 }
 
+bool CloudSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
+    const auto anchor = m_watchAnchors.constFind(key);
+    if (anchor != m_watchAnchors.cend() && anchor->value(QStringLiteral("at")).toInteger() <= requestedAt)
+        m_watchAnchors.remove(key);
+    return m_sync->resetLocalWatch(key, requestedAt);
+}
+
 void CloudSync::noteWatchAnchor(const WatchEntry &entry) {
     if (!WatchSync::eligible(m_user)) return;
     QJsonObject anchor{{QStringLiteral("key"), entry.key}, {QStringLiteral("pos"), entry.pos},

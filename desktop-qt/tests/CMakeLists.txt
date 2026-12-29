@@ -38,6 +38,9 @@ if(SM_BUILD_APP)
   endforeach()
 
   find_package(Qt6 REQUIRED COMPONENTS Gui)
+  target_sources(RatingsModelTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(RatingsModelTest PRIVATE Qt6::Gui)
+
   sm_test(RecapModelTest)
   target_include_directories(RecapModelTest PRIVATE ../app/src)
   target_sources(RecapModelTest PRIVATE ../app/src/RecapModel.cpp ../app/src/Library.cpp

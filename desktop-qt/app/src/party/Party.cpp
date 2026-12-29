@@ -102,7 +102,8 @@ QString watchNotes(const PartyWatchTitle &title) {
     for (const auto &viewer : title.viewers) {
         QStringList notes;
         if (viewer.watched) notes << tx(S("mine_tabs.already_watched"));
-        if (viewer.score) notes << S("★ ") + QString::number(viewer.score);
+        if (viewer.score) notes << tx(S("mine_tabs.viewer_score"), {{"score", QString::number(viewer.score)}});
+        if (notes.isEmpty()) continue;
         people << tx(S("mine_tabs.viewer_note"), {{"name", viewer.name}, {"note", notes.join(S(" · "))}});
     }
     return people.join(S("  ·  "));
@@ -121,7 +122,7 @@ QVariantList Party::queueEntries() const {
         const bool isAuthor = byDevice ? title.authorKey == m_myKey
                                        : !title.authorId.isEmpty() && m_myUserId == title.authorId;
         result << QVariantMap{{S("name"), title.name}, {S("key"), title.key}, {S("addedBy"), title.addedBy},
-                              {S("canRemove"), isHost() || isAuthor}};
+                              {S("watchNotes"), watchNotes(title)}, {S("canRemove"), isHost() || isAuthor}};
     }
     return result;
 }

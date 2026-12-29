@@ -163,20 +163,27 @@ private slots:
         QTRY_VERIFY(lib.item(601) != nullptr && lib.item(601)->m.ready());
     }
 
-    void sharedDownloadDisablesManageActions() {
+    void sharedDownloadCanBeRemovedFromPersonalQueue() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
         Store::setDirectory(dir.path());
 
         std::atomic<int> postCount{0};
+        std::atomic<int> cancelCount{0};
         FakeServer server;
-        server.respond = [&postCount](const FakeServer::Request &req) {
+        server.respond = [&postCount, &cancelCount](const FakeServer::Request &req) {
             if (req.method == "POST" && req.path.startsWith("/api/downloads/")) ++postCount;
+            if (req.method == "POST" && req.path == "/api/downloads/701/cancel") {
+                ++cancelCount;
+                return FakeServer::Response{jsonResponse(R"({"ok":true,"id":701})")};
+            }
             if (req.path == "/api/session")
                 return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_2","name":"Guest","role":"user"}})")};
-            if (req.path == "/api/downloads")
+            if (req.path == "/api/downloads") {
+                if (cancelCount.load() > 0) return FakeServer::Response{jsonResponse(R"({"downloads":[]})")};
                 return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":701,"name":"Shared.Movie.2026.1080p","statusCode":15,"status":"No seeds","size":1000,"downloaded":100,"canManage":false}]})")};
+            }
             if (req.path == "/api/library")
                 return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
             if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
@@ -193,13 +200,14 @@ private slots:
         QTRY_COMPARE(lib.authenticated(), 1);
         QTRY_COMPARE(downloads.count(), 1);
         const QVariantMap job = downloads.data(downloads.index(0), Qt::UserRole + 1).toMap();
-        QCOMPARE(job.value(u"canCancel"_s).toBool(), false);
+        QCOMPARE(job.value(u"canCancel"_s).toBool(), true);
         QCOMPARE(job.value(u"canRetry"_s).toBool(), false);
 
-        downloads.cancel(701);
         downloads.retry(701);
-        QTest::qWait(100);
-        QCOMPARE(postCount.load(), 0);
+        downloads.cancel(701);
+        QTRY_COMPARE(downloads.count(), 0);
+        QCOMPARE(cancelCount.load(), 1);
+        QCOMPARE(postCount.load(), 1);
     }
 
     void externallyCancelledDownloadStopsPollingLibrary() {

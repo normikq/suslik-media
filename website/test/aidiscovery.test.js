@@ -198,3 +198,41 @@ test("neutral accounts share the cache and a manual rating excludes its title", 
   assert.deepEqual(personal.items, []);
   assert.equal(calls.length, 2);
 });
+
+test("unmark allows a film back into discovery even when watched time remains", async () => {
+  const history = require("../src/services/history");
+  const uid = "u_60";
+  const tid = "tmdb:movie:600";
+  const len = 1_200_000;
+  const key = "600|The.Thing.mkv";
+  const identity = { tid, kind: "movie" };
+  history.onWatchProgress(uid, key, null, { p: 120_000, l: len, a: NOW }, identity);
+  history.onWatchProgress(uid, key, null, { p: 1_150_000, l: len, a: NOW + 1_030_000 }, identity);
+  assert.equal(history.get(uid, tid).completed, true);
+  const next = { title: "Прибытие", original: "Arrival", year: 2016, kind: "movie", reason: "Контакт." };
+  replies.push(gemini([THING, next]), gemini([THING, next]));
+  const lookupPair = async q => ({ tid: q.startsWith("The Thing") ? tid : "tmdb:movie:601" });
+  assert.deepEqual((await ai.discover("фантастика", uid, NOW, { lookup: lookupPair })).items.map(item => item.tid), ["tmdb:movie:601"]);
+  history.markWatched(uid, tid, { completed: false }, NOW + 5_681_000);
+  assert.ok(history.get(uid, tid).watchedSec >= 120);
+  const result = await ai.discover("фантастика", uid, NOW + 5_682_000, { lookup: lookupPair });
+  assert.deepEqual(result.items.map(item => item.tid), [tid, "tmdb:movie:601"]);
+});
+
+test("discovery matches watched raw titles and unlinked releases against TMDB results", async () => {
+  const history = require("../src/services/history");
+  const titles = require("../src/services/titles");
+  const uid = "u_61";
+  const thing = titles.rawTid("The Thing");
+  const arrival = "magnet:611";
+  titles.snapshot(arrival, { name: "Прибытие" });
+  history.markWatched(uid, thing, { completed: true }, NOW);
+  history.markWatched(uid, arrival, { completed: true }, NOW);
+  replies.push(gemini([THING, { title: "Прибытие", original: "Arrival", year: 2016, kind: "movie", reason: "Контакт." },
+    { title: "Контакт", original: "Contact", year: 1997, kind: "movie", reason: "Первый контакт." }]));
+  const lookup = async q => ({ tid: "tmdb:movie:" + (q.startsWith("The Thing") ? 611 : q.startsWith("Arrival") ? 612 : 613) });
+  const result = await ai.discover("фантастика", uid, NOW, { lookup });
+  assert.deepEqual(result.items.map(item => item.tid), ["tmdb:movie:613"]);
+  assert.equal(titles.resolveTid(thing), thing);
+  assert.equal(titles.resolveTid(arrival), arrival);
+});

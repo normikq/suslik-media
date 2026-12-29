@@ -234,6 +234,11 @@ QString PlayModel::poster() const {
     return it ? m_lib->posterPath(it->posterQueries) : QString();
 }
 
+QString PlayModel::currentWatchKey() const {
+    const auto file = currentFile();
+    return m_id > 0 && !file.path.isEmpty() ? watchKey(m_id, file) : QString();
+}
+
 std::optional<WatchInfo> PlayModel::watch() const {
     return (m_lib && m_id > 0) ? m_lib->watchInfoWithFallback(watchKey(m_id, currentFile())) : std::nullopt;
 }

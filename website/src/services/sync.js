@@ -262,8 +262,9 @@ function lookup(owner, q = {}) {
 
 // Keep a newer zero position so already synced clients can replace their local
 // resume markers and older pushes cannot restore a position after unmarking.
-function resetWatch(owner, tid, fileKey, season, episode, at = Date.now()) {
-  const data = users.get(owner);
+function resetWatch(owner, tid, fileKey, season, episode, at = Date.now(), cid = null, len = 0) {
+  const hasFile = typeof fileKey === "string" && WATCH_KEY_RE.test(fileKey);
+  const data = users.get(owner) || (hasFile ? bucket(owner, true, at) : null);
   if (!data) return;
   const { roomFileTid, episodeOf } = require("./watch-titles");
   let updated = false;
@@ -275,6 +276,11 @@ function resetWatch(owner, tid, fileKey, season, episode, at = Date.now()) {
       if (unit?.episode !== episode || (unit.season ?? 1) !== (season ?? 1)) continue;
     }
     Object.assign(value, { p: 0, a: at, c: at, u: at, reset: true });
+    updated = true;
+  }
+  if (hasFile && !data.w.has(fileKey)) {
+    data.w.set(fileKey, { p: 0, l: len, a: at, c: at, u: at, cid, reset: true });
+    trim(data.w, MAX_WATCH);
     updated = true;
   }
   if (updated) {

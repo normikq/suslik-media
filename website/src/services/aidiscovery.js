@@ -149,8 +149,10 @@ function parseItems(parsed, now = Date.now()) {
   return out;
 }
 
+const hasWatchProgress = item => item.completed || item.posMs > 0;
+
 function userTaste(owner) {
-  const watched = history.all(owner).filter(item => item.completed || item.watchedSec > 0)
+  const watched = history.all(owner).filter(hasWatchProgress)
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
   const allVotes = ratings.all(owner);
   const votes = [...allVotes].filter(([, vote]) => vote.s >= 8 || vote.s <= 4)
@@ -170,13 +172,24 @@ function userTaste(owner) {
 
 function unwatched(items, owner) {
   const seen = new Set([
-    ...history.all(owner).filter(item => item.completed || item.watchedSec > 0).map(item => item.tid),
+    ...history.all(owner).filter(hasWatchProgress).map(item => item.tid),
     ...ratings.all(owner).keys()
   ].map(resolveTid));
+  const names = new Set();
+  for (const tid of seen) {
+    if (tid.startsWith("tmdb:")) continue;
+    const meta = titles.items[tid];
+    for (const name of [meta?.title, meta?.origTitle]) {
+      const raw = rawTid(name);
+      if (raw) names.add(raw);
+    }
+  }
   return items.filter(item => {
-    const tid = item.tid || rawTid(item.original);
-    if (tid && seen.has(resolveTid(tid))) return false;
-    return item.tid || !seen.has(resolveTid(rawTid(item.title)));
+    if (item.tid && seen.has(resolveTid(item.tid))) return false;
+    return ![item.original, item.title].some(name => {
+      const raw = rawTid(name);
+      return raw && (names.has(raw) || seen.has(resolveTid(raw)));
+    });
   });
 }
 

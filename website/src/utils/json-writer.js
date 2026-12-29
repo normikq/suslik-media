@@ -158,8 +158,18 @@ function readJsonFile(file) {
   }
 }
 
+function readVersionedJsonFile(file, version) {
+  const data = readJsonFile(file);
+  if (Number.isInteger(data?.v) && data.v > version) {
+    const backup = `${file}.v${data.v}-${Date.now()}-${process.pid}.bak`;
+    fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+  }
+  return data;
+}
+
 module.exports = {
   readJsonFile,
+  readVersionedJsonFile,
   makeJsonWriter,
   pendingWriters
 };
