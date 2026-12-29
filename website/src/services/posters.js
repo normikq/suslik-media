@@ -349,6 +349,9 @@ async function searchPoster(rawQuery, opts = {}) {
     return { poster: null, tid: fallbackTid(), lookupUnavailable: true };
   }
   const safeContext = !knownTid?.startsWith("tmdb:") && canLink(base) ? context : { skipRaw: true };
+  if (knownTid?.startsWith("tmdb:") && base.ref && `tmdb:${base.ref.media_type}:${base.ref.id}` === knownTid) {
+    upsertTitleFromTmdb(query, null, base.body, base.ref, { skipRaw: true });
+  }
   const tid = knownTid?.startsWith("tmdb:")
     ? knownTid
     : base.ref

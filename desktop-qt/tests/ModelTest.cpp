@@ -669,6 +669,11 @@ private slots:
         QCOMPARE(collectionFileTitle(lotr, lotrTmdb, S("Властелин колец")), S("Властелин колец: Братство Кольца"));
         QCOMPARE(collectionFilePosterQueries(lotr, lotrTmdb, S("Властелин колец")),
                  (QStringList{S("Властелин колец: Братство Кольца (2001)"), S("Властелин колец: Братство Кольца")}));
+
+        MFile lotr2{2, S("02. Две крепости (2002).mkv"), S("02. Две крепости (2002).mkv"), false, 2000000000LL, S("https://link2")};
+        const Playable collPlayable = buildPlayable(magnet(13, S("Властелин колец: Трилогия"), S("Ready"), 4, 0, 0, {lotrTmdb, lotr2}));
+        QVERIFY(collPlayable.isSeries());
+        QCOMPARE(collPlayable.seasons.first().items.first().title.value(), S("Властелин колец: Братство Кольца"));
     }
 
     void smartQualityScoreAndQualityScore() {

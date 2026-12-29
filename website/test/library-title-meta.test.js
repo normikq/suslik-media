@@ -320,3 +320,30 @@ test("searchPoster with magnetId for known tmdb tid does not call heroByTid with
   assert.equal(tile.title_ru, null);
   assert.deepEqual(heroCalls, []);
 });
+
+test("searchPoster backfills title_ru for legacy tmdb entries without hero=1", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify, titles } = require("../src/services/titles");
+  treeCache.set(96, [{ name: "Arrival.2016.mkv", path: "Arrival.2016.mkv", type: "file", size: 2_000_000_000 }]);
+  t.after(() => treeCache.delete(96));
+  identify({ magnetId: 96, tmdbId: 9601, kind: "movie", name: "Прибытие / Arrival (2016)", year: 2016 });
+  titles.items["tmdb:movie:9601"] = {
+    title: "Прибытие", origTitle: "Arrival", kind: "movie", year: 2016, updatedAt: Date.now()
+  };
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) {
+      return { data: { results: [{
+        id: 9601, media_type: "movie", title: "Arrival", original_title: "Arrival",
+        release_date: "2016-11-11", poster_path: "/arrival9601.jpg", vote_count: 100
+      }] } };
+    }
+    if (url.endsWith("/movie/9601/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Прибытие (TMDB)" } }] } };
+    }
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+  const tile = await searchPoster("Arrival (2016)", { magnetId: 96 });
+  assert.equal(tile.tid, "tmdb:movie:9601");
+  assert.equal(tile.title_ru, "Прибытие (TMDB)");
+  assert.equal(titles.items["tmdb:movie:9601"].title_ru, "Прибытие (TMDB)");
+});

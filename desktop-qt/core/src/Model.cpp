@@ -302,8 +302,12 @@ std::optional<Playable> collectionOf(const QList<MFile> &vids) {
     if (films.size() < 2) return std::nullopt;
     QList<Episode> items;
     const QList<MFile> sorted = sortedByName(films);
-    for (qsizetype i = 0; i < sorted.size(); ++i)
-        items << Episode{1, int(i + 1), sorted[i], ifBlank(cleanTitle(basename(sorted[i].path)), QStringLiteral("Фильм %1").arg(i + 1))};
+    for (qsizetype i = 0; i < sorted.size(); ++i) {
+        const QString title = sorted[i].meta.authoritative() && !sorted[i].meta.title.isEmpty()
+            ? sorted[i].meta.title
+            : ifBlank(cleanTitle(basename(sorted[i].path)), QStringLiteral("Фильм %1").arg(i + 1));
+        items << Episode{1, int(i + 1), sorted[i], title};
+    }
     return Playable::series({Season{1, items}});
 }
 
@@ -795,8 +799,12 @@ Playable applyAiTitle(const Playable &p, const Magnet &m) {
         if ((p.isMovie() || (p.isSeries() && !isCollection(p))) && main.size() >= 2) {
             QList<Episode> eps;
             const QList<MFile> sorted = sortedByName(main);
-            for (qsizetype i = 0; i < sorted.size(); ++i)
-                eps << Episode{1, int(i + 1), sorted[i], ifBlank(cleanTitle(basename(sorted[i].path)), QStringLiteral("Фильм %1").arg(i + 1))};
+            for (qsizetype i = 0; i < sorted.size(); ++i) {
+                const QString title = sorted[i].meta.authoritative() && !sorted[i].meta.title.isEmpty()
+                    ? sorted[i].meta.title
+                    : ifBlank(cleanTitle(basename(sorted[i].path)), QStringLiteral("Фильм %1").arg(i + 1));
+                eps << Episode{1, int(i + 1), sorted[i], title};
+            }
             out = Playable::series({Season{1, eps}});
         }
     }
