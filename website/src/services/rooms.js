@@ -1130,7 +1130,8 @@ function activityPublicData(room) {
 // короткий шорох не глушит, хоть и числится в speakers ещё 1,5 с.
 // Кто и когда говорил, не хранится и не пишется в журнал.
 const SPEAK_LINGER_MS = 1500;
-const SPEAK_TTL_MS = 12 * 1000;
+// 90 с — с запасом на троттлинг setInterval (~60 с) в скрытом/перекрытом окне Discord Activity
+const SPEAK_TTL_MS = 90 * 1000;
 const MAX_SPEAKERS = 50;
 
 function voicePublicData(room) {

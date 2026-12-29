@@ -877,20 +877,29 @@ class PlayerActivity : ComponentActivity() {
                         else "[party] my version is ${kotlin.math.abs(shift)} ms ${if (shift > 0) "longer" else "shorter"} than the host's: time shifted")
                 }
                 val rf = Party.file
-                if (rf != null && rf.variants.isNotEmpty()) {
-                    // Свои раздачи гостя (их нет у ведущего) остаются в списке рядом с вариантами комнаты
-                    val wk = watchProgress.currentWatchKey()
-                    if (wk != ownVariantsKey) { ownVariantsKey = wk; ownVariants = wk?.let { variantsForWatchKey(it) }.orEmpty() }
-                    val own = ownVariants.filter { o -> rf.variants.none { it.key == o.key } }
-                    val merged = if (own.isEmpty()) rf.variants else (rf.variants + own).sortedByDescending { it.score }
-                    if (merged != ui.variants) ui.variants = merged
+                if (roomFilmReady && rf != null) {
                     ui.hostVariantKey = Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key
-                    if (ui.activeVariantKey == null) {
-                        ui.activeVariantKey = rf.variants.find { it.key == watchProgress.currentWatchKey() }?.key ?: rf.variants.first().key
-                    }
-                    val curV = rf.variants.find { it.key == ui.activeVariantKey }
-                    if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
-                        supervisor.bitrateMbps = curV.bitrate
+                    if (rf.variants.isNotEmpty()) {
+                        // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
+                        // из комнаты добавляем только те ключи, которых нет локально.
+                        val wk = watchProgress.currentWatchKey()
+                        if (wk != ownVariantsKey || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
+                            ownVariantsKey = wk
+                            ownVariants = wk?.let { variantsForWatchKey(it) }.orEmpty()
+                        }
+                        val ownKeys = ownVariants.mapTo(HashSet()) { it.key }
+                        val extra = rf.variants.filter { it.key !in ownKeys }
+                        val merged = if (ownVariants.isEmpty()) rf.variants
+                            else if (extra.isEmpty()) ownVariants
+                            else (ownVariants + extra).sortedByDescending { it.score }
+                        if (merged != ui.variants) ui.variants = merged
+                        if (ui.activeVariantKey == null) {
+                            ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
+                        }
+                        val curV = merged.find { it.key == ui.activeVariantKey }
+                        if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
+                            supervisor.bitrateMbps = curV.bitrate
+                        }
                     }
                 }
             }
@@ -931,8 +940,12 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** A guest of the room watching its film: pause / play, seeking and episodes are the host's. */
-    private fun partyGuest(): Boolean = Party.isGuest && Party.file?.let {
-        it.key == Party.playerHandlingFile || it.matches(watchProgress.currentWatchKey(), canonicalId)
+    private fun partyGuest(): Boolean = Party.isGuest && Party.file?.let { f ->
+        val wk = watchProgress.currentWatchKey()
+        f.key == Party.playerHandlingFile ||
+            f.matches(ui.activeVariantKey, canonicalId) ||
+            f.matches(wk, canonicalId) ||
+            (wk != null && variantsForWatchKey(wk).any { v -> f.matches(v.key, canonicalId) })
     } == true
     /** The host holds the pause (or the room waits for someone loading): a guest cannot lift it. */
     private fun partyPlayLocked(): Boolean = partyGuest() && Party.state.let { !it.playing || it.waiting }

@@ -150,9 +150,6 @@ void PartySync::onOpen() {
             ref.edition = m_player.edition();
             ref.variants = m_player.requestVariants();
             m_party.putFilm(ref);
-            if (!m_player.activeVariantKey().isEmpty() && m_player.activeVariantKey() != ref.key) {
-                m_party.sendVariantChange(m_player.activeVariantKey());
-            }
         }
         m_roomKey = S("\x01"); // onRoom — как при первом показе
         m_lastKey = key;
@@ -178,16 +175,13 @@ void PartySync::onEntry() {
     m_lastKey = key;
     const auto &f = m_party.file();
     if (!f || key.isEmpty() || !m_party.isHost()) return;
-    if (key == f->key && m_player.currentWatchKey() == f->key) return;
-    if (m_player.findEpisodeIndex(*f) < 0 && !m_player.watchKeys().contains(f->key) && !matchesRoomFile()) return;
+    if (matchesRoomFile()) return;
+    if (m_player.findEpisodeIndex(*f) < 0 && !m_player.watchKeys().contains(f->key)) return;
     PartyFileRef ref{key, m_player.entryLabel()};
     if (!m_player.canonicalId().isEmpty()) ref.canonicalId = m_player.canonicalId();
     ref.edition = m_player.edition();
     ref.variants = m_player.requestVariants();
     m_party.putFilm(ref);
-    if (!m_player.activeVariantKey().isEmpty() && m_player.activeVariantKey() != ref.key) {
-        m_party.sendVariantChange(m_player.activeVariantKey());
-    }
 }
 
 /// Фильм комнаты сменился: плеер гостя включает серию ведущего, если она в его очереди.
@@ -263,7 +257,7 @@ void PartySync::tick() {
                                         : S("[party] my version is %1 ms %2 than the host's: time shifted")
                                               .arg(std::abs(shift)).arg(shift > 0 ? S("longer") : S("shorter")));
         }
-        m_engine.tick(*this, key, QDateTime::currentMSecsSinceEpoch());
+        m_engine.tick(*this, rk.isEmpty() ? key : rk, QDateTime::currentMSecsSinceEpoch());
     } else {
         m_engine.idle(*this);
     }

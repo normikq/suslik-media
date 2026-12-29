@@ -658,7 +658,12 @@
       var prev = queue[userId] || Promise.resolve();
       var next = prev.then(function () {
         return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function (e) {
-          if (e && e.status === 403 && S.room && S.room.id === roomId) refreshRoom();
+          if (e && e.status === 403 && S.room && S.room.id === roomId) {
+            return refreshRoom().then(function () {
+              if (!S.room || S.room.id !== roomId || !S.roomVoice || !S.token) return;
+              return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () {});
+            });
+          }
         });
       });
       queue[userId] = next;
@@ -701,7 +706,20 @@
     function clear() {
       Object.keys(talking).forEach(function (id) { clearInterval(talking[id]); delete talking[id]; });
     }
-    return { start: start, unavailable: unavailable, clear: clear };
+    function flushStop() {
+      var ids = Object.keys(talking);
+      clear();
+      if (!ids.length || !S.room || !S.roomVoice || !S.token) return;
+      var url = 'api/activity/rooms/' + S.room.id + '/speaking';
+      var headers = { Authorization: 'Bearer ' + S.token, 'Content-Type': 'application/json' };
+      ids.forEach(function (id) {
+        try {
+          fetch(url, { method: 'POST', headers: headers, body: JSON.stringify({ user_id: id, speaking: false }), keepalive: true })
+            .catch(function () {});
+        } catch (e) { /* выгрузка */ }
+      });
+    }
+    return { start: start, unavailable: unavailable, clear: clear, flushStop: flushStop };
   })();
 
   function loadDuck() {
@@ -848,16 +866,17 @@
     refreshRoom();
   }
   function stopPolling() { clearInterval(S.pollTimer); S.pollTimer = 0; }
-  var refreshing = false;
+  var refreshing = null;
   function refreshRoom() {
-    if (refreshing || !S.room) return;
+    if (!S.room) return Promise.resolve();
+    if (refreshing) return refreshing;
     var id = S.room.id;
-    refreshing = true;
-    api(roomPath(id)).then(function (r) {
+    refreshing = api(roomPath(id)).then(function (r) {
       if (S.room && S.room.id === id) { noteServerTime(r.server_time); setRoom(r.room); }
     }, function (e) {
       if (e.status === 404 && S.room && S.room.id === id) roomClosed();
-    }).then(function () { refreshing = false; });
+    }).then(function () { refreshing = null; });
+    return refreshing;
   }
   function reopenRoom(event) {
     var button = event.currentTarget;
@@ -987,9 +1006,9 @@
         var e = entriesOf(v)[0];
         return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
       }).filter(Boolean);
-    } else if (!isMovie(it) && entry && entry.short && grp.length > 1) {
+    } else if (!isMovie(it) && !model.isCollection(it.playable, it.m) && entry && entry.season != null && entry.episode != null && grp.length > 1) {
       var vars = grp.map(function (v) {
-        var e = entriesOf(v).find(function (x) { return x.short === entry.short; });
+        var e = entriesOf(v).find(function (x) { return x.season === entry.season && x.episode === entry.episode; });
         return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
       }).filter(Boolean);
       if (vars.length > 1) file.variants = vars;
@@ -1009,11 +1028,11 @@
   function catalogGroupOf(it) { return S.catalogGroups[it.m.id] || [it]; }
   function onShelf(it) { return catalogGroupOf(it).some(function (v) { return v.m.mine; }); }
   function isMovie(it) { return it.playable.kind === 'movie'; }
-  /** Канонический id фильма: от ИИ сервера, иначе m:<название>_<год>:<версия монтажа> (как на сервере и в приложениях). */
+  /** Канонический id фильма/сериала: от ИИ сервера (по всей группе раздач), иначе для фильма m:<название>_<год>:<версия монтажа>. */
   function canonicalOf(it) {
-    if (!isMovie(it)) return null;
     var grp = groupOf(it), i, ai;
     for (i = 0; i < grp.length; i++) { ai = grp[i].m.aiTitle; if (ai && ai.status === 'accepted' && ai.canonicalId) return ai.canonicalId; }
+    if (!isMovie(it)) return null;
     var y = model.itemYear(it);
     if (!y) return null;
     ai = it.m.aiTitle;
@@ -2589,8 +2608,8 @@
         .catch(function () {});
     } catch (e) { /* выгрузка */ }
   }
-  D.onClose(function () { if (S.stream) S.stream.abort(); logout(); });
-  window.addEventListener('pagehide', function (e) { if (!e.persisted) logout(); });
+  D.onClose(function () { voice.flushStop(); if (S.stream) S.stream.abort(); logout(); });
+  window.addEventListener('pagehide', function (e) { if (!e.persisted) { voice.flushStop(); logout(); } });
 
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;

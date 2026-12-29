@@ -717,12 +717,46 @@ test("приглушение: «замолчал» сразу после «го�
   assert.equal(room.speakers.size, 0);
   assert.deepEqual(events.at(-1), { active: false, speakers: [], talking: [] });
   assert.equal(rooms.dropSpeaker(room.id, eve.id), false);
-  // без повторов «говорит» запись живёт не дольше 12 с
+  // без повторов «говорит» запись живёт до 90 с (переживает троттлинг setInterval ~60 с в скрытом окне Activity)
   rooms.reportSpeaking(room.id, dan, eve.id, true);
-  assert.ok(room.speakers.get(eve.id).until - Date.now() <= 12000);
+  const ttl = room.speakers.get(eve.id).until - Date.now();
+  assert.ok(ttl > 60000 && ttl <= 90000);
   rooms.dropSpeaker(room.id, eve.id);
   stop();
   leave();
+});
+
+test("приглушение на опросе: GET комнаты (touchWatcher) возвращает право слать /speaking после истечения watcher", async () => {
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  await new Promise(r => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { token } = issueActivityToken(dan.id);
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const room = rooms.getOrCreateChannelRoom("778877887788778877", dan);
+    // Без открытого потока и без опроса /speaking отклоняется с 403
+    const denied = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: auth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(denied.status, 403);
+    // Опрос комнаты (GET) вызывает touchWatcher → /speaking снова принимается
+    const polled = await fetch(`${base}/api/activity/rooms/${room.id}`, { headers: auth });
+    assert.equal(polled.status, 200);
+    const w = room.watchers.get(dan.id);
+    assert.ok(w && w.seen_until - Date.now() > 60000);
+    const ok = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: auth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).changed, true);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.speakers, [eve.id]);
+    rooms.dropSpeaker(room.id, eve.id);
+    clearTimeout(w.expire);
+    room.watchers.delete(dan.id);
+  } finally {
+    server.close();
+  }
 });
 
 test("ведущего можно передать тому, кто в комнате; передать может только ведущий", () => {

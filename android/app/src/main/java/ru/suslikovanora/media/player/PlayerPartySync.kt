@@ -64,7 +64,22 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
     }
 
-    private val engine = PartySyncEngine(AndroidPartyLink, log = { AppLog.write(it) }, notice = { n -> noticeText(n)?.let(cb::notice) })
+    private val partyLink = object : PartyLink by AndroidPartyLink {
+        override fun takeStartedByMe(key: String): Boolean {
+            if (!Party.canControl) return false
+            val started = Party.startedByMe ?: return false
+            val wk = cb.watchKey()
+            val cid = cb.canonicalId()
+            val same = started == key || started == wk ||
+                Party.file?.matches(started, cid) == true ||
+                (wk != null && cb.variantsFor(wk).any { it.key == started })
+            if (!same) return false
+            Party.startedByMe = null
+            return true
+        }
+    }
+
+    private val engine = PartySyncEngine(partyLink, log = { AppLog.write(it) }, notice = { n -> noticeText(n)?.let(cb::notice) })
     private var player: SyncPlayer? = null
     private var lastKey: String? = null
     private var switchedTo: String? = null
