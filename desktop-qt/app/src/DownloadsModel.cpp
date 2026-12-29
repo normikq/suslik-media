@@ -511,6 +511,10 @@ void DownloadsModel::change(qint64 id, bool retrying) {
             if (!self || self->m_session != session) return;
             self->m_actions.remove(id);
             if (r.ok() && !retrying) {
+                self->m_cancelledIds.insert(id);
+                self->m_recent.remove(id);
+                self->m_observed.remove(id);
+                self->m_awaitingLibrary.remove(id);
                 for (qsizetype i = 0; i < self->m_snapshot.size(); ++i) {
                     if (self->m_snapshot.at(i).toObject().value(S("id")).toInteger() != id) continue;
                     self->m_snapshot.removeAt(i);
