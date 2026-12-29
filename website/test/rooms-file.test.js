@@ -81,6 +81,34 @@ test("предложения сохраняют выбранную серию и
   assert.match(full.error, /8/);
 });
 
+test("передача ведущего сохраняет момент фильма на шкале новой раздачи", t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const a = "42|Movie.long.mkv", b = "43|Movie.short.mkv";
+  const room = rooms.createRoom(host, {
+    key: a, name: "Фильм", variants: [{ key: a, name: "Длинная" }, { key: b, name: "Короткая" }]
+  }, "host", "pc_host");
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const send = (user, client_id, body) => rooms.handleRoomAction(room.id, user, { ...body, client_id });
+  assert.equal(send(host, "pc_host", { type: "variant_change", variant_key: a, duration_ms: 120_000 }).ok, true);
+  assert.equal(send(guest, "pc_guest", { type: "variant_change", variant_key: b, duration_ms: 90_000 }).ok, true);
+  assert.equal(send(host, "pc_host", { type: "play", pos: 99 }).ok, true);
+  const seq = room.state.seq;
+  now += 1000;
+
+  assert.equal(rooms.transferHost(room.id, host, guest.id, "pc_host").ok, true);
+  rooms.sweepRooms();
+  assert.equal(room.state.pos, 70);
+  assert.equal(room.state.playing, true);
+  assert.equal(room.state.seq, seq + 1);
+
+  require("../src/services/variant-offsets").set(b, a, 25_000);
+  assert.equal(rooms.transferHost(room.id, guest, host.id, "pc_guest").ok, true);
+  assert.equal(room.state.pos, 95);
+  assert.equal(room.state.playing, true);
+});
+
 test("таймер комнаты останавливается на длительности ведущего даже на повышенной скорости", t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

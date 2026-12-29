@@ -1,6 +1,7 @@
 package ru.suslikovanora.media.player
 
 import android.os.Handler
+import android.os.SystemClock
 import ru.suslikovanora.media.AppLog
 import ru.suslikovanora.media.core.clockText
 import ru.suslikovanora.media.core.party.PartyFileRef
@@ -83,6 +84,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
     private var player: SyncPlayer? = null
     private var lastKey: String? = null
     private var switchedTo: String? = null
+    private var retryEpisodeAt = 0L
     private var running = false
     private var visible = false
     /** This player showed the room's film (a guest's player closes when the host closes it). */
@@ -107,7 +109,12 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
     fun sessionOpened(roomId: String?) {
         lastKey = null
         switchedTo = null
+        retryEpisodeAt = 0L
         showedRoomFilm = Party.isGuest && roomId != null && roomId == Party.roomId
+    }
+
+    fun retryEpisode(roomKey: String) {
+        if (switchedTo == roomKey) retryEpisodeAt = SystemClock.elapsedRealtime() + 3000L
     }
 
     /** The player closes: when the host closes the room's film, the room pauses (nobody would be watching it). */
@@ -186,9 +193,14 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
             return
         } else if (!Party.inRoom) showedRoomFilm = false
 
-        if (rk == null || matchesFilm) switchedTo = null
-        else if (Party.isGuest && Party.state.playing && switchedTo != rk && cb.ready() && follow == EpisodeFollow.Switch) {
+        if (rk == null || matchesFilm) {
+            switchedTo = null
+            retryEpisodeAt = 0L
+        } else if (Party.isGuest && Party.state.playing && cb.ready() && follow == EpisodeFollow.Switch &&
+            (switchedTo != rk || (retryEpisodeAt != 0L && SystemClock.elapsedRealtime() >= retryEpisodeAt))
+        ) {
             switchedTo = rk
+            retryEpisodeAt = 0L
             AppLog.write("[party] room episode -> $roomEpIdx")
             cb.playIndex(roomEpIdx, rk)
         }

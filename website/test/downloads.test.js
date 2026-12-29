@@ -347,3 +347,45 @@ test("POST /api/downloads/:id/cancel с ответом 409 при заверши
   assert.equal(ready601.statusCode, 4);
   assert.equal(ready601.files.length, 1);
 });
+
+test("повторные статусы готовой раздачи не запускают вторую загрузку её дерева файлов", async t => {
+  const { getLibrary, getMagnetStatuses, libraryChanged, noteMagnetReady } = require("../src/services/library");
+  const magnet = { id: 700, filename: "Film.2026.mkv", statusCode: 1 };
+  let fileRequests = 0;
+  let finishFiles;
+  const heldFiles = new Promise(resolve => { finishFiles = resolve; });
+  let filesRequested;
+  const requested = new Promise(resolve => { filesRequested = resolve; });
+  t.mock.method(axios, "post", async url => {
+    const reply = magnets => ({ status: 200, data: { data: { magnets } } });
+    if (url.endsWith("/magnet/status")) return reply([{ ...magnet }]);
+    assert.ok(url.endsWith("/magnet/files"));
+    if (magnet.statusCode !== 4) return reply([{ id: magnet.id, files: [] }]);
+    fileRequests++;
+    filesRequested();
+    await heldFiles;
+    return reply([{ id: magnet.id, files: [{ n: magnet.filename, s: 1000, l: "https://example.com/700" }] }]);
+  });
+
+  libraryChanged();
+  assert.equal((await getLibrary()).data.magnets[0].statusCode, 1);
+  magnet.statusCode = 4;
+  await getMagnetStatuses(true);
+  const first = getLibrary();
+  await requested;
+  let second;
+  try {
+    await getMagnetStatuses();
+    await getMagnetStatuses(true);
+    noteMagnetReady(magnet.id);
+    second = getLibrary();
+    await new Promise(setImmediate);
+    assert.equal(fileRequests, 1);
+  } finally {
+    finishFiles();
+  }
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.data, b.data);
+  assert.equal(b.data.magnets[0].statusCode, 4);
+  assert.equal(b.data.magnets[0].files.length, 1);
+});

@@ -465,6 +465,7 @@
   "player.ves_ekran_scale": "⤢  Весь экран: {scale}",
   "player.video_f_mbit_s": "видео %.1f Мбит/с",
   "player.vklyuchit_seychas": "Включить сейчас",
+  "player.ne_udalos_otkryt_seriyu": "Не удалось открыть серию. Попробуйте ещё раз.",
   "player.ne_smog_otkryt": "Плеер не смог открыть поток: {p}",
   "player.vosproizvedenie_probel": "Воспроизведение (Пробел)",
   "player.vpered_na_sek": "Вперед на 10 сек (→)",

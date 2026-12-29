@@ -14,6 +14,7 @@ let libraryLastGoodAt = 0;
 let libraryLastGoodGen = -1;
 let libraryFresh = null; // { at, data } — the last AllDebrid answer, reused for a few seconds
 let libraryGen = 0;
+const pendingReady = new Set();
 let metadataRevision = 0;
 const resolvedRevisions = new WeakMap();
 const STATUS_CACHE_MS = 4000;
@@ -29,24 +30,31 @@ function invalidateLibraryCache() {
   libraryInflight = null;
 }
 
-function libraryNeedsRefreshForStatuses(magnets) {
-  if (!libraryLastGood || !Array.isArray(libraryLastGood.magnets)) return false;
-  const known = new Map(libraryLastGood.magnets.map(m => [Number(m.id), m]));
-  for (const m of magnets) {
-    const id = Number(m?.id);
-    if (!Number.isSafeInteger(id) || id <= 0) continue;
-    if (Number(m.statusCode ?? 0) !== 4) continue;
-    const prev = known.get(id);
-    if (!prev || prev.statusCode !== 4) return true;
+function invalidateForReadyMagnets(ids) {
+  const knownReady = new Set(libraryLastGood?.magnets.filter(m => m.statusCode === 4).map(m => m.id));
+  let changed = false;
+  for (const id of ids) {
+    if (!Number.isSafeInteger(id) || id <= 0 || knownReady.has(id) || pendingReady.has(id)) continue;
+    pendingReady.add(id);
+    changed = true;
   }
-  return false;
+  if (changed) invalidateLibraryCache();
+  return changed;
+}
+
+function readyMagnetIds(magnets) {
+  return magnets.filter(m => Number(m?.statusCode) === 4).map(m => Number(m.id));
+}
+
+function resetStatusCache() {
+  statusGen++;
+  statusRequest = null;
+  statusSnapshot = null;
+  statusSnapshotSeq = 0;
 }
 
 function noteMagnetReady(id) {
-  const numId = Number(id);
-  if (!Number.isSafeInteger(numId) || numId <= 0) return;
-  const prev = libraryLastGood?.magnets?.find(m => Number(m.id) === numId);
-  if (!prev || prev.statusCode !== 4) libraryChanged();
+  if (invalidateForReadyMagnets([Number(id)])) resetStatusCache();
 }
 
 // Metadata is reapplied to the current snapshot. Changes to the magnet list
@@ -54,11 +62,9 @@ function noteMagnetReady(id) {
 function libraryChanged({ metadataOnly = false } = {}) {
   metadataRevision++;
   if (metadataOnly) return;
+  pendingReady.clear();
   invalidateLibraryCache();
-  statusGen++;
-  statusRequest = null;
-  statusSnapshot = null;
-  statusSnapshotSeq = 0;
+  resetStatusCache();
 }
 
 // Connect downloads slot listener to library invalidation
@@ -84,7 +90,7 @@ async function fetchMagnetStatuses() {
 
 function getMagnetStatuses(fresh = false, { invalidateLibrary = true } = {}) {
   if (!fresh && statusSnapshot && Date.now() - statusSnapshot.at < STATUS_CACHE_MS) {
-    if (invalidateLibrary && libraryNeedsRefreshForStatuses(statusSnapshot.magnets)) invalidateLibraryCache();
+    if (invalidateLibrary && libraryLastGood) invalidateForReadyMagnets(readyMagnetIds(statusSnapshot.magnets));
     return Promise.resolve(statusSnapshot.magnets);
   }
   if (!fresh && statusRequest) return statusRequest;
@@ -93,14 +99,12 @@ function getMagnetStatuses(fresh = false, { invalidateLibrary = true } = {}) {
   const request = fetchMagnetStatuses().then(raw => {
     if (!raw || typeof raw !== "object") return null;
     const magnets = Array.isArray(raw) ? raw : [raw];
-    if (gen === statusGen) {
-      if (seq > statusSnapshotSeq) {
-        statusSnapshotSeq = seq;
-        statusSnapshot = { at: Date.now(), magnets };
-      }
+    if (gen === statusGen && seq > statusSnapshotSeq) {
+      statusSnapshotSeq = seq;
+      statusSnapshot = { at: Date.now(), magnets };
       const states = new Map(magnets.filter(m => m?.id != null).map(m => [String(m.id), Number(m.statusCode ?? 0)]));
       cleanupFinishedDownloads(states);
-      if (invalidateLibrary && libraryNeedsRefreshForStatuses(magnets)) invalidateLibraryCache();
+      if (invalidateLibrary && libraryLastGood) invalidateForReadyMagnets(readyMagnetIds(magnets));
     }
     return magnets;
   }).finally(() => {
@@ -128,6 +132,10 @@ async function buildLibrary(gen = libraryGen) {
     }));
 
   const isReady = m => m.statusCode === 4;
+  if (libraryInflight && gen === libraryGen) {
+    // Пока загружаются деревья файлов, опрос загрузок может увидеть те же готовые раздачи.
+    for (const m of normalized) if (isReady(m)) pendingReady.add(m.id);
+  }
   const missing = normalized.filter(m => !(isReady(m) && treeCache.has(m.id))).map(m => m.id);
   const fetched = missing.length ? await fetchMagnetTrees(missing) : new Map();
   let cacheChanged = false;
@@ -209,11 +217,15 @@ function startLibraryFetch() {
     const gen = libraryGen;
     const job = buildLibrary(gen)
       .then(d => {
+        if (gen < libraryLastGoodGen) return d;
         const now = Date.now();
         libraryLastGood = d;
         libraryLastGoodAt = now;
         libraryLastGoodGen = gen;
-        if (gen === libraryGen) libraryFresh = { at: now, data: d };
+        if (gen === libraryGen) {
+          pendingReady.clear();
+          libraryFresh = { at: now, data: d };
+        }
         return d;
       })
       .finally(() => {

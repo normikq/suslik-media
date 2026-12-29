@@ -22,10 +22,6 @@ class QueueSession {
         state = if (success) QueueState.Ready else QueueState.Failed
         return true
     }
-
-    fun fail() {
-        state = QueueState.Failed
-    }
 }
 
 enum class EpisodeFollow { Notify, Wait, Switch }

@@ -671,11 +671,26 @@ function promoteIfHostGone(room) {
 }
 
 function setHost(room, who, clientId) {
-  advanceStatsSegment(room);
+  const now = Date.now();
+  const previous = room.members.get(room.host_client_id);
+  const next = room.members.get(clientId);
+  const from = previous?.timeline_key || previous?.variant_key;
+  const to = next?.timeline_key || next?.variant_key;
+  const changeTimeline = room.file && from && to && from !== to;
+  const pos = changeTimeline ? getEstimatedPos(room, now) : 0;
+  advanceStatsSegment(room, now);
   room.host_id = who.id;
   room.host_name = who.name;
   room.host_client_id = clientId || null;
   room.host_absent_since = 0;
+
+  if (changeTimeline) {
+    const shift = variantShiftMs(from, to, previous.duration_ms, next.duration_ms);
+    room.state.pos = Math.max(0, pos + shift / 1000);
+    room.state.anchor_server_ms = now;
+    room.state.seq++;
+  }
+  stopAtEnd(room, now);
 }
 
 // Ведущего нет в комнате: засекаем, с какого времени. Через минуту без него ведущим станет тот, кто в комнате
@@ -799,6 +814,10 @@ function timelineShiftMs(myDurationMs, hostDurationMs) {
   return Math.abs(d) >= SHIFT_MIN_MS && Math.abs(d) <= SHIFT_MAX_MS ? d : 0;
 }
 
+function variantShiftMs(from, to, previousDuration, nextDuration) {
+  return variantOffsets.get(from, to) ?? timelineShiftMs(nextDuration, previousDuration);
+}
+
 // Длина раздачи из запроса, мс: от 1 с до 24 ч, иначе null
 function durationOf(raw) {
   const d = Math.round(Number(raw));
@@ -901,8 +920,7 @@ function handleRoomAction(roomId, user, action) {
         // Ведущий перешёл на другую раздачу: время комнаты переезжает на её шкалу, и все, ведущий тоже, перематываются
         // одной командой. Сдвиг — сохранённая подстройка пары (variant_offset), иначе разница длин (лишнее — в начале)
         if (m.timeline_key && m.timeline_key !== vk && m.duration_ms && room.file && isRoomHost(room, user, action.client_id)) {
-          const stored = variantOffsets.get(m.timeline_key, vk);
-          const shift = stored != null ? stored : timelineShiftMs(d, m.duration_ms);
+          const shift = variantShiftMs(m.timeline_key, vk, m.duration_ms, d);
           if (shift !== 0) {
             room.state.pos = Math.max(0, getEstimatedPos(room) + shift / 1000);
             room.state.anchor_server_ms = Date.now();
