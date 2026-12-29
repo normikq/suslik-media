@@ -780,9 +780,17 @@ void PlayerModel::rebuildVariantsForEntry(int i) {
 
 void PlayerModel::setLibrary(Library *l) {
     if (m_lib == l) return;
-    if (m_libConn) disconnect(m_libConn);
+    if (m_lib) disconnect(m_lib, nullptr, this, nullptr);
     m_lib = l;
-    if (l) m_libConn = connect(l, &Library::versionChanged, this, &PlayerModel::refreshVariants);
+    if (l) {
+        connect(l, &Library::versionChanged, this, [this] {
+            refreshVariants();
+            if (m_open && m_req.magnetId > 0) emit entryChanged();
+        });
+        connect(l, &Library::heroReady, this, [this] {
+            if (m_open && m_req.magnetId > 0) emit entryChanged();
+        });
+    }
 }
 
 void PlayerModel::refreshVariants() {
@@ -2194,7 +2202,21 @@ void PlayerModel::setStatus(const QString &s) {
 // ---- названия ----
 
 QString PlayerModel::heading() const {
-    return m_title + (m_queue.size() > 1 ? S("  ·  %1/%2").arg(m_index + 1).arg(m_queue.size()) : QString());
+    QString title = m_title;
+    if (const auto *item = m_lib && m_req.magnetId > 0 ? m_lib->item(m_req.magnetId) : nullptr;
+        item && !m_req.collection) {
+        title = m_lib->playbackTitleOf(*item);
+        const auto &episode = m_req.markerQueries.value(m_index);
+        if (m_req.series && episode.season && episode.episode) {
+            static const QRegularExpression seasonSuffix(
+                S(R"((?:\s+|[-–·]\s*)(?:S\d{1,2}(?:E\d{1,3})?|(?:Season|Сезон)\s+\d{1,2}|\d{1,2}(?:-й)?\s+сезон)$)"),
+                QRegularExpression::CaseInsensitiveOption);
+            const auto match = seasonSuffix.match(title);
+            if (match.hasMatch()) title.truncate(match.capturedStart());
+            title += S(" • S%1E%2").arg(*episode.season, 2, 10, QLatin1Char('0')).arg(*episode.episode, 2, 10, QLatin1Char('0'));
+        }
+    }
+    return title + (m_queue.size() > 1 ? S("  ·  %1/%2").arg(m_index + 1).arg(m_queue.size()) : QString());
 }
 
 QString PlayerModel::prevTitle() const {

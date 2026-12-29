@@ -110,6 +110,7 @@ public:
     Category category(const LibraryItem &item) const;
     QString typeLabel(const LibraryItem &item) const;
     QString titleOf(const LibraryItem &item, const QString &originalTitle = {}) const;
+    QString playbackTitleOf(const LibraryItem &item);
     bool isCartoon(const LibraryItem &item) const;
     bool isAnime(const LibraryItem &item) const;
     /// Отметки для постера: от сервера (ffprobe), а пока он не ответил — по именам.

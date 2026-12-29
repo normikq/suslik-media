@@ -332,7 +332,6 @@ private:
     void refreshVariants();
 
     QPointer<Library> m_lib;
-    QMetaObject::Connection m_libConn;
     /// Вариант ведущего, который сейчас показан в списке качества: метка [Хост] обновляется, когда он меняется.
     QString m_shownHostKey;
     MpvEngine *m_engine;

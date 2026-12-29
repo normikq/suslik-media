@@ -55,6 +55,7 @@ struct Fixture {
     int hostEpisode = 1;
     bool expired = false;
     int episodeCount = 3;
+    QString seriesRelease = QStringLiteral("Series");
 
     Fixture() {
         play.setLibrary(&library);
@@ -68,7 +69,8 @@ struct Fixture {
                     for (int n = 1; n <= episodeCount; ++n)
                         files.append(QJsonObject{{"type", "file"}, {"path", episode(n)}, {"name", episode(n)},
                             {"size", 600000000}, {"sourceLink", link(n, id)}});
-                    magnets.append(QJsonObject{{"id", id}, {"name", id == 80 ? "Series" : "Another series"}, {"statusCode", 4}, {"files", files}});
+                    magnets.append(QJsonObject{{"id", id}, {"name", id == 80 ? seriesRelease : QStringLiteral("Another series")},
+                        {"statusCode", 4}, {"files", files}});
                 }
                 return json({{"magnets", magnets}});
             }
@@ -164,7 +166,32 @@ private slots:
             QTRY_COMPARE(f.play.overview(), QStringLiteral("Description"));
             const QString expected = id == 101 ? russian : id == 102 ? original : release;
             QCOMPARE(f.play.heading(), expected);
+            f.player.m_req.magnetId = id;
+            f.player.m_title = release;
+            QCOMPARE(f.player.heading(), expected);
         }
+    }
+
+    void playerHeadingKeepsEpisodeNumberWhenMetadataOrQueueChanges() {
+        Fixture f;
+        f.seriesRelease = QStringLiteral("Ayda! S01");
+        const auto responses = f.server.respond;
+        const QString localized = QStringLiteral("Айда!");
+        f.server.respond = [responses, localized](const FakeServer::Request &req) {
+            if (req.path.startsWith("/api/poster?hero=1"))
+                return json({{"type", "tv"}, {"title_ru", localized}}, 200, 500);
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(2));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QCOMPARE(f.player.heading(), QStringLiteral("Ayda! • S01E02  ·  2/3"));
+        QTRY_COMPARE(f.player.heading(), localized + QStringLiteral(" • S01E02  ·  2/3"));
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        f.player.playEntry(0);
+        QCOMPARE(f.player.heading(), localized + QStringLiteral(" • S01E01  ·  1/3"));
     }
 
     void ratingPromptAfterPlayback_data() {

@@ -763,6 +763,13 @@ QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) 
     }, originalTitle);
 }
 
+QString Library::playbackTitleOf(const LibraryItem &item) {
+    if (isCollection(item.playable, &item.m)) return titleOf(item);
+    const auto hero = heroFor(item);
+    if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
+    return titleOf(item, hero ? hero->originalTitle : QString());
+}
+
 QStringList Library::tagsOf(const LibraryItem &item) const {
     const auto it = m_serverTags.constFind(item.m.id);
     return it != m_serverTags.cend() ? *it : nameTags(item);

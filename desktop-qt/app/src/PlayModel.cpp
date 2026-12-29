@@ -220,11 +220,7 @@ QString PlayModel::currentTitle() const {
 
 QString PlayModel::heading() const {
     const LibraryItem *it = item();
-    if (!it) return currentTitle();
-    if (m_collection) return m_lib->titleOf(*it);
-    const auto hero = m_lib->heroFor(*it);
-    if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
-    return m_lib->titleOf(*it, hero ? hero->originalTitle : QString());
+    return it ? m_lib->playbackTitleOf(*it) : currentTitle();
 }
 
 QString PlayModel::poster() const {
