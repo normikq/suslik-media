@@ -1201,15 +1201,28 @@
     render();
   }
 
-  function watchNotes(key, candidate) {
+  function watchViewers(key, candidate) {
     var activity = S.room && S.room.watch_activity;
-    if (!activity) return null;
+    if (!key || !activity) return [];
     var file = candidate ? (activity.candidates || []).find(function (x) { return x.key === key; }) : activity.current;
-    if (!file || file.key !== key || !Array.isArray(file.viewers) || !file.viewers.length) return null;
-    return h('div', { class: 'small muted', text: file.viewers.map(function (viewer) {
-      return viewer.name + ': ' + (viewer.watched ? 'уже смотрел(а)' : '')
-        + (viewer.watched && viewer.score ? ' · ' : '') + (viewer.score ? '★ ' + viewer.score : '');
-    }).join(' · ') });
+    return file && file.key === key && Array.isArray(file.viewers) ? file.viewers : [];
+  }
+
+  function watchStats(viewer) {
+    if (!viewer || (!viewer.watched && !viewer.score)) return null;
+    return h('span', { class: 'watch-stats' }, [
+      viewer.watched ? h('span', { class: 'watched-mark' }, [icon('check'), 'Уже смотрел(а)']) : null,
+      viewer.score ? h('span', { class: 'viewer-score', title: 'Оценка ' + viewer.score + ' из 10' },
+        [icon('star'), String(viewer.score)]) : null
+    ]);
+  }
+
+  function watchNotes(key) {
+    var notes = watchViewers(key, true).map(function (viewer) {
+      var stats = watchStats(viewer);
+      return stats ? h('span', { class: 'watch-note' }, [h('bdi', { text: viewer.name }), stats]) : null;
+    }).filter(Boolean);
+    return notes.length ? h('span', { class: 'watch-notes' }, notes) : null;
   }
 
   function viewNow() {
@@ -1235,7 +1248,6 @@
       ]);
       var body = h('div', { class: 'controls' }, [
         timeline(r, host),
-        watchNotes(f.key, false),
         h('div', { class: 'row actions' }, [
           host ? btn('lamp', playing || waiting ? 'pause' : 'play', playing || waiting ? 'Пауза у всех' : 'Продолжить у всех', function () {
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
@@ -1268,7 +1280,7 @@
         ])
       ]));
     }
-    var main = [card];
+    var main = f ? [] : [card];
     if (f) main.push(h('div', { class: 'row shortcuts' }, [
       btn('small', 'search', 'Поиск', function () { goSearch('library'); }),
       btn('small', 'sparkles', 'Советы ИИ', function () { goSearch('ai'); })
@@ -1283,7 +1295,7 @@
       ])]));
     }
     if (!f) main.push(viewFresh());
-    card = h('div', { class: 'room-main' }, main);
+    var content = h('div', { class: 'room-main' }, main);
 
     var side = h('div', { class: 'panel room-side' }, [
       h('div', { class: 'now-label', text: 'Код комнаты' }),
@@ -1300,25 +1312,31 @@
       if (entry) posterInto(mini, entry.it, true);
       return h('button', { class: 'cand', type: 'button', on: { click: showPoll } }, [
         mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entryTitle(entry.it, entry.entry) : roomMediaName(candidate) || 'Фильм' }),
-          h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key, true)])
+          h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key)])
       ]);
     });
     function showPoll() { S.tab = 'poll'; render(); }
-    card.appendChild(h('section', { class: 'next-up', 'aria-labelledby': 'next-up-title' }, [
+    content.appendChild(h('section', { class: 'next-up', 'aria-labelledby': 'next-up-title' }, [
       h('h2', { class: 'h', id: 'next-up-title', text: 'Что смотрим дальше?' }),
       choices.length ? h('div', { class: 'choices' }, choices)
         : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); })
     ]));
-    return h('div', { class: 'grid2' }, [card, sidebar]);
+    return f ? h('div', { class: 'grid2 room-playing-layout' }, [card, sidebar, content])
+      : h('div', { class: 'grid2' }, [content, sidebar]);
   }
 
   function viewPeople() {
-    var r = S.room, byId = {}, list = [];
+    var r = S.room, byId = new Map(), list = [];
+    var viewers = new Map(watchViewers(r.file?.key).map(function (viewer) { return [viewer.id, viewer]; }));
     function person(id, name, avatar) {
-      if (!byId[id]) { byId[id] = { id: id, name: name, avatar: avatar, here: false, player: false, buffering: false }; list.push(byId[id]); }
-      return byId[id];
+      if (!byId.has(id)) {
+        var entry = { id: id, name: name, avatar: avatar, player: false, buffering: false };
+        byId.set(id, entry);
+        list.push(entry);
+      }
+      return byId.get(id);
     }
-    (r.watchers || []).forEach(function (w) { person(w.id, w.name, w.avatar).here = true; });
+    (r.watchers || []).forEach(function (w) { person(w.id, w.name, w.avatar); });
     (r.members || []).forEach(function (m) {
       var p = person(m.id, m.name, m.avatar);
       p.player = true;
@@ -1330,15 +1348,26 @@
       roomCall('host', { user_id: p.id }).then(function (r) { if (r) toast('Ведущий — ' + p.name + '.'); });
     }
     var rows = list.map(function (p) {
-      var av = h('div', { class: 'avatar', text: p.avatar ? '' : (p.name || '?').slice(0, 1).toUpperCase() });
-      if (p.avatar && /^https:\/\/cdn\.discordapp\.com\//.test(p.avatar)) av.style.backgroundImage = 'url("' + p.avatar + '")';
+      var avatarUrl = p.avatar && /^https:\/\/cdn\.discordapp\.com\//.test(p.avatar) ? p.avatar : '';
+      var av = h('div', { class: 'avatar', 'aria-hidden': 'true', text: avatarUrl ? '' : (p.name || '?').slice(0, 1).toUpperCase() });
+      if (avatarUrl) av.style.backgroundImage = 'url("' + avatarUrl + '")';
       // Ведущему — передать комнату любому, кто сейчас в ней (кроме себя)
       var canGive = host && S.me && p.id !== S.me.id && p.id !== r.host_id;
+      var role = p.id === r.host_id ? h('span', { class: 'tag lamp' }, [icon('crown'), 'Ведущий']) : null;
+      var state = p.buffering ? h('span', { class: 'tag lamp', text: 'Грузится' })
+        : p.player ? h('span', { class: 'tag watching', text: 'Смотрит' }) : null;
       return h('div', { class: 'person' }, [
-        av, h('span', { class: 'name', text: p.name + (S.me && p.id === S.me.id ? ' (вы)' : '') }),
-        p.id === r.host_id ? h('span', { class: 'tag lamp' }, [icon('crown'), 'Ведущий']) : null,
-        p.buffering ? h('span', { class: 'tag lamp', text: 'Грузится' }) : p.player ? h('span', { class: 'tag' }, [icon('devices'), 'Смотрит']) : null,
-        canGive ? btn('icon small', 'crown', null, function () { giveHost(p); }, { title: 'Сделать ведущим' }) : null
+        av,
+        h('div', { class: 'person-info' }, [
+          h('div', { class: 'person-name', title: p.name || 'Участник' }, [
+            h('bdi', { text: p.name || 'Участник' }),
+            S.me && p.id === S.me.id ? h('span', { class: 'person-self', text: ' · вы' }) : null
+          ]),
+          role || state ? h('div', { class: 'person-state' }, [role, state]) : null,
+          watchStats(viewers.get(p.id))
+        ]),
+        canGive ? btn('icon small host-transfer', 'crown', null, function () { giveHost(p); },
+          { title: 'Сделать ведущим', 'aria-label': 'Сделать ведущим: ' + p.name }) : null
       ]);
     });
     // «Закрыть комнату» — в два нажатия (диалоги Discord не открывает): первое нажатие просит подтвердить 4 секунды
@@ -1355,8 +1384,7 @@
     return h('div', { class: 'participants' }, [
       h('div', { class: 'h' }, ['Участники · ' + list.length]),
       rows.length ? h('div', { class: 'people' }, rows) : h('div', { class: 'muted', text: 'Пока никого.' }),
-      h('div', { class: 'small muted', style: 'margin-top:10px', text: '«Смотрит» — открыл фильм в приложении.' + (host ? ' Корона у участника — передать ему комнату.' : '') }),
-      closeBtn ? h('div', { class: 'row', style: 'margin-top:12px' }, [closeBtn]) : null
+      closeBtn ? h('div', { class: 'row room-close' }, [closeBtn]) : null
     ]);
   }
 
@@ -2160,7 +2188,7 @@
       var row = h('div', { class: 'cand' + (mine ? ' mine' : '') + (isWin ? ' winner' : '') + (!landed && cands.indexOf(c) === lit ? ' lit' : ''), 'data-key': c.key }, [
         p ? h('div', { class: 'bar', style: 'width:' + (total ? Math.round(n / total * 100) : 0) + '%' }) : null,
         mini,
-        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? entryTitle(info.it, info.entry) : roomMediaName(c) || 'Фильм' }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
+        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? entryTitle(info.it, info.entry) : roomMediaName(c) || 'Фильм' }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key)]),
         p ? h('div', { class: 'votes', text: String(n) }) : null,
         isWin ? h('span', { class: 'win-badge' }, [icon('star'), 'Выпал']) : null,
         spin ? null : p ? btn(mine ? 'blue small' : 'small', 'vote', mine ? 'Ваш голос' : 'Голосую', function () { roomCall('vote', { key: c.key }); })
@@ -2171,39 +2199,43 @@
     var head;
     if (spin) {
       var win = landed ? (resolve(reel.key) || null) : null;
-      head = h('div', { class: 'row' }, [
+      head = h('div', { class: 'poll-head' }, [
         h('div', {}, landed
           ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? win.entry.label : roomMediaName(reel) || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
           : [h('div', { class: 'h', text: 'Рулетка' }), h('div', { class: 'muted', text: 'Крутим барабан… Выпавший фильм сразу включится в комнате.' })]),
-        h('div', { class: 'spacer' }), muteButton(),
-        host && !landed && r.spin ? btn('small', 'close', 'Отменить', function () { roomCall('roulette/cancel'); }, { title: 'Остановить барабан: фильм не включится' }) : null,
-        icon('dice')
+        h('div', { class: 'row poll-tools' }, [
+          muteButton(),
+          host && !landed && r.spin ? btn('small', 'close', 'Отменить', function () { roomCall('roulette/cancel'); }, { title: 'Остановить барабан: фильм не включится' }) : null
+        ])
       ]);
     } else if (p) {
-      head = h('div', { class: 'row' }, [
+      head = h('div', { class: 'poll-head' }, [
         h('div', {}, [h('div', { class: 'h', text: 'Голосование' }), h('div', { class: 'muted', text: p.all_voted
           ? 'Все проголосовали — итог через несколько секунд. Ещё можно передумать.'
           : 'Выберите фильм. Победитель сразу включится в комнате.' })]),
-        h('div', { class: 'spacer' }), h('span', { class: 'timer', id: 'timer', text: pollLeft() }),
-        host ? finishButton(p) : null,
-        host ? btn('small', 'close', 'Отменить', function () { roomCall('poll/cancel'); }) : null
+        h('div', { class: 'row poll-tools' }, [
+          h('span', { class: 'timer', id: 'timer', text: pollLeft() }),
+          host ? finishButton(p) : null,
+          host ? btn('small', 'close', 'Отменить', function () { roomCall('poll/cancel'); }) : null
+        ])
       ]);
     } else {
       var hint = roulette
         ? 'Случайный фильм из списка сразу включится в комнате.'
         : 'Участники голосуют 45 секунд. Фильм с наибольшим числом голосов включится в комнате.';
-      head = h('div', { class: 'row' }, [
+      head = h('div', { class: 'poll-head' }, [
         h('div', {}, [h('div', { class: 'h', text: 'Что посмотреть?' }),
           h('div', { class: 'muted', text: cands.length < 2 ? 'Добавьте хотя бы два фильма. ' + hint : hint })]),
-        h('div', { class: 'spacer' }),
-        host && roulette ? select(String(spinSeconds()), SPIN_CHOICES.map(function (n) { return [String(n), n + ' с']; }),
-          function (v) { setSpinSeconds(v); }, 'Сколько крутится рулетка') : null,
-        host ? btn('lamp', roulette ? 'dice' : 'vote', roulette ? 'Запустить рулетку' : 'Начать голосование', function () {
-          if (roulette) roomCall('roulette', { seconds: spinSeconds() });
-          else roomCall('poll');
-        }, { disabled: cands.length < 2 }) : null,
-        btn('', 'plus', 'Предложить', function () { S.tab = 'library'; render(); }),
-        roulette ? muteButton() : null
+        h('div', { class: 'row poll-tools' }, [
+          host && roulette ? select(String(spinSeconds()), SPIN_CHOICES.map(function (n) { return [String(n), n + ' с']; }),
+            function (v) { setSpinSeconds(v); }, 'Сколько крутится рулетка') : null,
+          host ? btn('lamp', roulette ? 'dice' : 'vote', roulette ? 'Запустить рулетку' : 'Начать голосование', function () {
+            if (roulette) roomCall('roulette', { seconds: spinSeconds() });
+            else roomCall('poll');
+          }, { disabled: cands.length < 2 }) : null,
+          btn('', 'plus', 'Предложить', function () { S.tab = 'library'; render(); }),
+          roulette ? muteButton() : null
+        ])
       ]);
     }
     return h('div', {}, [
