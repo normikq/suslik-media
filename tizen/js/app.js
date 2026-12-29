@@ -315,7 +315,7 @@
     if (p.kind === 'movie') out.push({ label: it.baseTitle, file: p.file, room: name });
     else if (p.kind === 'series') p.seasons.forEach(function (s) {
       s.items.forEach(function (e) {
-        var room = (e.file.meta && e.file.meta.title) || e.title || name + ' · ' + (s.season === 0 ? tr('together.special', { episode: e.episode })
+        var room = e.title || name + ' · ' + (s.season === 0 ? tr('together.special', { episode: e.episode })
           : tr('together.season_episode', { season: s.season, episode: e.episode }));
         out.push({ label: model.episodeLabel(it.baseTitle, s, e), file: e.file, season: s.season, room: room });
       });
@@ -512,9 +512,6 @@
       if (paths[q] !== v) { paths[q] = v; pathsVersion++; }
       return v;
     }
-    function posterUrl(q, id) {
-      return '/api/poster?q=' + encodeURIComponent(q) + (id ? '&magnetId=' + id : '');
-    }
     function pathOf(queries) {
       for (var i = 0; i < queries.length; i++) if (typeof paths[queries[i]] === 'string') return paths[queries[i]];
       return null;
@@ -526,7 +523,7 @@
       var todo = [], seen = {};
       items.forEach(function (it) {
         var q = it.posterQueries[0];
-        if (it.m.ready && q && !seen[q] && ((pathOf(it.posterQueries) == null && paths[q] === undefined) || titles[q] === undefined)) { seen[q] = 1; todo.push({ q: q, id: it.m.id }); }
+        if (it.m.ready && q && !seen[q] && ((pathOf(it.posterQueries) == null && paths[q] === undefined) || titles[q] === undefined)) { seen[q] = 1; todo.push(q); }
       });
       todo = todo.slice(0, 40);
       if (!todo.length) return;
@@ -534,8 +531,8 @@
       var n = 0;
       (function next() {
         if (!todo.length) { filling = false; if (n) done(); return; }
-        var job = todo.shift(), q = job.q;
-        api.get(posterUrl(q, job.id)).then(function (r) {
+        var q = todo.shift();
+        api.get('/api/poster?q=' + encodeURIComponent(q)).then(function (r) {
           if (setPath(q, r.poster)) { n++; savePaths(); }
           if (noteTitle(q, r)) n++;
         }, function () {}).then(function () { setTimeout(next, 150); });
@@ -557,8 +554,7 @@
     }
     function load(q) {
       if (cache[q] !== undefined) return Promise.resolve(cache[q]);
-      var item = state.items.find(function (it) { return it.posterQueries.indexOf(q) >= 0; });
-      var path = paths[q] !== undefined ? Promise.resolve(paths[q]) : api.get(posterUrl(q, item && item.m.id)).then(function (r) {
+      var path = paths[q] !== undefined ? Promise.resolve(paths[q]) : api.get('/api/poster?q=' + encodeURIComponent(q)).then(function (r) {
         setPath(q, r.poster);
         savePaths();
         noteTitle(q, r);

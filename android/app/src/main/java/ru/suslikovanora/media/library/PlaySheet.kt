@@ -181,12 +181,12 @@ fun PlaySheet(
     // The films' names for the picker: computed once per sheet, not on every recomposition
     val fallbackFilmNames = remember(films) {
         films.mapIndexed { idx, ep ->
-            ep.file.meta?.title?.let { return@mapIndexed it }
+            ep.file.meta?.takeIf { it.authoritative }?.title?.let { return@mapIndexed it }
             val raw = ep.title?.takeIf { it.isNotBlank() } ?: collectionFileTitle(item!!.m, ep.file, item.baseTitle)
             val stripped = cleanCollectionFilmTitle(raw)
             when {
-                stripped.isNotBlank() && stripped != "${idx + 1}" -> stripped
-                raw.isNotBlank() && raw != "${idx + 1}" -> raw
+                stripped.isNotBlank() && stripped != "${idx + 1}" && stripped.toIntOrNull() != idx + 1 -> stripped
+                raw.isNotBlank() && raw != "${idx + 1}" && raw.toIntOrNull() != idx + 1 -> raw
                 else -> tr("library.film_p", "p" to idx + 1)
             }
         }

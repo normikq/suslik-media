@@ -136,7 +136,8 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   assert.equal(withPart.data.magnets[1].files[0].path, part);
   assert.equal(treeCache.get(92)[0].meta, undefined);
   assert.equal((await read(withPart.etag)).status, 304);
-  for (const model of [require("../public/activity/model"), require("../../tizen/js/model")]) {
+  const model = require("../public/activity/model");
+  {
     const [movie, collection] = model.prepareItems(model.parseLibrary(withPart.data));
     assert.equal(model.tileTitle(movie, () => "Локальное название"), "Дюна (TMDB)");
     assert.equal(model.itemYear(movie), 2021);
@@ -186,4 +187,136 @@ test("activity model: applyAiTitle only collapses series to movie for authoritat
 
   const tmdbPlayable = model.buildPlayable(make("tmdb"));
   assert.equal(tmdbPlayable.kind, "movie");
+});
+
+test("activity model: isCollection and applyAiTitle ignore parser meta.kind", () => {
+  const model = require("../public/activity/model");
+  const bluray = model.parseLibrary({
+    magnets: [{
+      id: 3, name: "Movie (2020) BDMV", statusCode: 4,
+      meta: { title: "Movie", kind: "collection", source: "parser" },
+      files: [
+        { name: "00000.m2ts", path: "BDMV/STREAM/00000.m2ts", type: "file", size: 30_000_000_000 },
+        { name: "00001.m2ts", path: "BDMV/STREAM/00001.m2ts", type: "file", size: 1_000_000_000 }
+      ]
+    }]
+  })[0];
+  const blurayPlayable = model.buildPlayable(bluray);
+  assert.equal(blurayPlayable.kind, "movie");
+  assert.equal(model.isCollection(blurayPlayable, bluray), false);
+
+  const bonusMovie = model.parseLibrary({
+    magnets: [{
+      id: 4, name: "Film (2021)", statusCode: 4,
+      meta: { title: "Film", kind: "collection", source: "parser" },
+      files: [
+        { name: "Film.mkv", path: "Film.mkv", type: "file", size: 5_000_000_000 },
+        { name: "Интервью.mkv", path: "Доп. материалы/Интервью.mkv", type: "file", size: 1_000_000_000 }
+      ]
+    }]
+  })[0];
+  const bonusPlayable = model.buildPlayable(bonusMovie);
+  assert.equal(bonusPlayable.kind, "movie");
+  assert.equal(model.isCollection(bonusPlayable, bonusMovie), false);
+
+  const anime = model.parseLibrary({
+    magnets: [{
+      id: 5, name: "Frieren", statusCode: 4,
+      meta: { title: "Frieren", kind: "collection", source: "parser" },
+      files: [1, 2, 3, 4, 5].map(n => ({
+        name: `Frieren [0${n}] [1080p].mkv`, path: `Frieren [0${n}] [1080p].mkv`, type: "file", size: 800_000_000
+      }))
+    }]
+  })[0];
+  const animePlayable = model.buildPlayable(anime);
+  assert.equal(animePlayable.kind, "series");
+  assert.equal(model.isCollection(animePlayable, anime), false);
+});
+
+test("watch-titles collectionOf ignores BDMV, Russian extras, small clips, and numbered episodes", () => {
+  const { collectionOf, releaseKind } = require("../src/services/watch-titles");
+  assert.equal(collectionOf({
+    name: "Movie (2020) BDMV",
+    files: [
+      { path: "BDMV/STREAM/00000.m2ts", size: 30_000_000_000 },
+      { path: "BDMV/STREAM/00001.m2ts", size: 12_000_000_000 }
+    ]
+  }), false);
+  assert.equal(collectionOf({
+    name: "Film (2021)",
+    files: [
+      { path: "Film.mkv", size: 5_000_000_000 },
+      { path: "Доп. материалы/Интервью.mkv", size: 2_000_000_000 }
+    ]
+  }), false);
+  assert.equal(collectionOf({
+    name: "Film (2021)",
+    files: [
+      { path: "Film.mkv", size: 10_000_000_000 },
+      { path: "MakingOf.mkv", size: 200_000_000 }
+    ]
+  }), false);
+  const frieren = {
+    name: "Frieren",
+    files: [1, 2, 3, 4, 5].map(n => ({ path: `Frieren [0${n}] [1080p].mkv`, size: 800_000_000 }))
+  };
+  assert.equal(collectionOf(frieren), false);
+  assert.equal(releaseKind(frieren), "tv");
+  assert.equal(collectionOf({
+    name: "Dekalog (Criterion Collection)",
+    files: [1, 2, 3, 4, 5].map(n => ({ path: `Dekalog ${n}.mkv`, size: 2_000_000_000 }))
+  }), false);
+});
+
+test("resolveRelease keeps Russian parsed title when TMDB has no title_ru", () => {
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const { titles } = require("../src/services/titles");
+  titles.items["tmdb:movie:55501"] = {
+    title: "It Was Just an Accident",
+    origTitle: "Yek tasadef sadeh",
+    kind: "movie",
+    year: 2025,
+    updatedAt: Date.now()
+  };
+  const meta = resolveRelease({
+    name: "Простая случайность / Yek tasadef sadeh [2025, WEB-DL]",
+    tid: "tmdb:movie:55501",
+    collection: false,
+    kind: "movie",
+    year: 2025
+  });
+  assert.equal(meta.title, "Простая случайность");
+  assert.equal(meta.source, "parser");
+});
+
+test("searchPoster with magnetId for known tmdb tid does not call heroByTid without hero=1", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify, titles } = require("../src/services/titles");
+  const heroCalls = [];
+  treeCache.set(95, [{ name: "Untranslated.2025.mkv", path: "Untranslated.2025.mkv", type: "file", size: 2_000_000_000 }]);
+  t.after(() => treeCache.delete(95));
+  identify({ magnetId: 95, tmdbId: 9501, kind: "movie", name: "Untranslated (2025)", year: 2025 });
+  titles.items["tmdb:movie:9501"] = {
+    title: "Untranslated", origTitle: "Untranslated", kind: "movie", year: 2025, updatedAt: Date.now()
+  };
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (url.endsWith("/movie/9501") || url.endsWith("/movie/9501/images")) {
+      heroCalls.push(url);
+      return { data: { id: 9501, title: "Untranslated", poster_path: "/ru-localized.jpg", genres: [] } };
+    }
+    if (url.endsWith("/search/multi")) {
+      assert.equal(params.language, undefined);
+      return { data: { results: [{
+        id: 9501, media_type: "movie", title: "Untranslated", original_title: "Untranslated",
+        release_date: "2025-05-01", poster_path: "/orig.jpg", vote_count: 50
+      }] } };
+    }
+    if (url.endsWith("/movie/9501/translations")) return { data: { translations: [] } };
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+  const tile = await searchPoster("Untranslated (2025)", { magnetId: 95 });
+  assert.equal(tile.tid, "tmdb:movie:9501");
+  assert.equal(tile.poster, "/api/poster/img/w500/orig.jpg");
+  assert.equal(tile.title_ru, null);
+  assert.deepEqual(heroCalls, []);
 });

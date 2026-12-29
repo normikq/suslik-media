@@ -124,7 +124,21 @@ const edgeCases = [
   ["Box\\01. ＷＡＬＬ－Ｅ (2008) 1920x1080.mkv", { title: "WALL-E", year: 2008, partNumber: 1 }, { collectionPart: true }],
   ["Box/1 - 1917 (2019).mkv", { title: "1917", year: 2019, partNumber: 1 }, { collectionPart: true }],
   ["Box/10 - The Thing (1982) TrueHD Atmos", { title: "The Thing", year: 1982, partNumber: 10 }, { collectionPart: true }],
-  ["Alien (1979) Director’s Cut DTS-HD", { title: "Alien", year: 1979, edition: "directors_cut" }]
+  ["Alien (1979) Director’s Cut DTS-HD", { title: "Alien", year: 1979, edition: "directors_cut" }],
+  ["9-я рота (2005) BDRip 1080p", { title: "9-я рота", year: 2005, partNumber: null }],
+  ["13-й район / Banlieue 13 [2004, BDRip 1080p]", { title: "13-й район", enTitle: "Banlieue 13", year: 2004, partNumber: null }],
+  ["8-я миля / 8 Mile (2002).mkv", { title: "8-я миля", enTitle: "8 Mile", year: 2002, partNumber: null }],
+  ["25-й час / 25th Hour (2002)", { title: "25-й час", enTitle: "25th Hour", year: 2002, partNumber: null }],
+  ["9-1-1 / Season 1 [2018, WEB-DL 1080p]", { title: "9-1-1", season: 1, year: 2018, partNumber: null }],
+  ["9-я рота (2005).mkv", { title: "9-я рота", year: 2005, partNumber: null }, { collectionPart: true }],
+  ["Один дома - 2 / Home Alone 2 [1992, BDRip 1080p]", { title: "Один дома - 2", enTitle: "Home Alone 2", year: 1992, episode: null }],
+  ["Брат - 2 (2000)", { title: "Брат - 2", year: 2000, episode: null }],
+  ["Терминатор - 2 (1991)", { title: "Терминатор - 2", year: 1991, episode: null }],
+  ["Человек-паук - 2 / Spider-Man 2 (2004)", { title: "Человек-паук - 2", enTitle: "Spider-Man 2", year: 2004, episode: null }],
+  ["Аполлон - 13 / Apollo 13 [1995, BDRip]", { title: "Аполлон - 13", enTitle: "Apollo 13", year: 1995, episode: null }],
+  ["The.Darjeeling.Limited.2007.1080p.BluRay.mkv", { title: "The Darjeeling Limited", enTitle: "The Darjeeling Limited", year: 2007 }],
+  ["Вечерний экспресс «Сансет Лимитед» / The Sunset Limited (2011) WEB-DL", { title: "Вечерний экспресс «Сансет Лимитед»", enTitle: "The Sunset Limited", year: 2011 }],
+  ["Movie.2007.LIMITED.1080p.BluRay.mkv", { title: "Movie", year: 2007 }]
 ];
 
 for (const [name, expected, opts] of edgeCases) {

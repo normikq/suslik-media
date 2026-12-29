@@ -300,7 +300,7 @@ private fun namedCollection(m: Magnet, files: List<MFile>): Boolean =
  * the films are titled ([collectionOf]), or the name says so ([COLLECTION_STRONG] without season marks).
  */
 fun isCollection(p: Playable, m: Magnet? = null): Boolean {
-    m?.meta?.kind?.let { return it == "collection" }
+    m?.meta?.takeIf { it.authoritative }?.kind?.let { return it == "collection" }
     m?.aiTitle?.takeIf { it.accepted }?.kind?.let { return it == "collection" }
     if (p !is Playable.Series) return false
     if (p.seasons.firstOrNull()?.items?.firstOrNull()?.title != null) return true
@@ -375,7 +375,7 @@ private fun collectionBases(baseTitle: String): List<String> =
 private fun collectionBase(baseTitle: String): String = collectionBases(baseTitle).firstOrNull().orEmpty()
 
 fun collectionFileTitle(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m.name)): String {
-    file.meta?.title?.let { return it }
+    file.meta?.takeIf { it.authoritative }?.title?.let { return it }
     val raw = file.name.ifBlank { file.path.substringAfterLast('/') }
     val cleaned = cleanCollectionFilmTitle(raw)
     val coreBase = collectionBase(baseTitle)
@@ -393,7 +393,7 @@ fun collectionFileTitle(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m
  * the franchise (each of its titles), the torrent.
  */
 fun collectionFilePosterQueries(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m.name)): List<String> {
-    file.meta?.title?.let { title -> return listOfNotNull(file.meta.year?.let { "$title ($it)" }, title) }
+    file.meta?.takeIf { it.authoritative }?.title?.let { title -> return listOfNotNull(file.meta.year?.let { "$title ($it)" }, title) }
     val raw = file.name.ifBlank { file.path.substringAfterLast('/') }
     val withoutExt = raw.replace(EXT, "")
     val year = YEAR_IN_NAME.find(withoutExt)?.value ?: YEAR_IN_NAME.find(file.path)?.value
@@ -431,21 +431,21 @@ fun continueItemTitle(item: LibraryItem, file: MFile): String {
  */
 fun applyAiTitle(p: Playable, m: Magnet): Playable {
     val ai = m.aiTitle?.takeIf { it.accepted }
-    val kind = m.meta?.kind ?: ai?.kind
+    val kind = m.meta?.takeIf { it.authoritative }?.kind ?: ai?.kind
     if (kind == null && ai?.season == null) return p
     val vids = m.files.filter { !it.isFolder && VIDEO_EXT.containsMatchIn(it.path) && !SAMPLE.containsMatchIn(it.path) }
     val main = vids.filter { !EXTRAS.containsMatchIn(it.path) }.ifEmpty { vids }
     val sorted = { main.sortedWith(compareBy(natural) { basename(it.path) }) }
     var out = p
     when (kind) {
-        "movie" -> if (p is Playable.Series && (m.meta?.authoritative == true || ai?.kind == "movie")) mainVideo(m)?.let { out = Playable.Movie(it) }
+        "movie" -> if (p is Playable.Series) mainVideo(m)?.let { out = Playable.Movie(it) }
         "series" -> if ((p is Playable.Movie || isCollection(p)) && main.size >= 2) {
             val s = ai?.season?.takeIf { it > 0 } ?: 1
             out = Playable.Series(listOf(Season(s, sorted().mapIndexed { i, f -> Episode(s, i + 1, f) })))
         }
         "collection" -> if ((p is Playable.Movie || (p is Playable.Series && !isCollection(p))) && main.size >= 2) {
             out = Playable.Series(listOf(Season(1, sorted().mapIndexed { i, f ->
-                Episode(1, i + 1, f, f.meta?.title ?: cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" })
+                Episode(1, i + 1, f, f.meta?.takeIf { it.authoritative }?.title ?: cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" })
             })))
         }
     }
@@ -533,7 +533,7 @@ private fun collectionOf(vids: List<MFile>): Playable.Series? {
     val films = main.filter { it.size >= 300L * 1024 * 1024 && it.size >= largest / 4 }
     if (films.size < 2) return null
     val sorted = films.sortedWith(compareBy(natural) { basename(it.path) })
-    val items = sorted.mapIndexed { i, f -> Episode(1, i + 1, f, f.meta?.title ?: cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" }) }
+    val items = sorted.mapIndexed { i, f -> Episode(1, i + 1, f, f.meta?.takeIf { it.authoritative }?.title ?: cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" }) }
     return Playable.Series(listOf(Season(1, items)))
 }
 
@@ -595,7 +595,7 @@ fun tileTitle(item: LibraryItem, ruTitleOf: (String) -> String?): String {
     return item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { it.isNotBlank() } } ?: item.baseTitle
 }
 
-fun episodeLabel(base: String, s: Season, e: Episode): String = e.file.meta?.title ?: e.title ?:
+fun episodeLabel(base: String, s: Season, e: Episode): String = e.file.meta?.takeIf { it.authoritative }?.title ?: e.title ?:
     base + " · " + (if (s.season == 0) "Спец." else "S" + s.season.toString().padStart(2, '0')) + "E" + e.episode.toString().padStart(2, '0')
 
 /**

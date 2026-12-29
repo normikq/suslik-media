@@ -311,19 +311,18 @@ async function searchPoster(rawQuery, opts = {}) {
       }
     }
   };
+  const known = knownTid?.startsWith("tmdb:") ? titles.items[knownTid] : null;
   if (knownTid?.startsWith("tmdb:")) {
-    const known = titles.items[knownTid];
     linkReleaseNames(knownTid, [known?.title, known?.origTitle]);
-    try {
+    if (opts.hero) {
       return await heroByTid(knownTid, opts.season);
-    } catch (error) {
-      if (opts.hero) throw error;
-      return { poster: null, tid: knownTid, lookupUnavailable: true };
     }
   }
-  const fallbackTid = () => resolveTid(identify({ ...context, name: query, kind: type, skipRaw: Boolean(context.magnetId) }));
+  const fallbackTid = () => knownTid?.startsWith("tmdb:")
+    ? knownTid
+    : resolveTid(identify({ ...context, name: query, kind: type, skipRaw: Boolean(context.magnetId) }));
   const release = releaseName && parseMediaName(releaseName);
-  const candidates = [accepted?.original, accepted?.base, ...(release?.queries || [])].filter(Boolean);
+  const candidates = [known?.origTitle, known?.title_ru, known?.title, accepted?.original, accepted?.base, ...(release?.queries || [])].filter(Boolean);
   const transliterated = new Set(candidates.map(latinToCyrillic).filter(Boolean).map(name => rawTid(name, true)));
   const canLink = ({ body, ref }) => {
     const matchedYear = Number(body.year);
@@ -340,7 +339,7 @@ async function searchPoster(rawQuery, opts = {}) {
     const queries = [...new Set([...candidates.map(name => withQueryYear(name, year)), rawQuery])];
     let unverified;
     for (const candidate of queries) {
-      base = await searchBase(candidate, expectedKind || type);
+      base = await searchBase(candidate, known?.kind || expectedKind || type);
       if (base.ref && canLink(base)) break;
       if (base.ref && !unverified) unverified = base;
     }
@@ -349,10 +348,12 @@ async function searchPoster(rawQuery, opts = {}) {
     if (!opts.magnetId || !(error.status >= 500)) throw error;
     return { poster: null, tid: fallbackTid(), lookupUnavailable: true };
   }
-  const safeContext = canLink(base) ? context : { skipRaw: true };
-  const tid = base.ref
-    ? upsertTitleFromTmdb(query, null, base.body, base.ref, safeContext)
-    : fallbackTid();
+  const safeContext = !knownTid?.startsWith("tmdb:") && canLink(base) ? context : { skipRaw: true };
+  const tid = knownTid?.startsWith("tmdb:")
+    ? knownTid
+    : base.ref
+      ? upsertTitleFromTmdb(query, null, base.body, base.ref, safeContext)
+      : fallbackTid();
   if (base.ref && safeContext.magnetId) linkReleaseNames(tid, [base.body.title, base.body.original, base.body.title_ru]);
   const result = body => ({ ...body, tid: resolveTid(tid) });
   if (!opts.hero || !base.ref) return result(base.body);
@@ -379,7 +380,7 @@ function cachedCollectionPart(query, parsed) {
   const now = Date.now();
   for (const name of collectionQueries(query, parsed)) {
     const key = lookupKey(name, "movie", true);
-    for (const entry of [posterLookupCache.get(key), heroCache.get(key)]) {
+    for (const entry of [posterLookupCache.get(key), heroCache.get(key), heroCache.get(key + "\0details")]) {
       if (entry && now - entry.at < POSTER_HIT_TTL_MS && (entry.ref || entry.body.title)) return entry.body;
     }
   }
@@ -392,7 +393,7 @@ async function searchCollectionPart(query, { hero }) {
     if (!base.ref) continue;
     const details = await cachedHero(hero ? base.ck : base.ck + "\0details", async () => {
       const body = { ...base.body };
-      await addBannerExtras(body, base.ref, name, hero);
+      await addBannerExtras(body, base.ref, query, hero);
       return body;
     });
     return { ...details, title: base.body.title, title_ru: base.body.title_ru, original: base.body.original };

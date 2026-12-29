@@ -634,7 +634,7 @@ std::optional<MFile> mainVideo(const Magnet &m) {
 Playable buildPlayable(const Magnet &m) { return applyAiTitle(playableByFiles(m), m); }
 
 bool isCollection(const Playable &p, const Magnet *m) {
-    if (m && !m->meta.kind.isEmpty()) return m->meta.kind == QLatin1String("collection");
+    if (m && m->meta.authoritative() && !m->meta.kind.isEmpty()) return m->meta.kind == QLatin1String("collection");
     if (m)
         if (const AiTitle *ai = m->acceptedAi(); ai && ai->kind) return *ai->kind == QLatin1String("collection");
     if (!p.isSeries()) return false;
@@ -706,7 +706,7 @@ QString cleanCollectionFilmTitle(const QString &raw) {
 }
 
 QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitleOpt) {
-    if (!file.meta.title.isEmpty()) return file.meta.title;
+    if (file.meta.authoritative() && !file.meta.title.isEmpty()) return file.meta.title;
     const QString baseTitle = baseTitleOpt.value_or(cleanTitle(m.name));
     const QString raw = fileRawName(file);
     const QString cleaned = cleanCollectionFilmTitle(raw);
@@ -717,7 +717,7 @@ QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optio
 }
 
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitleOpt) {
-    if (!file.meta.title.isEmpty()) {
+    if (file.meta.authoritative() && !file.meta.title.isEmpty()) {
         if (file.meta.year) return {QStringLiteral("%1 (%2)").arg(file.meta.title).arg(*file.meta.year), file.meta.title};
         return {file.meta.title};
     }
@@ -773,7 +773,7 @@ QString continueItemTitle(const LibraryItem &item, const MFile &file) {
 
 Playable applyAiTitle(const Playable &p, const Magnet &m) {
     const AiTitle *ai = m.acceptedAi();
-    const QString kind = ifBlank(m.meta.kind, ai ? ai->kind.value_or(QString()) : QString());
+    const QString kind = (m.meta.authoritative() && !m.meta.kind.isEmpty()) ? m.meta.kind : (ai ? ai->kind.value_or(QString()) : QString());
     const auto season = ai ? ai->season : std::nullopt;
     if (kind.isEmpty() && !season) return p;
     const QList<MFile> vids = videosOf(m);
@@ -781,7 +781,7 @@ Playable applyAiTitle(const Playable &p, const Magnet &m) {
     if (main.isEmpty()) main = vids;
     Playable out = p;
     if (kind == QLatin1String("movie")) {
-        if (p.isSeries() && (m.meta.authoritative() || (ai && ai->kind == QLatin1String("movie"))))
+        if (p.isSeries())
             if (auto v = mainVideo(m)) out = Playable::movie(*v);
     } else if (kind == QLatin1String("series")) {
         if ((p.isMovie() || isCollection(p)) && main.size() >= 2) {
@@ -851,7 +851,7 @@ QString tileTitle(const LibraryItem &item, const std::function<std::optional<QSt
 }
 
 QString episodeLabel(const QString &base, const Season &s, const Episode &e) {
-    if (!e.file.meta.title.isEmpty()) return e.file.meta.title;
+    if (e.file.meta.authoritative() && !e.file.meta.title.isEmpty()) return e.file.meta.title;
     if (e.title) return *e.title;
     return base + QStringLiteral(" · ") + (s.season == 0 ? QStringLiteral("Спец.") : QStringLiteral("S") + pad2(s.season)) + QStringLiteral("E") + pad2(e.episode);
 }

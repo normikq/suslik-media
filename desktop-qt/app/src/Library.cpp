@@ -1030,7 +1030,13 @@ void Library::classifyAnimation(bool cacheOnly) {
         if (!step) { m_classifyRunning = false; return; }
         const QString q = m_classifyTodo.takeFirst();
         const QString key = q.toLower();
-        m_api.get(S("/api/poster?q=") + formEncode(q), [this, key, step](const ApiResult &r) {
+        QString url = S("/api/poster?q=") + formEncode(q);
+        for (const auto &entry : m_items) {
+            if (!entry.posterQueries.contains(q)) continue;
+            url += S("&magnetId=") + QString::number(entry.m.id);
+            break;
+        }
+        m_api.get(url, [this, key, step](const ApiResult &r) {
             if (r.ok()) {
                 // ответы копятся: страницы медиатеки пересчитываются раз в 12 ответов (~1,5 с) и в конце цепочки,
                 // а не после каждого

@@ -9,7 +9,7 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
   const parsed = parseMediaName(name);
   const target = resolveTid(tid);
   const tmdb = target?.startsWith("tmdb:") && titles.items[target];
-  const localized = tmdb?.title_ru || tmdb?.title;
+  const localized = tmdb?.title_ru || (!parsed.ruTitle ? tmdb?.title : null);
   const title = ai?.base || localized || parsed.title;
   const original = ai?.original || tmdb?.origTitle || parsed.enTitle || parsed.title;
   const releaseYear = ai?.year || tmdb?.year || year || parsed.year;

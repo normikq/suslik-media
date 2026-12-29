@@ -1,7 +1,8 @@
 "use strict";
 
 const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i;
-const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv|rip)|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|proper|repack|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
+const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv|rip)|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
+const POST_YEAR_SCENE = /(?<=(?:19|20)\d{2}[\s._\])-]+)(?:proper|repack|limited|internal)(?![\p{L}\p{N}]).*$/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
 const EDITIONS = [
   ["directors_cut", /director(?:['’]?s)?[ ._-]+cut|режисс[её]рская[ ._-]+версия/iu],
@@ -62,11 +63,14 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   let name = mediaBasename(input).replace(VIDEO_EXT, "");
   name = name.replace(/^(?:\[[^\]]+\][ ._-]*)+/, "")
     .replace(/^[\w.]+-raws?\b[\s-]*/i, "");
-  const prefix = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[._–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu.exec(name);
+  const prefix = collectionPart
+    ? /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[._–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu.exec(name)
+    : null;
   // A separator without an explicit label can also belong to a numeric film title.
   const part = prefix?.groups;
-  const numbered = part && (part.label || /[–—-]/.test(part.separator) || /^0\d$/.test(part.number)
-    || (collectionPart && /[._]\s+$/.test(part.separator)));
+  const spacedDash = part && /(?:\s+[–—-]\s*|\s*[–—-]\s+)/.test(part.separator);
+  const numbered = part && (part.label || spacedDash || /^0\d$/.test(part.number)
+    || /[._]\s+$/.test(part.separator));
   const partNumber = numbered && !/^\d{1,2}[ ._-]+(?:19|20)\d{2}$/.test(name) ? Number(part.number) : null;
   if (partNumber !== null) name = name.slice(prefix[0].length).replace(/^\d{1,2}\s*[._–—-]\s*(?=\p{L})/u, "");
 
@@ -91,14 +95,21 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   }
   name = name.split(/\s+\/\s+/).map(segment => {
     const tech = segment.search(TECH);
-    return tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech)) ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
+    const trimmed = tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech)) ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
+    return trimmed.replace(POST_YEAR_SCENE, "").trimEnd();
   }).join(" / ");
   // Episode markers are read before removing them from the display name.
   const se = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu.exec(name);
   const seasonMark = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезон)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезон|season)(?!\p{L})/iu.exec(name);
-  const ep = /(?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизод)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}])|\s[-–~]\s*(\d{1,3})(?:v\d)?(?=[\s\[\]()_-]|$)/iu.exec(name);
-  const special = /(?<![\p{L}\p{N}])(?:specials?|спецвыпуск(?:и)?|ova|oad|ona)(?!\p{L})[ ._-]*(\d{1,3})?(?=\s*(?:[\[\])]|$))/iu.exec(name);
   const folderSeason = /(?:^|[/\\])(?:season|сезон|s)[ ._-]*(\d{1,2})(?=[/\\])/iu.exec(input);
+  const epExplicit = /(?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизод)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}])/iu.exec(name);
+  const epDashRaw = !epExplicit && !(metadataYear && !seasonMark && !folderSeason)
+    ? /\s(?:~\s*(\d{1,3})|[-–]\s*(0\d|\d{2,3}|\d(?=v\d|\s*[-–~]\s*\d{1,3})))(?:v\d)?(?=[\s\[\]()_-]|$)/iu.exec(name)
+    : null;
+  const epDashTail = epDashRaw ? name.slice(epDashRaw.index + epDashRaw[0].length) : "";
+  const epDash = epDashRaw && !/^\s*(?:\/|[\[(]?\s*(?:19|20)\d{2}(?!\d))/.test(epDashTail) ? epDashRaw : null;
+  const ep = epExplicit || epDash;
+  const special = /(?<![\p{L}\p{N}])(?:specials?|спецвыпуск(?:и)?|ova|oad|ona)(?!\p{L})[ ._-]*(\d{1,3})?(?=\s*(?:[\[\])]|$))/iu.exec(name);
   const numberedFile = folderSeason && /^(\d{1,3})(?:v\d)?$/i.exec(cleanTitle(name));
   const season = se ? Number(se[1] || se[3]) : seasonMark ? Number(seasonMark[1] || seasonMark[2]) : special ? 0 : folderSeason ? Number(folderSeason[1]) : null;
   const episode = se ? Number(se[2] || se[4]) : ep ? Number(ep[1] || ep[2]) : special?.[1] ? Number(special[1]) : numberedFile ? Number(numberedFile[1]) : null;

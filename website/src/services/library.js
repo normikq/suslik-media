@@ -4,7 +4,7 @@ const axios = require("axios");
 const config = require("../config");
 const { identify, resolveTid, releaseYear } = require("./titles");
 const { resolveRelease, resolvePart } = require("./title-resolver");
-const { videoFiles, collectionOf, releaseKind } = require("./watch-titles");
+const { videoFiles, collectionVideos, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
@@ -180,7 +180,7 @@ function withResolvedTitles(data) {
       skipRaw: collection
     }));
     m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year });
-    const parts = collection ? new Set(videos) : new Set();
+    const parts = collection ? new Set(collectionVideos(m, ai)) : new Set();
     m.files = m.files.map(file => {
       if (parts.has(file)) {
         const part = resolvePart(file.path);

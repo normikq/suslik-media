@@ -4,11 +4,64 @@ const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE,
 
 const { parseMediaName } = require("./title-parser");
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/i;
-const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailer|bonus|extras|featurettes)(?:$|[\/\\._ -])/i;
+const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailers?|bonus|extras?|featurettes?|behind[ ._-]?the[ ._-]?scenes)(?:$|[\/\\._ -])|(?:^|[/\\])(?:доп[^/\\]*|бонус[^/\\]*|допы)(?:[/\\]|$)/iu;
+const BLURAY_DIR = /(?:^|[/\\])(?:BDMV|STREAM|VIDEO_TS)(?:[/\\]|$)/i;
+const SERIES_HINT = /(?<![\p{L}\p{N}])(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?|эпизод\p{L}*|s\d{1,2}|ova|ona)(?![\p{L}\p{N}])/iu;
+const COLLECTION_STRONG = /(?<![\p{L}\p{N}])(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))(?![\p{L}\p{N}])/iu;
+const COLLECTION_WEAK = /(?<![\p{L}\p{N}])(?:коллекци[яи]|сборник|антологи[яи]|саг[аеиы]|boxset|box[- ]set|collection|anthology|saga)(?![\p{L}\p{N}])/iu;
+const YEAR_IN_NAME = /(?<!\d)(?:19|20)\d{2}(?!\d)/;
+const NUM_NOISE = /(?:2160|1080|720|480|576)[pi]|[xh][ .]?26[45]|\d+(?:[.,]\d+)?\s?(?:fps|kbps|mbps|bit|gb|mb)|(?<!\d)(?:19|20)\d{2}(?!\d)|(?<!\d)[1-9]\.[01](?!\d)/gi;
+const NUM = /(?<!\d)\d{1,3}(?!\d)/g;
+const MIN_FILM_BYTES = 300 * 1024 * 1024;
 const basename = path => path.split(/[/\\]/).at(-1);
 
 function videoFiles(files) {
   return (files || []).filter(file => typeof file.path === "string" && VIDEO.test(file.path) && !EXTRA.test(file.path));
+}
+
+function filmsByYear(files) {
+  const years = files.map(file => YEAR_IN_NAME.exec(basename(file.path))?.[0] || null);
+  return years.every(Boolean) && new Set(years).size >= 2;
+}
+
+function namedCollection(magnet, files) {
+  const name = String(magnet?.name || "");
+  return !SERIES_HINT.test(name) && (COLLECTION_STRONG.test(name) || (COLLECTION_WEAK.test(name) && filmsByYear(files)));
+}
+
+function numberedEpisodesOf(magnet, videos) {
+  if (videos.length < 2 || videos.some(file => BLURAY_DIR.test(file.path))) return false;
+  if (namedCollection(magnet, videos)) return false;
+  const parsed = videos.map(file => {
+    const base = basename(file.path).replace(VIDEO, "").replace(/[._]+/g, " ").replace(NUM_NOISE, " ");
+    return { base, nums: [...base.matchAll(NUM)] };
+  });
+  const slots = Math.min(...parsed.map(entry => entry.nums.length));
+  const hasHint = SERIES_HINT.test(String(magnet?.name || ""));
+  for (let slot = 0; slot < slots; slot++) {
+    const nums = parsed.map(entry => Number(entry.nums[slot][0]));
+    if (new Set(nums).size !== nums.length) continue;
+    const templates = new Set(parsed.map(entry => {
+      const m = entry.nums[slot];
+      return entry.base.slice(0, m.index) + "#" + entry.base.slice(m.index + m[0].length);
+    }));
+    if (templates.size !== 1) continue;
+    const sorted = [...nums].sort((a, b) => a - b);
+    const consecutive = sorted.every((v, i) => i === 0 || v - sorted[i - 1] === 1);
+    const sizes = videos.map(file => Number(file.size || 0));
+    const maxSize = Math.max(...sizes);
+    const minSize = Math.min(...sizes);
+    const similar = maxSize === 0 || (minSize > 0 && maxSize <= minSize * 2);
+    if (hasHint || (videos.length >= 5 && consecutive && similar)) return true;
+  }
+  return false;
+}
+
+function featureVideos(videos) {
+  if (videos.length < 2 || videos.some(file => BLURAY_DIR.test(file.path))) return [];
+  const largest = Math.max(...videos.map(file => Number(file.size || 0)));
+  if (largest <= 0) return videos;
+  return videos.filter(file => Number(file.size || 0) >= MIN_FILM_BYTES && Number(file.size || 0) >= largest / 4);
 }
 
 function episodeOf(path) {
@@ -23,14 +76,23 @@ function episodeOf(path) {
   return { season: season ? Number(season[1]) : null, episode: Number(number[1]) };
 }
 
+function collectionVideos(magnet, ai) {
+  const videos = videoFiles(magnet?.files);
+  if (ai?.status === "accepted" && ai.kind) return ai.kind === "collection" ? videos : [];
+  if (videos.length < 2 || videos.some(file => BLURAY_DIR.test(file.path))) return [];
+  const parsed = parseMediaName(magnet?.name);
+  if (parsed.season !== null || parsed.episode !== null) return [];
+  if (numberedEpisodesOf(magnet, videos)) return [];
+  const films = featureVideos(videos);
+  if (films.length < 2) return [];
+  if (namedCollection(magnet, films)) return films;
+  return films.every(file => !episodeOf(file.path))
+    && new Set(films.map(file => rawTid(basename(file.path), true))).size > 1 ? films : [];
+}
+
 function collectionOf(magnet, ai) {
   if (ai?.status === "accepted" && ai.kind) return ai.kind === "collection";
-  const videos = videoFiles(magnet?.files);
-  const parsed = parseMediaName(magnet?.name);
-  if (parsed.season !== null || parsed.episode !== null) return false;
-  if (videos.length !== 1 && parsed.collectionHint) return true;
-  return videos.length > 1 && videos.every(file => !episodeOf(file.path))
-    && new Set(videos.map(file => rawTid(basename(file.path), true))).size > 1;
+  return collectionVideos(magnet, ai).length >= 2;
 }
 
 function collectionPart(magnet, path) {
@@ -54,6 +116,7 @@ function releaseKind(magnet, ai) {
     const episode = episodeOf(files[0].path);
     return file.season !== null || file.episode !== null || episode?.season != null ? "tv" : "movie";
   }
+  if (numberedEpisodesOf(magnet, files)) return "tv";
   return files.length ? files.some(file => episodeOf(file.path)) ? "tv" : "movie" : null;
 }
 
@@ -196,4 +259,4 @@ async function libraryLocations() {
   return locate;
 }
 
-module.exports = { videoFiles, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };
+module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };

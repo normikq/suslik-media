@@ -846,4 +846,43 @@ class ModelTest {
         assertIs<Playable.Movie>(buildPlayable(seriesWithMeta("ai")))
         assertIs<Playable.Movie>(buildPlayable(seriesWithMeta("tmdb")))
     }
+
+    @Test
+    fun parserMetaKindAndFileMetaDoNotOverrideClassificationOrCollectionFallbacks() {
+        val parserColl = MediaMeta("Movie", null, 2020, "collection", null, "parser", emptyList())
+        val bluray = Magnet(
+            10L, "Movie (2020) BDMV", "Ready", 4, 0, 0,
+            listOf(
+                aiFile(0, "BDMV/STREAM/00000.m2ts", 30_000_000_000L),
+                aiFile(1, "BDMV/STREAM/00001.m2ts", 1_000_000_000L)
+            ),
+            true, meta = parserColl
+        )
+        val blurayPlayable = buildPlayable(bluray)
+        assertIs<Playable.Movie>(blurayPlayable)
+        assertFalse(isCollection(blurayPlayable, bluray))
+
+        val bonus = Magnet(
+            11L, "Film (2021)", "Ready", 4, 0, 0,
+            listOf(
+                aiFile(0, "Film.mkv", 5_000_000_000L),
+                aiFile(1, "Доп. материалы/Интервью.mkv", 1_000_000_000L)
+            ),
+            true, meta = parserColl
+        )
+        val bonusPlayable = buildPlayable(bonus)
+        assertIs<Playable.Movie>(bonusPlayable)
+        assertFalse(isCollection(bonusPlayable, bonus))
+
+        val parserPartMeta = MediaMeta("Братство кольца", null, 2001, null, null, "parser", emptyList())
+        val tmdbPartMeta = MediaMeta("Властелин колец: Братство Кольца", null, 2001, null, null, "tmdb", emptyList())
+        val lotrFile = MFile(1, "01. Братство кольца (2001).mkv", "01. Братство кольца (2001).mkv", false, 2_000_000_000L, "https://link", meta = parserPartMeta)
+        val lotrMagnet = Magnet(12L, "Властелин колец: Трилогия (2001-2003)", "Ready", 4, 6_000_000_000L, 6_000_000_000L, listOf(lotrFile), false)
+        assertEquals("Властелин колец: Братство кольца", collectionFileTitle(lotrMagnet, lotrFile, "Властелин колец"))
+        assertTrue(collectionFilePosterQueries(lotrMagnet, lotrFile, "Властелин колец").contains("Властелин колец: Братство кольца (2001)"))
+
+        val lotrTmdbFile = lotrFile.copy(meta = tmdbPartMeta)
+        assertEquals("Властелин колец: Братство Кольца", collectionFileTitle(lotrMagnet, lotrTmdbFile, "Властелин колец"))
+        assertEquals(listOf("Властелин колец: Братство Кольца (2001)", "Властелин колец: Братство Кольца"), collectionFilePosterQueries(lotrMagnet, lotrTmdbFile, "Властелин колец"))
+    }
 }
