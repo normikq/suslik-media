@@ -192,7 +192,7 @@ Item {
             spacing: 6
             CornerButton {
                 on: !!tile.t.mine; tileHovered: tile.hovered
-                Icon { anchors.centerIn: parent; name: "bookmark"; filled: !!tile.t.mine; size: 15; color: tile.t.mine ? "#7FB2FF" : "white" }
+                Icon { anchors.centerIn: parent; name: "bookmark"; filled: !!tile.t.mine; size: 15; color: tile.t.mine ? Theme.accent : "white" }
                 onClicked: tile.toggleMine()
             }
             CornerButton {
