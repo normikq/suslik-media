@@ -3,26 +3,26 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <!-- Цвета: тёмная «ночь» приложения и голубой акцент с макета -->
-        <Color x:Key="AccentColor">#5AB0FF</Color>
-        <SolidColorBrush x:Key="Bg" Color="#0B0F19" />
-        <SolidColorBrush x:Key="Rail" Color="#090C15" />
-        <SolidColorBrush x:Key="Tile" Color="#111A2B" />
-        <SolidColorBrush x:Key="Line" Color="#1C2536" />
-        <SolidColorBrush x:Key="Line2" Color="#2B3850" />
-        <SolidColorBrush x:Key="Text" Color="#EEF2F8" />
-        <SolidColorBrush x:Key="Sub" Color="#9AB0CC" />
-        <SolidColorBrush x:Key="Muted" Color="#7D899F" />
-        <SolidColorBrush x:Key="Accent" Color="#5AB0FF" />
-        <SolidColorBrush x:Key="AccentHi" Color="#8CCBFF" />
+        <!-- Цвета мастера в палитре Suslik Media -->
+        <Color x:Key="AccentColor">#A99AF2</Color>
+        <SolidColorBrush x:Key="Bg" Color="#101119" />
+        <SolidColorBrush x:Key="Rail" Color="#13141D" />
+        <SolidColorBrush x:Key="Tile" Color="#191A26" />
+        <SolidColorBrush x:Key="Line" Color="#282A37" />
+        <SolidColorBrush x:Key="Line2" Color="#343647" />
+        <SolidColorBrush x:Key="Text" Color="#FAFAFF" />
+        <SolidColorBrush x:Key="Sub" Color="#B9BACB" />
+        <SolidColorBrush x:Key="Muted" Color="#A0A1B5" />
+        <SolidColorBrush x:Key="Accent" Color="#A99AF2" />
+        <SolidColorBrush x:Key="AccentHi" Color="#D2C7FF" />
         <SolidColorBrush x:Key="Ok" Color="#7FE0B0" />
-        <SolidColorBrush x:Key="Bad" Color="#FF8A7E" />
+        <SolidColorBrush x:Key="Bad" Color="#FFA29C" />
         <FontFamily x:Key="Onest">pack://application:,,,/fonts/#Onest, Segoe UI</FontFamily>
         <CubicEase x:Key="EaseOut" EasingMode="EaseOut" />
 
-        <!-- Главная кнопка: голубой градиент, мягкое свечение, при наведении светится сильнее, при нажатии чуть сжимается -->
+        <!-- Главная кнопка -->
         <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Foreground" Value="#06121F" />
+            <Setter Property="Foreground" Value="{StaticResource Text}" />
             <Setter Property="FontFamily" Value="{StaticResource Onest}" />
             <Setter Property="FontSize" Value="16" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -36,10 +36,10 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid>
-                            <Border x:Name="glow" CornerRadius="12" Background="{TemplateBinding Background}" Opacity="0.35" Margin="4,6,4,-2">
+                            <Border x:Name="glow" CornerRadius="12" Background="{TemplateBinding Background}" Opacity="0.14" Margin="4,6,4,-2">
                                 <Border.Effect><BlurEffect Radius="22" /></Border.Effect>
                             </Border>
-                            <Border x:Name="bg" CornerRadius="12" Background="{TemplateBinding Background}">
+                            <Border x:Name="bg" CornerRadius="12" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="#25FFFFFF">
                                 <Border x:Name="shine" CornerRadius="12" Background="#FFFFFF" Opacity="0" />
                             </Border>
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
@@ -49,7 +49,7 @@
                                 <Trigger.EnterActions>
                                     <BeginStoryboard>
                                         <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="glow" Storyboard.TargetProperty="Opacity" To="0.75" Duration="0:0:0.22" EasingFunction="{StaticResource EaseOut}" />
+                                            <DoubleAnimation Storyboard.TargetName="glow" Storyboard.TargetProperty="Opacity" To="0.27" Duration="0:0:0.22" EasingFunction="{StaticResource EaseOut}" />
                                             <DoubleAnimation Storyboard.TargetName="shine" Storyboard.TargetProperty="Opacity" To="0.12" Duration="0:0:0.22" />
                                         </Storyboard>
                                     </BeginStoryboard>
@@ -57,7 +57,7 @@
                                 <Trigger.ExitActions>
                                     <BeginStoryboard>
                                         <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="glow" Storyboard.TargetProperty="Opacity" To="0.35" Duration="0:0:0.35" EasingFunction="{StaticResource EaseOut}" />
+                                            <DoubleAnimation Storyboard.TargetName="glow" Storyboard.TargetProperty="Opacity" To="0.14" Duration="0:0:0.35" EasingFunction="{StaticResource EaseOut}" />
                                             <DoubleAnimation Storyboard.TargetName="shine" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.35" />
                                         </Storyboard>
                                     </BeginStoryboard>
@@ -81,6 +81,9 @@
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bg" Property="BorderBrush" Value="{StaticResource AccentHi}" />
+                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.4" />
                             </Trigger>
@@ -91,8 +94,8 @@
             <Setter Property="Background">
                 <Setter.Value>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#7DC3FF" Offset="0" />
-                        <GradientStop Color="#4A9DF5" Offset="1" />
+                        <GradientStop Color="#6657A8" Offset="0" />
+                        <GradientStop Color="#514688" Offset="1" />
                     </LinearGradientBrush>
                 </Setter.Value>
             </Setter>
@@ -100,12 +103,12 @@
 
         <!-- Красная главная кнопка для «Удалить» -->
         <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
-            <Setter Property="Foreground" Value="#1F0806" />
+            <Setter Property="Foreground" Value="{StaticResource Text}" />
             <Setter Property="Background">
                 <Setter.Value>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#FF9C90" Offset="0" />
-                        <GradientStop Color="#F0645A" Offset="1" />
+                        <GradientStop Color="#A8434D" Offset="0" />
+                        <GradientStop Color="#8E3844" Offset="1" />
                     </LinearGradientBrush>
                 </Setter.Value>
             </Setter>
@@ -126,8 +129,8 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bg" CornerRadius="12" BorderThickness="1" Background="#0E1421">
-                            <Border.BorderBrush><SolidColorBrush x:Name="edge" Color="#2E3A52" /></Border.BorderBrush>
+                        <Border x:Name="bg" CornerRadius="12" BorderThickness="1" Background="#181924">
+                            <Border.BorderBrush><SolidColorBrush x:Name="edge" Color="#343647" /></Border.BorderBrush>
                             <Grid>
                                 <Border x:Name="shine" CornerRadius="11" Background="#FFFFFF" Opacity="0" />
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
@@ -138,7 +141,7 @@
                                 <Trigger.EnterActions>
                                     <BeginStoryboard>
                                         <Storyboard>
-                                            <ColorAnimation Storyboard.TargetName="edge" Storyboard.TargetProperty="Color" To="#5E7AA6" Duration="0:0:0.2" />
+                                            <ColorAnimation Storyboard.TargetName="edge" Storyboard.TargetProperty="Color" To="#9182CB" Duration="0:0:0.2" />
                                             <DoubleAnimation Storyboard.TargetName="shine" Storyboard.TargetProperty="Opacity" To="0.05" Duration="0:0:0.2" />
                                         </Storyboard>
                                     </BeginStoryboard>
@@ -146,7 +149,7 @@
                                 <Trigger.ExitActions>
                                     <BeginStoryboard>
                                         <Storyboard>
-                                            <ColorAnimation Storyboard.TargetName="edge" Storyboard.TargetProperty="Color" To="#2E3A52" Duration="0:0:0.3" />
+                                            <ColorAnimation Storyboard.TargetName="edge" Storyboard.TargetProperty="Color" To="#343647" Duration="0:0:0.3" />
                                             <DoubleAnimation Storyboard.TargetName="shine" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.3" />
                                         </Storyboard>
                                     </BeginStoryboard>
@@ -169,6 +172,9 @@
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bg" Property="BorderBrush" Value="{StaticResource AccentHi}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.4" />
@@ -203,7 +209,7 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-            <Setter Property="Tag" Value="#1C2638" />
+            <Setter Property="Tag" Value="#252639" />
         </Style>
 
         <!-- Галочка: скруглённый квадрат, при включении заливается акцентом и рисуется отметка -->
@@ -221,17 +227,17 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Grid Width="24" Height="24" VerticalAlignment="Top" Margin="0,1,0,0">
-                                <Border x:Name="box" CornerRadius="7" BorderThickness="1.5" BorderBrush="#3A4A66" Background="#0E1522" />
+                                <Border x:Name="box" CornerRadius="7" BorderThickness="1.5" BorderBrush="#4E5067" Background="#191A26" />
                                 <Border x:Name="fill" CornerRadius="7" Opacity="0" RenderTransformOrigin="0.5,0.5">
                                     <Border.RenderTransform><ScaleTransform ScaleX="0.6" ScaleY="0.6" /></Border.RenderTransform>
                                     <Border.Background>
                                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                            <GradientStop Color="#7DC3FF" Offset="0" />
-                                            <GradientStop Color="#4A9DF5" Offset="1" />
+                                            <GradientStop Color="#6657A8" Offset="0" />
+                                            <GradientStop Color="#514688" Offset="1" />
                                         </LinearGradientBrush>
                                     </Border.Background>
-                                    <Border.Effect><DropShadowEffect Color="#5AB0FF" BlurRadius="14" ShadowDepth="0" Opacity="0.55" /></Border.Effect>
-                                    <Path Data="M6,12.5 L10.2,16.5 L18,8" Stroke="#06121F" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    <Border.Effect><DropShadowEffect Color="#A99AF2" BlurRadius="10" ShadowDepth="0" Opacity="0.24" /></Border.Effect>
+                                    <Path Data="M6,12.5 L10.2,16.5 L18,8" Stroke="{StaticResource Text}" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
                                 </Border>
                             </Grid>
                             <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" />
@@ -261,8 +267,11 @@
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource AccentHi}" />
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="box" Property="BorderBrush" Value="#5E7AA6" />
+                                <Setter TargetName="box" Property="BorderBrush" Value="#9182CB" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -270,11 +279,11 @@
             </Setter>
         </Style>
 
-        <!-- Поле пути: тёмное стекло, в фокусе голубая рамка -->
+        <!-- Поле пути -->
         <Style x:Key="PathBox" TargetType="TextBox">
             <Setter Property="Foreground" Value="{StaticResource Text}" />
             <Setter Property="CaretBrush" Value="{StaticResource AccentHi}" />
-            <Setter Property="SelectionBrush" Value="#3A7BD5" />
+            <Setter Property="SelectionBrush" Value="#514385" />
             <Setter Property="FontFamily" Value="{StaticResource Onest}" />
             <Setter Property="FontSize" Value="15" />
             <Setter Property="Height" Value="50" />
@@ -282,15 +291,15 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="b" CornerRadius="12" BorderThickness="1" BorderBrush="#2B3850" Background="#0D1320" Padding="14,0">
+                        <Border x:Name="b" CornerRadius="12" BorderThickness="1" BorderBrush="#343647" Background="#151620" Padding="14,0">
                             <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="b" Property="BorderBrush" Value="#3E5274" />
+                                <Setter TargetName="b" Property="BorderBrush" Value="#686482" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="b" Property="BorderBrush" Value="#5AB0FF" />
+                                <Setter TargetName="b" Property="BorderBrush" Value="#A99AF2" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -300,13 +309,14 @@
 
         <Style x:Key="H1" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{StaticResource Onest}" />
-            <Setter Property="FontSize" Value="42" />
+            <Setter Property="FontSize" Value="39" />
+            <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{StaticResource Text}" />
         </Style>
         <Style x:Key="Lead" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{StaticResource Onest}" />
-            <Setter Property="FontSize" Value="19" />
+            <Setter Property="FontSize" Value="18" />
             <Setter Property="Foreground" Value="{StaticResource Sub}" />
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Margin" Value="0,8,0,0" />
@@ -315,7 +325,7 @@
             <Setter Property="FontFamily" Value="{StaticResource Onest}" />
             <Setter Property="FontSize" Value="16" />
             <Setter Property="LineHeight" Value="25" />
-            <Setter Property="Foreground" Value="#B8C6DA" />
+            <Setter Property="Foreground" Value="#C3C4D3" />
             <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
         <Style x:Key="Small" TargetType="TextBlock">
@@ -324,12 +334,23 @@
             <Setter Property="Foreground" Value="{StaticResource Muted}" />
             <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
+        <Style x:Key="FeatureTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource Text}" />
+        </Style>
+        <Style x:Key="PosterCaption" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="9" />
+            <Setter Property="Foreground" Value="{StaticResource Sub}" />
+            <Setter Property="Margin" Value="0,6,0,0" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
         <Style x:Key="IconTile" TargetType="Border">
-            <Setter Property="Width" Value="54" />
-            <Setter Property="Height" Value="54" />
+            <Setter Property="Width" Value="43" />
+            <Setter Property="Height" Value="43" />
             <Setter Property="CornerRadius" Value="13" />
-            <Setter Property="Background" Value="#111A2B" />
-            <Setter Property="BorderBrush" Value="#22304A" />
+            <Setter Property="Background" Value="#191A26" />
+            <Setter Property="BorderBrush" Value="#313345" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
         <Style x:Key="IconPath" TargetType="Path">
