@@ -132,21 +132,25 @@ private slots:
         Store::setDirectory(directory.path());
     }
 
-    void movieHeadingUsesTmdbTitlesBeforeReleaseName() {
+    void movieHeadingUsesAcceptedAiOrExactTmdbTitle() {
         Fixture f;
         const auto responses = f.server.respond;
         const QString russian = QStringLiteral("Русское название");
+        const QString remake = QStringLiteral("Название ремейка");
         const QString original = QStringLiteral("Original title");
+        const QString accepted = QStringLiteral("Принятое название");
         const QString release = QStringLiteral("Release title");
         const QString path = release + QStringLiteral(".mkv");
-        f.server.respond = [responses, russian, original, release, path](const FakeServer::Request &req) {
+        f.server.respond = [responses, russian, remake, original, accepted, release, path](const FakeServer::Request &req) {
             if (req.path == "/api/library") {
                 QJsonArray magnets;
-                for (int id = 101; id <= 103; ++id) {
+                for (int id = 101; id <= 104; ++id) {
                     const QJsonObject file{{"type", "file"}, {"path", path}, {"name", path},
                         {"size", 600000000}, {"sourceLink", link(1, id)}};
-                    magnets.append(QJsonObject{{"id", id}, {"name", release}, {"statusCode", 4},
-                        {"tid", QStringLiteral("tmdb:movie:%1").arg(id)}, {"files", QJsonArray{file}}});
+                    QJsonObject magnet{{"id", id}, {"name", release}, {"statusCode", 4},
+                        {"tid", QStringLiteral("tmdb:movie:%1").arg(id)}, {"files", QJsonArray{file}}};
+                    if (id == 104) magnet.insert("aiTitle", QJsonObject{{"base", accepted}, {"status", "accepted"}});
+                    magnets.append(magnet);
                 }
                 return json({{"magnets", magnets}});
             }
@@ -155,31 +159,55 @@ private slots:
                 const QString tid = query.queryItemValue(QStringLiteral("tid"), QUrl::FullyDecoded);
                 const int id = tid.section(QLatin1Char(':'), -1).toInt();
                 return json({{"tid", tid}, {"overview", "Description"}, {"title", "Search title"},
-                    {"title_ru", id == 101 ? russian : QString()}, {"original", id < 103 ? original : QString()}});
+                    {"title_ru", id == 101 || id == 104 ? russian : QString()},
+                    {"original", id != 103 ? original : QString()}});
             }
+            if (req.path.startsWith("/api/poster?q=")) return json({{"title_ru", remake}});
             return responses(req);
         };
-        QTRY_VERIFY(f.library.item(103));
+        QTRY_VERIFY(f.library.item(104));
+        QVERIFY(f.library.item(104)->m.acceptedAi());
+        QCOMPARE(f.library.item(104)->baseTitle, accepted);
 
-        for (const int id : {101, 102, 103}) {
+        QVERIFY(f.library.item(102));
+        QVERIFY(f.library.item(103));
+        const auto queries = f.library.item(102)->posterQueries;
+        QVERIFY(!queries.isEmpty());
+        QCOMPARE(f.library.item(103)->posterQueries, queries);
+        f.library.posterPath(queries);
+        QTRY_COMPARE(f.library.titleOf(*f.library.item(102)), remake);
+        QCOMPARE(f.library.titleOf(*f.library.item(103)), remake);
+
+        const QList<QString> expectedTitles{russian, original, release, accepted};
+        for (int id = 101; id <= 104; ++id) {
             f.play.load(id, path);
             QTRY_COMPARE(f.play.overview(), QStringLiteral("Description"));
-            const QString expected = id == 101 ? russian : id == 102 ? original : release;
+            const QString &expected = expectedTitles[id - 101];
             QCOMPARE(f.play.heading(), expected);
             f.player.m_req.magnetId = id;
             f.player.m_title = release;
+            emit f.player.entryChanged();
             QCOMPARE(f.player.heading(), expected);
         }
     }
 
+    void playerHeadingKeepsEpisodeNumberWhenMetadataOrQueueChanges_data() {
+        QTest::addColumn<QString>("base");
+        QTest::addColumn<QString>("suffix");
+        QTest::newRow("hyphen") << QStringLiteral("Ayda!") << QStringLiteral(" - S01");
+        QTest::newRow("em dash") << QStringLiteral("Other series") << QStringLiteral(" — Сезон 1");
+    }
+
     void playerHeadingKeepsEpisodeNumberWhenMetadataOrQueueChanges() {
+        QFETCH(QString, base);
+        QFETCH(QString, suffix);
         Fixture f;
-        f.seriesRelease = QStringLiteral("Ayda! S01");
+        f.seriesRelease = base + suffix;
         const auto responses = f.server.respond;
         const QString localized = QStringLiteral("Айда!");
         f.server.respond = [responses, localized](const FakeServer::Request &req) {
             if (req.path.startsWith("/api/poster?hero=1"))
-                return json({{"type", "tv"}, {"title_ru", localized}}, 200, 500);
+                return json({{"type", "tv"}, {"title_ru", localized}}, 200, 1200);
             return responses(req);
         };
         QTRY_VERIFY(f.library.item(80));
@@ -187,9 +215,20 @@ private slots:
         QTRY_VERIFY(f.play.canWatch());
         f.play.play();
         f.player.start(&f.play);
-        QCOMPARE(f.player.heading(), QStringLiteral("Ayda! • S01E02  ·  2/3"));
-        QTRY_COMPARE(f.player.heading(), localized + QStringLiteral(" • S01E02  ·  2/3"));
+        QCOMPARE(f.player.heading(), base + QStringLiteral(" • S01E02  ·  2/3"));
         QTRY_COMPARE(f.player.queueState(), State::Ready);
+        QSignalSpy headingChanges(&f.player, &PlayerModel::headingChanged);
+        QSignalSpy entryChanges(&f.player, &PlayerModel::entryChanged);
+        f.library.heroReady();
+        QCOMPARE(headingChanges.size(), 0);
+        QCOMPARE(entryChanges.size(), 0);
+        QTRY_COMPARE(f.player.heading(), localized + QStringLiteral(" • S01E02  ·  2/3"));
+        QCOMPARE(headingChanges.size(), 1);
+        QCOMPARE(entryChanges.size(), 0);
+        f.library.heroReady();
+        QCOMPARE(headingChanges.size(), 1);
+        QCOMPARE(entryChanges.size(), 0);
+
         f.player.playEntry(0);
         QCOMPARE(f.player.heading(), localized + QStringLiteral(" • S01E01  ·  1/3"));
     }

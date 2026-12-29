@@ -817,7 +817,7 @@ QString tileTitle(const LibraryItem &item, const std::function<std::optional<QSt
     if (item.m.acceptedAi() || isCollection(item.playable, &item.m)) return item.baseTitle;
     for (const QString &q : item.posterQueries)
         if (auto t = ruTitleOf(q.toLower()); t && !isBlank(*t)) return *t;
-    return originalTitle.isEmpty() ? item.baseTitle : originalTitle;
+    return !isBlank(originalTitle) ? originalTitle.trimmed() : item.baseTitle;
 }
 
 QString episodeLabel(const QString &base, const Season &s, const Episode &e) {

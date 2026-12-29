@@ -764,9 +764,11 @@ QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) 
 }
 
 QString Library::playbackTitleOf(const LibraryItem &item) {
-    if (isCollection(item.playable, &item.m)) return titleOf(item);
+    if (item.m.acceptedAi() || isCollection(item.playable, &item.m)) return titleOf(item);
     const auto hero = heroFor(item);
     if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
+    if (isTmdbTid(item.m.tid))
+        return hero && !hero->originalTitle.isEmpty() ? hero->originalTitle : item.baseTitle;
     return titleOf(item, hero ? hero->originalTitle : QString());
 }
 
@@ -1083,8 +1085,8 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.overview = j.value(S("overview")).toString();
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
-            h.russianTitle = j.value(S("title_ru")).toString();
-            h.originalTitle = j.value(S("original")).toString();
+            h.russianTitle = j.value(S("title_ru")).toString().trimmed();
+            h.originalTitle = j.value(S("original")).toString().trimmed();
             h.rating = j.value(S("rating")).toDouble();
             h.details = j.value(S("details")).toObject().toVariantMap();
             if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty()

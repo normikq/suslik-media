@@ -65,7 +65,7 @@ private slots:
         movie.m.tid = QStringLiteral("tmdb:movie:42");
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("id:tmdb:movie:42|s0"),
             QString::number(QDateTime::currentMSecsSinceEpoch()) +
-            QStringLiteral(R"(|{"title":"Film","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","directors":"","genres":["Drama"],"details_version":2}})"));
+            QStringLiteral(R"(|{"title":"Film","title_ru":"  ","original":" Film OV ","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","genres":["Drama"],"details_version":2}})"));
         FakeServer server;
         server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
                           R"({"tid":"tmdb:movie:42","title":"Film","title_ru":"Film RU","original":"Film OV","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":2})";
@@ -73,7 +73,11 @@ private slots:
         CloudSync sync(api);
         {
             Library library(api, sync);
-            QCOMPARE(library.heroFor(movie)->backdrop, QStringLiteral("/api/poster/img/w1280/a.jpg"));
+            const auto cachedHero = library.heroFor(movie);
+            QVERIFY(cachedHero);
+            QCOMPARE(cachedHero->backdrop, QStringLiteral("/api/poster/img/w1280/a.jpg"));
+            QVERIFY(cachedHero->russianTitle.isEmpty());
+            QCOMPARE(cachedHero->originalTitle, QStringLiteral("Film OV"));
             QTRY_COMPARE(library.heroFor(movie)->details.value("cast").toString(), QStringLiteral("Actor"));
             QCOMPARE(library.heroFor(movie)->details.value("country").toString(), QStringLiteral("France"));
             QCOMPARE(library.heroFor(movie)->details.value("directors").toString(), QStringLiteral("Director"));

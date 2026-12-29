@@ -590,6 +590,8 @@ private slots:
             const auto missing = [](const QString &) -> std::optional<QString> { return std::nullopt; };
             QCOMPARE(tileTitle(item, russian, S("Original")), S("Русское"));
             QCOMPARE(tileTitle(item, missing, S("Original")), S("Original"));
+            QCOMPARE(tileTitle(item, missing, S("   ")), item.baseTitle);
+            QCOMPARE(tileTitle(item, missing, S(" Original ")), S("Original"));
             QCOMPARE(tileTitle(item, [](const QString &) -> std::optional<QString> { return S(""); }), item.baseTitle);
         }
         const LibraryItem accepted = prepareItems(parseLibrary(aiLibrary(S("accepted"))))[1];

@@ -34,7 +34,7 @@ class PlayerModel : public QObject, private core::PlaybackSupervisor::Actions {
     Q_PROPERTY(bool open READ isOpen NOTIFY openChanged)
     Q_PROPERTY(bool closing READ closing NOTIFY openChanged)
     Q_PROPERTY(QString title READ title NOTIFY entryChanged)
-    Q_PROPERTY(QString heading READ heading NOTIFY entryChanged)
+    Q_PROPERTY(QString heading READ heading NOTIFY headingChanged)
     Q_PROPERTY(QString poster READ poster NOTIFY entryChanged)
     Q_PROPERTY(int index READ index NOTIFY entryChanged)
     Q_PROPERTY(qint64 magnetId READ magnetId NOTIFY entryChanged)
@@ -101,7 +101,7 @@ public:
     bool isOpen() const { return m_open; }
     bool closing() const { return m_closing; }
     QString title() const { return m_title; }
-    QString heading() const;
+    QString heading() const { return m_heading; }
     QString poster() const { return m_poster; }
     int index() const { return m_index; }
     qint64 magnetId() const;
@@ -236,6 +236,7 @@ signals:
     void queueStateChanged();
     void openChanged();
     void entryChanged();
+    void headingChanged();
     void stateChanged();
     void statusChanged();
     void timeChanged();
@@ -330,6 +331,7 @@ private:
     void rebuildVariantsForEntry(int i);
     /// Медиатека изменилась (добавили раздачу): список качества открытого фильма пересобирается.
     void refreshVariants();
+    void refreshHeading();
 
     QPointer<Library> m_lib;
     /// Вариант ведущего, который сейчас показан в списке качества: метка [Хост] обновляется, когда он меняется.
@@ -353,7 +355,7 @@ private:
     QHash<QString, std::pair<QString, QString>> m_sideTitles;
     int m_index = 0;
     void updateVariantTitle();
-    QString m_title, m_currentUrl;
+    QString m_title, m_heading, m_currentUrl;
     QString m_seriesTitle;
     quint64 m_gen = 0;
     quint64 m_sessionGen = 0;
