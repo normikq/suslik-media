@@ -86,6 +86,10 @@ function isOwner(id, req) {
   return Boolean(o && o.dev === deviceId(req, null));
 }
 
+function hasOwner(id) {
+  return magnetOwners.has(String(id));
+}
+
 // То же для всех раздач одного запроса (cookie читается один раз): добавил сам или админ библиотеки
 function ownerChecker(req) {
   if (isLibraryAdmin(req)) return () => true;
@@ -109,6 +113,21 @@ function ownedBy(owner) {
   const out = [];
   for (const [id, o] of magnetOwners) if (o.dev === owner) out.push(id);
   return out;
+}
+
+function handOffDownload(id, req) {
+  const owner = magnetOwners.get(String(id));
+  if (!owner || owner.dev !== deviceId(req, null)) return false;
+  const { findOtherShelfOwner, setOnShelf } = require("./shelf");
+  const successor = findOtherShelfOwner(id, owner.dev);
+  if (!successor) return false;
+
+  setOnShelf(owner.dev, id, false);
+  owner.dev = successor;
+  persistOwners();
+  // The new owner inherits an existing job without submitting a new one.
+  releaseTrackedDownload(id);
+  return true;
 }
 
 function submittedDownloadName(id) {
@@ -208,11 +227,13 @@ module.exports = {
   MAX_ACTIVE_DOWNLOADS_PER_IP,
   canRemove,
   isOwner,
+  hasOwner,
   ownerChecker,
   removeChecker,
   isLibraryAdmin,
   recordOwner,
   deleteOwner,
+  handOffDownload,
   adoptOwners,
   ownedBy,
   submittedDownloadName,

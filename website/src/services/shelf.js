@@ -116,6 +116,14 @@ function setOnShelf(owner, id, on) {
   return setEntries(owner, [String(id)], on);
 }
 
+function findOtherShelfOwner(id, owner) {
+  const key = String(id);
+  for (const [dev, entries] of shelves) {
+    if (dev !== owner && entries.has(key)) return dev;
+  }
+  return null;
+}
+
 function setFilmsOnShelf(owner, ids, on, magnets) {
   const groups = movieGroups(magnets);
   const affected = new Set(ids);
@@ -153,6 +161,7 @@ module.exports = {
   shelfOf,
   ownerOf,
   setOnShelf,
+  findOtherShelfOwner,
   setFilmsOnShelf,
   dropEverywhere,
   adoptShelf

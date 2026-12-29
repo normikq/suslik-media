@@ -208,11 +208,13 @@ test("Завершение загрузки сбрасывает кеш меди
   assert.equal(ready402.files.length, 1);
 });
 
-test("Участник может отменить общую загрузку для себя", async t => {
+test("Участник может выйти из общей загрузки, а отмена владельцем передаёт её оставшимся участникам", async t => {
   const userA = "d".repeat(32);
   const userB = "e".repeat(32);
+  const userC = "9".repeat(32);
   const magnets = [];
-  t.mock.method(axios, "post", async (url) => {
+  const deleted = [];
+  t.mock.method(axios, "post", async (url, form) => {
     if (url.endsWith("/magnet/upload")) {
       if (!magnets.length) {
         magnets.push({ id: 505, filename: "Shared.Movie.2026.mkv", statusCode: 1, size: 1000, downloaded: 200 });
@@ -221,6 +223,11 @@ test("Участник может отменить общую загрузку �
     }
     if (url.endsWith("/magnet/status")) {
       return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+    }
+    if (url.endsWith("/magnet/delete")) {
+      deleted.push(Number(form.get("id")));
+      magnets.pop();
+      return { status: 200, data: { status: "success" } };
     }
     assert.fail(`Unexpected upstream operation ${url}`);
   });
@@ -259,6 +266,26 @@ test("Участник может отменить общую загрузку �
   const personalLibrary = dev => withRemovable(readyLibrary, { headers: { cookie: "sdev=" + dev } });
   assert.equal(personalLibrary(userA).magnets[0].mine, true);
   assert.equal(personalLibrary(userB).magnets[0].mine, false);
+
+  assert.equal((await request("/api/magnets", userB, "POST", { magnet })).status, 200);
+  assert.equal((await request("/api/magnets", userC, "POST", { magnet })).status, 200);
+  assert.equal((await request("/api/downloads/505/cancel", userA, "POST")).status, 200);
+  assert.equal((await request("/api/downloads/505/cancel", userA, "POST")).status, 403);
+  assert.deepEqual((await (await request("/api/downloads", userA)).json()).downloads, []);
+  const afterTransfer = await (await request("/api/downloads", userB)).json();
+  assert.deepEqual(afterTransfer.downloads.map(d => [d.id, d.canManage, d.downloaded, d.submittedName]),
+    [[505, true, 200, "Shared Movie"]]);
+  assert.deepEqual((await (await request("/api/downloads", userC)).json()).downloads.map(d => d.canManage), [false]);
+
+  assert.equal((await request("/api/magnets/505/cancel", userB, "POST")).status, 200);
+  assert.equal((await request("/api/magnets/505/cancel", userB, "POST")).status, 403);
+  assert.deepEqual((await (await request("/api/downloads", userB)).json()).downloads, []);
+  const afterLegacyTransfer = await (await request("/api/downloads", userC)).json();
+  assert.deepEqual(afterLegacyTransfer.downloads.map(d => [d.id, d.canManage, d.downloaded]), [[505, true, 200]]);
+  assert.deepEqual(deleted, []);
+
+  assert.equal((await request("/api/downloads/505/cancel", userC, "POST")).status, 200);
+  assert.deepEqual(deleted, [505]);
 });
 
 test("POST /api/downloads/:id/cancel с ответом 409 при завершившейся раздаче тоже сбрасывает кеш /api/library", async t => {
