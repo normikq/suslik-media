@@ -811,8 +811,13 @@ class PlayerActivity : ComponentActivity() {
                 ui.nextTitle = null
                 if (ended) root.keepScreenOn = false
             }
-            override fun showControlsTemporarily() {
-                this@PlayerActivity.showControlsTemporarily()
+            override fun onEpisodePreparationFailed(roomKey: String?) {
+                if (roomKey != null) {
+                    partySync.retryEpisode(roomKey)
+                } else {
+                    showControlsTemporarily()
+                    Toast.makeText(this@PlayerActivity, tr("player.ne_udalos_otkryt_seriyu"), Toast.LENGTH_LONG).show()
+                }
             }
         })
     }

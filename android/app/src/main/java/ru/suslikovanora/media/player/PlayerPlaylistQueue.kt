@@ -36,7 +36,7 @@ class PlayerPlaylistQueue(
         /** The card «Следующая: …» shows [title], starting in [seconds]. */
         fun onNextCountdown(title: String, seconds: Int)
         fun onNextCardDismissed()
-        fun showControlsTemporarily()
+        fun onEpisodePreparationFailed(roomKey: String?)
     }
 
     companion object {
@@ -122,8 +122,7 @@ class PlayerPlaylistQueue(
             val entry = callback.prepareEntry(queue[index], index)
             if (!callback.isActivityAlive() || !isCurrent()) return@launch
             if (entry == null) {
-                session.fail()
-                notifyUiUpdated()
+                callback.onEpisodePreparationFailed(roomKey)
                 return@launch
             }
             callback.onSaveCurrentPosition(finished)
