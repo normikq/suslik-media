@@ -32,7 +32,7 @@ PartyState st(bool playing, double pos, double rate, qint64 anchor, qint64 seq, 
 }
 
 struct FakePlayer : SyncPlayer {
-    qint64 t = 0, e = 0, stamp = 0;
+    qint64 t = 0, e = 0, stamp = 0, minRoom = 0;
     bool isBusy = false, isPaused = true, isRunning = true;
     float rate = 1.f;
     QList<qint64> seeks;
@@ -47,6 +47,7 @@ struct FakePlayer : SyncPlayer {
     void applyPaused(bool p) override { isPaused = p; }
     void seekTo(qint64 ms) override { seeks << ms; t = ms; e = ms; ++stamp; }
     void setRate(float r) override { rates << r; }
+    qint64 minRoomMs() const override { return minRoom; }
     void userSeek(qint64 ms) { t = ms; e = ms; ++stamp; }
     void play(qint64 ms) { if (!isPaused && isRunning) { t += ms; e += ms; } }
 };
@@ -849,6 +850,51 @@ private slots:
         QCOMPARE(vProbed.quality, S("4K"));
         QVERIFY(vProbed.label.startsWith(S("4K")));
         QCOMPARE(vProbed.score, 400);
+    }
+
+    void negativeShiftBeforeStartPausesWithoutSeekLoop() {
+        FakeLink link(false);
+        FakePlayer p;
+        PartySyncEngine eng(link);
+
+        // Комната на 35с, гость переключился на версию на 96с короче (minRoom = 96000)
+        link.s = st(true, 35.0, 1.0, 1000, 1);
+        link.target = 35000;
+        p.minRoom = 96000;
+        p.t = 131000; // 35с локально + 96с сдвиг
+        p.e = 131000;
+        p.isPaused = false;
+
+        eng.tick(p, KEY, 1000);
+        QCOMPARE(p.seeks, QList<qint64>{96000});
+        QVERIFY(p.isPaused);
+        QVERIFY(!link.buffering.contains(true));
+
+        // Следующие тики (и с новым seq, и без него) не должны снова перематывать или вешать комнату в buffering
+        link.s = st(true, 36.0, 1.0, 2000, 2);
+        link.target = 36000;
+        eng.tick(p, KEY, 2000);
+        eng.tick(p, KEY, 6000);
+        QCOMPARE(p.seeks.size(), 1);
+        QVERIFY(p.isPaused);
+        QVERIFY(!link.buffering.contains(true));
+
+        // Комната дошла до 96.2с (начало файла гостя): гость снимается с паузы без лишней перемотки
+        link.target = 96200;
+        eng.tick(p, KEY, 7000);
+        QVERIFY(!p.isPaused);
+        QCOMPARE(p.seeks.size(), 1);
+
+        // Сброс сдвига до 0 во время ожидания начала файла: гость снимается с паузы и мотается на место комнаты
+        link.target = 50000;
+        eng.tick(p, KEY, 8000);
+        QVERIFY(p.isPaused);
+        p.minRoom = 0;
+        p.t = 0;
+        p.e = 0;
+        eng.tick(p, KEY, 9000);
+        QVERIFY(!p.isPaused);
+        QCOMPARE(p.seeks.last(), 50000);
     }
 };
 

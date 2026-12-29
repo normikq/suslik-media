@@ -19,6 +19,7 @@ class PartySyncEngineTest {
         override var paused = true
         override var running = true
         override var userRate = 1f
+        override var minRoomMs = 0L
         val seeks = mutableListOf<Long>()
         val rates = mutableListOf<Float>()
         override fun applyPaused(paused: Boolean) { this.paused = paused }
@@ -335,5 +336,47 @@ class PartySyncEngineTest {
         e.idle(p)                                   // плеер не в фильме комнаты: своя скорость
         assertEquals(listOf(1f, 1.05f, 1.25f), p.rates)
         assertTrue(l.sent.isEmpty())
+    }
+
+    /** Отрицательный сдвиг: пока комната раньше начала файла гостя, гость стоит на паузе на 0 с без цикла перемоток. */
+    @Test
+    fun negativeShiftBeforeStartPausesWithoutSeekLoop() {
+        val p = FakePlayer(); val l = FakeLink(host = false)
+        val e = PartySyncEngine(l)
+
+        l.state = PartyState(true, 35.0, 1.0, 1_000L, seq = 1)
+        l.target = 35_000L
+        p.minRoomMs = 96_000L
+        p.timeMs = 131_000L
+        p.engineMs = 131_000L
+        p.paused = false
+
+        e.tick(p, key, 1_000L)
+        assertEquals(listOf(96_000L), p.seeks)
+        assertTrue(p.paused)
+        assertFalse(l.buffering.contains(true))
+
+        l.state = PartyState(true, 36.0, 1.0, 2_000L, seq = 2)
+        l.target = 36_000L
+        e.tick(p, key, 2_000L)
+        e.tick(p, key, 6_000L)
+        assertEquals(1, p.seeks.size)
+        assertTrue(p.paused)
+        assertFalse(l.buffering.contains(true))
+
+        l.target = 96_200L
+        e.tick(p, key, 7_000L)
+        assertFalse(p.paused)
+        assertEquals(1, p.seeks.size)
+
+        l.target = 50_000L
+        e.tick(p, key, 8_000L)
+        assertTrue(p.paused)
+        p.minRoomMs = 0L
+        p.timeMs = 0L
+        p.engineMs = 0L
+        e.tick(p, key, 9_000L)
+        assertFalse(p.paused)
+        assertEquals(50_000L, p.seeks.last())
     }
 }

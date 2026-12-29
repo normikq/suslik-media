@@ -22,6 +22,8 @@ interface SyncPlayer {
     fun seekTo(ms: Long)
     /** Скорость движка (скорость комнаты и подстройка дрейфа); вне комнаты возвращаем [userRate]. */
     fun setRate(rate: Float)
+    /** Минимальная позиция комнаты, с которой начинается файл плеера (0 обычно; >0 при отрицательном сдвиге). */
+    val minRoomMs: Long get() = 0L
 }
 
 /** Комната для [PartySyncEngine]: состояние и команды серверу (приложение шлёт их по очереди, по порядку). */
@@ -82,6 +84,7 @@ class PartySyncEngine(
     private var lastEngineMs = Long.MIN_VALUE
     private var engineMovedAt = 0L    // когда время движка последний раз сдвинулось (или стояло на паузе)
     private var localHold = false     // гость поставил паузу себе: комната идёт без него
+    private var beforeStart = false   // позиция комнаты ещё раньше начала файла гостя (отрицательный сдвиг)
     private var seenSeek: Long? = null // последняя уже учтённая перемотка (наша или пользователя)
     private var applied: PartyState? = null // последнее принятое состояние комнаты: с чем сравнивать новое
     private var waitSince = 0L        // комната ждёт других с этого момента (для подсказки)
@@ -98,7 +101,7 @@ class PartySyncEngine(
         engineRate?.let { if (it != player.userRate) player.setRate(player.userRate) }
         engineRate = null
         lastSeq = -1L; pendingAt = 0L; stalledSince = 0L; lastEngineMs = Long.MIN_VALUE
-        applied = null; waitSince = 0L; waitNoticed = false
+        applied = null; waitSince = 0L; waitNoticed = false; beforeStart = false
         link.reportBuffering(false)
     }
 
@@ -153,8 +156,13 @@ class PartySyncEngine(
         val frozen = now - engineMovedAt >= FROZEN_MS
         stalledSince = if (!p && pendingAt == 0L && (!player.running || frozen))
             (if (stalledSince > 0L) stalledSince else if (frozen) engineMovedAt else now) else 0L
+        val s = link.state
+        val target = link.targetMs()
+        val minRoom = player.minRoomMs
+        val isBeforeStart = minRoom > 0L && target < minRoom
+        val effectiveTarget = if (isBeforeStart) minRoom else target
         val loading = pendingAt > 0L || (stalledSince > 0L && now - stalledSince > 1_000L)
-        link.reportBuffering(loading && link.state.playing)
+        link.reportBuffering(loading && s.playing && !isBeforeStart)
 
         // 1. Я только что поставил этот фильм в комнату: комната стартует с моего места.
         if (link.takeStartedByMe(key)) {
@@ -185,10 +193,10 @@ class PartySyncEngine(
         }
 
         // 3. Следуем за комнатой. Она играет, если не на паузе и не ждёт кого-то другого (сами грузимся дальше).
-        val s = link.state
-        val target = link.targetMs()
         val othersLoading = link.othersBuffering()
-        val wantPaused = !s.playing || (s.waiting && !loading && othersLoading) || localHold
+        val wantPaused = !s.playing || (s.waiting && !loading && othersLoading) || localHold || isBeforeStart
+        val startBoundaryChanged = isBeforeStart != beforeStart
+        beforeStart = isBeforeStart
         var nt = t
         var np = p
         // Комната долго ждёт других: один раз сказать, кого (короткие ожидания после перемотки — без подсказки)
@@ -196,37 +204,35 @@ class PartySyncEngine(
             if (waitSince == 0L) waitSince = now
             else if (!waitNoticed && now - waitSince >= WAIT_NOTICE_MS) { waitNoticed = true; notice(PartyNotice.Waiting) }
         } else { waitSince = 0L; waitNoticed = false }
-        if (lastSeq < 0 || s.seq > lastSeq) {
+        if (lastSeq < 0 || s.seq > lastSeq || startBoundaryChanged) {
             // Новая команда (или мы только вошли, или комната начала / перестала ждать): берём состояние комнаты.
-            val before = applied.takeIf { lastSeq >= 0 }
+            val before = applied.takeIf { lastSeq >= 0 && s.seq > lastSeq }
             applied = s
             // Гостю — что сделал ведущий (свои действия ведущий знает сам; их ответы сюда и не попадают)
             if (before != null && !link.canControl) noticeOf(before, s)?.let(notice)
             lastSeq = s.seq
             restoreRate(player)
-            val alreadyGoing = pendingAt > 0L && abs(pendingTo - target) < 1_000L
-            val needSeek = abs(t - target) > 1_000L && !alreadyGoing
-            // Комната играет, но ждёт других, а нам ещё перематываться: перемотку грузим без паузы. На паузе она
-            // засчитывалась через такт, гость говорил «готов», комната шла, а он стоял (журнал 20.10, 20:16:54):
-            // дрейф перематывал снова — вторая загрузка. Готовые встанут ниже, в «ждём остальных».
-            val pauseNow = if (needSeek && s.playing && !localHold) false else wantPaused
+            val alreadyGoing = pendingAt > 0L && abs(pendingTo - effectiveTarget) < 1_000L
+            val needSeek = abs(t - effectiveTarget) > 1_000L && !alreadyGoing
+            // Комната играет, но ждёт других, а нам ещё перематываться: перемотку грузим без паузы (кроме ожидания начала файла при отрицательном сдвиге).
+            val pauseNow = if (needSeek && s.playing && !localHold && !isBeforeStart) false else wantPaused
             if (p != pauseNow && !(loading && !pauseNow)) { player.applyPaused(pauseNow); np = pauseNow }
-            if (needSeek) nt = seekRoom(player, target, now)
+            if (needSeek) nt = seekRoom(player, effectiveTarget, now)
             ownUntil = now + OWN_MS
-            log("[party] apply seq=${s.seq} playing=${s.playing} waiting=${s.waiting} target=$target local=$t")
+            log("[party] apply seq=${s.seq} playing=${s.playing} waiting=${s.waiting} target=$effectiveTarget local=$t")
         } else if (s.playing && s.waiting && !loading && !p && othersLoading) {
             // Готовы, но комната ждёт кого-то ещё: стоим здесь. Если грузились только мы — играем дальше:
             // комната сейчас перестанет ждать (ответ на наше «готов»), пауза в это время была бы рывком на 0,4 с
             player.applyPaused(true); np = true; ownUntil = now + 1_000L
             log("[party] ready, waiting for the others at $t")
-        } else if (s.playing && !s.waiting && !p && !loading && now > ownUntil && player.running) {
-            when (val a = DriftController.evaluate(t / 1000f, target / 1000f)) {
+        } else if (s.playing && !s.waiting && !p && !loading && !isBeforeStart && now > ownUntil && player.running) {
+            when (val a = DriftController.evaluate(t / 1000f, effectiveTarget / 1000f)) {
                 DriftAction.None -> restoreRate(player)
                 is DriftAction.SlowDown -> if (drift != a.rate) applyRate(player, a.rate)
                 is DriftAction.SpeedUp -> if (drift != a.rate) applyRate(player, a.rate)
                 is DriftAction.HardSeek -> {
-                    restoreRate(player); nt = seekRoom(player, target, now); ownUntil = now + OWN_MS
-                    log("[party] drift seek local=$t target=$target")
+                    restoreRate(player); nt = seekRoom(player, effectiveTarget, now); ownUntil = now + OWN_MS
+                    log("[party] drift seek local=$t target=$effectiveTarget")
                 }
             }
         }

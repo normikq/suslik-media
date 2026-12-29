@@ -80,10 +80,8 @@ bool PartySync::shiftPromptVisible() const {
 void PartySync::setShift(qint64 offsetMs) {
     if (!canNudge()) return;
     const qint64 oldShift = shiftMs();
-    const qint64 t = m_player.syncTimeMs();
     m_party.setShift(myVariantKey(), offsetMs);
-    const qint64 deltaMs = offsetMs - oldShift;
-    if (deltaMs != 0) m_player.roomSeekTo(std::max<qint64>(0, t + deltaMs));
+    if (offsetMs != oldShift) m_player.roomSeekTo(std::max<qint64>(0, m_party.targetMs() + offsetMs));
     emit shiftChanged();
 }
 
@@ -111,6 +109,10 @@ float PartySync::userRate() const { return float(m_player.rate()); }
 void PartySync::applyPaused(bool p) { m_player.roomSetPaused(p); }
 void PartySync::seekTo(qint64 ms) { m_player.roomSeekTo(std::max<qint64>(0, ms + shiftMs())); }
 void PartySync::setRate(float r) { m_player.engineRate(r); }
+qint64 PartySync::minRoomMs() const {
+    const qint64 s = shiftMs();
+    return s < 0 ? -s : 0;
+}
 
 // ---- открыли, сменили серию, закрыли ----
 

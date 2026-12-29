@@ -322,6 +322,8 @@ public:
     virtual void seekTo(qint64 ms) = 0;
     /// Скорость движка (скорость комнаты и подстройка дрейфа); вне комнаты возвращаем userRate().
     virtual void setRate(float rate) = 0;
+    /// Минимальная позиция комнаты, с которой начинается файл плеера (0 обычно; >0 при отрицательном сдвиге).
+    virtual qint64 minRoomMs() const { return 0; }
 };
 
 /// Комната для PartySyncEngine: состояние и команды серверу.
@@ -390,6 +392,7 @@ private:
     qint64 m_lastEngineMs = std::numeric_limits<qint64>::min();
     qint64 m_engineMovedAt = 0;
     bool m_localHold = false;
+    bool m_beforeStart = false;
     std::optional<qint64> m_seenSeek;
     std::optional<PartyState> m_applied;
     qint64 m_waitSince = 0;

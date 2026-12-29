@@ -641,7 +641,8 @@ void PlayerModel::openWithCustom(quint64 gen, const QString &url, qint64 startAt
         audioTracks << MpvEngine::SideTrack{proxy.wrap(t.url), title, t.lang.value_or(QString())};
     }
     emit tracksExtraChanged();
-    m_engine->open(proxy.wrap(url), startAt, m_night, prefLanguage(S("audio")), prefLanguage(S("spu")), audioTracks, {});
+    const qint64 effectiveStart = m_lastSeekAt >= m_openedAt ? m_time : startAt;
+    m_engine->open(proxy.wrap(url), effectiveStart, m_night, prefLanguage(S("audio")), prefLanguage(S("spu")), audioTracks, {});
     m_engine->setSubScale(m_subScale);
 }
 

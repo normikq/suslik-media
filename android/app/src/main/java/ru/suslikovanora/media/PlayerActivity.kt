@@ -843,6 +843,7 @@ class PlayerActivity : ComponentActivity() {
         override fun applyPaused(paused: Boolean) { if (paused) doPause() else doPlay() }
         override fun seekTo(ms: Long) = this@PlayerActivity.seekTo((ms + roomShiftMs()).coerceAtLeast(0L))
         override fun setRate(rate: Float) { runCatching { player?.setRate(rate) } }
+        override val minRoomMs: Long get() = roomShiftMs().let { if (it < 0L) -it else 0L }
     }
 
     /** Версии фильма из своей медиатеки для ключа ownVariantsKey: считаются один раз на файл, не на каждый тик комнаты. */

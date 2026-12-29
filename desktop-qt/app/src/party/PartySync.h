@@ -49,6 +49,7 @@ private:
     void applyPaused(bool paused) override;
     void seekTo(qint64 ms) override;
     void setRate(float rate) override;
+    qint64 minRoomMs() const override;
 
 public:
     /// Своя раздача сдвинута от раздачи ведущего на столько мс (гостю; ведущему — 0): см. core::roomShiftMs.

@@ -648,7 +648,7 @@ void PartySyncEngine::idle(SyncPlayer &player) {
     if (m_engineRate && *m_engineRate != player.userRate()) player.setRate(player.userRate());
     m_engineRate.reset();
     m_lastSeq = -1; m_pendingAt = 0; m_stalledSince = 0; m_lastEngineMs = std::numeric_limits<qint64>::min();
-    m_applied.reset(); m_waitSince = 0; m_waitNoticed = false;
+    m_applied.reset(); m_waitSince = 0; m_waitNoticed = false; m_beforeStart = false;
     m_link.reportBuffering(false);
 }
 
@@ -702,8 +702,13 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
         m_stalledSince = m_stalledSince > 0 ? m_stalledSince : (frozen ? m_engineMovedAt : now);
     else
         m_stalledSince = 0;
+    const PartyState s = m_link.state();
+    const qint64 target = m_link.targetMs();
+    const qint64 minRoom = player.minRoomMs();
+    const bool beforeStart = minRoom > 0 && target < minRoom;
+    const qint64 effectiveTarget = beforeStart ? minRoom : target;
     const bool loading = m_pendingAt > 0 || (m_stalledSince > 0 && now - m_stalledSince > 1000);
-    m_link.reportBuffering(loading && m_link.state().playing);
+    m_link.reportBuffering(loading && s.playing && !beforeStart);
 
     // 1. Я только что поставил этот фильм в комнату: комната стартует с моего места
     if (m_link.takeStartedByMe(key)) {
@@ -732,10 +737,10 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
     }
 
     // 3. Следуем за комнатой
-    const PartyState s = m_link.state();
-    const qint64 target = m_link.targetMs();
     const bool othersLoading = m_link.othersBuffering();
-    const bool wantPaused = !s.playing || (s.waiting && !loading && othersLoading) || m_localHold;
+    const bool wantPaused = !s.playing || (s.waiting && !loading && othersLoading) || m_localHold || beforeStart;
+    const bool startBoundaryChanged = beforeStart != m_beforeStart;
+    m_beforeStart = beforeStart;
     qint64 nt = t;
     bool np = p;
     if (s.playing && s.waiting && othersLoading) {
@@ -747,29 +752,29 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
     } else {
         m_waitSince = 0; m_waitNoticed = false;
     }
-    if (m_lastSeq < 0 || s.seq > m_lastSeq) {
-        const std::optional<PartyState> before = m_lastSeq >= 0 ? m_applied : std::nullopt;
+    if (m_lastSeq < 0 || s.seq > m_lastSeq || startBoundaryChanged) {
+        const std::optional<PartyState> before = (m_lastSeq >= 0 && s.seq > m_lastSeq) ? m_applied : std::nullopt;
         m_applied = s;
         if (before && !m_link.canControl())
             if (auto n = noticeOf(*before, s); n && m_notice) m_notice(*n);
         m_lastSeq = s.seq;
         restoreRate(player);
-        const bool alreadyGoing = m_pendingAt > 0 && std::llabs(m_pendingTo - target) < 1000;
+        const bool alreadyGoing = m_pendingAt > 0 && std::llabs(m_pendingTo - effectiveTarget) < 1000;
         const qint64 seekAbove = softResume ? qint64(DriftController::HARD_SEEK_THRESHOLD_SEC * 1000) : 1000;
-        const bool needSeek = std::llabs(t - target) > seekAbove && !alreadyGoing;
-        // Комната играет, но ждёт других, а нам ещё перематываться: грузим без паузы
-        const bool pauseNow = needSeek && s.playing && !m_localHold ? false : wantPaused;
+        const bool needSeek = std::llabs(t - effectiveTarget) > seekAbove && !alreadyGoing;
+        // Комната играет, но ждёт других, а нам ещё перематываться: грузим без паузы (кроме ожидания начала файла при отрицательном сдвиге)
+        const bool pauseNow = needSeek && s.playing && !m_localHold && !beforeStart ? false : wantPaused;
         if (p != pauseNow && !(loading && !pauseNow)) { player.applyPaused(pauseNow); np = pauseNow; }
-        if (needSeek) nt = seekRoom(player, target, now);
+        if (needSeek) nt = seekRoom(player, effectiveTarget, now);
         m_ownUntil = now + OWN_MS;
         log(S("[party] apply seq=%1 playing=%2 waiting=%3 target=%4 local=%5")
-                .arg(s.seq).arg(s.playing ? S("true") : S("false")).arg(s.waiting ? S("true") : S("false")).arg(target).arg(t));
+                .arg(s.seq).arg(s.playing ? S("true") : S("false")).arg(s.waiting ? S("true") : S("false")).arg(effectiveTarget).arg(t));
     } else if (s.playing && s.waiting && !loading && !p && othersLoading) {
         // Готовы, но комната ждёт кого-то ещё: стоим здесь
         player.applyPaused(true); np = true; m_ownUntil = now + 1000;
         log(S("[party] ready, waiting for the others at %1").arg(t));
-    } else if (s.playing && !s.waiting && !p && !loading && now > m_ownUntil && player.running()) {
-        const DriftAction a = DriftController::evaluate(float(t) / 1000.f, float(target) / 1000.f);
+    } else if (s.playing && !s.waiting && !p && !loading && !beforeStart && now > m_ownUntil && player.running()) {
+        const DriftAction a = DriftController::evaluate(float(t) / 1000.f, float(effectiveTarget) / 1000.f);
         switch (a.kind) {
         case DriftAction::Kind::None: restoreRate(player); break;
         case DriftAction::Kind::SlowDown:
@@ -777,8 +782,8 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
             if (m_drift != a.rate) applyRate(player, a.rate);
             break;
         case DriftAction::Kind::HardSeek:
-            restoreRate(player); nt = seekRoom(player, target, now); m_ownUntil = now + OWN_MS;
-            log(S("[party] drift seek local=%1 target=%2").arg(t).arg(target));
+            restoreRate(player); nt = seekRoom(player, effectiveTarget, now); m_ownUntil = now + OWN_MS;
+            log(S("[party] drift seek local=%1 target=%2").arg(t).arg(effectiveTarget));
             break;
         }
     }
