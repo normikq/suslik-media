@@ -138,6 +138,7 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
 
   const partPoster = await get("/api/poster?part=1&q=" + encodeURIComponent(part));
   assert.equal(partPoster.data.title, "Джуманджи: Зов джунглей");
+  assert.equal(partPoster.data.tid, "tmdb:movie:94");
   const beforeRead = tmdbRequests;
   const withPart = await read(rejected.etag);
   assert.equal(withPart.status, 200);

@@ -37,8 +37,8 @@ function release(id, baseTitle, name, kind = "movie", flags = {}) {
 test("Activity keeps collection film details when a fallback query finds the poster", async () => {
   const part = { queries: ["Dune (1984)", "Дюна (1984)"], magnetId: null };
   const responses = [
-    { type: "movie", title: "Dune", title_ru: "Дюна", original: "Dune", year: "1984", runtime: 137, poster: null },
-    { title: "Дюна (1984)", title_ru: "", original: null, poster: "/api/poster/img/w500/dune.jpg" }
+    { tid: "tmdb:movie:841", type: "movie", title: "Dune", title_ru: "Дюна", original: "Dune", year: "1984", runtime: 137, poster: null },
+    { tid: "tmdb:movie:841", title: "Дюна (1984)", title_ru: "", original: null, poster: "/api/poster/img/w500/dune.jpg" }
   ];
   const requests = [];
   const result = await fetchCollectionPart(part, async request => {
@@ -48,9 +48,19 @@ test("Activity keeps collection film details when a fallback query finds the pos
 
   assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&q=" + encodeURIComponent(q)));
   assert.deepEqual(result, {
-    type: "movie", title: "Дюна (1984)", title_ru: "Дюна", original: "Dune",
+    tid: "tmdb:movie:841", type: "movie", title: "Дюна (1984)", title_ru: "Дюна", original: "Dune",
     year: "1984", runtime: 137, poster: "/api/poster/img/w500/dune.jpg"
   });
+});
+
+test("Activity does not merge metadata from different or unidentified fallback films", async () => {
+  const part = { queries: ["Harbor Light (2004)", "Свет гавани (2004)"], magnetId: null };
+  for (const [firstId, fallbackId] of [["tmdb:movie:11", "tmdb:movie:22"], [undefined, undefined]]) {
+    const first = { tid: firstId, title: "Harbor Light", year: "2004", runtime: 137, poster: null };
+    const fallback = { tid: fallbackId, title: "Harbor Light", year: "2004", poster: "/api/poster/img/w500/lighthouse.jpg" };
+    const responses = [first, fallback];
+    assert.deepEqual(await fetchCollectionPart(part, async () => responses.shift()), fallback);
+  }
 });
 
 test("Activity: монтажи фильма считаются одной карточкой, одноимённый ремейк и сериал отдельно", () => {

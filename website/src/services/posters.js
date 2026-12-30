@@ -460,16 +460,16 @@ function cachedCollectionQueries(queries, resultKey = collectionResultKey(querie
     const lookup = posterLookupCache.get(key);
     const fresh = Boolean(lookup && now - lookup.at < lookupTtl(lookup));
     // Banner and details caches can be refreshed without revalidating the search match.
-    if (fresh && lookup.ref) return { key, body: lookup.body };
-    if (confirmed?.matchedKey === key) return { key, body: confirmed.body };
+    if (fresh && lookup.ref) return { key, body: lookup.body, ref: lookup.ref };
+    if (confirmed?.matchedKey === key) return { key, body: confirmed.body, ref: confirmed.ref };
     // Without a confirmed result for these ordered queries, require a fresh miss before proceeding.
     if (!confirmed && !fresh) return null;
   }
   return null;
 }
 
-function collectionDetailsKey(key, hero) {
-  return hero ? key : key + "\0details";
+function collectionDetailsKey(key, hero, tid) {
+  return key + "\0" + tid + (hero ? "" : "\0details");
 }
 
 function collectionPosterBody(body, details) {
@@ -490,12 +490,13 @@ async function searchCollectionPart(query, { hero, magnetId }) {
       // Recheck freshness and query priority after the upstream request fails.
       const cached = cachedCollectionQueries(queries, resultKey);
       if (!cached) throw error;
-      const details = heroCache.get(collectionDetailsKey(cached.key, hero));
+      const tid = `tmdb:${cached.ref.media_type}:${cached.ref.id}`;
+      const details = heroCache.get(collectionDetailsKey(cached.key, hero, tid));
       if (details && Date.now() - details.at < POSTER_HIT_TTL_MS
         && hasFilmDetails(details.body) && details.body.poster === cached.body.poster) {
-        return { ...collectionPosterBody(cached.body, details.body), lookupUnavailable: true };
+        return { ...collectionPosterBody(cached.body, details.body), tid, lookupUnavailable: true };
       }
-      return { ...cached.body, lookupUnavailable: true };
+      return { ...cached.body, tid, lookupUnavailable: true };
     }
     if (!base.ref) continue;
     const match = posterLookupCache.get(base.ck);
@@ -511,7 +512,8 @@ async function searchCollectionPart(query, { hero, magnetId }) {
         savePosterDiskCache();
       }
     }
-    const details = await cachedHero(collectionDetailsKey(base.ck, hero), async () => {
+    const tid = `tmdb:${base.ref.media_type}:${base.ref.id}`;
+    const details = await cachedHero(collectionDetailsKey(base.ck, hero, tid), async () => {
       const body = { ...base.body };
       await addBannerExtras(body, base.ref, query, hero);
       return body;
@@ -523,7 +525,7 @@ async function searchCollectionPart(query, { hero, magnetId }) {
     }
     const cached = cachedCollectionQueries(queries, resultKey)?.body;
     if (cached !== previous) require("./library").libraryChanged({ metadataOnly: true });
-    const body = collectionPosterBody(base.body, details);
+    const body = { ...collectionPosterBody(base.body, details), tid };
     return base.translationPending ? { ...body, lookupUnavailable: true } : body;
   }
   if (collectionResultCache.delete(resultKey)) savePosterDiskCache();

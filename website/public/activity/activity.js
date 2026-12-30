@@ -547,7 +547,7 @@
         var data = await request('api/poster?part=1&q=' + encodeURIComponent(query)
           + (part.magnetId ? '&magnetId=' + part.magnetId : ''));
         if (data.poster) {
-          if (!match) return data;
+          if (!match || !data.tid || data.tid !== match.tid) return data;
           var fields = Object.entries(data).filter(function (entry) {
             return entry[1] != null && entry[1] !== '';
           });

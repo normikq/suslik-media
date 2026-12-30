@@ -58,6 +58,7 @@ test("collection fallback is restored from disk without the expired primary miss
   const result = await searchPoster(file, { collectionPart: true, hero: true });
   assert.equal(result.poster, "/api/poster/img/w500/matrix.jpg");
   assert.equal(result.title, "The Matrix");
+  assert.equal(result.tid, "tmdb:movie:603");
   assert.equal(result.lookupUnavailable, true);
 });
 
