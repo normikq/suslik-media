@@ -241,7 +241,7 @@
     mineLib: { cat: 'all', sort: 'new' },
     mineQuery: '',
     // «Посоветовать фильм»: POST /api/search/ai-discovery (Gemini + TMDB, docs/AI-DISCOVERY.md)
-    ai: { q: '', asked: '', busy: 0, items: null, err: '' }
+    ai: { q: '', asked: '', busy: false, items: null, err: '' }
   };
   try {
     var savedLib = JSON.parse(localStorage.getItem('sm.act.lib') || '{}') || {};
@@ -2706,26 +2706,37 @@
   ];
   function runAi(q, fresh) {
     var A = S.ai;
+    if (A.busy) return;
     q = String(q || '').replace(/\s+/g, ' ').trim();
     if (q.length < 2) { toast('Опишите, что хочется посмотреть.', true); return; }
-    var gen = ++A.busy;
-    A.q = q; A.asked = q; A.err = '';
+    var body = { query: q.slice(0, 300), fresh: !!fresh };
+    if (fresh && q === A.asked && A.items) {
+      body.exclude = A.items.flatMap(function (film) { return [film.title, film.original, film.tmdbTitle].filter(Boolean); });
+    }
+    A.busy = true;
+    A.q = q; A.err = '';
     render();
-    api('api/search/ai-discovery', { query: q.slice(0, 300), fresh: !!fresh }).then(function (r) {
-      if (gen !== A.busy) return;
-      A.busy = 0;
-      A.items = Array.isArray(r.items) ? r.items.filter(function (x) { return x && typeof x.title === 'string'; }) : [];
-      if (!A.items.length) A.err = 'ИИ ничего не подобрал. Попробуйте описать иначе.';
+    api('api/search/ai-discovery', body).then(function (r) {
+      A.busy = false;
+      var items = Array.isArray(r.items) ? r.items.filter(function (x) { return x && typeof x.title === 'string' && x.title.trim(); }) : [];
+      if (items.length) {
+        A.items = items;
+        A.asked = q;
+      } else {
+        A.err = 'ИИ ничего не подобрал. Попробуйте описать иначе.';
+      }
       render();
     }, function (e) {
-      if (gen !== A.busy) return;
-      A.busy = 0;
+      A.busy = false;
       // прежняя подборка остаётся на экране, сверху — причина
       A.err = e.status === 404 ? 'Сервер пока не умеет подбирать фильмы: его нужно обновить.' : errText(e);
       render();
     });
   }
-  function normTitle(t) { return String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim(); }
+  function normTitle(t) {
+    return String(t || '').toLowerCase().normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+      .normalize('NFC').replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
   function fileName(p) { return p ? String(p).slice(String(p).lastIndexOf('/') + 1) : ''; }
   /** Ключи медиатеки для сверки (как SearchModel::libraryKeys на ПК): постер TMDB, названия, год, имя раздачи. */
   function libraryKeys() {

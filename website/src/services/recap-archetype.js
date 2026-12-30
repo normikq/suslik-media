@@ -3,6 +3,7 @@
 const { createHash } = require("node:crypto");
 const config = require("../config");
 const { counters } = require("./stats");
+const { readCandidate } = require("./gemini-response");
 
 const schema = {
   type: "OBJECT",
@@ -58,7 +59,11 @@ async function generate(profile, now) {
     });
     if (!response.ok) throw new Error("Gemini status " + response.status);
     const body = await response.json();
-    const raw = body.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
+    const { text: raw, reason } = readCandidate(body);
+    if (reason) {
+      console.warn("[recap-archetype] Gemini не завершил ответ:", reason);
+      return { value: fallback(profile), validFor: 3600_000 };
+    }
     const value = JSON.parse(raw);
     const valid = (text, max) => typeof text === "string" && text.trim() && [...text.trim()].length <= max && !/[\r\n]/.test(text);
     if (!valid(value.title, 28) || !valid(value.caption, 140)) throw new Error("Gemini schema");

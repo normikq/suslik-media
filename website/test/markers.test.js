@@ -8,8 +8,31 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-markers-tes
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const axios = require("axios");
 
 const { markersFor, parseQuery, pickMalId, intervalsFrom, seasonNames, _reset } = require("../src/services/markers");
+
+test("markers: production TMDB lookup resolves the series before calling TheIntroDB", async t => {
+  _reset();
+  const config = require("../src/config");
+  const previousKey = config.TMDB_API_KEY;
+  config.TMDB_API_KEY = "test-tmdb-key";
+  t.after(() => { config.TMDB_API_KEY = previousKey; });
+  const title = "Markers Namesake";
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    return { data: { results: [
+      { id: 740, media_type: "movie", title, release_date: "2020-01-01", original_language: "en", vote_count: 1000, poster_path: "/movie.jpg" },
+      { id: 741, media_type: "tv", name: title, first_air_date: "2020-01-01", original_language: "en", poster_path: "/tv.jpg" }
+    ] } };
+  });
+  const introdb = t.mock.fn(async () => ({ i: [15000, 45000], c: null }));
+  const mal = t.mock.fn();
+  const result = await markersFor({ titles: [title], season: 2, episode: 3, duration: 1800 }, 1000, { introdb, mal });
+  assert.equal(result.source, "theintrodb");
+  assert.equal(introdb.mock.calls[0].arguments[0].id, 741);
+  assert.equal(mal.mock.callCount(), 0);
+});
 
 test("markers: id MAL только при точном совпадении названия (с сезоном)", () => {
   const data = [

@@ -108,9 +108,9 @@ function introDbIntervals(body, durationSec) {
   return out;
 }
 
-async function lookupTmdb(title) {
+async function lookupTmdb(title, type) {
   if (!config.TMDB_API_KEY) return null;
-  return require("./posters").tmdbRef(title);
+  return require("./posters").tmdbRef(title, type);
 }
 
 async function fetchIntroDb(ref, season, episode, durationSec) {
@@ -184,7 +184,7 @@ function parseQuery(q) {
 
 /**
  * Заставка и титры серии: { intro: {startMs,endMs}|null, credits: …, source }.
- * [lookup] — для тестов: tmdb(title) => { id, media_type }, introdb(ref, season, episode, duration) => {i, c},
+ * [lookup] — для тестов: tmdb(title, type) => { id, media_type }, introdb(ref, season, episode, duration) => {i, c},
  * mal(title, season) => id MAL, skip(malId, episode, duration) => {i, c}.
  */
 const LOOKUP = { tmdb: lookupTmdb, introdb: fetchIntroDb, mal: lookupMal, skip: fetchAniSkip };
@@ -196,8 +196,9 @@ async function lookupBoth(title, season, episode, duration, lookup) {
   let failed = false;
   let isAnime = true;
   try {
-    const ref = await lookup.tmdb(title);
-    if (ref && ref.id && ref.media_type === (episode ? "tv" : "movie")) {
+    const type = episode ? "tv" : "movie";
+    const ref = await lookup.tmdb(title, type);
+    if (ref && ref.id && ref.media_type === type) {
       const r = await lookup.introdb(ref, season, episode, duration);
       if (r.i || r.c) { found.i = r.i; found.c = r.c; src.push("theintrodb"); }
       // Западные игровые сериалы в базе аниме (MyAnimeList / AniSkip) не ищем — экономим 6-12 секунд и лимиты Jikan

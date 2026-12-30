@@ -5,6 +5,7 @@ const { parseEdition, parseMediaName } = require("./title-parser");
 const crypto = require("crypto");
 const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
+const { readCandidate } = require("./gemini-response");
 
 // ---- «Определить через ИИ» -------------------------------------------------------------------------------------
 // Регулярки остаются основным путём. Когда они ошиблись, тот, кто добавил раздачу, может спросить Gemini: модель
@@ -426,17 +427,13 @@ async function callModel(list) {
   try { body = await res.json(); } catch {}
   if (!res.ok) throw new AiError("bad", "Сервис ИИ вернул ошибку.", { status: res.status });
   const usage = body && body.usageMetadata ? body.usageMetadata : null;
-  let raw = body?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
-  // Фильтр безопасности Gemini: ответа не будет и повторять бессмысленно (хранится как none); причина — в журнал
-  const finish = body?.candidates?.[0]?.finishReason;
-  const blocked = body?.promptFeedback?.blockReason || (["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"].includes(finish) ? finish : "");
-  if (blocked) raw = "blocked: " + blocked + " " + raw;
+  const { text: raw, reason } = readCandidate(body);
   let parsed = null;
   try { parsed = JSON.parse(raw); } catch {}
   const answers = new Map();
   const items = Array.isArray(parsed?.items) ? parsed.items : (parsed && typeof parsed === "object" && parsed.base ? [{ n: 1, ...parsed }] : []);
   for (const it of items) if (it && Number.isInteger(it.n) && !answers.has(it.n)) answers.set(it.n, it);
-  return { answers, usage, raw };
+  return { answers, usage, raw: reason ? `Gemini: ${reason}` : raw };
 }
 
 /**
