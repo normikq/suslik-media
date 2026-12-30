@@ -20,7 +20,7 @@ const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require
 const vm = require("vm");
 const {
   parseCustomId, catalogKeys, catalogTiles, libraryRoomSig,
-  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow
+  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow, fetchCollectionPart
 } = require("../public/activity/activity");
 const searchcore = require("../public/searchcore");
 const model = require("../public/activity/model");
@@ -33,6 +33,25 @@ function release(id, baseTitle, name, kind = "movie", flags = {}) {
     m: { id, name, ready: true, favorite: false, size: 1, ...flags }
   };
 }
+
+test("Activity keeps collection film details when a fallback query finds the poster", async () => {
+  const part = { queries: ["Dune (1984)", "Дюна (1984)"], magnetId: null };
+  const responses = [
+    { type: "movie", title: "Dune", title_ru: "Дюна", original: "Dune", year: "1984", runtime: 137, poster: null },
+    { title: "Дюна (1984)", title_ru: "", original: null, poster: "/api/poster/img/w500/dune.jpg" }
+  ];
+  const requests = [];
+  const result = await fetchCollectionPart(part, async request => {
+    requests.push(request);
+    return responses[requests.length - 1];
+  });
+
+  assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&q=" + encodeURIComponent(q)));
+  assert.deepEqual(result, {
+    type: "movie", title: "Дюна (1984)", title_ru: "Дюна", original: "Dune",
+    year: "1984", runtime: 137, poster: "/api/poster/img/w500/dune.jpg"
+  });
+});
 
 test("Activity: монтажи фильма считаются одной карточкой, одноимённый ремейк и сериал отдельно", () => {
   const releases = [

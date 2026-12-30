@@ -598,7 +598,7 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         : { base: "", season: null, kind: null, model: config.AI_TITLE_MODEL, at: now, status: "none", by: owner, v: VERSION };
       if (r.kind === "collection") {
         const films = validateFilms(answer?.films, res.filePaths[i]);
-        if (ok || films.length) r.films = films;
+        if (ok?.kind === "collection" || films.length) r.films = films;
         if (films.length && upgrade && r.status === "accepted") r.filmsPending = true;
       }
       if (!ok && !upgrade) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }

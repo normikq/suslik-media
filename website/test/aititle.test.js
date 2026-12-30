@@ -98,6 +98,26 @@ test("aititle: a missing collection answer keeps an accepted collection eligible
   assert.equal(calls.length, 2);
 });
 
+test("aititle: retries an accepted collection after Gemini misclassifies it as a series", async () => {
+  reset();
+  loadAcceptedCollection();
+  replies.push(
+    gemini({ base: "Сериал", kind: "series", season: 1 }),
+    gemini({ ...collectionReply, films: [{ file: 1, base: "Дюна (1984)" }] })
+  );
+  const first = await ai.suggest(collection, "u_1", NOW);
+  assert.equal(first.aiTitle.status, "accepted");
+  assert.equal(first.aiTitle.kind, "collection");
+  assert.equal(first.aiTitle.stale, true);
+
+  const retry = await ai.suggest(collection, "u_2", NOW + 1);
+  assert.equal(retry.cached, false);
+  assert.equal(calls.length, 2);
+  assert.equal(retry.aiTitle.stale, false);
+  assert.equal(retry.aiTitle.filmsPending, true);
+  assert.equal(retry.aiTitle.films[0].path, collection.files[0].path);
+});
+
 test("aititle: validates all film entries until each path is matched and can decline an upgrade", async () => {
   reset();
   loadAcceptedCollection();

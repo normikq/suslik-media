@@ -213,7 +213,8 @@
       downloadStateOf: downloadStateOf,
       formatDownloadBytes: formatDownloadBytes,
       downloadsSummary: downloadsSummary,
-      buildDownloadRow: buildDownloadRow
+      buildDownloadRow: buildDownloadRow,
+      fetchCollectionPart: fetchCollectionPart
     };
     return;
   }
@@ -539,13 +540,19 @@
   function keyOf(it, entry) { return model.watchKey(it.m.id, entry.file); }
 
   var collectionParts = new Map(), partQueue = [], partRequests = 0, partRender = 0;
-  async function fetchCollectionPart(part) {
+  async function fetchCollectionPart(part, request) {
     var match = null, error = null;
     for (var query of part.queries) {
       try {
-        var data = await api('api/poster?part=1&q=' + encodeURIComponent(query)
+        var data = await request('api/poster?part=1&q=' + encodeURIComponent(query)
           + (part.magnetId ? '&magnetId=' + part.magnetId : ''));
-        if (data.poster) return data;
+        if (data.poster) {
+          if (!match) return data;
+          var fields = Object.entries(data).filter(function (entry) {
+            return entry[1] != null && entry[1] !== '';
+          });
+          return { ...match, ...Object.fromEntries(fields) };
+        }
         if (!match && (data.type || data.title || data.title_ru || data.original || data.year || data.runtime)) match = data;
       } catch (e) {
         error = e;
@@ -557,7 +564,7 @@
   function loadCollectionParts() {
     partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
-      fetchCollectionPart(part).then(function (data) {
+      fetchCollectionPart(part, api).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
       }).catch(function () {
