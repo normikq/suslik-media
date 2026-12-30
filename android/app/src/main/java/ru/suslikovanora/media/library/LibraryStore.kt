@@ -90,8 +90,9 @@ class LibraryStore(context: Context) {
         private val activeStores = LinkedHashSet<LibraryStore>()
         private val sharedListeners = LinkedHashSet<() -> Unit>()
         private var eventsJob: Job? = null
+        private var refreshJob: Job? = null
         @Volatile private var eventsCall: Call? = null
-        private var lastEventRev = 0L
+        @Volatile private var lastEventRev = 0L
 
         fun addSharedListener(listener: () -> Unit) {
             sharedListeners += listener
@@ -124,6 +125,8 @@ class LibraryStore(context: Context) {
         fun stopEvents(resetRev: Boolean = false) {
             eventsJob?.cancel()
             eventsJob = null
+            refreshJob?.cancel()
+            refreshJob = null
             eventsCall?.cancel()
             eventsCall = null
             if (resetRev) lastEventRev = 0L
@@ -159,15 +162,15 @@ class LibraryStore(context: Context) {
                                 val ev = obj.optString("event")
                                 val rev = obj.optLong("rev", 0L)
                                 if (ev == "init" && rev > 0L) {
-                                    val missed = lastEventRev > 0L && rev != lastEventRev
+                                    val prev = lastEventRev
                                     lastEventRev = rev
-                                    if (missed) {
-                                        eventsScope.launch { triggerRefreshAll() }
+                                    if (prev > 0L && rev != prev) {
+                                        scheduleRefreshAll()
                                     }
                                 } else if (ev == "library_changed") {
                                     if (rev <= 0L || rev > lastEventRev) {
                                         if (rev > 0L) lastEventRev = rev
-                                        eventsScope.launch { triggerRefreshAll() }
+                                        scheduleRefreshAll()
                                     }
                                 }
                             }
@@ -189,9 +192,27 @@ class LibraryStore(context: Context) {
             }
         }
 
+        private fun scheduleRefreshAll() {
+            eventsScope.launch {
+                if (eventsJob?.isActive != true) return@launch
+                if (refreshJob?.isActive == true) {
+                    activeStores.firstOrNull { it.authenticated != false }?.refreshQueued = true
+                    return@launch
+                }
+                refreshJob = eventsScope.launch {
+                    try {
+                        triggerRefreshAll()
+                    } finally {
+                        refreshJob = null
+                    }
+                }
+            }
+        }
+
         private suspend fun triggerRefreshAll() {
             val primary = activeStores.firstOrNull { it.authenticated != false } ?: return
             primary.refresh()
+            if (primary.authenticated == false) return
             for (s in activeStores.toList()) {
                 if (s !== primary) s.syncFromShared()
             }
@@ -201,9 +222,10 @@ class LibraryStore(context: Context) {
     }
 
     private var localSharedRevision = 0L
+    private var sessionGen = 0L
 
     fun syncFromShared() {
-        if (sharedRevision == localSharedRevision || sharedItems.isEmpty()) return
+        if (sharedRevision == localSharedRevision || sharedRevision == 0L) return
         magnets = sharedMagnets
         items = sharedItems
         localSharedRevision = sharedRevision
@@ -502,12 +524,18 @@ class LibraryStore(context: Context) {
         recap = RecapAccess()
         saveCachedProfile(null)
         CloudSync.userId = null
+        sessionGen++
         pairing = null
         authenticated = false
         stopEvents(resetRev = true)
         magnets = emptyList()
         items = emptyList()
+        sharedMagnets = emptyList()
+        sharedItems = emptyList()
+        sharedRevision++
+        localSharedRevision = sharedRevision
         loadedOnce = false
+        refreshQueued = false
         withContext(Dispatchers.IO) { snapshotLock.withLock { runCatching { snapshotFile.delete() } } }
     }
 
@@ -521,10 +549,12 @@ class LibraryStore(context: Context) {
             return
         }
         loading = true
+        val gen = sessionGen
         status = tr("library.zagruzka_torrentov_i_faylov"); statusKind = StatusKind.Info
         try {
             val knownEtag = if (items.isNotEmpty()) libraryEtagPrefs.getString("etag", null) else null
             val res = Api.getConditional("/api/library", knownEtag)
+            if (gen != sessionGen || authenticated == false) return
             if (res.notModified) {
                 loadedOnce = true
                 lastRefreshAt = System.currentTimeMillis()
@@ -534,6 +564,7 @@ class LibraryStore(context: Context) {
             }
             val json = res.json
             val list = withContext(Dispatchers.Default) { parseLibrary(json) }
+            if (gen != sessionGen || authenticated == false) return
             publish(list)
             cleanUp(items) // what films that left the library left behind (posters, progress, reserve…)
             prunePosters() // once per start: pictures not shown for 7 days

@@ -45,7 +45,10 @@ router.get("/api/library/events", requireLogin, (req, res) => {
   let closed = false;
   const unsubscribe = onLibraryChanged(rev => {
     if (closed) return;
-    if (req.user.role === "denied") return res.end();
+    if (!resolveAuth(req) || req.user.role === "denied") {
+      cleanup();
+      return res.end();
+    }
     send(`data: ${JSON.stringify({ event: "library_changed", rev })}\n\n`);
   });
 

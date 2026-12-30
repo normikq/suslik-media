@@ -194,13 +194,16 @@ void Library::openEvents() {
         if (status() < 200 || status() > 299) return;
         m_eventsFailures = 0;
         m_eventsBuf += reply->readAll();
+        if (m_eventsBuf.size() > 64 * 1024) {
+            reply->abort();
+            return;
+        }
         int nl;
         while ((nl = m_eventsBuf.indexOf('\n')) >= 0) {
-            const QString line = QString::fromUtf8(m_eventsBuf.left(nl)).trimmed();
+            const QByteArray line = m_eventsBuf.left(nl).trimmed();
             m_eventsBuf.remove(0, nl + 1);
-            if (!line.startsWith(QLatin1String("data:"))) continue;
-            const QByteArray payload = line.mid(5).trimmed().toUtf8();
-            const QJsonDocument doc = QJsonDocument::fromJson(payload);
+            if (!line.startsWith("data:")) continue;
+            const QJsonDocument doc = QJsonDocument::fromJson(line.mid(5).trimmed());
             if (!doc.isObject()) continue;
             const QJsonObject obj = doc.object();
             const QString ev = obj.value(S("event")).toString();
