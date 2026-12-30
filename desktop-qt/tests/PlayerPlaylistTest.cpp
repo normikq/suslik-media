@@ -124,6 +124,18 @@ class PlayerPlaylistTest : public QObject {
     QTemporaryDir directory;
 
 private slots:
+    void ratingPromptCountsFourTimesPlaybackButSkipsJumps() {
+        PlayerModel player;
+        player.m_req.watchKeys = {QStringLiteral("80|Film.mkv")};
+        player.m_index = 0;
+        player.m_rate = 4;
+        player.observeRatePlayback(0, 1000, true);
+        player.observeRatePlayback(4000, 2000, true);
+        player.observeRatePlayback(8000, 3000, true);
+        player.observeRatePlayback(28000, 4000, true);
+        QCOMPARE(player.m_ratePlayedMs, 8000);
+    }
+
     void initTestCase() {
         QVERIFY(directory.isValid());
         qputenv("SUSLIK_APPDIR", directory.path().toUtf8());
@@ -174,9 +186,10 @@ private slots:
         const auto queries = f.library.item(102)->posterQueries;
         QVERIFY(!queries.isEmpty());
         QCOMPARE(f.library.item(103)->posterQueries, queries);
-        f.library.posterPath(queries);
+        f.library.posterPath(queries, 102);
+        f.library.posterPath(queries, 103);
         QTRY_COMPARE(f.library.titleOf(*f.library.item(102)), remake);
-        QCOMPARE(f.library.titleOf(*f.library.item(103)), remake);
+        QTRY_COMPARE(f.library.titleOf(*f.library.item(103)), remake);
 
         const QList<QString> expectedTitles{russian, original, release, accepted};
         for (int id = 101; id <= 104; ++id) {
@@ -670,7 +683,7 @@ private slots:
         const QString cid = QStringLiteral("s:series");
         const QString previous = QStringLiteral("90|Opening.mkv");
         const QString next = QStringLiteral("90|Aftermath.mkv");
-        auto &watch = Store::of(QStringLiteral("watch"));
+        auto &watch = f.sync.accountStore(QStringLiteral("watch"));
         watch.put(previous, QStringLiteral("65000|2400000|1|") + cid);
         watch.put(QStringLiteral("91|Opening.mkv"), QStringLiteral("85000|2400000|2|") + cid);
         const auto direct = f.library.watchInfoWithFallback(previous, cid);
@@ -681,6 +694,82 @@ private slots:
         const QString collection = QStringLiteral("m:collection");
         watch.put(previous, QStringLiteral("65000|2400000|1|") + collection);
         QVERIFY(!f.library.watchInfoWithFallback(next, collection));
+    }
+
+    void qualitySwitchWithoutRoomVariantsKeepsSyncAndDoesNotResetRoom_data() {
+        QTest::addColumn<bool>("asHost");
+        QTest::newRow("host") << true;
+        QTest::newRow("guest") << false;
+    }
+
+    void qualitySwitchWithoutRoomVariantsKeepsSyncAndDoesNotResetRoom() {
+        QFETCH(bool, asHost);
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        QStringList changeFileKeys;
+        const auto responses = f.server.respond;
+        f.server.respond = [&f, &changeFileKeys, asHost, responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (const int id : {80, 81}) {
+                    QJsonArray files;
+                    for (int n = 1; n <= f.episodeCount; ++n)
+                        files.append(QJsonObject{{"type", "file"}, {"path", episode(n)}, {"name", episode(n)},
+                            {"size", id == 80 ? 600000000 : 1200000000}, {"sourceLink", link(n, id)}});
+                    magnets.append(QJsonObject{{"id", id},
+                        {"name", id == 80 ? QStringLiteral("Series 1080p") : QStringLiteral("Series 2160p")},
+                        {"statusCode", 4}, {"files", files}});
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path == "/api/file/variant-url")
+                return json({{"url", f.server.base() + "/quality.iso"}});
+            if (req.path.endsWith("/123456/join")) {
+                auto snapshot = room(1);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 45}, {"rate", 1}, {"seq", 1}});
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", asHost ? "host" : "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                auto snapshot = room(1);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 45}, {"rate", 1}, {"seq", 1}});
+                const QJsonObject event{{"event", "init"}, {"room", snapshot}, {"member", QJsonObject{{"id", asHost ? "host" : "guest"}}}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n"};
+            }
+            if (req.path.endsWith("/123456/action")) {
+                const auto body = QJsonDocument::fromJson(req.body).object();
+                if (body.value("type") == QStringLiteral("change_file"))
+                    changeFileKeys << body.value("file").toObject().value("key").toString();
+                return json({});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(80) && f.library.item(81));
+        QCOMPARE(f.library.versionsOf(80).size(), 2);
+
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.inRoom());
+        QCOMPARE(party.isHost(), asHost);
+        QCOMPARE(party.fileKey(), key(1, 80));
+        QVERIFY(party.file() && party.file()->variants.isEmpty());
+
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        changeFileKeys.clear();
+
+        // Смена качества на другую раздачу той же серии (room.file без variants):
+        // ведущий не должен слать change_file (сброс комнаты в 00:00), а плеер остаётся в фильме комнаты.
+        f.player.switchVariant(key(1, 81));
+        QTRY_COMPARE(f.player.activeVariantKey(), key(1, 81));
+        QTest::qWait(100);
+        QVERIFY(changeFileKeys.isEmpty());
+        QVERIFY(f.player.partyFilm());
+        QCOMPARE(f.player.partyGuest(), !asHost);
     }
 };
 

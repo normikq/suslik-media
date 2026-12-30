@@ -1,5 +1,6 @@
 package ru.suslikovanora.media.player
 
+import ru.suslikovanora.media.library.CloudSync
 import ru.suslikovanora.media.core.MarkersDetector
 import android.content.Context
 import android.content.Intent
@@ -48,7 +49,7 @@ class PlayerTrackSelector(
         private const val PENDING_MS = 30_000L // a picked voice-over file not open by then: «＋» works again
     }
 
-    private val prefs by lazy { context.getSharedPreferences("player_ui", Context.MODE_PRIVATE) }
+    private val prefs get() = CloudSync.prefs(context, "player_ui")
 
     private var selectedAudioId: Int? = null
     private var selectedSpuId: Int? = null

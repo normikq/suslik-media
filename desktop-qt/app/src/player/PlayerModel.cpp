@@ -558,8 +558,8 @@ void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides) {
         setStatus(tx(S("player.obraz_diska")));
         return;
     }
-    const QStringList audio = preferFirst(sides.audio, pref(S("audio")) ? pref(S("audio")) : ui().get(S("audio:*")), url);
-    const QStringList subs = preferFirst(sides.subs, pref(S("spu")) ? pref(S("spu")) : ui().get(S("spu:*")), url);
+    const QStringList audio = preferFirst(sides.audio, pref(S("audio")), url);
+    const QStringList subs = preferFirst(sides.subs, pref(S("spu")), url);
     const quint64 gen = ++m_gen;
     // Длина на экране остаётся прежней до новой, но комнате сообщается только длина этого файла
     m_lengthFresh = false;
@@ -1409,7 +1409,7 @@ void PlayerModel::setSpeed(double r) {
     // В комнате все идут с одной скоростью: своя увела бы этот плеер вперёд или назад от остальных
     if (partyFilm()) { flash(tx(S("party.skorost_v_komnate"))); return; }
     m_rate = r;
-    putUi(S("rate"), r == 1 ? std::nullopt : std::optional<QString>(QString::number(r)));
+    ui().put(S("rate"), r == 1 ? std::nullopt : std::optional<QString>(QString::number(r)));
     m_engine->setRate(r);
     emit optionsChanged();
     flash(tx(S("player.skorost_p"), {{"p", rateText(r)}}));
@@ -1423,7 +1423,7 @@ void PlayerModel::stepSpeed(int d) {
 
 void PlayerModel::setSubScaleValue(int v) {
     m_subScale = v;
-    putUi(S("subScale"), v == 100 ? std::nullopt : std::optional<QString>(num(v)));
+    ui().put(S("subScale"), v == 100 ? std::nullopt : std::optional<QString>(num(v)));
     m_engine->setSubScale(v);
     emit optionsChanged();
     flash(S("%1: %2%").arg(tx(S("player.subtitry"))).arg(v));
@@ -1452,7 +1452,7 @@ void PlayerModel::shiftAudio(qint64 ms) {
 
 void PlayerModel::toggleNight() {
     m_night = !m_night;
-    putUi(S("night"), m_night ? std::optional<QString>(S("1")) : std::nullopt);
+    ui().put(S("night"), m_night ? std::optional<QString>(S("1")) : std::nullopt);
     m_engine->setNightMode(m_night);
     emit optionsChanged();
     flash(m_night ? tx(S("player.nochnoy_zvuk_vklyuchen")) : tx(S("player.nochnoy_zvuk_vyklyuchen")));
@@ -1603,7 +1603,7 @@ void PlayerModel::applyCustomDelay(const QString &name) {
     m_deleteArmed.clear();
     const qint64 before = m_audioDelay;
     if (ct) {
-        const auto own = ct->id == S("preview") ? std::nullopt : ui().get(S("adelay:") + ct->id);
+        const auto own = ct->id == S("preview") ? std::nullopt : (m_lib ? m_lib->sync().accountStore(S("player_ui")) : ui()).get(S("adelay:") + ct->id);
         m_audioDelay = own ? own->toLongLong() : ct->offsetMs;
     } else m_audioDelay = pref(S("adelay")).value_or(S("0")).toLongLong();
     m_engine->setAudioDelayMs(m_audioDelay);
@@ -2093,7 +2093,7 @@ void PlayerModel::observeRatePlayback(qint64 position, qint64 at, bool playing) 
     const qint64 elapsed = at - m_rateSampleAt;
     const qint64 advanced = position - m_rateSamplePosition;
     // Count advancing playback samples. A seek or jump between variants contributes no time.
-    if (playing && m_rateSampleAt > 0 && elapsed > 0 && elapsed <= 5000 && advanced > 0 && advanced <= elapsed * 3)
+    if (playing && m_rateSampleAt > 0 && elapsed > 0 && elapsed <= 5000 && advanced > 0 && advanced <= elapsed * std::max(3.0, m_rate * 1.25))
         m_ratePlayedMs += advanced;
     m_rateSampleAt = playing ? at : 0;
     m_rateSamplePosition = position;
@@ -2166,15 +2166,16 @@ QString PlayerModel::seriesKey() const {
 }
 
 std::optional<QString> PlayerModel::pref(const QString &kind) const {
-    if (auto v = ui().get(kind + S(":") + seriesKey())) return v;
+    auto &store = m_lib ? m_lib->sync().accountStore(S("player_ui")) : ui();
+    if (auto v = store.get(kind + S(":") + seriesKey())) return v;
     if (!m_canonicalId.isEmpty()) {
-        if (auto v = ui().get(kind + S(":c") + m_canonicalId)) return v;
+        if (auto v = store.get(kind + S(":c") + m_canonicalId)) return v;
     }
     const QString tk = titleKey();
     if (!tk.isEmpty()) {
-        if (auto v = ui().get(kind + S(":") + tk)) return v;
+        if (auto v = store.get(kind + S(":") + tk)) return v;
     }
-    return ui().get(kind + S(":*"));
+    return store.get(kind + S(":*"));
 }
 
 QString PlayerModel::prefLanguage(const QString &kind) const {
@@ -2185,7 +2186,10 @@ QString PlayerModel::prefLanguage(const QString &kind) const {
     return m.hasMatch() ? m.captured(1) : QString();
 }
 
-void PlayerModel::putUi(const QString &key, const std::optional<QString> &v) { ui().put(key, v); }
+void PlayerModel::putUi(const QString &key, const std::optional<QString> &v) {
+    auto &store = m_lib ? m_lib->sync().accountStore(S("player_ui")) : ui();
+    store.put(key, v);
+}
 
 void PlayerModel::flash(const QString &text) {
     m_flashText = text;

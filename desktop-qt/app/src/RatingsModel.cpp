@@ -90,6 +90,7 @@ void RatingsModel::setPrivate(bool value) {
             self->report(result);
             if (!result.ok()) return;
             self->m_user->ratingsPrivate = result.json.value(u"private"_s).toBool();
+            emit self->privacyChanged(self->m_user->id, self->m_user->ratingsPrivate);
             emit self->changed();
         });
 }
@@ -114,7 +115,8 @@ void RatingsModel::markWatched(const QString &tid, bool completed, const QString
             if (!self || self->m_session != session) return;
             self->report(result);
             if (!result.ok()) return;
-            if (!completed) emit self->progressReset(tid, magnetId, fileKey, lastFileKey, resetSeason, resetEpisode, requestedAt);
+            if (!completed && result.json.value(u"progressReset"_s).toBool(true))
+                emit self->progressReset(tid, magnetId, fileKey, lastFileKey, resetSeason, resetEpisode, requestedAt);
             if (self->m_tid == tid || self->m_detail.value(u"tid"_s).toString() == tid)
                 self->loadTitle(self->m_tid);
             emit self->historyChanged();

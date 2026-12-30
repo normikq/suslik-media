@@ -181,11 +181,12 @@ fun PlaySheet(
     // The films' names for the picker: computed once per sheet, not on every recomposition
     val fallbackFilmNames = remember(films) {
         films.mapIndexed { idx, ep ->
+            ep.file.meta?.takeIf { it.authoritative }?.title?.let { return@mapIndexed it }
             val raw = ep.title?.takeIf { it.isNotBlank() } ?: collectionFileTitle(item!!.m, ep.file, item.baseTitle)
             val stripped = cleanCollectionFilmTitle(raw)
             when {
-                stripped.isNotBlank() && stripped != "${idx + 1}" -> stripped
-                raw.isNotBlank() && raw != "${idx + 1}" -> raw
+                stripped.isNotBlank() && stripped != "${idx + 1}" && stripped.toIntOrNull() != idx + 1 -> stripped
+                raw.isNotBlank() && raw != "${idx + 1}" && raw.toIntOrNull() != idx + 1 -> raw
                 else -> tr("library.film_p", "p" to idx + 1)
             }
         }
@@ -204,7 +205,10 @@ fun PlaySheet(
             }
         }
     }
-    val filmNames = films.mapIndexed { idx, ep -> collectionHeroes[ep.file.path]?.collectionTitle ?: fallbackFilmNames[idx] }
+    val filmNames = films.mapIndexed { idx, ep ->
+        ep.file.meta?.takeIf { it.source == "tmdb" }?.title
+            ?: collectionHeroes[ep.file.path]?.collectionTitle ?: fallbackFilmNames[idx]
+    }
     val currentSeason = series?.seasons?.firstOrNull { season -> season.items.any { it.file.path == target.file.path } }
     val currentEpisode = currentSeason?.items?.firstOrNull { it.file.path == target.file.path }
     val currentOption = seasons.firstOrNull { it.number == currentSeason?.season && target.magnetId in it.sources }
@@ -238,7 +242,7 @@ fun PlaySheet(
     }
     // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
     val resumeAt = remember(target, store.watchVersion) {
-        val posPrefs = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
+        val posPrefs = CloudSync.prefs(context, "positions")
         val wk = watchKey(target.magnetId, target.file)
         val direct = posPrefs.getLong("w:$wk", 0L).takeIf { it >= 5_000L }
         if (direct != null) direct
@@ -281,14 +285,19 @@ fun PlaySheet(
     val sheetQueries = remember(item, target.file.path, isColl) {
         if (item != null && isColl) continueItemPosterQueries(item, target.file) else item?.posterQueries.orEmpty()
     }
-    var fallbackPoster by remember(target.magnetId, target.file.path) { mutableStateOf(item?.let { store.cachedPoster(sheetQueries) }) }
-    var releaseHero by remember(target.magnetId, target.file.path) { mutableStateOf(if (isColl) null else item?.let { store.cachedHero(sheetQueries) }) }
+    val sheetMagnet = item?.m?.takeUnless { isColl }
+    var fallbackPoster by remember(target.magnetId, item?.m?.tid, target.file.path, sheetQueries) {
+        mutableStateOf(item?.let { store.cachedPoster(sheetQueries, sheetMagnet) })
+    }
+    var releaseHero by remember(target.magnetId, item?.m?.tid, target.file.path, sheetQueries) {
+        mutableStateOf(if (isColl) null else item?.let { store.cachedHero(sheetQueries, magnet = it.m) })
+    }
     val hero = if (isColl) collectionHeroes[target.file.path] else releaseHero
     val poster = if (isColl) hero?.poster ?: fallbackPoster else fallbackPoster
-    LaunchedEffect(target.magnetId, target.file.path) {
+    LaunchedEffect(target.magnetId, item?.m?.tid, target.file.path, sheetQueries) {
         if (item == null) return@LaunchedEffect
-        if (poster == null) fallbackPoster = store.poster(sheetQueries)
-        if (!isColl && releaseHero?.hasCurrentSchema != true) store.hero(sheetQueries)?.let { releaseHero = it }
+        if (poster == null) fallbackPoster = store.poster(sheetQueries, sheetMagnet)
+        if (!isColl && releaseHero?.hasCurrentSchema != true) store.hero(sheetQueries, magnet = item.m)?.let { releaseHero = it }
     }
 
     val needMirror = !hostCard

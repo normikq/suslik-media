@@ -124,7 +124,7 @@ function unitProgress(unit, next, watched, restart, kind) {
   const posMs = next.l > 0 ? Math.min(next.p, next.l) : next.p;
   const progress = next.l > 0 ? posMs / next.l : 0;
   Object.assign(unit, {
-    posMs, lenMs: next.l, progress, lastWatchedAt: next.a,
+    posMs, lenMs: next.l, progress, lastWatchedAt: next.a, manual: false,
     watchedSec: unit.watchedSec + watched
   });
   if (restart && unit.completed) unit.rewatching = true;
@@ -161,14 +161,15 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   }
 
   if (!session || next.a - session.at > SESSION_MS) {
-    const canAnchor = !session && old && old.a > cutoff && old.a < next.a && next.a - old.a <= SESSION_MS;
+    const sameTitle = !old?.tid || resolveTid(old.tid) === tid;
+    const canAnchor = !session && old && sameTitle && old.a > cutoff && old.a < next.a && next.a - old.a <= SESSION_MS;
     const anchor = canAnchor && !next.anchor ? old : next;
     const gap = unit?.completed && next.a - unit.lastWatchedAt >= REWATCH_GAP_DAYS * DAY;
     const low = anchor.l > 0 && anchor.p / anchor.l < 0.15;
     session = {
       uid, tid, s: ep ? s ?? 1 : null, e: ep ? e : null,
       start: anchor.a, at: anchor.a, pos: anchor.p, pending: 0,
-      restart: Boolean(unit?.completed && (gap || low && unit.progress >= 0.15)),
+      restart: Boolean(unit?.completed && (gap || unit.manual && unit.progress === 0 || low && unit.progress >= 0.15)),
       valid: Boolean(unit && !gap && Math.abs(unit.posMs - anchor.p) <= 20_000) && !low
     };
     const posSec = Math.floor(next.p / 1000);
@@ -185,7 +186,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
     session.valid = false;
     session.pending = 0;
     session.start = next.a;
-  } else if (delta > (next.anchor ? 20 : wall * 2.2 + 20) || delta < -20) {
+  } else if (delta > (next.anchor ? 20 : wall * 5 + 20) || delta < -20) {
     session.valid = false;
     session.pending = 0;
     session.start = next.a;
@@ -208,6 +209,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   if (ep) unit.lastCid = next.cid || null;
   if (ep) {
     entry.watchedSec += session.pending;
+    entry.manual = false;
     Object.assign(entry, episodeTotals(entry));
     if (next.a >= entry.lastWatchedAt) {
       for (const field of ["lastWatchedAt", "posMs", "lenMs", "progress", "rewatching"]) entry[field] = unit[field];
@@ -243,7 +245,19 @@ function unmarkWatched(uid, tid, s, e, at) {
   const key = episodeKey(s, e);
   const unit = key ? item?.episodes[key] : item;
   if (!unit) return item || null;
-  const lastFileKey = unit.lastFileKey || (item.e === e ? item.lastFileKey : null);
+  if (!key && item.kind === "tv" && Object.keys(item.episodes).length) {
+    delete item.manualTitleAt;
+    item.manualTitleClearedAt = at;
+    Object.assign(item, episodeTotals(item));
+    save();
+    changed(uid, tid);
+    return item;
+  }
+  if (!key && item.manualTitleAt && !unit.watchedSec && !unit.posMs) {
+    remove(uid, tid, at);
+    return null;
+  }
+  const lastFileKey = unit.lastFileKey || ((item.s ?? 1) === (s ?? 1) && item.e === e ? item.lastFileKey : null);
   require("./sync").resetWatch(uid, tid, lastFileKey, s, e, at, unit.lastCid || null, unit.lenMs);
   for (const [sessionKey, session] of sessions) {
     if (session.uid === uid && session.tid === tid
@@ -286,13 +300,21 @@ function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } 
   tid = resolveTid(tid);
   const previous = get(uid, tid);
   const kind = kindOf(tid) || previous?.kind || (e == null ? "movie" : "tv");
-  if (kind === "tv" && e == null && previous?.e != null) {
+  if (kind === "tv" && e == null && previous?.e != null &&
+      !previous.manualTitleAt && !(completed && previous.manualTitleClearedAt)) {
     ({ s, e } = previous);
   }
   if (!completed) return unmarkWatched(uid, tid, s, e, at);
   const data = bucket(uid, at);
   const item = data.items[tid] ||= newItem(tid, kind, at);
   const key = episodeKey(s, e);
+  if (!key && kind === "tv" && Object.keys(item.episodes).length) {
+    item.manualTitleAt ||= at;
+    Object.assign(item, episodeTotals(item));
+    save();
+    changed(uid, tid);
+    return item;
+  }
   const unit = key ? item.episodes[key] ||= empty(at) : item;
   if (completed && !unit.completed) unit.watchCount++;
   Object.assign(unit, { completed, completedAt: completed ? unit.completedAt || at : null, lastWatchedAt: at, manual: true, rewatching: false });
@@ -401,17 +423,18 @@ function mergeAlias(alias, target) {
         if (current?.episodes[key]) episodes[key] = mergeUnit(episode, current.episodes[key]);
       }
       const merged = current ? mergeUnit(old, current) : old;
-      const units = Object.values(episodes);
-      data.items[target] = {
+      const manualTitleAt = Math.max(old.manualTitleAt || 0, current?.manualTitleAt || 0);
+      const manualTitleClearedAt = Math.max(old.manualTitleClearedAt || 0, current?.manualTitleClearedAt || 0);
+      const entry = data.items[target] = {
         ...merged, tid: target, episodes,
-        manualTitleAt: Math.max(old.manualTitleAt || 0, current?.manualTitleAt || 0) || undefined,
-        completed: merged.completed || units.some(episode => episode.completed),
-        completedAt: Math.max(merged.completedAt || 0, ...units.map(episode => episode.completedAt || 0)) || null,
-        watchCount: Math.max(merged.watchCount, units.reduce((sum, episode) => sum + episode.watchCount, 0)),
+        manualTitleAt: manualTitleAt > manualTitleClearedAt ? manualTitleAt : undefined,
+        manualTitleClearedAt: manualTitleClearedAt || undefined,
         kind: kindOf(target) || current?.kind || old.kind,
         promptedCount: Math.max(old.promptedCount, current?.promptedCount || 0),
         promptDismissed: old.promptDismissed || Boolean(current?.promptDismissed)
       };
+      if (entry.kind === "tv" && (Object.keys(episodes).length || manualTitleAt || manualTitleClearedAt))
+        Object.assign(entry, episodeTotals(entry));
     }
     delete data.items[alias];
     if (data.items[target]) boundItems(data, data.items[target]);

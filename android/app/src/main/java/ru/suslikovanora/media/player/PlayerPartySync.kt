@@ -67,7 +67,22 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
     }
 
-    private val engine = PartySyncEngine(AndroidPartyLink, log = { AppLog.write(it) }, notice = { n -> noticeText(n)?.let(cb::notice) })
+    private val partyLink = object : PartyLink by AndroidPartyLink {
+        override fun takeStartedByMe(key: String): Boolean {
+            if (!Party.canControl) return false
+            val started = Party.startedByMe ?: return false
+            val wk = cb.watchKey()
+            val cid = cb.canonicalId()
+            val same = started == key || started == wk ||
+                Party.file?.matches(started, cid) == true ||
+                (wk != null && cb.variantsFor(wk).any { it.key == started })
+            if (!same) return false
+            Party.startedByMe = null
+            return true
+        }
+    }
+
+    private val engine = PartySyncEngine(partyLink, log = { AppLog.write(it) }, notice = { n -> noticeText(n)?.let(cb::notice) })
     private var player: SyncPlayer? = null
     private var lastKey: String? = null
     private val episodeRetry = EpisodeSwitchRetry()
@@ -113,7 +128,10 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
 
     private fun matchesRoomFilm(): Boolean {
         val film = Party.file ?: return false
-        return film.matches(cb.activeVariantKey(), cb.canonicalId()) || film.matches(cb.watchKey(), cb.canonicalId())
+        val cid = cb.canonicalId()
+        val key = cb.watchKey()
+        if (film.matches(cb.activeVariantKey(), cid) || film.matches(key, cid)) return true
+        return key != null && cb.variantsFor(key).any { film.matches(it.key, cid) }
     }
 
     /** The host's player went behind the lock screen / another app: the room waits for them on pause. */
@@ -155,6 +173,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         val rk = rf?.key
         val roomEpIdx = if (rf != null) findEpisodeIndex(keys, rf) else -1
         val matchesFilm = rf?.matches(activeKey, cid) == true || rf?.matches(key, cid) == true ||
+            (rf != null && key != null && cb.variantsFor(key).any { rf.matches(it.key, cid) }) ||
             (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
         Party.reportWatching(Party.inRoom && matchesFilm)
         val roomId = Party.roomId

@@ -1,5 +1,8 @@
 package ru.suslikovanora.media.core
 
+fun posterCacheKey(query: String, magnet: Magnet?): String =
+    if (magnet == null) query.lowercase() else "magnet:${magnet.id}|${magnet.tid.orEmpty()}|${query.lowercase()}"
+
 /**
  * What still belongs to the library after a refresh. Everything the apps keep about films that are gone from it —
  * posters, the video info line, watch progress, the last episode, a reserve still on disk — can then be deleted.
@@ -13,7 +16,9 @@ package ru.suslikovanora.media.core
  */
 class LibraryKeep(items: List<LibraryItem>) {
     val ids: Set<Long> = items.mapTo(HashSet()) { it.m.id }
-    val posterKeys: Set<String> = items.flatMapTo(HashSet()) { it.posterQueries.map { q -> q.lowercase() } }
+    val posterKeys: Set<String> = items.flatMapTo(HashSet()) { item ->
+        item.posterQueries.flatMap { q -> listOf(q.lowercase(), posterCacheKey(q, item.m)) }
+    }
     val links: Set<String> = items.flatMapTo(HashSet()) { it.m.files.mapNotNull { f -> f.link } }
 
     /** An empty list is never trusted for cleaning up (a failed or half answer must not wipe everything). */

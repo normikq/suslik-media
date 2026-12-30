@@ -34,13 +34,32 @@ axios.get = async (url, opts) => {
 };
 
 // Fresh entries from older versions lack credits or the corrected TV metadata.
+const matrixKey = "part\0the matrix (1999)";
+const matrixQueries = JSON.stringify(["part\0" + "12 the matrix (1999)", matrixKey]);
 fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
+  collection: [[matrixQueries, {
+    at: Date.now() - 25 * 60 * 60 * 1000,
+    body: { title: "The Matrix", year: "1999", poster: "/api/poster/img/w500/matrix.jpg" },
+    ref: { id: 603, media_type: "movie" },
+    matchedKey: matrixKey
+  }]],
   hero: [
     ["id:tmdb:movie:42", { at: Date.now(), body: { title: "Film", genres: ["драма"], cast: null, country: null, directors: null } }],
     ["id:tmdb:tv:7", { at: Date.now(), body: { title: "Frieren", cast: "", country: "", directors: "" } }]
   ]
 }));
 const { searchPoster } = require("../src/services/posters");
+
+test("collection fallback is restored from disk without the expired primary miss", async t => {
+  const { resolvePart } = require("../src/services/title-resolver");
+  const file = "01. 12.The.Matrix.1999.1080p.mkv";
+  assert.deepEqual(resolvePart(file), { title: "The Matrix", year: 1999, source: "tmdb" });
+  t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
+  const result = await searchPoster(file, { collectionPart: true, hero: true });
+  assert.equal(result.poster, "/api/poster/img/w500/matrix.jpg");
+  assert.equal(result.title, "The Matrix");
+  assert.equal(result.lookupUnavailable, true);
+});
 
 test("карточка по TMDB ID содержит длительность, страну, актёров и режиссёров", async () => {
   const film = await searchPoster("", { hero: true, tid: "tmdb:movie:42" });

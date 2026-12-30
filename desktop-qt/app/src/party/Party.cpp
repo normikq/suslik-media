@@ -748,7 +748,7 @@ void Party::resetVoice() {
 
 void Party::noteDuck() {
     const double f = duckFactor();
-    if (qFuzzyCompare(f, m_lastDuck)) return;
+    if (qFuzzyCompare(f + 1.0, m_lastDuck + 1.0)) return;
     m_lastDuck = f;
     // Кто говорит, в журнал не пишем: только что громкость сменилась
     log(S("voice duck: %1").arg(f < 1.0 ? S("x%1").arg(f, 0, 'f', 2) : S("off")));

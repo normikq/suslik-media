@@ -14,7 +14,10 @@ public:
     explicit LibraryKeep(const QList<LibraryItem> &items) {
         for (const LibraryItem &i : items) {
             ids.insert(i.m.id);
-            for (const QString &q : i.posterQueries) posterKeys.insert(q.toLower());
+            for (const QString &q : i.posterQueries) {
+                posterKeys.insert(q.toLower());
+                posterKeys.insert(posterCacheKey(q, i.m.id));
+            }
             for (const MFile &f : i.m.files)
                 if (f.link) links.insert(*f.link);
         }

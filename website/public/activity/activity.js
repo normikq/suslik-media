@@ -354,7 +354,7 @@
       s.items.forEach(function (e) {
         out.push({
           file: e.file, label: model.episodeLabel(name, s, e), season: s.season, episode: e.episode, title: e.title,
-          short: e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
+          short: (e.file.meta && e.file.meta.title) || e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
         });
       });
     });
@@ -366,7 +366,7 @@
   function loadCollectionParts() {
     partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
-      api('api/poster?part=1&q=' + encodeURIComponent(part.name)).then(function (data) {
+      api('api/poster?part=1&q=' + encodeURIComponent(part.name) + (part.magnetId ? '&magnetId=' + part.magnetId : '')).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
       }).catch(function () {
@@ -379,9 +379,9 @@
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
-    var name = entry.file.name || model.basename(entry.file.path), key = name.toLowerCase();
+    var name = entry.file.name || model.basename(entry.file.path), key = (it.m.id + '|' + name).toLowerCase();
     if (!collectionParts.has(key)) {
-      var part = { key: key, name: name, data: null };
+      var part = { key: key, name: name, magnetId: it.m.id, data: null };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();
@@ -390,7 +390,9 @@
   }
   function entryTitle(it, entry, part) {
     if (part === undefined) part = collectionPart(it, entry);
-    return (part && (part.title_ru || part.original)) || entry.label;
+    var meta = entry.file.meta;
+    if (meta && meta.source === 'tmdb' && meta.title) return meta.title;
+    return (part && (part.title_ru || part.original)) || (meta && meta.title) || entry.label;
   }
 
   function roomMediaName(media) {
@@ -439,7 +441,7 @@
     function queryKey(it, q) { return it.posterType ? it.posterType + '\0' + q : q; }
     function itemKey(it) { return queryKey(it, it.posterQueries.join('\n')); }
     function posterUrl(it, q) {
-      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '');
+      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '') + '&magnetId=' + it.m.id;
     }
     function pathOf(it) {
       var qs = it.posterQueries;
@@ -655,7 +657,14 @@
       var roomId = S.room.id, body = { user_id: userId, speaking: speaking };
       var prev = queue[userId] || Promise.resolve();
       var next = prev.then(function () {
-        return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () { /* не дошло — громкость не главное */ });
+        return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function (e) {
+          if (e && e.status === 403 && S.room && S.room.id === roomId) {
+            return refreshRoom().then(function () {
+              if (!S.room || S.room.id !== roomId || !S.roomVoice || !S.token) return;
+              return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () {});
+            });
+          }
+        });
       });
       queue[userId] = next;
       next.then(function () { if (queue[userId] === next) delete queue[userId]; });
@@ -697,7 +706,12 @@
     function clear() {
       Object.keys(talking).forEach(function (id) { clearInterval(talking[id]); delete talking[id]; });
     }
-    return { start: start, unavailable: unavailable, clear: clear };
+    function takeTalking() {
+      var ids = Object.keys(talking);
+      clear();
+      return ids;
+    }
+    return { start: start, unavailable: unavailable, clear: clear, takeTalking: takeTalking };
   })();
 
   function loadDuck() {
@@ -844,16 +858,17 @@
     refreshRoom();
   }
   function stopPolling() { clearInterval(S.pollTimer); S.pollTimer = 0; }
-  var refreshing = false;
+  var refreshing = null;
   function refreshRoom() {
-    if (refreshing || !S.room) return;
+    if (!S.room) return Promise.resolve();
+    if (refreshing) return refreshing;
     var id = S.room.id;
-    refreshing = true;
-    api(roomPath(id)).then(function (r) {
+    refreshing = api(roomPath(id)).then(function (r) {
       if (S.room && S.room.id === id) { noteServerTime(r.server_time); setRoom(r.room); }
     }, function (e) {
       if (e.status === 404 && S.room && S.room.id === id) roomClosed();
-    }).then(function () { refreshing = false; });
+    }).then(function () { refreshing = null; });
+    return refreshing;
   }
   function reopenRoom(event) {
     var button = event.currentTarget;
@@ -965,12 +980,39 @@
   function action(body) {
     return api('api/rooms/' + S.room.id + '/action', body).then(function (r) { if (r.room) setRoom(r.room); }, function (e) { toast(errText(e), true); });
   }
+  function roomFilePayload(it, entry, forSuggest) {
+    var name = entryTitle(it, entry);
+    var file = { key: keyOf(it, entry), name: name, ad_id: it.m.id };
+    var ai = it.m.aiTitle;
+    var cid = canonicalOf(it) || (ai && ai.status === 'accepted' && ai.canonicalId ? ai.canonicalId : null);
+    if (cid) file.canonical_id = cid;
+    if (ai && ai.status === 'accepted' && ai.edition) file.edition = ai.edition;
+    if (forSuggest) {
+      var y = model.itemYear(it);
+      if (y) file.year = y;
+      if (ai && ai.status === 'accepted' && ai.original) file.original = ai.original;
+    }
+    var grp = groupOf(it);
+    if (isMovie(it) && (cid || grp.length > 1)) {
+      file.variants = grp.map(function (v) {
+        var e = entriesOf(v)[0];
+        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
+      }).filter(Boolean);
+    } else if (!isMovie(it) && !model.isCollection(it.playable, it.m) && entry && entry.season != null && entry.episode != null && grp.length > 1) {
+      var vars = grp.map(function (v) {
+        var e = entriesOf(v).find(function (x) { return x.season === entry.season && x.episode === entry.episode; });
+        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
+      }).filter(Boolean);
+      if (vars.length > 1) file.variants = vars;
+    }
+    return file;
+  }
   function putEntry(it, entry) {
     S.sheet = null;
     S.tab = 'now';
-    var name = entryTitle(it, entry);
-    return action({ type: 'change_file', file: { key: keyOf(it, entry), name: name, ad_id: it.m.id } }).then(function () {
-      toast('«' + name + '» — в комнате. Откройте его в приложении.');
+    var file = roomFilePayload(it, entry, false);
+    return action({ type: 'change_file', file: file }).then(function () {
+      toast('«' + file.name + '» — в комнате. Откройте его в приложении.');
     });
   }
   /** Все раздачи этого фильма (другие релизы, озвучки): одна плитка, один вариант в списке. */
@@ -978,11 +1020,11 @@
   function catalogGroupOf(it) { return S.catalogGroups[it.m.id] || [it]; }
   function onShelf(it) { return catalogGroupOf(it).some(function (v) { return v.m.mine; }); }
   function isMovie(it) { return it.playable.kind === 'movie'; }
-  /** Канонический id фильма: от ИИ сервера, иначе m:<название>_<год>:<версия монтажа> (как на сервере и в приложениях). */
+  /** Канонический id фильма/сериала: от ИИ сервера (по всей группе раздач), иначе для фильма m:<название>_<год>:<версия монтажа>. */
   function canonicalOf(it) {
-    if (!isMovie(it)) return null;
     var grp = groupOf(it), i, ai;
     for (i = 0; i < grp.length; i++) { ai = grp[i].m.aiTitle; if (ai && ai.status === 'accepted' && ai.canonicalId) return ai.canonicalId; }
+    if (!isMovie(it)) return null;
     var y = model.itemYear(it);
     if (!y) return null;
     ai = it.m.aiTitle;
@@ -1000,20 +1042,7 @@
   function suggest(it, entry) {
     var key = keyOf(it, entry);
     if (inCandidates(it, key)) { toast('«' + entryTitle(it, entry) + '» уже в списке.'); return; }
-    var file = { key: key, name: entryTitle(it, entry) };
-    var cid = canonicalOf(it);
-    if (cid) {
-      file.canonical_id = cid;
-      var ai = it.m.aiTitle, y = model.itemYear(it);
-      if (ai && ai.status === 'accepted' && ai.edition) file.edition = ai.edition;
-      if (y) file.year = y;
-      if (ai && ai.status === 'accepted' && ai.original) file.original = ai.original;
-      // остальные релизы того же фильма — как пресеты качества кандидата
-      file.variants = groupOf(it).map(function (v) {
-        var e = entriesOf(v)[0];
-        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
-      }).filter(Boolean);
-    }
+    var file = roomFilePayload(it, entry, true);
     api('api/activity/rooms/' + S.room.id + '/suggest', { file: file })
       .then(function () { toast('Предложено: «' + file.name + '»'); }, function (e) { toast(errText(e), true); });
   }
@@ -2562,13 +2591,20 @@
   // на сервере, а не ждём, пока истечёт. Каждый запуск всё равно входит заново; вернулись из кэша страницы — api()
   // на 401 войдёт сам
   function logout() {
+    var stopSpeakers = voice.takeTalking();
     var token = S.token;
     if (!token) return;
+    var roomId = S.room && S.roomVoice ? S.room.id : '';
     S.token = null;
     recap.setSession({});
     try {
-      fetch('api/auth/discord/activity/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true })
-        .catch(function () {});
+      var headers = { Authorization: 'Bearer ' + token };
+      var opts = { method: 'POST', headers: headers, keepalive: true };
+      if (roomId && stopSpeakers.length) {
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify({ room_id: roomId, stop_speakers: stopSpeakers });
+      }
+      fetch('api/auth/discord/activity/logout', opts).catch(function () {});
     } catch (e) { /* выгрузка */ }
   }
   D.onClose(function () { if (S.stream) S.stream.abort(); logout(); });

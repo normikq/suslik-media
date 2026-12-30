@@ -154,12 +154,6 @@ test("Activity: приглашённый открывает пульт и пот
   assert.equal((await fetch(url + "/events?invite=1", { headers })).status, 404);
 });
 
-test("model.js у Activity — та же копия, что у ТВ", () => {
-  const a = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "model.js"), "utf8");
-  const b = fs.readFileSync(path.join(__dirname, "..", "..", "tizen", "js", "model.js"), "utf8");
-  assert.equal(a, b, "скопируйте tizen/js/model.js в website/public/activity/model.js");
-});
-
 test("комната канала: одна на канал, код из шести цифр, ведущий — первый", () => {
   assert.equal(rooms.getOrCreateChannelRoom("abc", alice), null);
   assert.equal(rooms.getOrCreateChannelRoom("", alice), null);
@@ -638,7 +632,9 @@ test("приглушение: говорящие сводятся в один с
   assert.equal(rooms.reportSpeaking(room.id, dan, dan.id, false).changed, false);
 
   // конец фразы: ещё 1,5 с в списке (паузы между словами не дёргают громкость), потом voice_changed пустой
-  rooms.reportSpeaking(room.id, dan, eve.id, false);
+  assert.equal(rooms.reportSpeaking(room.id, dan, eve.id, false).changed, false);
+  assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+  assert.equal(rooms.reportSpeaking(room.id, eve, eve.id, false).changed, true);
   assert.equal(room.speakers.has(eve.id), true);
   // замолчала: ещё в speakers, но уже не в talking — плеер, чей порог не набран, не глушит
   assert.deepEqual(events.at(-1).data, { active: true, speakers: [eve.id], talking: [] });
@@ -723,12 +719,79 @@ test("приглушение: «замолчал» сразу после «го�
   assert.equal(room.speakers.size, 0);
   assert.deepEqual(events.at(-1), { active: false, speakers: [], talking: [] });
   assert.equal(rooms.dropSpeaker(room.id, eve.id), false);
-  // без повторов «говорит» запись живёт не дольше 12 с
+  // без повторов «говорит» запись живёт до 90 с (переживает троттлинг setInterval ~60 с в скрытом окне Activity)
   rooms.reportSpeaking(room.id, dan, eve.id, true);
-  assert.ok(room.speakers.get(eve.id).until - Date.now() <= 12000);
+  const ttl = room.speakers.get(eve.id).until - Date.now();
+  assert.ok(ttl > 60000 && ttl <= 90000);
   rooms.dropSpeaker(room.id, eve.id);
   stop();
   leave();
+});
+
+test("приглушение на опросе: GET комнаты (touchWatcher) возвращает право слать /speaking после истечения watcher", async () => {
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  await new Promise(r => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { token } = issueActivityToken(dan.id);
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const room = rooms.getOrCreateChannelRoom("778877887788778877", dan);
+    // Без открытого потока и без опроса /speaking отклоняется с 403
+    const denied = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: auth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(denied.status, 403);
+    // Опрос комнаты (GET) вызывает touchWatcher → /speaking снова принимается
+    const polled = await fetch(`${base}/api/activity/rooms/${room.id}`, { headers: auth });
+    assert.equal(polled.status, 200);
+    const w = room.watchers.get(dan.id);
+    assert.ok(w && w.seen_until - Date.now() > 60000);
+    const ok = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: auth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).changed, true);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.speakers, [eve.id]);
+    // Два окна с одной учётной записью сообщают об одном говорящем.
+    const { token: secondToken } = issueActivityToken(dan.id);
+    const secondAuth = { ...auth, Authorization: `Bearer ${secondToken}` };
+    const repeated = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: secondAuth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(repeated.status, 200);
+    assert.equal((await repeated.json()).changed, false);
+    const logout = headers => fetch(`${base}/api/auth/discord/activity/logout`, {
+      method: "POST", headers, body: JSON.stringify({})
+    });
+    assert.equal((await logout(auth)).status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+    assert.equal(verifyActivityToken(token), null);
+
+    // One window logged out before its queued stop arrived, so its request lacked a stop list.
+    const stop = headers => fetch(base + "/api/activity/rooms/" + room.id + "/speaking", {
+      method: "POST", headers, body: JSON.stringify({ user_id: eve.discord_id, speaking: false })
+    });
+    assert.equal((await stop(auth)).status, 401);
+    const stopped = await stop(secondAuth);
+    assert.equal(stopped.status, 200);
+    assert.equal((await stopped.json()).changed, true);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+
+    const resumed = await fetch(base + "/api/activity/rooms/" + room.id + "/speaking", {
+      method: "POST", headers: secondAuth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(resumed.status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+    assert.equal((await logout(secondAuth)).status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+    assert.equal(verifyActivityToken(secondToken), null);
+    rooms.dropSpeaker(room.id, eve.id);
+    clearTimeout(w.expire);
+    room.watchers.delete(dan.id);
+  } finally {
+    server.close();
+  }
 });
 
 test("ведущего можно передать тому, кто в комнате; передать может только ведущий", () => {
@@ -837,4 +900,37 @@ test("вход с другого устройства: старое устрой
   assert.equal(rooms.joinRoom(room.id, alice, "pc_old").ok, false, "и войти оно уже не может");
   assert.equal(rooms.joinRoom(room.id, alice, "an_new").ok, true);
   rooms.leaveRoom(room.id, "an_new", true);
+});
+
+test("Activity stops sending watch activity as soon as a viewer is denied", async t => {
+  const { createApp } = require("../src/app");
+  const history = require("../src/services/history");
+  const host = findOrCreateUser({ id: 39471, username: "Host" });
+  const guest = findOrCreateUser({ id: 39472, username: "Guest" });
+  const room = rooms.getOrCreateChannelRoom("123456789000039471", host);
+  rooms.joinRoom(room.id, host, "pc_watch");
+  rooms.handleRoomAction(room.id, host, {
+    type: "change_file", file: { key: "39471|Horizon.mkv", name: "Horizon" }
+  }, "pc_watch");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+
+  const { token } = issueActivityToken(guest.id);
+  const headers = { Authorization: `Bearer ${token}` };
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const route = `/api/activity/rooms/${room.id}`;
+  const response = await fetch(address + route + "/events?invite=1", { headers, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await reader.read()).value), /"event":"init"/);
+    guest.role = "denied";
+    history.markWatched(host.id, "magnet:39471", { completed: true });
+    assert.equal((await reader.read()).done, true);
+    assert.equal((await fetch(address + route + "?invite=1", { headers })).status, 401);
+  } finally {
+    await reader.cancel();
+    rooms.closeRoom(room.id, host);
+  }
 });

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import ru.suslikovanora.media.core.LibraryItem
 import ru.suslikovanora.media.core.PosterGenre
 import ru.suslikovanora.media.core.itemGenre
+import ru.suslikovanora.media.core.posterCacheKey
 import ru.suslikovanora.media.core.posterGenre
 
 /**
@@ -24,5 +25,5 @@ object Animation {
         if (bump) version++
     }
 
-    fun of(item: LibraryItem): PosterGenre = itemGenre(item) { genres[it] }
+    fun of(item: LibraryItem): PosterGenre = itemGenre(item) { genres[posterCacheKey(it, item.m)] }
 }

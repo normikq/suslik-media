@@ -598,6 +598,84 @@ private slots:
         QCOMPARE(tileTitle(accepted, [](const QString &x) -> std::optional<QString> { return x == S("тачки 2") ? S("Тачки 2 (TMDB)") : S("Другое"); }), S("Тачки 2"));
     }
 
+    void tileTitleRespectsMetaSource() {
+        auto itemWithSource = [](const QString &source) {
+            Magnet m = magnet(1, S("Dune.2021.2160p"), S("Ready"), 4, 0, 0, {aiFile(0, S("Dune.2021.mkv"), 4000)});
+            m.meta.title = S("Dune");
+            m.meta.source = source;
+            m.meta.kind = S("movie");
+            m.meta.posterQueries = {S("Dune (2021)"), S("Dune")};
+            return prepareItems({m}).first();
+        };
+        const auto ru = [](const QString &) -> std::optional<QString> { return S("Дюна"); };
+        const auto none = [](const QString &) -> std::optional<QString> { return std::nullopt; };
+        QCOMPARE(tileTitle(itemWithSource(S("parser")), ru), S("Дюна"));
+        QCOMPARE(tileTitle(itemWithSource(S("parser")), none), S("Dune"));
+        QCOMPARE(tileTitle(itemWithSource(S("ai")), ru), S("Dune"));
+        QCOMPARE(tileTitle(itemWithSource(S("tmdb")), ru), S("Dune"));
+    }
+
+    void applyAiTitleDoesNotCollapseSeriesForParserMeta() {
+        auto seriesWithMeta = [](const QString &source) {
+            Magnet m = magnet(2, S("Show.S01.1080p"), S("Ready"), 4, 0, 0, {
+                aiFile(0, S("Show/Show.S01E01.mkv"), 500),
+                aiFile(1, S("Show/Show.S01E02.mkv"), 500)
+            });
+            m.meta.title = S("Show");
+            m.meta.kind = S("movie");
+            m.meta.source = source;
+            return m;
+        };
+        const Playable parserPlayable = buildPlayable(seriesWithMeta(S("parser")));
+        QVERIFY(parserPlayable.isSeries());
+        QCOMPARE(parserPlayable.seasons.first().items.size(), 2);
+
+        QVERIFY(buildPlayable(seriesWithMeta(S("ai"))).isMovie());
+        QVERIFY(buildPlayable(seriesWithMeta(S("tmdb"))).isMovie());
+    }
+
+    void parserMetaKindAndFileMetaDoNotOverrideClassificationOrCollectionFallbacks() {
+        Magnet bluray = magnet(10, S("Movie (2020) BDMV"), S("Ready"), 4, 0, 0, {
+            aiFile(0, S("BDMV/STREAM/00000.m2ts"), 30000000000LL),
+            aiFile(1, S("BDMV/STREAM/00001.m2ts"), 1000000000LL)
+        });
+        bluray.meta.kind = S("collection");
+        bluray.meta.source = S("parser");
+        const Playable blurayPlayable = buildPlayable(bluray);
+        QVERIFY(blurayPlayable.isMovie());
+        QVERIFY(!isCollection(blurayPlayable, &bluray));
+
+        Magnet bonus = magnet(11, S("Film (2021)"), S("Ready"), 4, 0, 0, {
+            aiFile(0, S("Film.mkv"), 5000000000LL),
+            aiFile(1, S("Доп. материалы/Интервью.mkv"), 1000000000LL)
+        });
+        bonus.meta.kind = S("collection");
+        bonus.meta.source = S("parser");
+        const Playable bonusPlayable = buildPlayable(bonus);
+        QVERIFY(bonusPlayable.isMovie());
+        QVERIFY(!isCollection(bonusPlayable, &bonus));
+
+        MFile lotrFile{1, S("01. Братство кольца (2001).mkv"), S("01. Братство кольца (2001).mkv"), false, 2000000000LL, S("https://link")};
+        lotrFile.meta.title = S("Братство кольца");
+        lotrFile.meta.year = 2001;
+        lotrFile.meta.source = S("parser");
+        const Magnet lotr = magnet(12, S("Властелин колец: Трилогия (2001-2003)"), S("Ready"), 4, 6000000000LL, 6000000000LL, {lotrFile}, false);
+        QCOMPARE(collectionFileTitle(lotr, lotrFile, S("Властелин колец")), S("Властелин колец: Братство кольца"));
+        QVERIFY(collectionFilePosterQueries(lotr, lotrFile, S("Властелин колец")).contains(S("Властелин колец: Братство кольца (2001)")));
+
+        MFile lotrTmdb = lotrFile;
+        lotrTmdb.meta.title = S("Властелин колец: Братство Кольца");
+        lotrTmdb.meta.source = S("tmdb");
+        QCOMPARE(collectionFileTitle(lotr, lotrTmdb, S("Властелин колец")), S("Властелин колец: Братство Кольца"));
+        QCOMPARE(collectionFilePosterQueries(lotr, lotrTmdb, S("Властелин колец")),
+                 (QStringList{S("Властелин колец: Братство Кольца (2001)"), S("Властелин колец: Братство Кольца")}));
+
+        MFile lotr2{2, S("02. Две крепости (2002).mkv"), S("02. Две крепости (2002).mkv"), false, 2000000000LL, S("https://link2")};
+        const Playable collPlayable = buildPlayable(magnet(13, S("Властелин колец: Трилогия"), S("Ready"), 4, 0, 0, {lotrTmdb, lotr2}));
+        QVERIFY(collPlayable.isSeries());
+        QCOMPARE(collPlayable.seasons.first().items.first().title.value(), S("Властелин колец: Братство Кольца"));
+    }
+
     void smartQualityScoreAndQualityScore() {
         QCOMPARE(qualityScore(S("Movie.2160p.mkv")), 4);
         QCOMPARE(qualityScore(S("Movie.1080p.mkv")), 3);

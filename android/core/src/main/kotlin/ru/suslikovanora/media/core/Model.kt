@@ -3,6 +3,32 @@ package ru.suslikovanora.media.core
 import org.json.JSONObject
 import java.util.Locale
 
+data class MediaMeta(
+    val title: String?,
+    val original: String?,
+    val year: Int?,
+    val kind: String?,
+    val edition: String?,
+    val source: String?,
+    val posterQueries: List<String>
+) {
+    val authoritative get() = source == "ai" || source == "tmdb"
+}
+
+private fun parseMediaMeta(json: JSONObject?): MediaMeta? {
+    if (json == null) return null
+    fun text(key: String) = (json.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val queries = json.optJSONArray("posterQueries")
+    return MediaMeta(
+        title = text("title"), original = text("original"),
+        year = json.optInt("year").takeIf { it > 0 },
+        kind = text("kind"), edition = text("edition"), source = text("source"),
+        posterQueries = if (queries == null) emptyList() else (0 until queries.length()).mapNotNull {
+            (queries.opt(it) as? String)?.takeIf(String::isNotBlank)
+        }
+    )
+}
+
 /** One entry of a torrent's file tree, flattened by the server (folders included, so indexes match the server). */
 data class MFile(
     val index: Int,
@@ -10,7 +36,8 @@ data class MFile(
     val path: String,
     val isFolder: Boolean,
     val size: Long,
-    val link: String?
+    val link: String?,
+    val meta: MediaMeta? = null
 )
 
 data class Magnet(
@@ -26,7 +53,8 @@ data class Magnet(
     val mine: Boolean = false, // in the owner's own list «Мои фильмы» (server: services/shelf.js)
     val aiTitle: AiTitle? = null, // suggested by the server's AI (services/aititle.js)
     val canAiTitle: Boolean = false, // this user added the ready torrent (or is admin): may ask the AI and accept / reject
-    val tid: String? = null // resolved title ID from /api/library
+    val tid: String? = null, // resolved title ID from /api/library
+    val meta: MediaMeta? = null
 ) {
     val ready get() = statusCode == 4
     val downloading get() = statusCode < 4
@@ -97,7 +125,8 @@ fun parseLibrary(json: JSONObject): List<Magnet> {
                 path = f.optString("path"),
                 isFolder = f.optString("type") == "folder",
                 size = f.optLong("size", 0L),
-                link = f.optString("sourceLink").takeIf { it.startsWith("https://") }
+                link = f.optString("sourceLink").takeIf { it.startsWith("https://") },
+                meta = parseMediaMeta(f.optJSONObject("meta"))
             )
         }
         out += Magnet(
@@ -113,7 +142,8 @@ fun parseLibrary(json: JSONObject): List<Magnet> {
             mine = m.optBoolean("mine", false),
             aiTitle = parseAiTitle(m.optJSONObject("aiTitle")),
             canAiTitle = m.optBoolean("canAiTitle", false),
-            tid = (m.opt("tid") as? String)?.takeIf { it.isNotBlank() }
+            tid = (m.opt("tid") as? String)?.takeIf { it.isNotBlank() },
+            meta = parseMediaMeta(m.optJSONObject("meta"))
         )
     }
     return out
@@ -270,6 +300,7 @@ private fun namedCollection(m: Magnet, files: List<MFile>): Boolean =
  * the films are titled ([collectionOf]), or the name says so ([COLLECTION_STRONG] without season marks).
  */
 fun isCollection(p: Playable, m: Magnet? = null): Boolean {
+    m?.meta?.takeIf { it.authoritative }?.kind?.let { return it == "collection" }
     m?.aiTitle?.takeIf { it.accepted }?.kind?.let { return it == "collection" }
     if (p !is Playable.Series) return false
     if (p.seasons.firstOrNull()?.items?.firstOrNull()?.title != null) return true
@@ -344,6 +375,7 @@ private fun collectionBases(baseTitle: String): List<String> =
 private fun collectionBase(baseTitle: String): String = collectionBases(baseTitle).firstOrNull().orEmpty()
 
 fun collectionFileTitle(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m.name)): String {
+    file.meta?.takeIf { it.authoritative }?.title?.let { return it }
     val raw = file.name.ifBlank { file.path.substringAfterLast('/') }
     val cleaned = cleanCollectionFilmTitle(raw)
     val coreBase = collectionBase(baseTitle)
@@ -361,6 +393,7 @@ fun collectionFileTitle(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m
  * the franchise (each of its titles), the torrent.
  */
 fun collectionFilePosterQueries(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m.name)): List<String> {
+    file.meta?.takeIf { it.authoritative }?.title?.let { title -> return listOfNotNull(file.meta.year?.let { "$title ($it)" }, title) }
     val raw = file.name.ifBlank { file.path.substringAfterLast('/') }
     val withoutExt = raw.replace(EXT, "")
     val year = YEAR_IN_NAME.find(withoutExt)?.value ?: YEAR_IN_NAME.find(file.path)?.value
@@ -397,24 +430,26 @@ fun continueItemTitle(item: LibraryItem, file: MFile): String {
  * file. The season is applied only when the release has one season (a show with season folders keeps its own numbers).
  */
 fun applyAiTitle(p: Playable, m: Magnet): Playable {
-    val ai = m.aiTitle?.takeIf { it.accepted } ?: return p
+    val ai = m.aiTitle?.takeIf { it.accepted }
+    val kind = m.meta?.takeIf { it.authoritative }?.kind ?: ai?.kind
+    if (kind == null && ai?.season == null) return p
     val vids = m.files.filter { !it.isFolder && VIDEO_EXT.containsMatchIn(it.path) && !SAMPLE.containsMatchIn(it.path) }
     val main = vids.filter { !EXTRAS.containsMatchIn(it.path) }.ifEmpty { vids }
     val sorted = { main.sortedWith(compareBy(natural) { basename(it.path) }) }
     var out = p
-    when (ai.kind) {
+    when (kind) {
         "movie" -> if (p is Playable.Series) mainVideo(m)?.let { out = Playable.Movie(it) }
         "series" -> if ((p is Playable.Movie || isCollection(p)) && main.size >= 2) {
-            val s = ai.season?.takeIf { it > 0 } ?: 1
+            val s = ai?.season?.takeIf { it > 0 } ?: 1
             out = Playable.Series(listOf(Season(s, sorted().mapIndexed { i, f -> Episode(s, i + 1, f) })))
         }
         "collection" -> if ((p is Playable.Movie || (p is Playable.Series && !isCollection(p))) && main.size >= 2) {
             out = Playable.Series(listOf(Season(1, sorted().mapIndexed { i, f ->
-                Episode(1, i + 1, f, cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" })
+                Episode(1, i + 1, f, f.meta?.takeIf { it.authoritative }?.title ?: cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" })
             })))
         }
     }
-    val s = ai.season
+    val s = ai?.season
     val one = (out as? Playable.Series)?.seasons?.singleOrNull()
     if (s != null && s > 0 && one != null && !isCollection(out) && one.season != s) {
         out = Playable.Series(listOf(Season(s, one.items.map { it.copy(season = s) })))
@@ -498,7 +533,7 @@ private fun collectionOf(vids: List<MFile>): Playable.Series? {
     val films = main.filter { it.size >= 300L * 1024 * 1024 && it.size >= largest / 4 }
     if (films.size < 2) return null
     val sorted = films.sortedWith(compareBy(natural) { basename(it.path) })
-    val items = sorted.mapIndexed { i, f -> Episode(1, i + 1, f, cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" }) }
+    val items = sorted.mapIndexed { i, f -> Episode(1, i + 1, f, f.meta?.takeIf { it.authoritative }?.title ?: cleanTitle(basename(f.path)).ifBlank { "Фильм ${i + 1}" }) }
     return Playable.Series(listOf(Season(1, items)))
 }
 
@@ -554,11 +589,13 @@ fun statusRu(m: Magnet): String = when {
  * TMDB finds one film of it.
  */
 fun tileTitle(item: LibraryItem, ruTitleOf: (String) -> String?): String {
+    val meta = item.m.meta
+    if (meta?.authoritative == true && meta.title != null) return meta.title
     if (item.m.aiTitle?.accepted == true || isCollection(item.playable, item.m)) return item.baseTitle
     return item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { it.isNotBlank() } } ?: item.baseTitle
 }
 
-fun episodeLabel(base: String, s: Season, e: Episode): String = e.title ?:
+fun episodeLabel(base: String, s: Season, e: Episode): String = e.file.meta?.takeIf { it.authoritative }?.title ?: e.title ?:
     base + " · " + (if (s.season == 0) "Спец." else "S" + s.season.toString().padStart(2, '0')) + "E" + e.episode.toString().padStart(2, '0')
 
 /**
@@ -581,14 +618,14 @@ data class LibraryItem(
 ) {
     internal val groupKind: String = if (playable is Playable.Movie) "m" else "s"
     internal val groupEdKey: String = run {
-        val aiEd = m.aiTitle?.takeIf { a -> a.accepted }?.edition.orEmpty()
+        val aiEd = m.meta?.edition ?: m.aiTitle?.takeIf { a -> a.accepted }?.edition
         val ed = aiEd.takeIf { e ->
             e == "theatrical" || e == "extended" || e == "directors_cut" || e == "unrated" || e == "remastered"
-        } ?: parseEdition(m.name)
+        } ?: if (m.meta?.edition != null) "" else parseEdition(m.name)
         if (ed.isNotEmpty()) "|$ed" else ""
     }
     internal val groupFallbackKey: String = if (baseTitle.isBlank()) "" else if (groupKind == "m") {
-        "m|" + titleKey(baseTitle) + "|" + (m.aiTitle?.takeIf { a -> a.accepted }?.year?.toString() ?: YEAR_IN_NAME.find(m.name)?.value ?: "")
+        "m|" + titleKey(baseTitle) + "|" + ((m.meta?.year ?: m.aiTitle?.takeIf { a -> a.accepted }?.year)?.toString() ?: YEAR_IN_NAME.find(m.name)?.value ?: "")
     } else {
         "s|" + titleKey(baseTitle)
     }
@@ -596,7 +633,8 @@ data class LibraryItem(
 
     /** Same item with the AI's answer changed (accepted / rejected): title and poster queries follow, the rest stays. */
     fun withAiTitle(ai: AiTitle?): LibraryItem {
-        val nm = m.copy(aiTitle = ai)
+        val changed = m.aiTitle?.takeIf { it.accepted } != ai?.takeIf { it.accepted }
+        val nm = m.copy(aiTitle = ai, meta = m.meta.takeUnless { changed })
         val base = titleOf(nm)
         val playable = buildPlayable(nm)
         return copy(m = nm, playable = playable, baseTitle = base, posterQueries = posterQueriesOf(nm, base, playable), searchText = searchTextOf(nm))
@@ -606,17 +644,19 @@ data class LibraryItem(
 /** What the library search looks in: the release name, its files and, once accepted, the AI's title and original title. */
 private fun searchTextOf(m: Magnet): String {
     val ai = m.aiTitle?.takeIf { it.accepted }
-    return (m.name + "\n" + m.files.joinToString("\n") { it.path } + (ai?.let { "\n" + it.base + "\n" + it.original.orEmpty() } ?: "")).lowercase()
+    val titles = listOfNotNull(m.meta?.title, m.meta?.original, ai?.base, ai?.original).distinct()
+    return (listOf(m.name) + titles + m.files.map { it.path }).joinToString("\n").lowercase()
 }
 
 /** The tile's title: the AI's one once the owner accepted it (services/aititle.js), otherwise the regexes'. */
-private fun titleOf(m: Magnet): String = m.aiTitle?.takeIf { it.accepted }?.base ?: cleanTitle(m.name)
+private fun titleOf(m: Magnet): String = m.meta?.title ?: m.aiTitle?.takeIf { it.accepted }?.base ?: cleanTitle(m.name)
 
 /** Prefer a dated poster query from the accepted AI answer or the movie's release or file name. */
 private fun posterQueriesOf(m: Magnet, base: String, playable: Playable): List<String> {
+    m.meta?.posterQueries?.takeIf { it.isNotEmpty() }?.let { return it }
     val mainName = mainVideo(m)?.let { it.name.ifBlank { basename(it.path) } }
     val ai = m.aiTitle?.takeIf { it.accepted }
-    val year = if (ai?.year == null && playable is Playable.Movie && base.isNotBlank()) {
+    val year = m.meta?.year?.takeIf { ai?.posterQuery == null } ?: if (ai?.year == null && playable is Playable.Movie && base.isNotBlank()) {
         extractYear(m.name) ?: mainName?.let(::extractYear)
     } else null
     val aiQuery = ai?.posterQuery
@@ -733,6 +773,7 @@ private fun releaseYearMatch(name: String): MatchResult? =
 fun extractYear(name: String): Int? = releaseYearMatch(name)?.groupValues?.get(1)?.toInt()
 
 fun releaseYear(item: LibraryItem): Int? {
+    item.m.meta?.year?.let { return it }
     item.m.aiTitle?.takeIf { it.accepted }?.year?.let { return it }
     extractYear(item.m.name)?.let { return it }
     extractYear(item.baseTitle)?.let { return it }

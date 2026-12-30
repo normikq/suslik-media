@@ -34,6 +34,7 @@ signals:
     void detailChanged();
     void promptChanged();
     void ratingsChanged();
+    void privacyChanged(const QString &userId, bool value);
     void historyChanged();
     void progressReset(const QString &tid, qint64 magnetId, const QString &fileKey,
                        const QString &lastFileKey, int season, int episode, qint64 requestedAt);

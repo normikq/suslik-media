@@ -292,6 +292,12 @@ test("aititle: decision responses replace a conflicting movie alias immediately 
   assert.equal(ai.resultFor(remake.id).status, "accepted");
   assert.equal(withRemovable(data, { user: admin, headers: {} }).magnets[0].tid, tid);
 
+  data.magnets[0].tid = tid;
+  const rejected = await decide("/" + remake.id + "/ai-title/decision", { accept: false });
+  assert.equal(rejected.aiTitle.status, "rejected");
+  assert.equal(titles.resolveTid(movieMagnet), movieMagnet);
+  assert.equal(rejected.tid, movieMagnet);
+
   const { results: [decision] } = await decide("/ai-title/decision", { decisions: [{ id: season.id, accept: true }] });
   const series = decision.aiTitle;
   assert.equal(series.status, "accepted");
@@ -324,6 +330,40 @@ test("aititle: versions of one tile go in one call, each gets its own season, on
   const r3 = await ai.suggestMany([show, s1], "u_1", NOW + 16 * MIN);
   assert.equal(r3.cached, true);
   assert.equal(calls.length, 2);
+});
+
+test("aititle: force detaches a superseded movie from every copy and release name", async () => {
+  reset();
+  const titles = require("../src/services/titles");
+  const movie = { id: 9301, name: "Original.Release.2011.mkv", files: [{ path: "Original.Release.2011.mkv", type: "file" }] };
+  const copy = { ...movie, id: 9302 };
+  replies.push(gemini({ base: "Other Film", original: "Other Film", year: 2011, kind: "movie" }));
+  await ai.suggestMany([movie, copy], "u_1", NOW);
+  const accepted = ai.decide(movie, true);
+  const tid = titles.upsertTitleFromTmdb("Other Film", {}, { title: "Other Film", year: 2011 },
+    { id: 9333, media_type: "movie" }, { magnetId: movie.id, cid: accepted.canonical_id }, NOW);
+  ai.resultFor(copy.id);
+  titles.identify({ magnetId: copy.id, name: copy.name, kind: "movie" });
+  assert.equal(titles.resolveTid("magnet:" + copy.id), tid);
+  assert.equal(titles.resolveTid(titles.rawTid(copy.name)), tid);
+
+  replies.push(gemini({ base: "Original Release", original: "Original Release", year: 2011, kind: "movie" }));
+  await ai.suggest(movie, "u_1", NOW + 1000, { force: true, noCooldown: true });
+  for (const { id } of [movie, copy]) {
+    assert.equal(titles.resolveTid("magnet:" + id), "magnet:" + id);
+    assert.equal(ai.isRejectedCid(id, accepted.canonical_id), true);
+  }
+  assert.equal(titles.resolveTid(titles.rawTid(copy.name)), titles.rawTid(copy.name));
+});
+
+test("aititle: rejecting a collection does not block the corresponding movie CID", async () => {
+  reset();
+  const collection = { id: 9303, name: "Collection", files: [{ path: "One.mkv" }, { path: "Two.mkv" }] };
+  replies.push(gemini({ base: "Collection", kind: "collection" }));
+  await ai.suggest(collection, "u_1", NOW);
+  const result = ai.decide(collection, false);
+  assert.equal(result.kind, "collection");
+  assert.equal(ai.isRejectedCid(collection.id, result.canonical_id), false);
 });
 
 test("aititle: force asks again and replaces the stored answer", async () => {
@@ -382,7 +422,22 @@ test("aititle: an old answer the owner already accepted or rejected is kept (onl
     const forced = await ai.suggest(film, "u_1", NOW, { noCooldown: true, force: true });
     assert.equal(forced.cached, false);
     assert.equal(forced.aiTitle.status, "suggested");
+    assert.equal(ai.isRejectedCid(film.id, r.aiTitle.canonical_id), true);
+    assert.equal(ai.isRejectedCid(film.id, forced.aiTitle.canonical_id), false);
   }
+});
+
+test("aititle: persisted rejection survives without the original AI result", () => {
+  reset();
+  const id = film.id;
+  const previous = { base: "Тачки", kind: "movie", year: 2006 };
+  const cid = ai.canonicalIdOf(previous);
+  ai._load({ rejectedCids: { [id]: [cid] } });
+  assert.equal(ai.resultFor(id), null);
+  assert.equal(ai.isRejectedCid(id, cid), true);
+  assert.equal(ai.isRejectedCid(id + 1, cid), false);
+  ai.dropMagnet(id);
+  assert.equal(ai.isRejectedCid(id, cid), false);
 });
 
 test("aititle: a season the release does not mark («Show 2 - 01», «Show - 01») is kept", () => {
@@ -649,4 +704,125 @@ test("aititle routes: 403 when non-admin calls AI on someone else's movie, allow
     headers: { "Content-Type": "application/json" }
   });
   assert.equal(resAdmin.status, 200);
+});
+
+test("aititle: force re-suggest unlinks raw alias of treeCache-only copy", async t => {
+  reset();
+  const titles = require("../src/services/titles");
+  const { treeCache } = require("../src/services/alldebrid");
+
+  // Copy with only a file list in treeCache (no name in watchMagnet) must still unlink its raw:* alias.
+  const copyName = "Force Copy Release (2024)";
+  const copyFiles = [{ path: "video.mkv", type: "file", size: 1_000_000_000 }];
+  const copyA = { id: 6101, name: copyName, files: copyFiles };
+  const copyB = { id: 6102, name: "Force- Copy Release (2024)", files: copyFiles };
+  assert.equal(ai.keyOf(copyA.name, copyFiles), ai.keyOf(copyB.name, copyFiles));
+  assert.notEqual(titles.rawTid(copyA.name), titles.rawTid(copyB.name));
+  treeCache.set(copyB.id, copyFiles);
+  t.after(() => treeCache.delete(copyB.id));
+
+  replies.push(gemini({ base: "Wrong Movie", original: "Wrong Movie", year: 2024, kind: "movie" }));
+  await ai.suggestMany([copyA, copyB], "u_1", NOW, { noCooldown: true });
+  const accepted = ai.decide(copyA, true);
+  titles.identify({ magnetId: copyA.id, cid: accepted.canonical_id, tmdbId: 61001, kind: "movie", name: "Wrong Movie", year: 2024 });
+  titles.identify({ magnetId: copyB.id, cid: accepted.canonical_id, tmdbId: 61001, kind: "movie", name: "Wrong Movie", year: 2024 });
+  // Simulate legacy raw alias from copyName pointing to the wrong TMDB movie.
+  titles.linkAlias(titles.rawTid(copyName), "tmdb:movie:61001");
+  titles.linkAlias(titles.rawTid(copyB.name), "tmdb:movie:61001");
+  assert.equal(titles.resolveTid("magnet:" + copyB.id), "tmdb:movie:61001");
+  assert.equal(titles.resolveTid(titles.rawTid(copyName)), "tmdb:movie:61001");
+
+  replies.push(gemini({ base: "Actual Release", original: "Actual Release", year: 2024, kind: "movie" }));
+  await ai.suggest(copyA, "u_1", NOW + 1000, { noCooldown: true, force: true });
+  assert.equal(titles.resolveTid("magnet:" + copyA.id), "magnet:" + copyA.id);
+  assert.equal(titles.resolveTid("magnet:" + copyB.id), "magnet:" + copyB.id);
+  assert.equal(titles.resolveTid(titles.rawTid(copyName)), titles.rawTid(copyName));
+  assert.equal(ai.isRejectedCid(copyB.id, accepted.canonical_id), true);
+  titles.identify({ magnetId: copyB.id, name: copyB.name, kind: "movie", year: 2024 });
+  assert.equal(titles.resolveTid("magnet:" + copyB.id), "magnet:" + copyB.id);
+  const { roomFileTid } = require("../src/services/watch-titles");
+  assert.equal(roomFileTid({ key: copyB.id + "|video.mkv", name: copyB.name }), "magnet:" + copyB.id);
+});
+
+test("aititle: batch force re-suggest retires both releases when previously different keys collide", async () => {
+  reset();
+  const titles = require("../src/services/titles");
+
+  const rel1 = { id: 6201, name: "Old Release One (2023)", files: [{ path: "one.mkv", type: "file", size: 1_000_000_000 }] };
+  const rel2 = { id: 6202, name: "Old Release Two (2023)", files: [{ path: "two.mkv", type: "file", size: 1_000_000_000 }] };
+  replies.push(gemini({ base: "First Film", original: "First Film", year: 2023, kind: "movie" }));
+  await ai.suggest(rel1, "u_1", NOW + 2000, { noCooldown: true });
+  const acc1 = ai.decide(rel1, true);
+  titles.identify({ magnetId: rel1.id, cid: acc1.canonical_id, tmdbId: 62001, kind: "movie", name: "First Film", year: 2023 });
+
+  replies.push(gemini({ base: "Second Film", original: "Second Film", year: 2023, kind: "movie" }));
+  await ai.suggest(rel2, "u_1", NOW + 3000, { noCooldown: true });
+  const acc2 = ai.decide(rel2, true);
+  titles.identify({ magnetId: rel2.id, cid: acc2.canonical_id, tmdbId: 62002, kind: "movie", name: "Second Film", year: 2023 });
+
+  const mergedFiles = [{ path: "shared.mkv", type: "file", size: 1_000_000_000 }];
+  const merged1 = { id: rel1.id, name: "Shared Release (2023)", files: mergedFiles };
+  const merged2 = { id: rel2.id, name: "Shared Release (2023)", files: mergedFiles };
+  replies.push(gemini({ base: "Shared Film", original: "Shared Film", year: 2023, kind: "movie" }));
+  await ai.suggestMany([merged1, merged2], "u_1", NOW + 4000, { noCooldown: true, force: true });
+
+  assert.equal(titles.resolveTid("magnet:" + rel1.id), "magnet:" + rel1.id);
+  assert.equal(titles.resolveTid("magnet:" + rel2.id), "magnet:" + rel2.id);
+  assert.equal(ai.isRejectedCid(rel1.id, acc1.canonical_id), true);
+  assert.equal(ai.isRejectedCid(rel2.id, acc2.canonical_id), true);
+});
+
+test("aititle: concurrent force re-suggest retires accepted binding of waiter sharing the same key", async () => {
+  reset();
+  const titles = require("../src/services/titles");
+
+  const rel1 = { id: 6301, name: "Concurrent One (2023)", files: [{ path: "c1.mkv", type: "file", size: 1_000_000_000 }] };
+  const rel2 = { id: 6302, name: "Concurrent Two (2023)", files: [{ path: "c2.mkv", type: "file", size: 1_000_000_000 }] };
+  replies.push(gemini({ base: "Concurrent Film A", original: "Concurrent Film A", year: 2023, kind: "movie" }));
+  await ai.suggest(rel1, "u_1", NOW + 1000, { noCooldown: true });
+  const acc1 = ai.decide(rel1, true);
+  titles.identify({ magnetId: rel1.id, cid: acc1.canonical_id, tmdbId: 63001, kind: "movie", name: "Concurrent Film A", year: 2023 });
+
+  replies.push(gemini({ base: "Concurrent Film B", original: "Concurrent Film B", year: 2023, kind: "movie" }));
+  await ai.suggest(rel2, "u_1", NOW + 2000, { noCooldown: true });
+  const acc2 = ai.decide(rel2, true);
+  titles.identify({ magnetId: rel2.id, cid: acc2.canonical_id, tmdbId: 63002, kind: "movie", name: "Concurrent Film B", year: 2023 });
+
+  const sharedFiles = [{ path: "same.mkv", type: "file", size: 1_000_000_000 }];
+  const next1 = { id: rel1.id, name: "Concurrent Shared (2023)", files: sharedFiles };
+  const next2 = { id: rel2.id, name: "Concurrent Shared (2023)", files: sharedFiles };
+  replies.push(gemini({ base: "Concurrent Shared", original: "Concurrent Shared", year: 2023, kind: "movie" }));
+
+  const [r1, r2] = await Promise.all([
+    ai.suggest(next1, "u_1", NOW + 3000, { noCooldown: true, force: true }),
+    ai.suggest(next2, "u_1", NOW + 3000, { noCooldown: true, force: true })
+  ]);
+  assert.equal(r1.cached, false);
+  assert.equal(r2.cached, true);
+  assert.equal(titles.resolveTid("magnet:" + rel1.id), "magnet:" + rel1.id);
+  assert.equal(titles.resolveTid("magnet:" + rel2.id), "magnet:" + rel2.id);
+  assert.equal(ai.isRejectedCid(rel1.id, acc1.canonical_id), true);
+  assert.equal(ai.isRejectedCid(rel2.id, acc2.canonical_id), true);
+});
+
+test("aititle: accepting suggestion unlinks conflicting same-year TMDB for all copies sharing the key", async () => {
+  reset();
+  const titles = require("../src/services/titles");
+
+  const sharedFiles = [{ path: "Wrong.Name.2020.mkv", type: "file", size: 5_000_000_000 }];
+  const m1 = { id: 6401, name: "Wrong.Name.2020", files: sharedFiles };
+  const m2 = { id: 6402, name: "Wrong.Name.2020", files: sharedFiles };
+
+  titles.upsertTitleFromTmdb("Wrong Film", null, { title: "Wrong Film", original: "Wrong Film", year: 2020 }, { media_type: "movie", id: 64999 }, { magnetId: m1.id });
+  titles.upsertTitleFromTmdb("Wrong Film", null, { title: "Wrong Film", original: "Wrong Film", year: 2020 }, { media_type: "movie", id: 64999 }, { magnetId: m2.id });
+
+  replies.push(gemini({ base: "Правильный фильм", original: "Right Film", year: 2020, kind: "movie" }));
+  await ai.suggestMany([m1, m2], "u_1", NOW + 1000, { noCooldown: true });
+
+  const acc1 = ai.decide(m1, true);
+  const acc2 = ai.decide(m2, true);
+  assert.equal(acc1.canonical_id, "m:right_film_2020:default");
+  assert.equal(acc2.canonical_id, "m:right_film_2020:default");
+  assert.equal(titles.resolveTid("magnet:" + m1.id), "cid:m:right_film_2020:default");
+  assert.equal(titles.resolveTid("magnet:" + m2.id), "cid:m:right_film_2020:default");
 });

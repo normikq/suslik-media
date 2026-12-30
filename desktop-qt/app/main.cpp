@@ -139,6 +139,7 @@ int main(int argc, char *argv[]) {
     });
     QObject::connect(&ratings, &app::RatingsModel::progressReset, &library, &app::Library::resetWatchProgress);
     QObject::connect(&ratings, &app::RatingsModel::progressReset, &sync, &core::CloudSync::kick);
+    QObject::connect(&ratings, &app::RatingsModel::privacyChanged, &library, &app::Library::updateRatingsPrivate);
     QObject::connect(&ratings, &app::RatingsModel::ratingsChanged, &history, &app::HistoryModel::refresh);
     QObject::connect(&ratings, &app::RatingsModel::historyChanged, &history, &app::HistoryModel::refresh);
     app::Ui ui(QStringLiteral(SM_VERSION), !site.isEmpty());

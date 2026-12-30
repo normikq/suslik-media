@@ -14,7 +14,7 @@ const { activityAuthLimiter, roomLimiter, roomLookupLimiter, apiLimiter, searchL
 const { DISCORD_FRAME_ANCESTORS, isActivityPage } = require("../middleware/security");
 const { exchangeOAuthCode, fetchMe, revokeOAuthToken, checkGuildMember, inviteMessage, sendChannelMessage, userVoiceChannel } = require("../services/discord");
 const { findOrCreateUser } = require("../services/users");
-const { issueActivityToken, revokeActivityToken } = require("../services/activity");
+const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../services/activity");
 const { basePath, sseSender } = require("../utils/helpers");
 const { recapSession, recapUser } = require("../utils/recap-session");
 const { validateTz } = require("../services/stats");
@@ -170,7 +170,10 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
 });
 
 router.post("/api/auth/discord/activity/logout", (req, res) => {
-  revokeActivityToken((req.get("Authorization") || "").replace(/^Bearer\s+/i, ""));
+  const token = (req.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  // The window can close before its last stop event reaches the server.
+  if (verifyActivityToken(token)) rooms.clearSpeakingSource(token);
+  revokeActivityToken(token);
   res.json({ ok: true });
 });
 
@@ -251,7 +254,10 @@ router.get("/api/activity/rooms/:id/events", requireLogin, limitInvitedRoomLooku
   const send = sseSender(res);
   // Сначала «у пульта» (остальным — activity_changed), потом свой поток: себе — снимок init, где ты уже есть
   const leave = rooms.addWatcher(room, req.user);
-  const removeListener = rooms.addListener(room.id, msg => send(`data: ${msg}\n\n`));
+  const removeListener = rooms.addListener(room.id, msg => {
+    if (req.user.role === "denied") return res.end();
+    send(`data: ${msg}\n\n`);
+  });
   send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now() })}\n\n`);
   const pingTimer = setInterval(() => {
     if (!resolveAuth(req)) {
@@ -332,7 +338,9 @@ router.post("/api/activity/rooms/:id/speaking", requireLogin, speakingLimiter, a
   // Конец фразы не проверяем: он только возвращает громкость
   const known = speaking ? knownVoiceChannel(discordId) : null;
   if (known && known.channel !== room.channel_id) return res.json({ ok: true, changed: false });
-  const r = rooms.reportSpeaking(room.id, req.user, `u_${discordId}`, speaking);
+  // The token may have been revoked by logout while we waited for Discord.
+  if (!verifyActivityToken(req.activityToken)) return res.status(401).json({ error: "Требуется вход." });
+  const r = rooms.reportSpeaking(room.id, req.user, `u_${discordId}`, speaking, Date.now(), req.activityToken);
   if (!r.ok) return res.status(r.status || 400).json({ error: r.error });
   if (speaking && !known) checkSpeakerLater(discordId, room.id, room.channel_id);
   res.json({ ok: true, changed: r.changed });

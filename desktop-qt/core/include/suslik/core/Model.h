@@ -12,6 +12,18 @@
 /// Перенос android/core/.../core/Model.kt — те же правила (они же на сайте и на ТВ), те же тесты.
 namespace suslik::core {
 
+struct MediaMeta {
+    QString title;
+    QString original;
+    std::optional<int> year;
+    QString kind;
+    QString edition;
+    QString source;
+    QStringList posterQueries;
+    bool authoritative() const { return source == QLatin1String("ai") || source == QLatin1String("tmdb"); }
+    bool operator==(const MediaMeta &) const = default;
+};
+
 /// Элемент дерева файлов раздачи, развёрнутого сервером (папки тоже, чтобы номера совпадали с сервером).
 struct MFile {
     int index = 0;
@@ -20,6 +32,7 @@ struct MFile {
     bool isFolder = false;
     qint64 size = 0;
     std::optional<QString> link;
+    MediaMeta meta;
     bool operator==(const MFile &) const = default;
 };
 
@@ -58,6 +71,7 @@ struct Magnet {
     bool canAiTitle = false; ///< этот пользователь добавил готовую раздачу (или админ)
 
     QString tid;
+    MediaMeta meta;
 
     bool ready() const { return statusCode == 4; }
     bool downloading() const { return statusCode < 4; }
@@ -160,6 +174,9 @@ QString cleanCollectionFilmTitle(const QString &raw);
 QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList continueItemPosterQueries(const LibraryItem &item, const MFile &file);
+inline QString posterCacheKey(const QString &query, qint64 magnetId) {
+    return magnetId > 0 ? QStringLiteral("magnet:%1|").arg(magnetId) + query.toLower() : query.toLower();
+}
 QStringList seriesHeroQueries(const LibraryItem &item);
 QString continueItemTitle(const LibraryItem &item, const MFile &file);
 

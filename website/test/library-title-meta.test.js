@@ -1,0 +1,817 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const axios = require("axios");
+const express = require("express");
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-library-meta-"));
+process.env.TMDB_API_KEY = "test-key";
+process.env.GEMINI_API_KEY = "test-key";
+process.env.PASSWORD_AUTH_ENABLED = "true";
+process.env.SITE_PASSWORD = "test-password";
+
+const key = "a".repeat(40);
+const key97 = "b".repeat(40);
+const key99 = "c".repeat(40);
+const key100 = "d".repeat(40);
+fs.writeFileSync(path.join(process.env.DATA_DIR, "ai-titles.json"), JSON.stringify({
+  r: {
+    [key]: { status: "suggested", base: "Дюна (ИИ)", original: "Dune", year: 2021, kind: "movie" },
+    [key97]: { status: "suggested", base: "Правильный фильм", original: "Right Movie", year: 2024, kind: "movie", edition: "default" },
+    [key99]: { status: "suggested", base: "Брат", original: "Брат", year: 1997, kind: "movie" },
+    [key100]: { status: "suggested", base: "New Race Title", year: 2024, kind: "movie" }
+  },
+  i: { 91: key, 97: key97, 99: key99, 100: key100 }
+}));
+
+const ai = require("../src/services/aititle");
+const { treeCache } = require("../src/services/alldebrid");
+const { rawTid } = require("../src/services/titles");
+
+test("raw:* identifiers from history and collection cache keys remain stable", () => {
+  for (const [name, raw, precise] of [
+    ["Blade.Runner.2049.2017.2160p.mkv", "cf2ffe862d62", "88299dc3e73f"],
+    ["Дюна / Dune (2021)", "267ae4e729f2", "9af95edb99c6"],
+    ["Dune (1984).mkv", "9dc0593cda2f", "079d2c21ba0b"],
+    ["Dune (2021).mkv", "9dc0593cda2f", "66be39b424e7"],
+    ["[SubsPlease] Frieren - 01 (1080p).mkv", "924a7582474a", "924a7582474a"],
+    ["Northern.Lights.2022.1080p.mkv", "f05e2b86b713", "7f933ec77710"],
+    ["WALL-E.2008.BDRip", "b60692ef061c", "481df0d36c58"],
+    ["1917 (2019).mkv", "bc0d64ab9735", "21f383248a13"]
+  ]) {
+    assert.equal(rawTid(name), "raw:" + raw);
+    assert.equal(rawTid(name, true), "raw:" + precise);
+  }
+});
+
+test("GET /api/library refreshes titles and ETags from local metadata and part lookups", async t => {
+  const film = "Дюна / Dune (2021) WEB-DL 2160p";
+  const part = "1.Зов джунглей Jumanji Welcome to the Jungle (2017).mkv";
+  const video = name => ({ name, path: name, type: "file", size: 800_000_000 });
+  treeCache.set(91, [video("Dune.2021.mkv")]);
+  treeCache.set(92, [video(part), video("2 - Jumanji The Next Level (2019).mkv")]);
+  let statusRequests = 0;
+  let tmdbRequests = 0;
+  t.mock.method(axios, "post", async url => {
+    assert.ok(url.endsWith("/magnet/status"));
+    statusRequests++;
+    return { status: 200, data: { data: { magnets: [
+      { id: 91, filename: film, statusCode: 4 },
+      { id: 92, filename: "Джуманджи: Коллекция", statusCode: 4 }
+    ] } } };
+  });
+  t.mock.method(axios, "get", async (url, { params }) => {
+    tmdbRequests++;
+    if (url.endsWith("/search/multi")) {
+      if (params.query === "Dune") return { data: { results: [{
+        id: 90, media_type: "movie", title: "Dune", original_title: "Dune", release_date: "2021-10-01",
+        poster_path: "/dune.jpg", vote_count: 100
+      }] } };
+      if (params.query === "Jumanji Welcome to the Jungle") return { data: { results: [{
+        id: 94, media_type: "movie", title: "Джуманджи: Зов джунглей", original_title: "Jumanji: Welcome to the Jungle",
+        release_date: "2017-12-20"
+      }] } };
+    }
+    if (url.endsWith("/90/translations")) return { data: { translations: [{
+      iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Дюна (TMDB)" }
+    }] } };
+    if (url.endsWith("/94/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/movie/94")) return { data: {} };
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+  const app = express();
+  app.use((req, res, next) => { req.session = { authenticated: true }; next(); });
+  app.use(require("../src/routes/library"));
+  app.use(require("../src/routes/media"));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+
+  const get = (path, etag) => new Promise((resolve, reject) => {
+    const headers = etag ? { "If-None-Match": etag } : {};
+    http.get({ host: "127.0.0.1", port: server.address().port, path, headers }, res => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => { text += chunk; });
+      res.on("end", () => resolve({
+        status: res.statusCode, etag: res.headers.etag, data: text ? JSON.parse(text) : null
+      }));
+      res.on("error", reject);
+    }).on("error", reject);
+  });
+  const read = etag => get("/api/library", etag);
+  const initial = await read();
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.data.magnets[0].meta, {
+    title: "Дюна", original: "Dune", year: 2021, kind: "movie", edition: "default",
+    source: "parser", posterQueries: ["Dune (2021)", "Дюна (2021)"]
+  });
+  assert.equal(initial.data.magnets[1].meta.kind, "collection");
+  assert.deepEqual(initial.data.magnets[1].files[0].meta, { title: "1 Зов джунглей", year: 2017, source: "parser" });
+  assert.equal(tmdbRequests, 0);
+  assert.equal((await read(initial.etag)).status, 304);
+
+  const poster = await get("/api/poster?magnetId=91&q=" + encodeURIComponent("Dune (2021)"));
+  assert.equal(poster.data.tid, "tmdb:movie:90");
+  const enriched = await read(initial.etag);
+  assert.equal(enriched.status, 200);
+  assert.equal(enriched.data.magnets[0].meta.title, "Дюна (TMDB)");
+  assert.equal(enriched.data.magnets[0].meta.source, "tmdb");
+  assert.equal(enriched.data.magnets[0].tid, "tmdb:movie:90");
+
+  ai.decide(91, true);
+  const accepted = await read(enriched.etag);
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.data.magnets[0].meta.title, "Дюна (ИИ)");
+  assert.equal(accepted.data.magnets[0].meta.source, "ai");
+
+  ai.decide(91, false);
+  const rejected = await read(accepted.etag);
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.magnets[0].meta.title, "Дюна (TMDB)");
+
+  const partPoster = await get("/api/poster?part=1&q=" + encodeURIComponent(part));
+  assert.equal(partPoster.data.title, "Джуманджи: Зов джунглей");
+  const beforeRead = tmdbRequests;
+  const withPart = await read(rejected.etag);
+  assert.equal(withPart.status, 200);
+  assert.deepEqual(withPart.data.magnets[1].files[0].meta, { title: "Джуманджи: Зов джунглей", year: 2017, source: "tmdb" });
+  assert.equal(withPart.data.magnets[1].files[0].path, part);
+  assert.equal(treeCache.get(92)[0].meta, undefined);
+  assert.equal((await read(withPart.etag)).status, 304);
+  const model = require("../public/activity/model");
+  {
+    const [movie, collection] = model.prepareItems(model.parseLibrary(withPart.data));
+    assert.equal(model.tileTitle(movie, () => "Локальное название"), "Дюна (TMDB)");
+    assert.equal(model.itemYear(movie), 2021);
+    assert.deepEqual(movie.posterQueries, withPart.data.magnets[0].meta.posterQueries);
+    const season = collection.playable.seasons[0];
+    assert.equal(model.episodeLabel(collection.baseTitle, season, season.items[0]), "Джуманджи: Зов джунглей");
+  }
+  assert.equal(tmdbRequests, beforeRead);
+  assert.equal(statusRequests, 1);
+});
+
+test("activity model: tileTitle respects meta.source and falls back to ruTitleOf for parser", () => {
+  const model = require("../public/activity/model");
+  const make = source => model.prepareItems(model.parseLibrary({
+    magnets: [{
+      id: 1, name: "Dune.2021.2160p", statusCode: 4,
+      meta: { title: "Dune", source, kind: "movie", posterQueries: ["Dune (2021)", "Dune"] },
+      files: [{ name: "Dune.2021.mkv", path: "Dune.2021.mkv", type: "file", size: 4_000_000_000 }]
+    }]
+  }))[0];
+
+  assert.equal(model.tileTitle(make("parser"), () => "Дюна"), "Дюна");
+  assert.equal(model.tileTitle(make("parser"), () => ""), "Dune");
+  assert.equal(model.tileTitle(make("ai"), () => "Дюна"), "Dune");
+  assert.equal(model.tileTitle(make("tmdb"), () => "Дюна"), "Dune");
+});
+
+test("activity model: applyAiTitle only collapses series to movie for authoritative meta", () => {
+  const model = require("../public/activity/model");
+  const make = source => model.parseLibrary({
+    magnets: [{
+      id: 2, name: "Show.S01.1080p", statusCode: 4,
+      meta: { title: "Show", kind: "movie", source },
+      files: [
+        { name: "Show.S01E01.mkv", path: "Show/Show.S01E01.mkv", type: "file", size: 500_000_000 },
+        { name: "Show.S01E02.mkv", path: "Show/Show.S01E02.mkv", type: "file", size: 500_000_000 }
+      ]
+    }]
+  })[0];
+
+  const parserPlayable = model.buildPlayable(make("parser"));
+  assert.equal(parserPlayable.kind, "series");
+  assert.equal(parserPlayable.seasons[0].items.length, 2);
+
+  const aiPlayable = model.buildPlayable(make("ai"));
+  assert.equal(aiPlayable.kind, "movie");
+
+  const tmdbPlayable = model.buildPlayable(make("tmdb"));
+  assert.equal(tmdbPlayable.kind, "movie");
+});
+
+test("activity model: isCollection and applyAiTitle ignore parser meta.kind", () => {
+  const model = require("../public/activity/model");
+  const bluray = model.parseLibrary({
+    magnets: [{
+      id: 3, name: "Movie (2020) BDMV", statusCode: 4,
+      meta: { title: "Movie", kind: "collection", source: "parser" },
+      files: [
+        { name: "00000.m2ts", path: "BDMV/STREAM/00000.m2ts", type: "file", size: 30_000_000_000 },
+        { name: "00001.m2ts", path: "BDMV/STREAM/00001.m2ts", type: "file", size: 1_000_000_000 }
+      ]
+    }]
+  })[0];
+  const blurayPlayable = model.buildPlayable(bluray);
+  assert.equal(blurayPlayable.kind, "movie");
+  assert.equal(model.isCollection(blurayPlayable, bluray), false);
+
+  const bonusMovie = model.parseLibrary({
+    magnets: [{
+      id: 4, name: "Film (2021)", statusCode: 4,
+      meta: { title: "Film", kind: "collection", source: "parser" },
+      files: [
+        { name: "Film.mkv", path: "Film.mkv", type: "file", size: 5_000_000_000 },
+        { name: "Интервью.mkv", path: "Доп. материалы/Интервью.mkv", type: "file", size: 1_000_000_000 }
+      ]
+    }]
+  })[0];
+  const bonusPlayable = model.buildPlayable(bonusMovie);
+  assert.equal(bonusPlayable.kind, "movie");
+  assert.equal(model.isCollection(bonusPlayable, bonusMovie), false);
+
+  const anime = model.parseLibrary({
+    magnets: [{
+      id: 5, name: "Frieren", statusCode: 4,
+      meta: { title: "Frieren", kind: "collection", source: "parser" },
+      files: [1, 2, 3, 4, 5].map(n => ({
+        name: `Frieren [0${n}] [1080p].mkv`, path: `Frieren [0${n}] [1080p].mkv`, type: "file", size: 800_000_000
+      }))
+    }]
+  })[0];
+  const animePlayable = model.buildPlayable(anime);
+  assert.equal(animePlayable.kind, "series");
+  assert.equal(model.isCollection(animePlayable, anime), false);
+});
+
+test("watch-titles collectionOf ignores BDMV, Russian extras, small clips, and numbered episodes", () => {
+  const { collectionOf, releaseKind } = require("../src/services/watch-titles");
+  assert.equal(collectionOf({
+    name: "Movie (2020) BDMV",
+    files: [
+      { path: "BDMV/STREAM/00000.m2ts", size: 30_000_000_000 },
+      { path: "BDMV/STREAM/00001.m2ts", size: 12_000_000_000 }
+    ]
+  }), false);
+  assert.equal(collectionOf({
+    name: "Film (2021)",
+    files: [
+      { path: "Film.mkv", size: 5_000_000_000 },
+      { path: "Доп. материалы/Интервью.mkv", size: 2_000_000_000 }
+    ]
+  }), false);
+  assert.equal(collectionOf({
+    name: "Film (2021)",
+    files: [
+      { path: "Film.mkv", size: 10_000_000_000 },
+      { path: "MakingOf.mkv", size: 200_000_000 }
+    ]
+  }), false);
+  const frieren = {
+    name: "Frieren",
+    files: [1, 2, 3, 4, 5].map(n => ({ path: `Frieren [0${n}] [1080p].mkv`, size: 800_000_000 }))
+  };
+  assert.equal(collectionOf(frieren), false);
+  assert.equal(releaseKind(frieren), "tv");
+  assert.equal(collectionOf({
+    name: "Dekalog (Criterion Collection)",
+    files: [1, 2, 3, 4, 5].map(n => ({ path: `Dekalog ${n}.mkv`, size: 2_000_000_000 }))
+  }), false);
+});
+
+test("resolveRelease keeps Russian parsed title when TMDB has no title_ru", () => {
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const { titles } = require("../src/services/titles");
+  titles.items["tmdb:movie:55501"] = {
+    title: "It Was Just an Accident",
+    origTitle: "Yek tasadef sadeh",
+    kind: "movie",
+    year: 2025,
+    updatedAt: Date.now()
+  };
+  const meta = resolveRelease({
+    name: "Простая случайность / Yek tasadef sadeh [2025, WEB-DL]",
+    tid: "tmdb:movie:55501",
+    collection: false,
+    kind: "movie",
+    year: 2025
+  });
+  assert.equal(meta.title, "Простая случайность");
+  assert.equal(meta.source, "parser");
+});
+
+test("searchPoster with magnetId for known tmdb tid does not call heroByTid without hero=1", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify, titles } = require("../src/services/titles");
+  const heroCalls = [];
+  treeCache.set(95, [{ name: "Untranslated.2025.mkv", path: "Untranslated.2025.mkv", type: "file", size: 2_000_000_000 }]);
+  t.after(() => treeCache.delete(95));
+  identify({ magnetId: 95, tmdbId: 9501, kind: "movie", name: "Untranslated (2025)", year: 2025 });
+  titles.items["tmdb:movie:9501"] = {
+    title: "Untranslated", origTitle: "Untranslated", kind: "movie", year: 2025, updatedAt: Date.now()
+  };
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (url.endsWith("/movie/9501") || url.endsWith("/movie/9501/images")) {
+      heroCalls.push(url);
+      return { data: { id: 9501, title: "Untranslated", poster_path: "/ru-localized.jpg", genres: [] } };
+    }
+    if (url.endsWith("/search/multi")) {
+      assert.equal(params.language, undefined);
+      return { data: { results: [{
+        id: 9501, media_type: "movie", title: "Untranslated", original_title: "Untranslated",
+        release_date: "2025-05-01", poster_path: "/orig.jpg", vote_count: 50
+      }] } };
+    }
+    if (url.endsWith("/movie/9501/translations")) return { data: { translations: [] } };
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+  const tile = await searchPoster("Untranslated (2025)", { magnetId: 95 });
+  assert.equal(tile.tid, "tmdb:movie:9501");
+  assert.equal(tile.poster, "/api/poster/img/w500/orig.jpg");
+  assert.equal(tile.title_ru, null);
+  assert.deepEqual(heroCalls, []);
+});
+
+test("searchPoster uses the saved TMDB ID when search prefers a namesake", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify } = require("../src/services/titles");
+  const name = "Namesake.2020.mkv";
+  let unavailable = true;
+  treeCache.set(98, [{ name, path: name, type: "file", size: 2_000_000_000 }]);
+  t.after(() => treeCache.delete(98));
+  identify({ magnetId: 98, tmdbId: 9801, kind: "movie", name });
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) return { data: { results: [{
+      id: 9802, media_type: "movie", title: "Namesake", original_title: "Namesake",
+      release_date: "2020-05-01", poster_path: "/wrong.jpg", vote_count: 500
+    }] } };
+    if (url.endsWith("/9802/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/movie/9801") && unavailable) throw Object.assign(new Error("timeout"), { code: "ECONNABORTED" });
+    if (url.endsWith("/movie/9801")) return { data: {
+      id: 9801, title: "Namesake", release_date: "2020-11-28", poster_path: "/saved.jpg"
+    } };
+    if (url.endsWith("/movie/9801/images")) return { data: { backdrops: [], logos: [] } };
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+  assert.deepEqual(await searchPoster("Namesake (2020)", { magnetId: 98 }), {
+    poster: null, tid: "tmdb:movie:9801", lookupUnavailable: true
+  });
+  unavailable = false;
+  const tile = await searchPoster("Namesake (2020)", { magnetId: 98 });
+  assert.equal(tile.tid, "tmdb:movie:9801");
+  assert.equal(tile.poster, "/api/poster/img/w500/saved.jpg");
+});
+
+test("collection poster lookup prefers numeric titles and falls back for numbered files", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const started = Date.now();
+  let now = started;
+  t.mock.method(Date, "now", () => now);
+  const candidates = [
+    { id: 871, title: "2 Fast 2 Furious", release_date: "2003-06-06" },
+    { id: 872, title: "8-Bit Christmas", release_date: "2021-11-24" },
+    { id: 873, title: "Movie", release_date: "2001-02-01" },
+    { id: 874, title: "Bit Movie", release_date: "2001-01-02", vote_count: 70 },
+    { id: 875, title: "Bit Movie", release_date: "2024-01-02", vote_count: 500 },
+    { id: 876, title: "The Matrix", release_date: "1999-03-31" },
+    { id: 877, title: "12 Monkeys", release_date: "1995-12-29", vote_count: 500 },
+    { id: 878, title: "Monkeys", release_date: "1995-05-01", vote_count: 900 }
+  ];
+  let unavailable = false;
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (unavailable) throw new Error("TMDB unavailable");
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      const results = [...candidates].reverse().filter(movie => params.query === movie.title)
+        .map(movie => ({ ...movie, media_type: "movie", poster_path: "/" + movie.id + ".jpg" }));
+      return { data: { results } };
+    }
+    if (/\/movie\/87[1-8]$/.test(url)) return { data: { runtime: 120 } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+  const matrix = "01. 12.The.Matrix.1999.1080p.mkv";
+  const monkeys = "01. 12.Monkeys.1995.BDRip";
+  const unrelated = await searchPoster("Monkeys (1995)", { collectionPart: true });
+  assert.equal(unrelated.title, "Monkeys");
+  assert.deepEqual(resolvePart(monkeys), { title: "12 Monkeys", year: 1995, source: "parser" });
+  unavailable = true;
+  await assert.rejects(searchPoster(monkeys, { collectionPart: true }), { status: 502 });
+  unavailable = false;
+
+  for (const [file, movie] of [
+    ["2.Fast.2.Furious.2003.mkv", candidates[0]],
+    ["8-Bit.Christmas.2021.1080p.WEB-DL.mkv", candidates[1]],
+    ["1.Movie.2001.1080p.mkv", candidates[2]],
+    ["1-Movie (2001).mkv", candidates[2]],
+    ["01. 1.Movie.2001.1080p.mkv", candidates[2]],
+    ["1-Bit.Movie.2001.1080p.mkv", candidates[3]],
+    ["01. 12.The.Matrix.1999.1080p.mkv", candidates[5]],
+    ["01. 0_The.Matrix.1999.1080p.mkv", candidates[5]],
+    ["01. 12-Movie.2001.1080p.mkv", candidates[2]],
+    ["01. 12.Monkeys.1995.BDRip", candidates[6]],
+    ["12.Monkeys.1995.BDRip", candidates[6]]
+  ]) {
+    const poster = await searchPoster(file, { collectionPart: true });
+    assert.equal(poster.poster, "/api/poster/img/w500/" + movie.id + ".jpg");
+    assert.deepEqual(resolvePart(file), {
+      title: movie.title, year: Number(movie.release_date.slice(0, 4)), source: "tmdb"
+    });
+  }
+
+  now = started + 25 * 60 * 60 * 1000;
+  unavailable = true;
+  assert.deepEqual(resolvePart(matrix), { title: "The Matrix", year: 1999, source: "tmdb" });
+  assert.deepEqual(resolvePart(monkeys), { title: "12 Monkeys", year: 1995, source: "tmdb" });
+
+  const cachedMatrix = await searchPoster(matrix, { collectionPart: true });
+  assert.equal(cachedMatrix.poster, "/api/poster/img/w500/876.jpg");
+  assert.equal(cachedMatrix.runtime, 120);
+  assert.equal(cachedMatrix.lookupUnavailable, true);
+  assert.equal((await searchPoster(monkeys, { collectionPart: true })).poster, "/api/poster/img/w500/877.jpg");
+
+  const hour = 60 * 60 * 1000;
+  now = started + (7 * 24 - 1) * hour;
+  unavailable = false;
+  const lateHero = await searchPoster(matrix, { collectionPart: true, hero: true });
+  assert.equal(lateHero.poster, "/api/poster/img/w500/876.jpg");
+  assert.equal(lateHero.runtime, 120);
+
+  unavailable = true;
+  now += hour;
+  await assert.rejects(searchPoster(matrix, { collectionPart: true }), { status: 502 });
+  await assert.rejects(searchPoster(matrix, { collectionPart: true, hero: true }), { status: 502 });
+  assert.deepEqual(resolvePart(matrix), { title: "12 The Matrix", year: 1999, source: "parser" });
+});
+
+test("a preferred collection result retires the old fallback even if the new result cannot be cached", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const file = "01. 12.Monkeys.1997.BDRip";
+  let now = Date.now();
+  let preferred = false;
+  let unavailable = false;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (unavailable) throw new Error("TMDB unavailable");
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (preferred && /\p{Script=Cyrillic}/u.test(params.query)) throw new Error("TMDB alternate lookup unavailable");
+      const id = preferred && params.query === "12 Monkeys" ? 889 : params.query === "Monkeys" ? 890 : null;
+      const title = id === 889 ? "12 Monkeys" : "Monkeys";
+      return { data: { results: id ? [{ id, media_type: "movie", title, original_title: title,
+        release_date: "1997-01-01", vote_count: id === 889 ? 10 : 100, poster_path: "/" + id + ".jpg" }] : [] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (/\/movie\/(?:889|890)$/.test(url)) return { data: { runtime: 120 } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+  assert.equal((await searchPoster(file, { collectionPart: true })).title, "Monkeys");
+  now += 25 * 60 * 60 * 1000;
+  preferred = true;
+  assert.equal((await searchPoster(file, { collectionPart: true })).title, "12 Monkeys");
+  assert.deepEqual(resolvePart(file), { title: "12 Monkeys", year: 1997, source: "parser" });
+  unavailable = true;
+  await assert.rejects(searchPoster(file, { collectionPart: true }), { status: 502 });
+});
+
+test("collection search keeps an exact numeric match when its translation is unavailable", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const file = "02. 12.Monkeys.1996.BDRip";
+  const hour = 60 * 60 * 1000;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let exactAvailable = false;
+  let translationsAvailable = false;
+  let unavailable = false;
+  let searches = 0;
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (unavailable) throw new Error("TMDB unavailable");
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      searches++;
+      const id = params.query === "12 Monkeys" && exactAvailable ? 887
+        : params.query === "Monkeys" ? 888 : null;
+      const title = id === 887 ? "12 Monkeys" : "Monkeys";
+      return { data: { results: id ? [{ id, media_type: "movie", title, original_title: title,
+        release_date: "1996-12-29", vote_count: 500, poster_path: "/" + id + ".jpg" }] : [] } };
+    }
+    if (url.endsWith("/887/translations")) {
+      if (!translationsAvailable) throw new Error("TMDB translations unavailable");
+      return { data: { translations: [{ iso_639_1: "ru", data: { title: "Двенадцать обезьян" } }] } };
+    }
+    if (url.endsWith("/888/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (/\/movie\/88[78]$/.test(url)) return { data: { runtime: 120 } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+  assert.equal((await searchPoster(file, { collectionPart: true })).title, "Monkeys");
+
+  now += 25 * hour;
+  exactAvailable = true;
+  const exact = await searchPoster(file, { collectionPart: true, hero: true });
+  assert.equal(exact.poster, "/api/poster/img/w500/887.jpg");
+  assert.equal(exact.lookupUnavailable, true);
+  assert.deepEqual(resolvePart(file), { title: "12 Monkeys", year: 1996, source: "tmdb" });
+
+  unavailable = true;
+  assert.equal((await searchPoster(file, { collectionPart: true, hero: true })).poster, exact.poster);
+
+  unavailable = false;
+  translationsAvailable = true;
+  now += hour;
+  const searchesBefore = searches;
+  assert.equal((await searchPoster(file, { collectionPart: true, hero: true })).title, "Двенадцать обезьян");
+  assert.equal(searches, searchesBefore);
+  assert.deepEqual(resolvePart(file), { title: "Двенадцать обезьян", year: 1996, source: "tmdb" });
+
+  now += (7 * 24 - 1) * hour;
+  unavailable = true;
+  await assert.rejects(searchPoster(file, { collectionPart: true, hero: true }), { status: 502 });
+});
+
+test("rejecting AI keeps a TMDB link verified by the transliterated release name", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolveTid, titles } = require("../src/services/titles");
+  const name = "Brat.1997.mkv";
+  const magnet = { id: 99, name, files: [{ name, path: name, type: "file", size: 2_000_000_000 }] };
+  const library = require("../src/services/library");
+  t.mock.method(library, "watchMagnet", id => Number(id) === magnet.id ? magnet : null);
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      return { data: { results: params.query === "Брат" ? [{
+        id: 9901, media_type: "movie", title: "Brother", original_title: "Брат", original_language: "ru",
+        release_date: "1997-12-12", poster_path: "/brat.jpg", vote_count: 100
+      }] : [] } };
+    }
+    if (url.endsWith("/9901/translations")) return { data: { translations: [] } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+  await searchPoster("Brat (1997)", { magnetId: magnet.id });
+  assert.equal(resolveTid("magnet:99"), "tmdb:movie:9901");
+  assert.equal(titles.items["tmdb:movie:9901"].originalLanguage, "ru");
+  ai.decide(magnet, true);
+  assert.equal(resolveTid("magnet:99"), "tmdb:movie:9901");
+  ai.decide(magnet, false);
+  assert.equal(resolveTid("magnet:99"), "tmdb:movie:9901");
+});
+
+test("poster request cannot bind an old title after an AI decision", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolveTid } = require("../src/services/titles");
+  const library = require("../src/services/library");
+  const name = "Old.Race.Title.2024.mkv";
+  const magnet = { id: 100, name, files: [{ path: name, type: "file" }] };
+  t.mock.method(library, "watchMagnet", id => Number(id) === magnet.id ? magnet : null);
+  const started = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) {
+      started.resolve();
+      return reply.promise;
+    }
+    if (url.endsWith("/9900/translations")) return { data: { translations: [] } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+  const pending = searchPoster("Old Race Title (2024)", { magnetId: 100 });
+  await started.promise;
+  const accepted = ai.decide(magnet, true);
+  assert.equal(accepted.status, "accepted");
+  reply.resolve({ data: { results: [{ id: 9900, media_type: "movie", title: "Old Race Title",
+    original_title: "Old Race Title", release_date: "2024-01-01", poster_path: "/old.jpg", vote_count: 100 }] } });
+  assert.equal((await pending).lookupUnavailable, true);
+  assert.equal(resolveTid("magnet:100"), "cid:" + accepted.canonical_id);
+});
+
+test("searchPoster backfills title_ru for legacy tmdb entries without hero=1", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify, titles } = require("../src/services/titles");
+  treeCache.set(96, [{ name: "Arrival.2016.mkv", path: "Arrival.2016.mkv", type: "file", size: 2_000_000_000 }]);
+  t.after(() => treeCache.delete(96));
+  identify({ magnetId: 96, tmdbId: 9601, kind: "movie", name: "Прибытие / Arrival (2016)", year: 2016 });
+  titles.items["tmdb:movie:9601"] = {
+    title: "Прибытие", origTitle: "Arrival", kind: "movie", year: 2016, updatedAt: Date.now()
+  };
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) {
+      return { data: { results: [{
+        id: 9601, media_type: "movie", title: "Arrival", original_title: "Arrival",
+        release_date: "2016-11-11", poster_path: "/arrival9601.jpg", vote_count: 100
+      }] } };
+    }
+    if (url.endsWith("/movie/9601/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Прибытие (TMDB)" } }] } };
+    }
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+  const tile = await searchPoster("Arrival (2016)", { magnetId: 96 });
+  assert.equal(tile.tid, "tmdb:movie:9601");
+  assert.equal(tile.title_ru, "Прибытие (TMDB)");
+  assert.equal(titles.items["tmdb:movie:9601"].title_ru, "Прибытие (TMDB)");
+});
+
+test("accepting AI title unlinks conflicting same-year TMDB alias and reloads poster/hero", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { identify, resolveTid, titles } = require("../src/services/titles");
+  const library = require("../src/services/library");
+  const magnet = {
+    id: 97,
+    name: "Mislabeled.Release.2024.1080p.mkv",
+    files: [{ name: "Mislabeled.Release.2024.1080p.mkv", path: "Mislabeled.Release.2024.1080p.mkv", type: "file", size: 2_000_000_000 }]
+  };
+  treeCache.set(97, magnet.files);
+  t.after(() => treeCache.delete(97));
+
+  // Previously misidentified as a different movie from the same year.
+  identify({ magnetId: 97, tmdbId: 9700, kind: "movie", name: "Wrong Movie (2024)", year: 2024, skipRaw: true });
+  titles.items["tmdb:movie:9700"] = {
+    title: "Неверный фильм", origTitle: "Wrong Movie", kind: "movie", year: 2024, updatedAt: Date.now()
+  };
+  assert.equal(resolveTid("magnet:97"), "tmdb:movie:9700");
+
+  // AI suggests the actual movie (same year 2024) and owner accepts it.
+  const decided = ai.decide(magnet, true);
+  assert.equal(decided.status, "accepted");
+  assert.equal(resolveTid("magnet:97"), "cid:" + decided.canonical_id);
+  assert.equal(library.magnetTid({ ...magnet, tid: "tmdb:movie:9700" }, decided), "cid:" + decided.canonical_id);
+  const oldSnapshot = { ...magnet, tid: "cid:" + decided.canonical_id };
+
+  // Subsequent poster/hero request searches TMDB for the new AI title instead of returning the old wrong TMDB ID.
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (url.endsWith("/search/multi")) {
+      return {
+        data: {
+          results: params.query.toLowerCase().includes("right movie")
+            ? [{
+              id: 9701, media_type: "movie", title: "Right Movie", original_title: "Right Movie",
+              release_date: "2024-05-10", poster_path: "/right9701.jpg", backdrop_path: "/bg9701.jpg",
+              overview: "Right overview", vote_average: 8.2, vote_count: 150
+            }]
+            : []
+        }
+      };
+    }
+    if (url.endsWith("/movie/9701/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Правильный фильм" } }] } };
+    }
+    if (url.endsWith("/movie/9701")) {
+      return { data: { id: 9701, overview: "Описание правильного фильма", runtime: 124, credits: { cast: [], crew: [] }, production_countries: [] } };
+    }
+    if (url.endsWith("/movie/9701/images")) {
+      return { data: { backdrops: [], logos: [] } };
+    }
+    assert.fail(`Unexpected TMDB request ${url}`);
+  });
+
+  const result = await searchPoster("Right Movie (2024)", { magnetId: 97, hero: true });
+  assert.equal(result.tid, "tmdb:movie:9701");
+  assert.equal(result.poster, "/api/poster/img/w500/right9701.jpg");
+  assert.equal(result.overview, "Описание правильного фильма");
+  assert.equal(resolveTid("magnet:97"), "tmdb:movie:9701");
+
+  // Store progress while the AI result is still accepted, as an older device would.
+  const sync = require("../src/services/sync");
+  const owner = "u_207001";
+  const fileKey = "97|" + magnet.files[0].path;
+  const now = Date.now();
+  assert.equal(sync.apply(owner, { watch: [{ key: fileKey, pos: 20, at: now - 1000, cid: decided.canonical_id }] }, now).watch, 1);
+
+  // A raw alias written before this fix must not reattach the rejected movie.
+  identify({ magnetId: 97, name: magnet.name, kind: "movie", year: 2024 });
+  assert.equal(resolveTid(rawTid(magnet.name)), "tmdb:movie:9701");
+  const rejected = ai.decide(magnet, false);
+  assert.equal(rejected.status, "rejected");
+  assert.equal(resolveTid(rawTid(magnet.name)), rawTid(magnet.name));
+  const tid = resolveTid(identify({ magnetId: 97, name: magnet.name, kind: "movie", year: 2024 }));
+  assert.equal(tid, "magnet:97");
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const meta = resolveRelease({ ...magnet, tid, ai: rejected, kind: "movie" });
+  assert.equal(meta.title, "Mislabeled Release");
+  assert.equal(meta.source, "parser");
+  assert.equal(resolveTid("cid:" + decided.canonical_id), "tmdb:movie:9701");
+  assert.equal(library.magnetTid(oldSnapshot, rejected), "magnet:97");
+  assert.equal(library.magnetTid({ ...magnet, tid: "tmdb:movie:9701" }, rejected), "magnet:97");
+  // The next sync upload omits the CID, so sync reuses the saved value.
+  assert.equal(sync.apply(owner, { watch: [{ key: fileKey, pos: 30, at: now }] }, now).watch, 1);
+  assert.equal(resolveTid("magnet:97"), "magnet:97");
+  const { roomFileTid } = require("../src/services/watch-titles");
+  const roomFile = { key: fileKey, canonical_id: decided.canonical_id };
+  assert.equal(roomFileTid(roomFile), "magnet:97");
+
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true, status: 200,
+    json: async () => ({
+      candidates: [{ content: { parts: [{ text: JSON.stringify({
+        items: [{ n: 1, base: "Mislabeled Release", original: "Mislabeled Release", year: 2024, kind: "movie" }]
+      }) }] } }]
+    })
+  }));
+  const forced = await ai.suggest(magnet, owner, now + 1000, { force: true, noCooldown: true });
+  assert.equal(forced.aiTitle.status, "suggested");
+  assert.notEqual(forced.aiTitle.canonical_id, decided.canonical_id);
+  assert.equal(roomFileTid(roomFile), "magnet:97");
+  assert.equal(roomFileTid({ key: fileKey }), "magnet:97");
+  assert.equal(sync.apply(owner, { watch: [{ key: fileKey, pos: 40, at: now + 1000 }] }, now + 1000).watch, 1);
+  assert.equal(resolveTid("magnet:97"), "magnet:97");
+  const replacement = ai.decide(magnet, true);
+  const { watchIdentity } = require("../src/services/watch-titles");
+  assert.equal(watchIdentity(fileKey, decided.canonical_id).tid, "cid:" + replacement.canonical_id);
+  assert.equal(roomFileTid(roomFile), "cid:" + replacement.canonical_id);
+});
+
+test("collection cache reconciles separate higher-priority matches and clears stale confirmed hits on fresh miss", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const numbered = "03. 12.Monkeys.1997.BDRip";
+  const standalone = "12.Monkeys.1997.BDRip";
+  const hour = 60 * 60 * 1000;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+
+  let mode = "fallback_only";
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (mode === "unavailable") throw new Error("TMDB unavailable");
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      let match = null;
+      if (params.query === "12 Monkeys" && mode === "exact") {
+        match = { id: 891, media_type: "movie", title: "12 Monkeys", original_title: "12 Monkeys", release_date: "1997-12-29", vote_count: 500, poster_path: "/891.jpg" };
+      } else if (params.query === "Monkeys" && (mode === "fallback_only" || mode === "exact")) {
+        match = { id: 892, media_type: "movie", title: "Monkeys", original_title: "Monkeys", release_date: "1997-05-01", vote_count: 900, poster_path: "/892.jpg" };
+      }
+      return { data: { results: match ? [match] : [] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (/\/movie\/89[12]$/.test(url)) return { data: { runtime: 120 } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+
+  // 1. Numbered file initially falls back to "Monkeys" and records it in collectionResultCache.
+  assert.equal((await searchPoster(numbered, { collectionPart: true })).title, "Monkeys");
+  assert.deepEqual(resolvePart(numbered), { title: "Monkeys", year: 1997, source: "tmdb" });
+
+  // 2. After the primary miss expires, a separate standalone query finds "12 Monkeys".
+  now += 25 * hour;
+  mode = "exact";
+  assert.equal((await searchPoster(standalone, { collectionPart: true })).title, "12 Monkeys");
+  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "tmdb" });
+
+  // While the standalone hit is fresh, the numbered file resolves to "12 Monkeys" even when TMDB is unavailable,
+  // and does not regress to the superseded "Monkeys" fallback.
+  now += 6 * 24 * hour;
+  mode = "unavailable";
+  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "tmdb" });
+  const offline = await searchPoster(numbered, { collectionPart: true });
+  assert.equal(offline.title, "12 Monkeys");
+
+  // 3. After the confirmed hit expires, a fresh miss clears the old confirmed poster.
+  now += 25 * hour;
+  mode = "all_miss";
+  const missed = await searchPoster(numbered, { collectionPart: true });
+  assert.equal(missed.poster, null);
+  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "parser" });
+});
+
+test("separate higher-priority match invalidates stale fallback even when cyrillic fallback fails", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const numbered = "04. 12.Monkeys.1998.BDRip";
+  const standalone = "12.Monkeys.1998.BDRip";
+  const hour = 60 * 60 * 1000;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+
+  let mode = "fallback_only";
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (mode === "unavailable") throw new Error("TMDB unavailable");
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (mode === "weak_exact_cyrillic_fail") {
+        if (params.query === "12 Monkeys") {
+          return { data: { results: [{ id: 895, media_type: "movie", title: "12 Monkeys", original_title: "12 Monkeys", release_date: "1998-12-29", vote_count: 10, poster_path: "/895.jpg" }] } };
+        }
+        if (/[\u0400-\u04FF]/.test(params.query)) throw new Error("TMDB cyrillic fallback failed");
+        return { data: { results: [] } };
+      }
+      if (params.query === "Monkeys" && mode === "fallback_only") {
+        return { data: { results: [{ id: 896, media_type: "movie", title: "Monkeys", original_title: "Monkeys", release_date: "1998-05-01", vote_count: 900, poster_path: "/896.jpg" }] } };
+      }
+      return { data: { results: [] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (/\/movie\/89[56]$/.test(url)) return { data: { runtime: 120 } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+
+  // 1. Numbered file falls back to "Monkeys" and stores it in collectionResultCache.
+  assert.equal((await searchPoster(numbered, { collectionPart: true })).title, "Monkeys");
+  assert.deepEqual(resolvePart(numbered), { title: "Monkeys", year: 1998, source: "tmdb" });
+
+  // 2. Separate search finds weak-vote "12 Monkeys", but cyrillic fallback fails -> not cached, yet stale "Monkeys" must be cleared.
+  now += 25 * hour;
+  mode = "weak_exact_cyrillic_fail";
+  assert.equal((await searchPoster(standalone, { collectionPart: true })).title, "12 Monkeys");
+  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1998, source: "parser" });
+
+  // 3. When TMDB is unavailable, the numbered file must not return the stale "Monkeys" fallback.
+  mode = "unavailable";
+  await assert.rejects(searchPoster(numbered, { collectionPart: true }), { status: 502 });
+});

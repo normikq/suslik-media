@@ -175,20 +175,25 @@ function unwatched(items, owner) {
     ...history.all(owner).filter(hasWatchProgress).map(item => item.tid),
     ...ratings.all(owner).keys()
   ].map(resolveTid));
-  const names = new Set();
+  const names = new Map();
   for (const tid of seen) {
-    if (tid.startsWith("tmdb:")) continue;
     const meta = titles.items[tid];
-    for (const name of [meta?.title, meta?.origTitle]) {
+    for (const name of [meta?.title, meta?.title_ru, meta?.origTitle]) {
       const raw = rawTid(name);
-      if (raw) names.add(raw);
+      if (!raw) continue;
+      if (!names.has(raw)) names.set(raw, new Set());
+      names.get(raw).add(tid);
     }
   }
   return items.filter(item => {
-    if (item.tid && seen.has(resolveTid(item.tid))) return false;
+    const tid = resolveTid(item.tid);
+    if (tid && seen.has(tid)) return false;
     return ![item.original, item.title].some(name => {
       const raw = rawTid(name);
-      return raw && (names.has(raw) || seen.has(resolveTid(raw)));
+      if (!raw) return false;
+      const candidates = new Set([...(names.get(raw) || []), resolveTid(raw)]);
+      return [...candidates].some(candidate => seen.has(candidate) &&
+        (!tid?.startsWith("tmdb:") || !candidate.startsWith("tmdb:")));
     });
   });
 }

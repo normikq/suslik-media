@@ -6,7 +6,7 @@ const stats = require("./stats");
 const history = require("./history");
 const ratings = require("./ratings");
 const { getUser } = require("./users");
-const { roomFileTid, episodeOf } = require("./watch-titles");
+const { identifyRoomFile, roomFileTid, roomFileEpisode } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -98,9 +98,8 @@ function syncStatsMembers(room, now) {
 
 function startStatsSegment(room, now) {
   if (!stats.enabled || !room.file) return;
-  const { key, ad_id, canonical_id, name } = room.file;
   room._stats = {
-    fileKey: key, tid: stats.identify({ magnetId: ad_id, cid: canonical_id, name }),
+    fileKey: room.file.key, tid: identifyRoomFile(room.file),
     startedAt: now, at: now, members: new Map()
   };
   syncStatsMembers(room, now);
@@ -190,7 +189,7 @@ function createRoom(hostUser, file = null, controls = "all", hostClientId = null
     candidates: [], // [{ key, name, by, by_name, at }]
     poll: null, // { ends_at, votes: Map(user.id -> key), timer }
     spin: null, // «Рулетка»: { key, name, started_at, ends_at, timer } — барабан крутится у всех, потом победитель включается
-    speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { until, timer } (reportSpeaking)
+    speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { reports, until, timer, talking } (reportSpeaking)
   };
 
   room._statsDev = meta.dev || null;
@@ -223,12 +222,12 @@ function watchActivity(room) {
   function movie(file) {
     if (!file) return null;
     const tid = roomFileTid(file);
-    const episode = episodeOf(file.key.slice(file.key.indexOf("|") + 1));
+    const episode = roomFileEpisode(file.key);
     const viewers = [];
     if (tid) for (const user of visible) {
       const item = history.get(user.id, tid);
       const watched = item?.kind === "tv" && episode ? item.episodes[history.episodeKey(episode.season, episode.episode)] : item;
-      const completed = Boolean(watched?.completed);
+      const completed = Boolean(item?.manualTitleAt || watched?.completed);
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }
@@ -1150,7 +1149,8 @@ function activityPublicData(room) {
 // короткий шорох не глушит, хоть и числится в speakers ещё 1,5 с.
 // Кто и когда говорил, не хранится и не пишется в журнал.
 const SPEAK_LINGER_MS = 1500;
-const SPEAK_TTL_MS = 12 * 1000;
+// 90 с — с запасом на троттлинг setInterval (~60 с) в скрытом/перекрытом окне Discord Activity
+const SPEAK_TTL_MS = 90 * 1000;
 const MAX_SPEAKERS = 50;
 
 function voicePublicData(room) {
@@ -1169,24 +1169,45 @@ function removeSpeaker(room, id, entry) {
  * Событие речи от пульта комнаты голосового канала. userId — участник канала (u_<discord id>), speaking — начал
  * или закончил говорить. Сообщить может только тот, кто сейчас у пульта этой комнаты.
  */
-function reportSpeaking(roomId, reporter, userId, speaking, now = Date.now()) {
+function reportSpeaking(roomId, reporter, userId, speaking, now = Date.now(), source = reporter?.id) {
   const room = rooms.get(roomId);
   if (!room || !room.channel_id) return { ok: false, status: 404, error: "Комната не найдена." };
   if (!reporter || !room.watchers.has(reporter.id)) return { ok: false, status: 403, error: "Только у пульта комнаты." };
   const id = String(userId || "");
   if (!/^u_\d{5,25}$/.test(id)) return { ok: false, status: 400, error: "Нет участника канала." };
+  const changed = updateSpeakingReport(room, id, source, speaking, now);
+  if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
+  return { ok: true, changed };
+}
+
+function updateSpeakingReport(room, id, source, speaking, now) {
   const old = room.speakers.get(id);
-  if (!old && !speaking) return { ok: true, changed: false };
-  if (!old && room.speakers.size >= MAX_SPEAKERS) return { ok: true, changed: false };
+  if (!old && (!speaking || room.speakers.size >= MAX_SPEAKERS)) return false;
+  const reports = old?.reports || new Map();
+  if (!speaking && !reports.has(source)) return false;
+  for (const [reportSource, until] of reports) if (until <= now) reports.delete(reportSource);
+  if (speaking) reports.set(source, now + SPEAK_TTL_MS);
+  else reports.delete(source);
+
   if (old) clearTimeout(old.timer);
-  const entry = { until: now + (speaking ? SPEAK_TTL_MS : SPEAK_LINGER_MS), timer: null, talking: speaking };
-  entry.timer = setTimeout(() => removeSpeaker(room, id, entry), entry.until - now);
+  const talking = reports.size > 0;
+  const until = talking ? Math.max(...reports.values()) : now + SPEAK_LINGER_MS;
+  const entry = { reports, until, timer: null, talking };
+  entry.timer = setTimeout(() => removeSpeaker(room, id, entry), until - now);
   entry.timer.unref?.();
   room.speakers.set(id, entry);
   // Повтор «говорит» без перемены — без события; начал, замолчал, заговорил снова — событие
-  const changed = !old || old.talking !== speaking;
-  if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
-  return { ok: true, changed };
+  return !old || old.talking !== talking;
+}
+
+function clearSpeakingSource(source, now = Date.now()) {
+  for (const room of rooms.values()) {
+    let changed = false;
+    for (const id of room.speakers.keys()) {
+      if (updateSpeakingReport(room, id, source, false, now)) changed = true;
+    }
+    if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
+  }
 }
 
 /** Снять говорящего сразу, без задержки (бот сказал: его нет в голосовом канале комнаты). */
@@ -1241,9 +1262,10 @@ function addWatcher(room, user) {
 }
 
 // Страница на опросе (прокси Discord держит поток пачкой или поток всё время рвётся): каждый GET комнаты держит
-// человека «у пульта» ещё WATCHER_POLL_MS — иначе без потока он пропал бы из голосования, «Позвать в чат»
-// и проверки ведущего, а комната считалась бы пустой
-const WATCHER_POLL_MS = 15 * 1000;
+// человека «у пульта» ещё WATCHER_POLL_MS — иначе без потока он пропал бы из голосования, «Позвать в чат»,
+// приглушения звука (/speaking) и проверки ведущего. 90 с — с запасом на троттлинг таймеров Chromium (~60 с),
+// когда поверх Discord открыт полноэкранный плеер
+const WATCHER_POLL_MS = 90 * 1000;
 function touchWatcher(room, user) {
   adoptIfHostAbsent(room, user, null);
   const w = watcherOf(room, user);
@@ -1366,13 +1388,11 @@ function suggestFile(roomId, user, file) {
 function sameSuggestion(a, b) {
   if (a.key === b.key) return true;
   if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
-  const [aRelease, aPath] = [a.key.slice(0, a.key.indexOf("|")), a.key.slice(a.key.indexOf("|") + 1)];
-  const [bRelease, bPath] = [b.key.slice(0, b.key.indexOf("|")), b.key.slice(b.key.indexOf("|") + 1)];
-  if (aRelease === bRelease) return false;
-  const aEpisode = episodeOf(aPath);
-  const bEpisode = episodeOf(bPath);
-  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:");
-  return !!aEpisode && !!bEpisode && aEpisode.season === bEpisode.season && aEpisode.episode === bEpisode.episode;
+  if (a.ad_id === b.ad_id) return false;
+  const aEpisode = roomFileEpisode(a.key);
+  const bEpisode = roomFileEpisode(b.key);
+  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:") && roomFileTid(a) === roomFileTid(b);
+  return !!aEpisode && !!bEpisode && (aEpisode.season ?? 1) === (bEpisode.season ?? 1) && aEpisode.episode === bEpisode.episode;
 }
 
 function addSuggestion(room, user, file) {
@@ -1691,6 +1711,7 @@ module.exports = {
   getOrCreateChannelRoom,
   hasChannelRoom,
   reportSpeaking,
+  clearSpeakingSource,
   dropSpeaker,
   notifyUserSettings,
   addWatcher,

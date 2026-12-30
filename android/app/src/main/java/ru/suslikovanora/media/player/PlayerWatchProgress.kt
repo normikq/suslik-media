@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import ru.suslikovanora.media.core.sync.WatchEntry
 import ru.suslikovanora.media.core.sync.WatchSync
 import ru.suslikovanora.media.core.sync.canShareFileProgress
 import ru.suslikovanora.media.library.CloudSync
@@ -27,8 +28,8 @@ class PlayerWatchProgress(
         fun getWatchTitleId(magnetId: Long): String? = null
     }
 
-    private val prefs by lazy { context.getSharedPreferences("positions", Context.MODE_PRIVATE) }
-    private val watchPrefs by lazy { context.getSharedPreferences("watch", Context.MODE_PRIVATE) }
+    private val prefs get() = CloudSync.prefs(context, "positions")
+    private val watchPrefs get() = CloudSync.prefs(context, "watch")
 
     private var watchKeys: List<String> = emptyList()
     private var lastPersistAt = 0L
@@ -58,26 +59,40 @@ class PlayerWatchProgress(
     companion object {
         internal fun watchKeyForQueue(start: String?, keys: List<String>, index: Int): String? =
             if (index >= 0) keys.getOrNull(index) else start ?: keys.singleOrNull()
+        internal fun resumePosition(entry: WatchEntry?, stored: Long?, mirrored: Long?): Long {
+            if (entry != null && (entry.pos < 5_000L || entry.len > 0 && entry.pos > entry.len - 15_000L)) return 0L
+            return stored?.takeIf { it > 0 } ?: mirrored?.takeIf { it > 0 } ?: entry?.pos ?: 0L
+        }
     }
 
     /** Position persistence key (keyed by host+path, query/token ignored). */
     fun positionKey(url: String = callback.getCurrentUrl()): String? {
         currentWatchKey()?.let { return "w:$it" }
+        return urlPositionKey(url)
+    }
+
+    private fun urlPositionKey(url: String): String? {
         val u = Uri.parse(url.ifBlank { return null })
         val key = u.host.orEmpty() + u.path.orEmpty()
         return if (key.isBlank()) null else "pos:$key"
     }
 
     fun savedPosition(url: String = callback.getCurrentUrl()): Long {
-        positionKey(url)?.let { prefs.getLong(it, 0L) }?.takeIf { it > 0L }?.let { return it }
-        val key = currentWatchKey()
-        val cid = callback.getCanonicalId()
-        key?.let { mirroredWatchKey(it, callback.getActiveVariantKey(), cid) }?.let { prefs.getLong("w:$it", 0L) }?.takeIf { it > 0L }?.let { return it }
-        val fallback = CloudSync.watchFor(context, key, cid, callback.isSeriesOrCollection())
-        if (fallback != null && fallback.pos >= 5_000L && !(fallback.len > 0L && fallback.pos > fallback.len - 15_000L)) {
-            return fallback.pos
+        val positions = prefs
+        val urlKey = urlPositionKey(url)
+        val current = currentWatchKey()
+        if (current != null && urlKey != null) {
+            positions.edit().putString("watch:$urlKey", current).apply()
         }
-        return 0L
+        val key = current ?: urlKey?.let { positions.getString("watch:$it", null) }
+        val cid = callback.getCanonicalId()
+        val entry = CloudSync.watchFor(context, key, cid, callback.isSeriesOrCollection())
+        if (current == null && urlKey != null && positions.getLong("at:$urlKey", 0L) > (entry?.at ?: 0L))
+            return positions.getLong(urlKey, 0L)
+        val stored = (key?.let { "w:$it" } ?: urlKey)?.let { positions.getLong(it, 0L) }
+        val mirrored = key?.let { mirroredWatchKey(it, callback.getActiveVariantKey(), cid) }
+            ?.let { positions.getLong("w:$it", 0L) }
+        return resumePosition(entry, stored, mirrored)
     }
 
     /** Where a film opened from library starts: remembered place, or 0 when «С начала» was chosen. */
@@ -110,17 +125,22 @@ class PlayerWatchProgress(
 
     fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {
         val key = positionKey(url) ?: return
+        val positions = prefs
+        val current = currentWatchKey()
+        if (current != null) urlPositionKey(url)?.let { positions.edit().putString("watch:$it", current).apply() }
         val activeVarKey = callback.getActiveVariantKey()?.takeIf { it.isNotBlank() && '|' in it }
         val mirroredKey = currentWatchKey()?.let { mirroredWatchKey(it, activeVarKey, callback.getCanonicalId()) }
         val nearEnd = length > 0L && time > length - 15_000L
         if (isEnded || nearEnd || time < 5_000L) {
-            prefs.edit().apply {
+            positions.edit().apply {
                 remove(key)
+                if (current == null) remove("at:$key")
                 if (mirroredKey != null) remove("w:$mirroredKey")
             }.apply()
         } else {
-            prefs.edit().apply {
+            positions.edit().apply {
                 putLong(key, time)
+                if (current == null) putLong("at:$key", System.currentTimeMillis())
                 if (mirroredKey != null) putLong("w:$mirroredKey", time)
             }.apply()
         }
@@ -142,7 +162,7 @@ class PlayerWatchProgress(
                 val activeMag = mirroredKey.substringBefore('|')
                 val activePath = mirroredKey.substringAfter('|')
                 if (activeMag.isNotBlank() && activePath.isNotBlank()) {
-                    context.getSharedPreferences("last_episode", Context.MODE_PRIVATE).edit().putString(activeMag, activePath).apply()
+                    CloudSync.prefs(context, "last_episode").edit().putString(activeMag, activePath).apply()
                 }
             }
             CloudSync.noteWatch(wk, pos, len, at, cid)
@@ -160,6 +180,6 @@ class PlayerWatchProgress(
     }
 
     fun clearPosition(url: String = callback.getCurrentUrl()) {
-        positionKey(url)?.let { prefs.edit().remove(it).apply() }
+        positionKey(url)?.let { prefs.edit().remove(it).remove("at:$it").apply() }
     }
 }

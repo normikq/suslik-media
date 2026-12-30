@@ -1,5 +1,6 @@
 package ru.suslikovanora.media
 
+import ru.suslikovanora.media.library.CloudSync
 import ru.suslikovanora.media.core.*
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -758,7 +759,7 @@ class PlayerActivity : ComponentActivity() {
                 if (newKey != null) {
                     val newVars = variantsForWatchKey(newKey)
                     ui.variants = newVars
-                    val sp = getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+                    val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(newKey)
                     val cid = canonicalId ?: Party.file?.canonicalId
                     val prefMag = (if (!cid.isNullOrBlank()) sp.getString("vmagnet:c$cid", null) else null)
@@ -851,6 +852,15 @@ class PlayerActivity : ComponentActivity() {
     private var ownVariantsKey: String? = null
     private var ownVariants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
 
+    private fun cachedOwnVariants(wk: String?): List<ru.suslikovanora.media.core.party.PartyVariant> {
+        if (wk == null) return emptyList()
+        if (wk != ownVariantsKey || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
+            ownVariantsKey = wk
+            ownVariants = variantsForWatchKey(wk)
+        }
+        return ownVariants
+    }
+
     private val partySync: PlayerPartySync by lazy {
         PlayerPartySync(handler, object : PlayerPartySync.Callback {
             override fun watchKey(): String? = watchProgress.currentWatchKey()
@@ -882,25 +892,32 @@ class PlayerActivity : ComponentActivity() {
                         else "[party] my version is ${kotlin.math.abs(shift)} ms ${if (shift > 0) "longer" else "shorter"} than the host's: time shifted")
                 }
                 val rf = Party.file
-                if (rf != null && rf.variants.isNotEmpty()) {
-                    // Свои раздачи гостя (их нет у ведущего) остаются в списке рядом с вариантами комнаты
-                    val wk = watchProgress.currentWatchKey()
-                    if (wk != ownVariantsKey) { ownVariantsKey = wk; ownVariants = wk?.let { variantsForWatchKey(it) }.orEmpty() }
-                    val own = ownVariants.filter { o -> rf.variants.none { it.key == o.key } }
-                    val merged = if (own.isEmpty()) rf.variants else (rf.variants + own).sortedByDescending { it.score }
-                    if (merged != ui.variants) ui.variants = merged
+                if (roomFilmReady && rf != null) {
                     ui.hostVariantKey = Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key
-                    if (ui.activeVariantKey == null) {
-                        ui.activeVariantKey = rf.variants.find { it.key == watchProgress.currentWatchKey() }?.key ?: rf.variants.first().key
-                    }
-                    val curV = rf.variants.find { it.key == ui.activeVariantKey }
-                    if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
-                        supervisor.bitrateMbps = curV.bitrate
+                    if (rf.variants.isNotEmpty()) {
+                        // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
+                        // из комнаты добавляем только те ключи, которых нет локально.
+                        val wk = watchProgress.currentWatchKey()
+                        val localVariants = cachedOwnVariants(wk)
+                        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
+                        val extra = rf.variants.filter { it.key !in ownKeys }
+                        val merged = if (localVariants.isEmpty()) rf.variants
+                            else if (extra.isEmpty()) localVariants
+                            else (localVariants + extra).sortedByDescending { it.score }
+                        if (merged != ui.variants) ui.variants = merged
+                        if (ui.activeVariantKey == null) {
+                            ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
+                        }
+                        val curV = merged.find { it.key == ui.activeVariantKey }
+                        if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
+                            supervisor.bitrateMbps = curV.bitrate
+                        }
                     }
                 }
             }
             override fun close() = leave()
-            override fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> = variantsForWatchKey(key)
+            override fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
+                if (key == watchProgress.currentWatchKey()) cachedOwnVariants(key) else variantsForWatchKey(key)
         })
     }
 
@@ -936,8 +953,12 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** A guest of the room watching its film: pause / play, seeking and episodes are the host's. */
-    private fun partyGuest(): Boolean = Party.isGuest && Party.file?.let {
-        it.key == Party.playerHandlingFile || it.matches(watchProgress.currentWatchKey(), canonicalId)
+    private fun partyGuest(): Boolean = Party.isGuest && Party.file?.let { f ->
+        val wk = watchProgress.currentWatchKey()
+        f.key == Party.playerHandlingFile ||
+            f.matches(ui.activeVariantKey, canonicalId) ||
+            f.matches(wk, canonicalId) ||
+            cachedOwnVariants(wk).any { v -> f.matches(v.key, canonicalId) }
     } == true
     /** The host holds the pause (or the room waits for someone loading): a guest cannot lift it. */
     private fun partyPlayLocked(): Boolean = partyGuest() && Party.state.let { !it.playing || it.waiting }
@@ -1673,7 +1694,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val qv: String? = currentVariant?.let { if (it.quality.isNotBlank()) it.quality else it.label }
                 if (!qv.isNullOrBlank()) {
-                    val sp = getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+                    val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(watchProgress.currentWatchKey())
                     val newFk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(variantKey)
                     val mag = variantKey.substringBefore('|')

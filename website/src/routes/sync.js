@@ -36,6 +36,8 @@ router.get("/api/sync", requireLogin, apiLimiter, (req, res) => {
 router.post("/api/sync", requireLogin, apiLimiter, (req, res) => {
   const id = owner(req, res);
   if (!id) return;
+  if (req.body?.owner != null && req.body.owner !== id)
+    return res.status(409).json({ error: "Аккаунт синхронизации изменился." });
   const since = req.body?.since;
   const accepted = apply(id, req.body, Date.now(), requestMeta(req));
   res.set("Cache-Control", "no-store");

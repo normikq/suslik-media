@@ -40,8 +40,10 @@ router.post("/api/history/:tid/watched", ...write, parseTid, (req, res) => {
     || (magnetId != null && !/^\d{1,20}$/.test(String(magnetId)))
     || (title != null && (typeof title !== "string" || title.length > 300))) return badRequest(res);
   snapshot(req.tid, { name: title, kind: e != null ? "tv" : null });
+  const previous = history.get(req.user.id, req.tid);
+  const titleOnly = !completed && e == null && Boolean(previous?.manualTitleAt);
   const watched = history.markWatched(req.user.id, req.tid, { completed, s, e, cid, magnetId });
-  res.json({ ok: true, watched });
+  res.json({ ok: true, watched, progressReset: !completed && !titleOnly });
 });
 
 router.delete("/api/history/:tid", ...write, parseTid, (req, res) => {

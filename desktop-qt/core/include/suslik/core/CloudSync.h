@@ -12,11 +12,15 @@
 namespace suslik::core {
 
 class ApiClient;
+class Store;
 
 /// Хранилище приложения для WatchSync: Store "watch" ("magnetId|path" → "pos|len|at"), "player_ui" ("audio:m42",
 /// "spu:m42", "trackAt:m42"), "sync" (курсор).
 class DesktopSyncStore : public SyncStore {
 public:
+    void setUserId(const std::optional<QString> &id);
+    Store &accountStore(const QString &name) const;
+
     std::optional<WatchEntry> watch(const QString &key) override;
     void putWatch(const WatchEntry &e) override;
     qint64 trackAt(const QString &key) override;
@@ -26,6 +30,9 @@ public:
     QList<TrackEntry> allTracks() override;
     std::optional<QString> cursor() override;
     void setCursor(const std::optional<QString> &c) override;
+
+private:
+    QString m_scope;
 };
 
 class CloudSync : public QObject {
@@ -37,6 +44,7 @@ public:
     /// Пользователь сервера ("u_<id>" — вход через Discord).
     void setUserId(const std::optional<QString> &id);
     std::optional<QString> userId() const { return m_user; }
+    Store &accountStore(const QString &name) const { return m_store.accountStore(name); }
 
     /// Плеер сохранил прогресс (уже записан в "watch").
     void noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid = std::nullopt);
@@ -66,6 +74,7 @@ private:
     std::optional<QString> m_user;
     QHash<QString, QJsonObject> m_watchAnchors;
     QTimer m_timer;
+    quint64 m_accountGeneration = 0;
     qint64 m_lastPull = 0;
     qint64 m_lastPush = 0;
     bool m_kicked = true;

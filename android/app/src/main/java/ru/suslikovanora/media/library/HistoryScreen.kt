@@ -77,7 +77,7 @@ internal fun historyReleaseTarget(
         val matches = (listOf(item) + alternatives).asSequence().filter { it.m.ready }.flatMap { release ->
             val series = release.playable as? Playable.Series
             series?.seasons.orEmpty().asSequence()
-                .filter { season == null || it.season == season }
+                .filter { it.season == (season ?: 1) }
                 .flatMap { it.items.asSequence() }
                 .filter { it.episode == episode }
                 .map { release to it.file }
@@ -87,6 +87,28 @@ internal fun historyReleaseTarget(
     }
     // The server can return a fallback path from another season or episode.
     return item.m.files.firstOrNull { it.path == path }?.let { targetFor(item, it) }
+}
+
+internal data class HistoryPages(
+    val items: List<JSONObject>, val offset: Int, val hasMore: Boolean, val years: List<Int>
+)
+
+internal suspend fun loadHistoryPages(
+    start: Int, minimum: Int, fetch: suspend (offset: Int, limit: Int) -> JSONObject
+): HistoryPages {
+    val items = mutableListOf<JSONObject>()
+    var offset = start
+    var hasMore: Boolean
+    var years: List<Int>
+    do {
+        val response = fetch(offset, (minimum - offset).coerceIn(1, 100))
+        val page = response.objects("items")
+        items.addAll(page)
+        offset += page.size
+        hasMore = page.isNotEmpty() && response.optBoolean("hasMore")
+        years = response.years()
+    } while (hasMore && offset < minimum)
+    return HistoryPages(items, offset, hasMore, years)
 }
 
 private enum class HistoryFilter(val value: String, val label: String) {
@@ -122,20 +144,22 @@ internal fun HistoryScreen(
     LaunchedEffect(user, filter, query, year, reload, revision, more) {
         if (!eligible) return@LaunchedEffect
         val nextOffset = if (append) offset else 0
-        val limit = if (nextOffset == 0) offset.coerceIn(30, 100) else 30
+        val minimum = if (nextOffset == 0) offset.coerceAtLeast(30) else nextOffset + 30
         append = false
         loading = true
         error = null
         try {
             if (nextOffset == 0) delay(250)
             val yearParam = if (year > 0) "&year=$year" else ""
-            val response = Api.get("/api/history?filter=${filter.value}&q=${Uri.encode(query.trim())}&offset=$nextOffset&limit=$limit$yearParam")
-            val page = response.objects("items")
-            val items = page.mapNotNull(HistoryEntry::parse)
-            entries = if (nextOffset == 0) items else (entries + items).distinctBy { it.id }
-            offset = nextOffset + page.size
-            hasMore = page.isNotEmpty() && response.optBoolean("hasMore")
-            years = response.years()
+            val url = "/api/history?filter=${filter.value}&q=${Uri.encode(query.trim())}$yearParam"
+            val pages = loadHistoryPages(nextOffset, minimum) { start, limit ->
+                Api.get("$url&offset=$start&limit=$limit")
+            }
+            val items = pages.items.mapNotNull(HistoryEntry::parse)
+            entries = (if (nextOffset == 0) items else entries + items).distinctBy { it.id }
+            offset = pages.offset
+            hasMore = pages.hasMore
+            years = pages.years
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -1,5 +1,6 @@
 #include "LibraryPage.h"
 
+#include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
 
@@ -254,7 +255,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     QVariantMap t;
     t[S("id")] = m.id;
     t[S("title")] = m_lib->titleOf(item);
-    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries);
+    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries, m.id);
     const QString year = m_lib->yearOf(item);
     const QString type = m_lib->typeLabel(item);
     t[S("subtitle")] = year.isEmpty() ? type : year + S(" • ") + type;
@@ -489,7 +490,7 @@ void LibraryPage::rebuild() {
             const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
             auto &e = entry.map;
             e[S("poster")] = entry.collection && hero && !hero->poster.isEmpty()
-                ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, entry.target));
+                ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, entry.target), entry.collection ? 0 : item.m.id);
             e[S("backdrop")] = hero ? hero->backdrop : QString();
             e[S("logo")] = hero ? hero->logo : QString();
             e[S("overview")] = hero ? hero->overview : QString();
@@ -567,7 +568,7 @@ void LibraryPage::open(qint64 id) {
     }
     const auto vs = m_versionsOf.value(id);
     if (vs.size() > 1) {
-        auto &ui = core::Store::of(S("player_ui"));
+        auto &ui = m_lib->sync().accountStore(S("player_ui"));
         qint64 preferredId = -1;
         QString savedMag;
         for (const auto &v : vs) {
@@ -754,7 +755,7 @@ void LibraryPage::chooseVersion(qint64 id) {
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;
     const auto vs = m_lib->versionsOf(id, VersionGrouping::AllMovieEditions);
-    auto &ui = core::Store::of(S("player_ui"));
+    auto &ui = m_lib->sync().accountStore(S("player_ui"));
     const QString mag = QString::number(id);
     ui.put(S("vmagnet:m") + mag, mag);
     if (!vs.isEmpty()) {

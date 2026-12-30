@@ -225,7 +225,7 @@ QVariantMap DownloadsModel::fields(const QJsonObject &d) const {
     if (!item && !fallback.isEmpty()) item = &fallback.first();
     QString title = item ? m_library->titleOf(*item) : name;
     if (title.isEmpty()) title = name.isEmpty() ? tx(S("downloads.reading_name")) : name;
-    const QString poster = item ? m_library->posterPath(item->posterQueries) : QString();
+    const QString poster = item ? m_library->posterPath(item->posterQueries, item->m.id) : QString();
     const QString year = item ? m_library->yearOf(*item) : QString();
     const QString state = stateOf(d);
     const bool failed = state == S("failed") || state == S("noSeeds");

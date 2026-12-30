@@ -32,9 +32,10 @@ private slots:
         const QString path = QStringLiteral("/api/poster/img/w500/blade-runner.jpg");
         const QString title = QStringLiteral("Blade Runner 2049");
         LibraryItem item;
+        item.m.id = 42;
         item.m.name = title;
         item.posterQueries = {title};
-        Store::of(QStringLiteral("posters")).put(title.toLower(),
+        Store::of(QStringLiteral("posters")).put(posterCacheKey(title, item.m.id),
             QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|') + path);
 
         FakeServer server;
@@ -44,7 +45,7 @@ private slots:
         CloudSync sync(api);
         {
             Library library(api, sync);
-            QCOMPARE(library.posterPath(item.posterQueries), path);
+            QCOMPARE(library.posterPath(item.posterQueries, item.m.id), path);
             QVERIFY(library.yearOf(item).isEmpty());
             QTRY_COMPARE(library.yearOf(item), QStringLiteral("2017"));
         }
@@ -52,7 +53,7 @@ private slots:
         Store::resetForTests();
         {
             Library library(api, sync);
-            QCOMPARE(library.posterPath(item.posterQueries), path);
+            QCOMPARE(library.posterPath(item.posterQueries, item.m.id), path);
             QCOMPARE(library.yearOf(item), QStringLiteral("2017"));
         }
         Store::resetForTests();
@@ -169,7 +170,8 @@ private slots:
                     .arg(2020 + season));
         }
         const QString poster = QStringLiteral("/api/poster/img/w500/series.jpg");
-        Store::of(QStringLiteral("posters")).put(QStringLiteral("series"), stamp + poster + QStringLiteral("|2020"));
+        Store::of(QStringLiteral("posters")).put(posterCacheKey(QStringLiteral("Series"), 42),
+            stamp + poster + QStringLiteral("|2020"));
         FakeServer server;
         ApiClient api(server.base());
         CloudSync sync(api);

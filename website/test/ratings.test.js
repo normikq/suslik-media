@@ -35,9 +35,18 @@ test("ratings API validates scores and enforces Discord mutations and independen
     body: data === undefined ? undefined : JSON.stringify(data)
   });
   const tid = "tmdb:movie:700";
+  denied.role = "member";
+  const deniedToken = tokenFor(denied.id);
+  denied.role = "denied";
+  for (const route of ["/api/ratings/summary", "/api/ratings/me", "/api/ratings/title/" + tid])
+    assert.equal((await request(route, deniedToken)).status, 401);
   const token = tokenFor(visible.id);
   const other = tokenFor(hidden.id);
   const shared = tokenFor("shared");
+  assert.equal((await request("/api/sync", other, "POST", {
+    owner: visible.id, watch: [{ key: "700|Film.mkv", pos: 120_000, len: 6_000_000, at: Date.now() }]
+  })).status, 409);
+  assert.deepEqual((await (await request("/api/sync", other)).json()).watch, []);
   assert.equal((await request("/api/ratings/summary")).status, 401);
   assert.equal((await request("/api/ratings/" + tid, shared, "PUT", { score: 9 })).status, 403);
   assert.equal((await request("/api/history", shared, "DELETE")).status, 403);
