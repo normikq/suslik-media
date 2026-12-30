@@ -527,7 +527,6 @@ Sheet {
                             onClicked: m.toggleFavorite()
                         }
                     }
-                    // сборник: «Закрыть» внизу
                 }
             }
             Item { visible: titleRatings.visible; width: 1; height: 12 }
@@ -548,15 +547,6 @@ Sheet {
                 visible: m.standalone
                 text: Ui.tx("mine_tabs.find")
                 onClicked: { d.open = false; d.findRequested(m.heading) }
-            }
-            Item { visible: m.kind === 2; width: 1; height: 14 }
-            Btn {
-                id: closeBottom
-                visible: m.kind === 2
-                width: parent.width; height: 44; hoverUp: 1
-                onClicked: d.open = false
-                Rectangle { anchors.fill: parent; radius: 12; color: closeBottom.hovered ? "#1C2232" : "#141824"; border.color: closeBottom.hovered ? "#323B50" : "#242A3A" }
-                Text { anchors.centerIn: parent; text: Ui.tx("library.zakryt"); color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
             }
         }
     }

@@ -638,7 +638,11 @@ Column {
         onClosed: choices = []
         contentItem: ColumnLayout {
             spacing: 12
-            Label { text: Ui.tx("party.room_suggest"); font.pixelSize: 20; font.weight: Font.DemiBold }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: Ui.tx("party.room_suggest"); font.pixelSize: 20; font.weight: Font.DemiBold }
+                CloseCircle { onClicked: picker.close() }
+            }
             Controls.TextField {
                 id: search
                 Layout.fillWidth: true
@@ -671,7 +675,6 @@ Column {
                     }
                 }
             }
-            ActionButton { text: Ui.tx("party.room_close"); onClicked: picker.close() }
         }
     }
 }
