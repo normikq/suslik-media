@@ -1563,6 +1563,8 @@ test("Activity: вкладка «Мои загрузки» отображает 
   const initialDownloads = new Promise(resolve => { releaseDownloads = resolve; });
   let firstPoll = true;
   let activePoll;
+  let holdNextPoll = false;
+  let releaseStalePoll;
   const collection = {
     id: 303, name: "Dune Collection", statusCode: 4, files: [
       { name: "Dune.1984.mkv", path: "Dune.1984.mkv", size: 2_000_000_000 },
@@ -1602,14 +1604,25 @@ test("Activity: вкладка «Мои загрузки» отображает 
         firstPoll = false;
         await initialDownloads;
       }
-      return { ok: true, status: 200, json: async () => ({ downloads: downloadsData }) };
+      const snapshot = downloadsData.slice();
+      if (holdNextPoll) {
+        holdNextPoll = false;
+        await new Promise(resolve => { releaseStalePoll = resolve; });
+      }
+      return { ok: true, status: 200, json: async () => ({ downloads: snapshot }) };
     }
     if (u === "api/downloads/202/retry") return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
     if (u === "api/downloads/202/cancel") {
       downloadsData = downloadsData.filter(d => d.id !== 202);
       return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
     }
-    if (u.startsWith("api/search?")) return { ok: true, status: 200, json: async () => ({ results: [], providers: [] }) };
+    if (u.startsWith("api/search?")) return { ok: true, status: 200, json: async () => ({
+      results: [{ id: "replacement", title: "Matrix.1999.1080p.BDRip.mkv", provider: "Tracker", seeders: 20 }]
+    }) };
+    if (u === "api/search/add") {
+      downloadsData = downloadsData.map(d => d.id === 202 ? { ...d, statusCode: 1, seeders: 20 } : d);
+      return { ok: true, status: 200, json: async () => ({ id: 202, ready: false }) };
+    }
     if (u.includes("/rutracker/search")) return { ok: true, status: 200, json: async () => ({ ok: false, error: "no pc" }) };
     if (u.startsWith("api/poster?")) return { ok: true, status: 200, json: async () => ({ poster: null }) };
     return { ok: true, status: 200, json: async () => ({}) };
@@ -1696,8 +1709,25 @@ test("Activity: вкладка «Мои загрузки» отображает 
   await new Promise(r => setTimeout(r, 20));
   assert.ok(calls.some(c => c.url.startsWith("api/search?q=")), "«Найти другую раздачу» запускает поиск на трекерах");
 
+  holdNextPoll = true;
+  activePoll();
+  assert.equal(typeof releaseStalePoll, "function");
+  const addButton = appEl.querySelector(".hit").querySelectorAll("button")
+    .find(b => b.fullText().includes("Предложить"));
+  assert.ok(addButton);
+  addButton.click();
+  await new Promise(r => setImmediate(r));
+  assert.ok(calls.some(c => c.method === "POST" && c.url === "api/search/add"));
   appEl.querySelector('[data-section="downloads"]').click();
-  await new Promise(r => setTimeout(r, 20));
+  assert.equal(appEl.querySelectorAll(".dl-card")[0].classList.contains("problem"), false);
+  const oldPollCount = calls.filter(c => c.url === "api/downloads").length;
+  holdNextPoll = true;
+  releaseStalePoll();
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.filter(c => c.url === "api/downloads").length, oldPollCount + 1);
+  assert.equal(appEl.querySelectorAll(".dl-card")[0].classList.contains("problem"), false);
+  releaseStalePoll();
+  await new Promise(r => setImmediate(r));
   const cancelBtn = appEl.querySelectorAll(".dl-card")[0].querySelectorAll("button").find(b => b.fullText() === "Отменить");
   assert.ok(cancelBtn);
   cancelBtn.click();

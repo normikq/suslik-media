@@ -225,10 +225,10 @@ test("different films in a collection have independent title IDs", () => {
   send(uid, "501|" + first, 120_000, now, "m:collection");
   send(uid, "501|" + second, 150_000, now + 100, "m:collection");
   assert.equal(history.all(uid).length, 2);
-  const tid = titles.rawTid(first);
+  const tid = titles.rawTid(first, true);
   titles.linkAlias(tid, "tmdb:movie:501", now + 200);
   assert.equal(history.get(uid, "tmdb:movie:501").posMs, 120_000);
-  assert.equal(history.get(uid, titles.rawTid(second)).posMs, 150_000);
+  assert.equal(history.get(uid, titles.rawTid(second, true)).posMs, 150_000);
 });
 
 test("seeking near the end cannot complete an existing history entry without real viewing", () => {

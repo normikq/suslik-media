@@ -2510,11 +2510,13 @@
     function track(id, name) {
       id = Number(id);
       if (!S.room || !S.token || !(id > 0)) return;
+      if (pending) refreshAfterRequest = true;
       delete observed[id];
       delete finished[id];
       delete awaitingLibrary[id];
       delete cancelledIds[id];
       delete legacyRepoll[id];
+      snapshot = snapshot.filter(function (d) { return Number(d && d.id) !== id; });
       var hint = usableDownloadName(name);
       if (hint) titleHints[id] = hint;
       recent[id] = { download: { id: id, statusCode: 0 }, expiresAt: Date.now() + 120000 };

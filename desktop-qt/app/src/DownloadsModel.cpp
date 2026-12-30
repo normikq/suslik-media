@@ -39,6 +39,13 @@ QString stateOf(const QJsonObject &d) {
         return S("searching");
     return S(code == 1 ? "active" : "queued");
 }
+void removeFromSnapshot(QJsonArray &snapshot, qint64 id) {
+    const auto row = std::find_if(snapshot.begin(), snapshot.end(), [id](const QJsonValue &value) {
+        return value.toObject().value(S("id")).toInteger() == id;
+    });
+    if (row != snapshot.end()) snapshot.erase(row);
+}
+
 } // namespace
 
 DownloadsModel::DownloadsModel(QObject *parent) : QAbstractListModel(parent) {
@@ -285,11 +292,13 @@ void DownloadsModel::syncLegacy() {
 
 void DownloadsModel::track(qint64 id, const QString &name) {
     if (!m_library || m_library->authenticated() != 1 || id <= 0) return;
+    if (m_pending) m_refreshAfterRequest = true;
     m_observed.remove(id);
     m_finished.remove(id);
     m_awaitingLibrary.remove(id);
     m_cancelledIds.remove(id);
     m_legacyRepoll.remove(id);
+    removeFromSnapshot(m_snapshot, id);
     if (const auto title = usableName(name); !title.isEmpty()) m_titleHints.insert(id, title);
     const QJsonObject queued{{S("id"), id}, {S("statusCode"), 0}};
     m_recent.insert(id, {queued, QDeadlineTimer(120000)});
@@ -533,11 +542,7 @@ void DownloadsModel::change(qint64 id, bool retrying) {
                 self->m_recent.remove(id);
                 self->m_observed.remove(id);
                 self->m_awaitingLibrary.remove(id);
-                for (qsizetype i = 0; i < self->m_snapshot.size(); ++i) {
-                    if (self->m_snapshot.at(i).toObject().value(S("id")).toInteger() != id) continue;
-                    self->m_snapshot.removeAt(i);
-                    break;
-                }
+                removeFromSnapshot(self->m_snapshot, id);
                 emit self->m_library->magnetRemoved(id);
                 self->renderRows();
             } else {

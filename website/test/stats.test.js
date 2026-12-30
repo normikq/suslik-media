@@ -971,7 +971,7 @@ test("постер части сборника привязывает raw-иде
 
   // Клиентский запрос по очищенному названию без префикса "01." тоже находит часть сборника.
   const cleanedIdentity = posterIdentity("Recap Trilogy One (1999)", { magnetId: 9203 });
-  assert.equal(cleanedIdentity.rawKey, stats.rawTid(part1));
+  assert.equal(cleanedIdentity.rawKey, stats.rawTid(part1, true));
 
   t.mock.method(axios, "get", async url => {
     if (url.includes("/search/")) {
@@ -1000,13 +1000,60 @@ test("постер части сборника привязывает raw-иде
 
   const poster = await searchPoster(part1, { collectionPart: true, magnetId: 9203 });
   assert.equal(poster.title, "Трилогия 1");
-  assert.equal(stats.resolveTid(stats.rawTid(part1)), "tmdb:movie:92031");
+  assert.equal(stats.resolveTid(stats.rawTid(part1, true)), "tmdb:movie:92031");
 
   const watched = events().filter(event => event.type === "watch" && event.uid === uid);
   const summary = recap.aggregate(watched, uid, 2027);
   assert.equal(summary.titles[0].tid, "tmdb:movie:92031");
   assert.equal(summary.titles[0].runtimeMin, 136);
   assert.deepEqual(summary.genres.map(g => g.key), ["фантастика"]);
+});
+
+test("постеры одноимённых фильмов из разных сборников привязываются по году", async t => {
+  const axios = require("axios");
+  const { treeCache } = require("../src/services/alldebrid");
+  const { watchIdentity, roomFileTid, libraryLocations } = require("../src/services/watch-titles");
+  const originals = [
+    { magnet: 9211, year: 1984, tmdb: 92111 },
+    { magnet: 9212, year: 2021, tmdb: 92112 }
+  ];
+  const filename = year => `Recap.Remake.${year}.mkv`;
+  for (const { magnet, year } of originals) {
+    treeCache.set(magnet, [filename(year), `Recap.Sequel.${year + 2}.mkv`]
+      .map(path => ({ path, size: 2_000_000_000 })));
+  }
+  t.after(() => originals.forEach(({ magnet }) => treeCache.delete(magnet)));
+  t.mock.method(axios, "get", async url => {
+    if (url.includes("/search/")) {
+      return { data: { results: originals.map(({ year, tmdb }) => ({
+        id: tmdb, media_type: "movie", title: "Recap Remake", original_title: "Recap Remake",
+        release_date: `${year}-12-01`, poster_path: `/${year}.jpg`
+      })) } };
+    }
+    return { data: url.endsWith("/translations") ? { translations: [] } : {} };
+  });
+
+  const keys = originals.map(({ magnet, year }) => `${magnet}|${filename(year)}`);
+  assert.notEqual(watchIdentity(keys[0]).tid, watchIdentity(keys[1]).tid);
+  for (const { magnet, year } of originals) {
+    const poster = await searchPoster(filename(year), { collectionPart: true, magnetId: magnet, hero: year === 2021 });
+    assert.equal(poster.year, String(year));
+  }
+  originals.forEach(({ tmdb }, i) => {
+    const expected = `tmdb:movie:${tmdb}`;
+    assert.equal(stats.resolveTid(watchIdentity(keys[i]).tid), expected);
+    assert.equal(roomFileTid({ key: keys[i] }), expected);
+  });
+  const undated = stats.rawTid("Recap Remake");
+  assert.equal(stats.resolveTid(undated), undated);
+
+  const magnets = originals.map(({ magnet }) => ({
+    id: magnet, name: "Recap Collection", statusCode: 4, files: treeCache.get(magnet)
+  }));
+  t.mock.method(require("../src/services/library"), "getCachedLibrary", async () => ({ data: { magnets } }));
+  const locate = await libraryLocations();
+  assert.equal(locate(undated, `9999|${filename(2021)}`).magnetId, 9212);
+  assert.equal(locate("tmdb:movie:92111", keys[0]).targetPath, filename(1984));
 });
 
 test("hero-запрос для уже привязанного тайтла обогащает runtime и жанры в titles.items", async t => {

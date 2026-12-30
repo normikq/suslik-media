@@ -61,6 +61,47 @@ private slots:
         QCOMPARE(requests, 1);
     }
 
+    void newSubmissionDiscardsAnOlderSnapshot() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        int requests = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads") {
+                if (++requests <= 2)
+                    return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":501,"name":"Film.mkv","statusCode":15}]})"), requests == 1 ? 0 : 350};
+                return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":501,"name":"Film.mkv","statusCode":1}]})"), 350};
+            }
+            if (req.path == "/api/library") return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        const auto state = [&] {
+            return downloads.data(downloads.index(0), Qt::UserRole + 1).toMap().value("state").toString();
+        };
+        QTRY_COMPARE(state(), "noSeeds"_L1);
+        downloads.refresh();
+        QTRY_COMPARE(requests, 2);
+        downloads.track(501, "Film.mkv"_L1);
+        QCOMPARE(state(), "queued"_L1);
+        QTRY_COMPARE_WITH_TIMEOUT(requests, 3, 2000);
+        QCOMPARE(state(), "queued"_L1);
+        QTRY_COMPARE(state(), "active"_L1);
+    }
+
     void finishedDownloadLeavesQueueAndAppearsInLibrary() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
