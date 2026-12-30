@@ -256,7 +256,8 @@ button { font: inherit; color: inherit; }
 .search:focus-within { border-color: var(--glass-edge-hover); }
 .search input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--text); font: inherit; padding: 12px 0; }
 .tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 21px 15px; }
-.tile { position: relative; min-width: 0; }
+.tiles-sentinel { grid-column: 1 / -1; height: 1px; pointer-events: none; }
+.tile { position: relative; min-width: 0; contain: layout style; }
 .tile-open { width: 100%; cursor: pointer; border: 0; background: none; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 8px; }
 .tile .poster { position: relative; width: 100%; aspect-ratio: 4 / 5; border-radius: 14px; background: var(--film) center / cover no-repeat; border: 1px solid var(--glass-edge); overflow: hidden; transition: transform 0.25s var(--ease), border-color 0.25s var(--ease); display: flex; align-items: flex-end; }
 .tile:hover .poster { transform: translateY(-3px); border-color: var(--glass-edge-hover); }

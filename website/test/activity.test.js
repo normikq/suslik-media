@@ -17,7 +17,8 @@ const assert = require("node:assert/strict");
 const { findOrCreateUser } = require("../src/services/users");
 const rooms = require("../src/services/rooms");
 const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../src/services/activity");
-const { parseCustomId, catalogTiles } = require("../public/activity/activity");
+const vm = require("vm");
+const { parseCustomId, catalogKeys, catalogTiles, libraryRoomSig } = require("../public/activity/activity");
 const model = require("../public/activity/model");
 
 function release(id, baseTitle, name, kind = "movie", flags = {}) {
@@ -933,4 +934,409 @@ test("Activity stops sending watch activity as soon as a viewer is denied", asyn
     await reader.cancel();
     rooms.closeRoom(room.id, host);
   }
+});
+
+test("Activity perf: catalogTiles совпадает с model.groupVersions.shown, включая спец-имена прототипа", () => {
+  const releases = [
+    release(1, "constructor", "constructor.2020.1080p"),
+    release(2, "constructor", "constructor.2020.2160p", "movie", { favorite: true }),
+    release(3, "toString", "toString.S01"),
+    release(4, "toString", "toString.S02"),
+    release(5, "__proto__", "__proto__.2021"),
+    release(6, " ", "EmptyTitle.2021"),
+    release(7, "Broken", "Broken", "none"),
+    release(8, "NotReady", "NotReady.2022", "movie", { ready: false }),
+    release(9, "Matrix", "Matrix.1999.1080p"),
+    release(10, "Матрица", "Матрица.1999.2160p")
+  ];
+  const posterOf = it => (it.m.id === 9 || it.m.id === 10) ? "/api/poster/img/matrix.jpg" : null;
+  const cmp = (a, b) => a.m.id - b.m.id;
+  const expected = model.groupVersions(
+    releases.slice().sort((a, b) => Number(b.m.favorite) - Number(a.m.favorite) || cmp(a, b)),
+    posterOf,
+    catalogKeys
+  ).shown.map(it => it.m.id);
+  const actual = catalogTiles(releases, posterOf, () => true, cmp).map(it => it.m.id);
+  assert.deepEqual(actual, expected);
+});
+
+test("Activity perf: libraryRoomSig игнорирует фоновые обновления комнаты, но реагирует на ведущего, опрос и кандидатов", () => {
+  const base = {
+    id: "123456",
+    host_id: "u_1",
+    poll: null,
+    spin: null,
+    candidates: [{ key: "1|a.mkv" }],
+    state: { playing: true, pos: 10, waiting: false },
+    members: [{ id: "u_1", name: "A", buffering: false }],
+    watchers: [{ id: "u_1", name: "A" }],
+    watch_activity: { current: null, candidates: [] },
+    host_duration_ms: 3600000,
+    file: { key: "1|a.mkv", name: "A" }
+  };
+  const sig = libraryRoomSig(base);
+  assert.equal(libraryRoomSig({
+    ...base,
+    state: { playing: false, pos: 99, waiting: true },
+    members: [{ id: "u_1", name: "A", buffering: true }],
+    watchers: [{ id: "u_1", name: "A" }, { id: "u_2", name: "B" }],
+    watch_activity: { current: { key: "1|a.mkv", viewers: [] }, candidates: [] },
+    host_duration_ms: 7200000
+  }), sig, "фоновые изменения плеера и участников не должны перестраивать медиатеку");
+
+  assert.notEqual(libraryRoomSig({ ...base, host_id: "u_2" }), sig, "смена ведущего должна обновлять плитки");
+  assert.notEqual(libraryRoomSig({ ...base, poll: { ends_at: 1 } }), sig, "старт голосования должен обновлять вкладку");
+  assert.notEqual(libraryRoomSig({ ...base, spin: { key: "1|a.mkv" } }), sig, "старт рулетки должен обновлять вкладку");
+  assert.notEqual(libraryRoomSig({ ...base, candidates: [{ key: "1|a.mkv" }, { key: "2|b.mkv" }] }), sig, "новый кандидат должен обновлять бейдж");
+  assert.notEqual(libraryRoomSig({ ...base, id: "654321" }), sig, "смена кода комнаты должна обновлять шапку");
+});
+
+test("Activity perf: порционный рендер, ленивые постеры, кеш SVG и пропуск лишних перерисовок на вкладках медиатеки", async t => {
+  class FakeClassList {
+    constructor(el) { this.el = el; }
+    _set() { return new Set((this.el.className || "").split(/\s+/).filter(Boolean)); }
+    add(...cls) { const s = this._set(); cls.forEach(c => s.add(c)); this.el.className = [...s].join(" "); }
+    remove(...cls) { const s = this._set(); cls.forEach(c => s.delete(c)); this.el.className = [...s].join(" "); }
+    contains(c) { return this._set().has(c); }
+  }
+
+  let svgInnerHtmlWrites = 0;
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.attrs = Object.create(null);
+      this.dataset = Object.create(null);
+      this.listeners = Object.create(null);
+      this.style = {};
+      this.className = "";
+      this.id = "";
+      this.value = "";
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.hidden = false;
+      this.classList = new FakeClassList(this);
+      this._text = "";
+      this._innerHTML = "";
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur) { if (cur === doc.body) return true; cur = cur.parentNode; }
+      return false;
+    }
+    get textContent() { return this._text; }
+    set textContent(v) { this._text = String(v == null ? "" : v); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) {
+      if (this.className === "ico") svgInnerHtmlWrites++;
+      this._innerHTML = String(v == null ? "" : v);
+    }
+    setAttribute(k, v) {
+      const val = String(v);
+      this.attrs[k] = val;
+      if (k === "id") this.id = val;
+      if (k === "class") this.className = val;
+      if (k === "value") this.value = val;
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[camel] = val;
+      }
+    }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+    click() {
+      for (const fn of (this.listeners.click || [])) fn({ target: this, currentTarget: this, preventDefault() {} });
+    }
+    appendChild(node) {
+      if (!node) return node;
+      if (node.tagName === "#FRAGMENT") {
+        for (const c of node.children.slice()) this.appendChild(c);
+        return node;
+      }
+      if (node.parentNode) node.remove();
+      node.parentNode = this;
+      this.children.push(node);
+      return node;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i >= 0) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const p = this.parentNode, i = p.children.indexOf(this);
+      this.parentNode = null;
+      if (node.parentNode) node.remove();
+      node.parentNode = p;
+      p.children[i] = node;
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      for (const n of nodes) if (n) this.appendChild(n);
+    }
+    cloneNode() {
+      const copy = new FakeElement(this.tagName);
+      copy.className = this.className;
+      copy.id = this.id;
+      copy._text = this._text;
+      copy._innerHTML = this._innerHTML; // прямое копирование, без вызова сеттера innerHTML
+      Object.assign(copy.attrs, this.attrs);
+      Object.assign(copy.dataset, this.dataset);
+      return copy;
+    }
+    focus() { doc.activeElement = this; }
+    setSelectionRange() {}
+    matches() { return false; }
+    _walk(pred, out = []) {
+      for (const c of this.children) {
+        if (pred(c)) out.push(c);
+        c._walk(pred, out);
+      }
+      return out;
+    }
+    querySelectorAll(sel) {
+      if (sel === ".tile") return this._walk(c => c.classList.contains("tile"));
+      if (sel === ".tiles") return this._walk(c => c.classList.contains("tiles"));
+      if (sel === ".tiles-sentinel") return this._walk(c => c.classList.contains("tiles-sentinel"));
+      if (sel === ".poster") return this._walk(c => c.classList.contains("poster"));
+      if (sel === ".tabs .tab.on") return this._walk(c => c.classList.contains("tab") && c.classList.contains("on"));
+      if (sel === ".sheet") return this._walk(c => c.classList.contains("sheet"));
+      if (sel === ".scrim") return this._walk(c => c.classList.contains("scrim"));
+      if (sel.startsWith('[data-section="')) {
+        const name = sel.slice(15, -2);
+        return this._walk(c => c.dataset.section === name);
+      }
+      return [];
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const appEl = new FakeElement("div");
+  appEl.id = "app";
+  const toastEl = new FakeElement("div");
+  toastEl.id = "toast";
+  const bootLineEl = new FakeElement("div");
+  bootLineEl.id = "boot-line";
+  const bodyEl = new FakeElement("body");
+  bodyEl.appendChild(appEl);
+  bodyEl.appendChild(toastEl);
+  appEl.appendChild(bootLineEl);
+
+  const doc = {
+    body: bodyEl,
+    activeElement: null,
+    createElement: tag => new FakeElement(tag),
+    createTextNode: text => { const el = new FakeElement("#TEXT"); el._text = String(text); return el; },
+    createDocumentFragment: () => new FakeElement("#FRAGMENT"),
+    getElementById: id => bodyEl._walk(c => c.id === id)[0] || null,
+    querySelector: sel => bodyEl.querySelector(sel),
+    addEventListener() {}
+  };
+
+  const observers = [];
+  class FakeIntersectionObserver {
+    constructor(cb, opts) {
+      this.cb = cb;
+      this.opts = opts;
+      this.targets = new Set();
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(el) { this.targets.add(el); }
+    unobserve(el) { this.targets.delete(el); }
+    disconnect() { this.targets.clear(); this.disconnected = true; }
+    trigger(el) { this.cb([{ target: el, isIntersecting: true }]); }
+  }
+
+  const timers = new Set();
+  const intervals = new Set();
+  t.after(() => {
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  });
+
+  const magnets = Array.from({ length: 85 }, (_, i) => ({
+    id: i + 1,
+    name: `Movie ${i + 1} (${2000 + (i % 25)}) 1080p`,
+    status: "Ready",
+    statusCode: 4,
+    size: 2_000_000_000,
+    downloaded: 2_000_000_000,
+    mine: i < 40,
+    favorite: false,
+    files: [{ name: `Movie.${i + 1}.mkv`, path: `Movie.${i + 1}.mkv`, size: 2_000_000_000 }]
+  }));
+
+  let posterApiCalls = 0;
+  let roomData = {
+    id: "123456",
+    host_id: "u_1",
+    host_name: "Host",
+    host_duration_ms: 3600000,
+    file: null,
+    state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
+    members: [],
+    watchers: [{ id: "u_1", name: "Host", avatar: null }],
+    candidates: [],
+    poll: null,
+    spin: null
+  };
+
+  let pushSse = null;
+  const fakeFetch = async (url, opts) => {
+    const u = String(url);
+    if (u.startsWith("activity/ru.json")) return { ok: true, status: 200, json: async () => ({}) };
+    if (u.startsWith("api/activity/config")) return { ok: true, status: 200, json: async () => ({ client_id: "123", enabled: true }) };
+    if (u.startsWith("api/auth/discord/activity")) {
+      return { ok: true, status: 200, json: async () => ({ token: "tok", user: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.startsWith("api/activity/room") && !u.includes("/events")) {
+      return { ok: true, status: 200, json: async () => ({ room: roomData, server_time: Date.now(), me: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.includes("/events")) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              read() {
+                return new Promise(resolve => {
+                  pushSse = obj => resolve({ done: false, value: new TextEncoder().encode(`data:${JSON.stringify(obj)}\n\n`) });
+                });
+              }
+            };
+          }
+        }
+      };
+    }
+    if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
+    if (u.startsWith("api/library")) return { ok: true, status: 200, json: async () => ({ magnets }) };
+    if (u.startsWith("api/poster/img/")) return { ok: true, status: 200, blob: async () => ({ size: 10 }) };
+    if (u.startsWith("api/poster?")) {
+      const n = ++posterApiCalls;
+      return { ok: true, status: 200, json: async () => ({ poster: `/api/poster/img/${n}.jpg`, rating: 7.5 }) };
+    }
+    if (u.startsWith("api/shelf")) {
+      const body = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, ids: body.ids }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+    Intl,
+    TextDecoder,
+    AbortController,
+    encodeURIComponent,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    IntersectionObserver: FakeIntersectionObserver,
+    fetch: fakeFetch,
+    document: doc,
+    requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
+    setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms) => { const id = setInterval(fn, Math.max(ms || 1000, 10000)); intervals.add(id); return id; },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    scrollTo() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.SM = { model, searchcore: {} };
+  sandbox.SMDiscord = {
+    inDiscord: true,
+    info: { channelId: "111", customId: "" },
+    start: async () => {},
+    authorize: async () => ({ code: "c" }),
+    authenticate: async () => {},
+    setActivity: async () => {},
+    subscribe: async () => {},
+    onClose() {}
+  };
+  sandbox.SMRecap = {
+    create: () => ({
+      refreshLabels() {},
+      addEntry: el => el,
+      settingsButton: () => new FakeElement("button"),
+      setSession() {}
+    }),
+    headers: () => ({})
+  };
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "activity.js" });
+
+  // Ждём завершения асинхронного boot() + loadLibrary()
+  for (let i = 0; i < 20 && !appEl.querySelector('[data-section="library"]'); i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const libTab = appEl.querySelector('[data-section="library"]');
+  assert.ok(libTab, "вкладка «Поиск» должна отрендериться после запуска");
+
+  // 1. Переключение на «Поиск»: рендерится первая порция (30 из 85), а не все 85 сразу
+  const posterObserver = observers[0];
+  libTab.click();
+  assert.equal(appEl.querySelectorAll(".tile").length, 30, "при переключении на Поиск рендерится только первая порция (30 плиток)");
+  const sentinel = appEl.querySelector(".tiles-sentinel");
+  assert.ok(sentinel, "должен быть маркер догрузки .tiles-sentinel");
+  assert.equal(posterObserver.targets.size >= 30, true, "постеры плиток ставятся в IntersectionObserver, а не грузятся разом");
+
+  // 2. Кеш SVG-иконок: на 30 плиток с 2-3 иконками каждая innerHTML не растёт линейно
+  const svgWritesAfter30 = svgInnerHtmlWrites;
+  const gridObserver = observers[observers.length - 1];
+  gridObserver.trigger(sentinel);
+  assert.equal(appEl.querySelectorAll(".tile").length, 60, "после прокрутки до маркера догружаются следующие 30 плиток");
+  assert.equal(svgInnerHtmlWrites, svgWritesAfter30, "повторный рендер плиток клонирует SVG-шаблоны без innerHTML");
+
+  gridObserver.trigger(sentinel);
+  assert.equal(appEl.querySelectorAll(".tile").length, 85, "последняя порция догружает оставшиеся плитки");
+  assert.equal(appEl.querySelector(".tiles-sentinel"), null, "маркер удаляется после полной загрузки списка");
+  assert.equal(gridObserver.disconnected, true, "наблюдатель отключается после полной загрузки");
+
+  // 3. Переключение на «Моя медиатека»: снова порция 30 из 40
+  appEl.querySelector('[data-section="mine"]').click();
+  const mineGridBefore = appEl.querySelector(".tiles");
+  assert.equal(appEl.querySelectorAll(".tile").length, 30, "в Моей медиатеке сначала рендерится 30 из 40 плиток");
+  const mineObserver = observers[observers.length - 1];
+
+  // 4. Фоновое событие комнаты (state_changed / watch_activity) НЕ перестраивает сетку медиатеки
+  assert.ok(pushSse, "SSE поток должен быть открыт");
+  roomData = { ...roomData, state: { ...roomData.state, playing: true, pos: 42 } };
+  pushSse({ event: "state_changed", data: roomData });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(appEl.querySelector(".tiles"), mineGridBefore, "state_changed не должен перестраивать DOM-сетку на вкладке медиатеки");
+
+  pushSse({ event: "watch_activity", data: { current: null, candidates: [] } });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(appEl.querySelector(".tiles"), mineGridBefore, "watch_activity не должен перестраивать DOM-сетку на вкладке медиатеки");
+
+  // 5. Важное событие (смена ведущего) ОБЯЗАНО перерисовать вкладку
+  roomData = { ...roomData, host_id: "u_2" };
+  pushSse({ event: "state_changed", data: roomData });
+  await new Promise(r => setTimeout(r, 15));
+  assert.notEqual(appEl.querySelector(".tiles"), mineGridBefore, "смена ведущего должна перерисовывать плитки");
+  assert.equal(mineObserver.disconnected, true, "предыдущий IntersectionObserver сетки отключается при перерисовке");
+
+  // 6. Догрузка оставшихся 10 плиток в Моей медиатеке
+  const mineObserver2 = observers[observers.length - 1];
+  mineObserver2.trigger(appEl.querySelector(".tiles-sentinel"));
+  assert.equal(appEl.querySelectorAll(".tile").length, 40, "все 40 плиток Моей медиатеки догружаются по скроллу");
 });

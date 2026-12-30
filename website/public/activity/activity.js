@@ -50,13 +50,35 @@
   function catalogTiles(items, posterOf, accept, compare) {
     var list = items.filter(accept);
     list.sort(function (a, b) { return Number(b.m.favorite) - Number(a.m.favorite) || compare(a, b); });
-    return model.groupVersions(list, posterOf, catalogKeys).shown;
+    var byKey = Object.create(null), shown = [];
+    for (var idx = 0; idx < list.length; idx++) {
+      var it = list[idx];
+      if (it.playable.kind === 'none' || !it.m.ready || !it.baseTitle.trim()) { shown.push(it); continue; }
+      var poster = posterOf ? posterOf(it) : null;
+      var keys = catalogKeys(it, poster);
+      var exists = false;
+      for (var i = 0; i < keys.length; i++) if (byKey[keys[i]]) { exists = true; break; }
+      if (!exists) shown.push(it);
+      for (var j = 0; j < keys.length; j++) if (!byKey[keys[j]]) byKey[keys[j]] = true;
+    }
+    return shown;
+  }
+
+  function libraryRoomSig(r) {
+    if (!r) return '';
+    return [r.id, r.host_id, r.poll ? 1 : 0, r.spin ? 1 : 0,
+      (r.candidates || []).map(function (c) { return c.key; }).join('\n')].join('\0');
   }
 
   var model;
   if (typeof module !== 'undefined' && module.exports) {
     model = require('./model');
-    module.exports = { parseCustomId: parseCustomId, catalogTiles: catalogTiles };
+    module.exports = {
+      parseCustomId: parseCustomId,
+      catalogKeys: catalogKeys,
+      catalogTiles: catalogTiles,
+      libraryRoomSig: libraryRoomSig
+    };
     return;
   }
 
@@ -132,11 +154,16 @@
     sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/>',
     mute: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>'
   };
+  var iconCache = Object.create(null);
   function icon(name) {
-    var s = document.createElement('span');
-    s.className = 'ico';
-    s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
-    return s;
+    var tpl = iconCache[name];
+    if (!tpl) {
+      tpl = document.createElement('span');
+      tpl.className = 'ico';
+      tpl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
+      iconCache[name] = tpl;
+    }
+    return tpl.cloneNode(true);
   }
 
   var recapLocale = {};
@@ -341,6 +368,7 @@
     S.shown = catalog.shown;
     S.catalogGroups = versionsById(catalog.versions);
     S.playbackGroups = versionsById(model.groupVersions(S.items, posters.pathOf).versions);
+    invalidateLibraryCache();
   }
   function titleOf(it) { return model.tileTitle(it, function (q) { return posters.title(it, q); }); }
 
@@ -495,12 +523,17 @@
       if (job.path) return blobOf(job.path);
       return hitFor(job.it, 0).then(function (q) { return q ? blobOf(known[queryKey(job.it, q)].p) : null; });
     }
-    // Не больше 200 картинок в памяти: дольше всех не нужные освобождаются (как у ТВ)
-    var order = [], LIMIT = 200;
+    // Не больше 300 картинок в памяти (LRU): давно не использованные освобождаются
+    var order = [], LIMIT = 300;
+    function touch(key) {
+      var idx = order.indexOf(key);
+      if (idx >= 0) order.splice(idx, 1);
+      order.push(key);
+    }
     function remember(key, u) {
       urls[key] = u;
       if (!u) return;
-      if (order.indexOf(key) < 0) order.push(key);
+      touch(key);
       while (order.length > LIMIT) { var old = order.shift(); if (urls[old]) URL.revokeObjectURL(urls[old]); delete urls[old]; }
     }
     function done(key, u, failed) {
@@ -524,7 +557,10 @@
     function live(w) { return !w.el || w.el.isConnected; }
     function stale(w) { return !live(w) && Date.now() - w.at > 1000; }
     function enqueue(job, cb, el) {
-      if (urls[job.key] !== undefined) { if (urls[job.key]) cb(urls[job.key]); return; }
+      if (urls[job.key] !== undefined) {
+        if (urls[job.key]) { touch(job.key); cb(urls[job.key]); }
+        return;
+      }
       var w = { cb: cb, el: el || null, at: Date.now() };
       if (waits[job.key]) { waits[job.key] = waits[job.key].filter(function (x) { return !stale(x); }); waits[job.key].push(w); return; }
       waits[job.key] = [w];
@@ -585,12 +621,32 @@
     return { pathOf: pathOf, want: want, img: img, title: title, meta: meta, classify: classify, pendingMeta: pendingMeta, details: details };
   })();
 
-  function posterInto(el, it, asBg) {
-    if (!it) return;
+  var posterObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (!entry.isIntersecting) return;
+      var el = entry.target, job = el._posterJob;
+      posterObserver.unobserve(el);
+      if (!job) return;
+      delete el._posterJob;
+      applyPoster(el, job.it, job.asBg);
+    });
+  }, { rootMargin: '320px 320px' }) : null;
+
+  function applyPoster(el, it, asBg) {
     posters.want(it, function (u) {
       el.style.backgroundImage = 'url("' + u + '")';
       if (!asBg) el.classList.add('has-image');
     }, el);
+  }
+
+  function posterInto(el, it, asBg, lazy) {
+    if (!it) return;
+    if (lazy && posterObserver) {
+      el._posterJob = { it: it, asBg: !!asBg };
+      posterObserver.observe(el);
+      return;
+    }
+    applyPoster(el, it, asBg);
   }
 
   // ---- статус в Discord («Смотрит …» в профиле и в голосовом канале): SET_ACTIVITY ----
@@ -759,19 +815,36 @@
     try { localStorage.setItem('sm.act.mineLib', JSON.stringify(S.mineLib)); } catch (e) { /* без хранилища */ }
     render();
   }
+  var ruCollator = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('ru') : null;
+  var libVersion = 0, libCache = { all: null, mine: null };
+  function invalidateLibraryCache() {
+    libVersion++;
+    libCache.all = null;
+    libCache.mine = null;
+  }
   /** Плитки библиотеки после поиска, категории и сортировки. */
   function libraryList(mineOnly) {
     var q = (mineOnly ? S.mineQuery : S.query).trim(),
         cat = mineOnly ? S.mineLib.cat : S.lib.cat,
         sort = mineOnly ? S.mineLib.sort : S.lib.sort;
-    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru'); }
+    var slot = mineOnly ? 'mine' : 'all';
+    var cached = libCache[slot];
+    if (cached && cached.ver === libVersion && cached.q === q && cached.cat === cat && cached.sort === sort) {
+      return cached.list;
+    }
+    var cmp = sort === 'name' ? function (a, b) {
+          var ta = titleOf(a), tb = titleOf(b);
+          return ruCollator ? ruCollator.compare(ta, tb) : ta.localeCompare(tb, 'ru');
+        }
       : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a); }
       : sort === 'rating' ? function (a, b) { return ratingOf(b) - ratingOf(a); }
       : function () { return 0; };
-    return catalogTiles(S.items, posters.pathOf, function (it) {
+    var list = catalogTiles(S.items, posters.pathOf, function (it) {
       return (!mineOnly || it.m.mine) && (!q || model.matchesLibrarySearch(it, titleOf(it), q)) &&
         (cat === 'all' || categoryOf(it) === cat);
     }, cmp);
+    libCache[slot] = { ver: libVersion, q: q, cat: cat, sort: sort, list: list };
+    return list;
   }
   /** Сведения TMDB нужны всей медиатеке (категории, рейтинг): спрашиваем в фоне, по готовности — перерисовка. */
   function classifyLibrary() {
@@ -941,7 +1014,10 @@
         render();
         break;
       case 'watch_activity':
-        if (S.room) { S.room.watch_activity = msg.data; render(); }
+        if (S.room) {
+          S.room.watch_activity = msg.data;
+          if ((S.tab !== 'library' && S.tab !== 'mine') || S.sheet) render();
+        }
         break;
       case 'activity_changed': {
         var d = msg.data || {}, wasPoll = !!(S.room && S.room.poll), wasSpin = !!(S.room && S.room.spin);
@@ -968,11 +1044,21 @@
 
   function setRoom(room) {
     if (!room || !room.id) return;
-    var prevKey = S.room && S.room.file ? S.room.file.key : null;
+    var prevRoom = S.room;
+    var prevKey = prevRoom && prevRoom.file ? prevRoom.file.key : null;
     if (room.state && room.state.server_time) noteServerTime(room.state.server_time);
     S.room = room;
     var key = room.file ? room.file.key : null;
-    if (key && key !== prevKey && prevKey !== null && (S.tab === 'library' || S.tab === 'mine') && !isHost()) S.tab = 'now';
+    var switched = false;
+    if (key && key !== prevKey && prevKey !== null && (S.tab === 'library' || S.tab === 'mine') && !isHost()) {
+      S.tab = 'now';
+      switched = true;
+    }
+    if (!switched && prevRoom && !S.sheet && (S.tab === 'library' || S.tab === 'mine') &&
+        libraryRoomSig(prevRoom) === libraryRoomSig(room)) {
+      presence.update();
+      return;
+    }
     render();
   }
 
@@ -1034,6 +1120,7 @@
   /** Этот фильм (любой его релиз) уже в списке предложений? Сериалы — по файлу: у каждой серии свой вариант. */
   function inCandidates(it, key) {
     var cands = S.room.candidates || [];
+    if (!cands.length) return false;
     if (!isMovie(it)) return cands.some(function (c) { return c.key === key; });
     var ids = {}, cid = canonicalOf(it);
     groupOf(it).forEach(function (v) { ids[v.m.id] = true; });
@@ -1129,6 +1216,7 @@
   };
 
   function render() {
+    clearGridObservers();
     syncReel();
     if (!S.room) { if (S.closed) renderClosed(); return; }
     var activeTab = app.querySelector('.tabs .tab.on');
@@ -1777,7 +1865,7 @@
     if (cand) poster.appendChild(h('span', { class: 'mark tag lamp' }, [icon('vote'), 'В списке']));
     var rating = ratingOf(it);
     if (rating) poster.appendChild(h('span', { class: 'rating' }, [icon('star'), rating.toFixed(1)]));
-    posterInto(poster, it);
+    posterInto(poster, it, false, true);
     var p = it.playable, entries = isHost() && isMovie(it) ? entriesOf(it) : [];
     var sub = p.kind === 'series' ? model.seriesLine(p) : (yearOf(it) || '');
     var warmTimer;
@@ -1815,6 +1903,40 @@
     ]);
   }
 
+  var TILE_BATCH = 30, gridObservers = [];
+  function clearGridObservers() {
+    while (gridObservers.length) gridObservers.pop().disconnect();
+  }
+  function tileGrid(list) {
+    clearGridObservers();
+    var cap = list.slice(0, 240);
+    var grid = h('div', { class: 'tiles' });
+    var rendered = 0;
+    function appendBatch(n) {
+      var frag = document.createDocumentFragment();
+      var end = Math.min(cap.length, rendered + n);
+      for (; rendered < end; rendered++) frag.appendChild(tileOf(cap[rendered]));
+      grid.appendChild(frag);
+    }
+    if (typeof IntersectionObserver === 'undefined' || cap.length <= TILE_BATCH) {
+      appendBatch(cap.length);
+      return grid;
+    }
+    appendBatch(TILE_BATCH);
+    var sentinel = h('div', { class: 'tiles-sentinel', 'aria-hidden': 'true' });
+    grid.appendChild(sentinel);
+    var obs = new IntersectionObserver(function (entries) {
+      if (!entries.some(function (e) { return e.isIntersecting; })) return;
+      sentinel.remove();
+      appendBatch(TILE_BATCH);
+      if (rendered < cap.length) grid.appendChild(sentinel);
+      else obs.disconnect();
+    }, { rootMargin: '480px 0px' });
+    obs.observe(sentinel);
+    gridObservers.push(obs);
+    return grid;
+  }
+
   // Поиск по медиатеке перерисовывает только плитки (#lib-results) и не чаще раза в SEARCH_MS: поле ввода остаётся
   // тем же элементом, и клавиатура телефона в Discord (подсказки, автозамена) не сбрасывается на каждой букве
   var SEARCH_MS = 180, searchTimer = 0;
@@ -1828,13 +1950,12 @@
   }
   function libResults() {
     var list = libraryList(false), cat = S.lib.cat;
-    var tiles = list.slice(0, 240).map(tileOf);
     // Мультфильмы, аниме и рейтинг знает TMDB: пока сведения не пришли, список неполный — говорим об этом
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.lib.sort === 'rating';
     return h('div', { id: 'lib-results' }, [
       h('div', { class: 'h', text: (S.query.trim() ? 'Результаты' : 'Библиотека') + ' · ' + list.length }),
       needMeta && pending ? h('div', { class: 'small muted find-status', text: 'Уточняем жанры и рейтинг по TMDB: осталось ' + pending + '…' }) : null,
-      tiles.length ? h('div', { class: 'tiles' }, tiles) : h('div', { class: 'empty', text: S.query.trim() || cat !== 'all' ? 'Ничего не нашлось.' : 'Библиотека пуста.' })
+      list.length ? tileGrid(list) : h('div', { class: 'empty', text: S.query.trim() || cat !== 'all' ? 'Ничего не нашлось.' : 'Библиотека пуста.' })
     ]);
   }
 
@@ -1866,7 +1987,6 @@
   function mineResults() {
     var list = libraryList(true), cat = S.mineLib.cat;
     var hasMine = S.items.some(function (it) { return it.m.mine; });
-    var tiles = list.slice(0, 240).map(tileOf);
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.mineLib.sort === 'rating';
     var emptyEl;
     if (!hasMine) {
@@ -1882,7 +2002,7 @@
     return h('div', { id: 'mine-results' }, [
       h('div', { class: 'h', text: 'Моя медиатека · ' + list.length }),
       needMeta && pending ? h('div', { class: 'small muted find-status', text: 'Уточняем жанры и рейтинг по TMDB: осталось ' + pending + '…' }) : null,
-      tiles.length ? h('div', { class: 'tiles' }, tiles) : emptyEl
+      list.length ? tileGrid(list) : emptyEl
     ]);
   }
   function viewMine() {
@@ -2080,6 +2200,7 @@
       var ids = new Set((result.ids || [it.m.id]).map(String));
       S.items.forEach(function (x) { if (ids.has(String(x.m.id))) x.m.mine = next; });
       it.m.mine = next;
+      invalidateLibraryCache();
       render();
       toast(next ? 'Добавлено в мою медиатеку' : 'Удалено из моей медиатеки');
     }).catch(function (e) {
