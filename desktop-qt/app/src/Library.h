@@ -218,7 +218,8 @@ private:
     void scheduleClassifyAnimation();
     void refreshTags(int round);
     void loadLibrary();
-    void notifyRefreshWaiters();
+    void finishNotModified();
+    void finishRefresh();
     void setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids = {});
     void noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);
@@ -248,6 +249,9 @@ private:
     int m_auth = -1;
     quint64 m_sessionGeneration = 0, m_privacyGeneration = 0;
     quint64 m_loadGeneration = 0;
+    bool m_hasLibrary = false;
+    bool m_restoringSnapshot = false;
+    bool m_waitingForSnapshot = false;
     bool m_loading = false;
     bool m_refreshQueued = false;
     QString m_status;

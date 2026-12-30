@@ -407,6 +407,8 @@ fun LibraryScreen(
     val tv = Tv.isTv(LocalContext.current)
     val all = store.items
     data class LibraryView(
+        val items: List<LibraryItem>? = null,
+        val hasSource: Boolean = false,
         val shown: List<LibraryItem> = emptyList(),
         val versionsOf: Map<Long, List<LibraryItem>> = emptyMap(),
         val counts: Map<Category, Int> = emptyMap()
@@ -442,7 +444,7 @@ fun LibraryScreen(
                 if (category != Category.All) list = list.filter { itemCategory(it) == category }
                 groupVersions(list, VersionGrouping.AllMovieEditions, store::posterPathOf)
             }
-            LibraryView(shownList, versionsMap, counts)
+            LibraryView(all, ready.isNotEmpty(), shownList, versionsMap, counts)
         }
     }
     val shown = viewState.shown
@@ -515,16 +517,20 @@ fun LibraryScreen(
         }
 
         // Empty state
-        if (mineOnly && source.isEmpty() && !store.loading && (store.loadedOnce || store.magnets.isNotEmpty())) {
-            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyMine() }
-        } else if (filtered.isEmpty() && !store.loading && (store.loadedOnce || store.magnets.isNotEmpty())) {
+        if (viewState.items === all && shown.isEmpty() &&
+            !store.loading && (store.loadedOnce || store.magnets.isNotEmpty())
+        ) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                Panel {
-                    Text(
-                        if (source.isEmpty()) tr("library.emptyReady")
-                        else tr("library.sovpadeniy_ne_naydeno"),
-                        color = Sm.muted, fontFamily = Onest, fontSize = 14.sp
-                    )
+                if (mineOnly && !viewState.hasSource) {
+                    EmptyMine()
+                } else {
+                    Panel {
+                        Text(
+                            if (viewState.hasSource) tr("library.sovpadeniy_ne_naydeno")
+                            else tr("library.emptyReady"),
+                            color = Sm.muted, fontFamily = Onest, fontSize = 14.sp
+                        )
+                    }
                 }
             }
         }

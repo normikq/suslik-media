@@ -6,7 +6,10 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QUrlQuery>
 
 using namespace suslik::app;
@@ -214,13 +217,19 @@ private slots:
         const QString poster = QStringLiteral("/api/poster/img/w500/series.jpg");
         Store::of(QStringLiteral("posters")).put(posterCacheKey(QStringLiteral("Series"), 42),
             stamp + poster + QStringLiteral("|2020"));
+        Store::of(QStringLiteral("library_etag")).put(QStringLiteral("etag"), QStringLiteral("\"series\""));
         FakeServer server;
+        server.respond = [](const FakeServer::Request &request) {
+            if (request.path == "/api/library") return FakeServer::Response{"HTTP/1.1 304 Not Modified\r\n\r\n"};
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+        };
         ApiClient api(server.base());
         CloudSync sync(api);
         {
             Library library(api, sync);
             library.start();
-            QTRY_COMPARE_WITH_TIMEOUT(library.count(), 1, 2000);
+            QTRY_VERIFY(!library.loading() && library.authenticated());
+            QCOMPARE(library.count(), 1);
             QCOMPARE(library.roomFilm(QStringLiteral("42|Series/Series.S01E01.mkv")).value("year").toString(), QStringLiteral("2021"));
             QCOMPARE(library.roomFilm(QStringLiteral("42|Series/Series.S02E01.mkv")).value("year").toString(), QStringLiteral("2022"));
             QCOMPARE(library.roomFilm(QStringLiteral("42|missing.mkv")).value("year").toString(), QStringLiteral("2020"));
@@ -234,6 +243,78 @@ private slots:
             QCOMPARE(choices.at(1).toMap().value("canonical_id").toString(), QStringLiteral("tmdb:tv:871:S2E1"));
         }
         Store::resetForTests();
+    }
+
+    void waitsForSnapshotAndPublishesBeforeRefreshCallback_data() {
+        QTest::addColumn<bool>("validSnapshot");
+        QTest::newRow("valid") << true;
+        QTest::newRow("invalid") << false;
+    }
+
+    void waitsForSnapshotAndPublishesBeforeRefreshCallback() {
+        QFETCH(bool, validSnapshot);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+        const QString snapshotPath = AppDir::file(QStringLiteral("library.json"));
+        QFile snapshot(snapshotPath);
+        QVERIFY(snapshot.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray cached = validSnapshot ? R"({"magnets":[{"id":42,"name":"Cached","statusCode":4}]})" : "{";
+        QCOMPARE(snapshot.write(cached), cached.size());
+        snapshot.close();
+        const auto removeSnapshot = qScopeGuard([&] { QFile::remove(snapshotPath); });
+        const QString tag = QStringLiteral("\"cached\"");
+        Store::of(QStringLiteral("library_etag")).put(QStringLiteral("etag"), tag);
+
+        QList<QByteArray> validators;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &request) {
+            if (request.path == "/api/library") {
+                validators.append(request.headers.value("if-none-match"));
+                if (validators.size() == 1) return FakeServer::Response{"HTTP/1.1 304 Not Modified\r\n\r\n"};
+                if (validators.size() == 2) return FakeServer::Response{
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"fresh\"\r\n\r\n"
+                    R"({"magnets":[{"id":43,"name":"Fresh","statusCode":4,"tid":"tmdb:movie:43",
+                        "meta":{"source":"tmdb","title":"Localized","animation":false,"poster":"/api/poster/img/w500/fresh.jpg"}}]})"};
+                return FakeServer::Response{"HTTP/1.1 304 Not Modified\r\n\r\n"};
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+
+        auto *pool = QThreadPool::globalInstance();
+        const int threads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        const auto restoreThreads = qScopeGuard([&] { pool->setMaxThreadCount(threads); });
+        auto resume = std::make_shared<QSemaphore>();
+        pool->start([resume] { resume->acquire(); });
+        auto release = qScopeGuard([&] { resume->release(); });
+
+        library.start();
+        std::optional<bool> callbackSawNewItem;
+        library.refreshThen([&] { callbackSawNewItem = library.item(43) && !library.item(42); });
+        QTRY_COMPARE(validators.size(), 1);
+        QCOMPARE(validators.first(), tag.toUtf8());
+        QTest::qWait(100);
+        QVERIFY(library.loading());
+        QCOMPARE(validators.size(), 1);
+        QVERIFY(!callbackSawNewItem.has_value());
+
+        release.dismiss();
+        resume->release();
+        QTRY_VERIFY(callbackSawNewItem.has_value());
+        QVERIFY(*callbackSawNewItem);
+        QCOMPARE(validators.size(), validSnapshot ? 2 : 3);
+        QCOMPARE(validators.at(1), validSnapshot ? tag.toUtf8() : QByteArray());
+        if (!validSnapshot) QCOMPARE(validators.last(), QByteArray("\"fresh\""));
+        QVERIFY(!library.loading());
+        const auto *fresh = library.item(43);
+        QVERIFY(fresh && !fresh->posterQueries.isEmpty());
+        const auto key = posterCacheKey(fresh->posterQueries.first(), 43);
+        QVERIFY(Store::of(QStringLiteral("poster_title")).get(key).value_or(QString()).endsWith(QStringLiteral("|Localized")));
     }
 };
 
