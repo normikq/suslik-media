@@ -78,6 +78,7 @@ bool PartyFileRef::matches(const QString &fileKey, const QString &otherCanonical
         const auto ep1 = key.contains(QLatin1Char('|')) ? episodePair(key.section(QLatin1Char('|'), 1)) : std::nullopt;
         const auto ep2 = fileKey.contains(QLatin1Char('|')) ? episodePair(fileKey.section(QLatin1Char('|'), 1)) : std::nullopt;
         if (ep1 != ep2) return false;
+        if (!ep1 && canonicalId->startsWith(QLatin1String("s:"))) return false;
         return true;
     }
     return false;

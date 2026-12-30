@@ -767,6 +767,18 @@ private slots:
         QCOMPARE(ref(S("30|a.mkv")).resolveIndex(keys, QString()), -1);
     }
 
+    void seriesCanonicalMatchRequiresEpisodeNumbers() {
+        const QString cid = S("s:show_s1:default");
+        PartyFileRef unnumbered{S("10|Show/First.mkv"), S("Show"), cid};
+        QVERIFY(unnumbered.matches(unnumbered.key, cid));
+        QVERIFY(!unnumbered.matches(S("20|Show/Second.mkv"), cid));
+        QVERIFY(!unnumbered.matches(S("20|Show/S01E01.mkv"), cid));
+
+        const PartyFileRef numbered{S("10|Show/S01E01.mkv"), S("Show"), cid};
+        QVERIFY(numbered.matches(S("20|Show.WEB/S01E01.mkv"), cid));
+        QVERIFY(!numbered.matches(S("20|Show.WEB/S01E02.mkv"), cid));
+    }
+
     void canonicalContextAndVariants() {
         PartyVariant v1{S("101|Dune.2021.2160p.Remux.mkv"), S("4K Remux"), S("4K"), S("TrueHD Atmos"), 48.2, 0, 505, {S("dv"), S("hdr")}};
         PartyVariant v2{S("102|Dune.2021.1080p.BDRip.mkv"), S("1080p BDRip"), S("1080p"), S("AC3 5.1"), 8.1, 0, 335, {}};

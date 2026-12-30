@@ -334,6 +334,8 @@ void DownloadsModel::onMagnetRemoved(qint64 id) {
     if (std::any_of(m_rows.cbegin(), m_rows.cend(), [id](const Row &r) { return r.id == id; }))
         m_cancelledIds.insert(id);
     if (m_awaitingLibrary.isEmpty()) m_libraryRetryTimer.stop();
+    removeFromSnapshot(m_snapshot, id);
+    renderRows();
 }
 
 void DownloadsModel::enqueueAwaitingLibrary(qint64 id) {
@@ -538,13 +540,7 @@ void DownloadsModel::change(qint64 id, bool retrying) {
             if (!self || self->m_session != session) return;
             self->m_actions.remove(id);
             if (r.ok() && !retrying) {
-                self->m_cancelledIds.insert(id);
-                self->m_recent.remove(id);
-                self->m_observed.remove(id);
-                self->m_awaitingLibrary.remove(id);
-                removeFromSnapshot(self->m_snapshot, id);
                 emit self->m_library->magnetRemoved(id);
-                self->renderRows();
             } else {
                 self->updateDisplay();
                 if (!r.ok()) emit self->actionFailed(ApiClient::describe(r.error));

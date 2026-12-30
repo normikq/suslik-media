@@ -21,6 +21,12 @@ constexpr int PLAYLIST_MAX = 200; // предел сервера (website routes
 
 QString fileName(const MFile &f) { return f.name.isEmpty() ? f.path.section(QLatin1Char('/'), -1) : f.name; }
 
+std::optional<QString> fileCanonicalId(const LibraryItem &item) {
+    const auto *ai = item.m.acceptedAi();
+    if (!ai || isCollection(item.playable, &item.m)) return std::nullopt;
+    return ai->canonicalId;
+}
+
 QString durationText(qint64 ms) {
     const int min = std::max<int>(1, int(ms / 60000));
     return min >= 60 ? tx(S("library.det_ch_min"), {{"h", num(min / 60)}, {"m", num(min % 60)}}) : tx(S("library.det_min"), {{"m", num(min)}});
@@ -580,7 +586,7 @@ void PlayModel::play() {
     r.startMs = m_startMs;
     if (it) {
         r.posterQueries = it->posterQueries;
-        if (it->m.aiTitle) r.canonicalId = it->m.aiTitle->canonicalId;
+        r.canonicalId = fileCanonicalId(*it);
         r.seriesTitle = it->baseTitle;
     }
     r.queue = queueFiles();
@@ -657,7 +663,7 @@ QString PlayModel::roomTitle(const MFile &file) const {
 core::PartyFileRef PlayModel::roomFile(const MFile &file) const {
     const auto *it = item();
     core::PartyFileRef ref{watchKey(m_id, file), roomTitle(file)};
-    if (it->m.aiTitle) ref.canonicalId = it->m.aiTitle->canonicalId;
+    ref.canonicalId = fileCanonicalId(*it);
     const auto ai = it->m.acceptedAi();
     const auto edition = ai && ai->edition && !ai->edition->isEmpty() && *ai->edition != S("default")
         ? *ai->edition : core::parseEdition(it->m.name);
@@ -688,7 +694,7 @@ void PlayModel::suggestFilm() {
         year = extractYear(fileName(file)).value_or(0);
     }
     party->suggest(watchKey(m_id, file), roomTitle(file),
-                   it->m.aiTitle ? it->m.aiTitle->canonicalId.value_or(QString()) : QString(), image, year);
+                   fileCanonicalId(*it).value_or(QString()), image, year);
 }
 
 bool PlayModel::watchTogether(qint64 magnetId, const QString &path) {

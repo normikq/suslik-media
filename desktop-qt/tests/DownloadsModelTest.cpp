@@ -338,6 +338,37 @@ private slots:
         QCOMPARE(postCount.load(), 1);
     }
 
+    void magnetRemovedImmediatelyDropsOnlyTheCancelledDownload() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        FakeServer server;
+        server.respond = [](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester"}})")};
+            if (req.path == "/api/downloads")
+                return FakeServer::Response{jsonResponse(R"({"downloads":[
+                    {"id":702,"name":"Cancelled.mkv","statusCode":1},
+                    {"id":703,"name":"Other.mkv","statusCode":1}
+                ]})")};
+            return FakeServer::Response{jsonResponse(R"({})")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(downloads.count(), 2);
+        lib.noteMagnetRemoved(702);
+        QCOMPARE(downloads.count(), 1);
+        QCOMPARE(downloads.data(downloads.index(0), Qt::UserRole + 1).toMap().value("id").toLongLong(), qint64(703));
+    }
+
     void externallyCancelledDownloadStopsPollingLibrary() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

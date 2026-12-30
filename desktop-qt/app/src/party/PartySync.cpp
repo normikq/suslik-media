@@ -144,7 +144,7 @@ void PartySync::onOpen() {
         m_episodeNotice.clear();
         // в комнате фильм ведущего становится фильмом комнаты (другой фильм гостя играет только у него)
         const QString key = m_player.activeWatchKey();
-        if (!key.isEmpty() && m_party.inRoom() && m_party.isHost()) {
+        if (!key.isEmpty() && m_party.inRoom() && m_party.isHost() && !matchesRoomFile()) {
             PartyFileRef ref{key, m_player.entryLabel()};
             if (!m_player.canonicalId().isEmpty()) ref.canonicalId = m_player.canonicalId();
             ref.edition = m_player.edition();

@@ -375,6 +375,99 @@ private slots:
         QVERIFY(party.takeStartedByMe(key(2)));
     }
 
+    void canonicalIdRequiresAcceptedAiForAnIndividualWork_data() {
+        QTest::addColumn<QString>("status");
+        QTest::addColumn<bool>("collection");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("accepted movie") << QStringLiteral("accepted") << false << QStringLiteral("m:film");
+        QTest::newRow("suggested movie") << QStringLiteral("suggested") << false << QString();
+        QTest::newRow("rejected movie") << QStringLiteral("rejected") << false << QString();
+        QTest::newRow("accepted collection") << QStringLiteral("accepted") << true << QString();
+    }
+
+    void canonicalIdRequiresAcceptedAiForAnIndividualWork() {
+        QFETCH(QString, status);
+        QFETCH(bool, collection);
+        QFETCH(QString, expected);
+        QJsonArray actions;
+        Fixture f;
+        Party party(f.api);
+        const auto responses = f.server.respond;
+        const auto path = QStringLiteral("Film.mkv");
+        f.server.respond = [&actions, responses, path, status, collection](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray files{QJsonObject{{"path", path}, {"name", path},
+                    {"size", 600000000}, {"sourceLink", link(1)}}};
+                if (collection) files.append(QJsonObject{{"path", "Other.mkv"}, {"name", "Other.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(2)}});
+                const QJsonObject ai{{"base", "Film"}, {"status", status},
+                    {"kind", collection ? "collection" : "movie"}, {"canonical_id", "m:film"}};
+                const QJsonObject magnet{{"id", 80}, {"name", "Film"}, {"statusCode", 4},
+                    {"files", files}, {"aiTitle", ai}};
+                return json({{"magnets", QJsonArray{magnet}}});
+            }
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path.endsWith("/123456/action")) {
+                actions.append(QJsonDocument::fromJson(req.body).object());
+                return json({});
+            }
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, path);
+        QTRY_VERIFY(f.play.canWatch());
+        QCOMPARE(f.play.kind(), collection ? 2 : 0);
+        f.play.play();
+        QCOMPARE(f.play.request().canonicalId.value_or(QString()), expected);
+
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost());
+        QVERIFY(f.play.selectFilm());
+        f.play.suggestFilm();
+        QTRY_COMPARE(actions.size(), 2);
+        QCOMPARE(actions.at(0).toObject().value("type").toString(), QStringLiteral("change_file"));
+        QCOMPARE(actions.at(1).toObject().value("type").toString(), QStringLiteral("suggest"));
+        for (const auto &action : actions) {
+            const auto file = action.toObject().value("file").toObject();
+            QCOMPARE(file.value("key").toString(), QStringLiteral("80|Film.mkv"));
+            QCOMPARE(file.contains("canonical_id"), !expected.isEmpty());
+            QCOMPARE(file.value("canonical_id").toString(), expected);
+        }
+    }
+
+    void hostOpeningAnAlternateReleaseKeepsCurrentRoomFile() {
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        const auto responses = f.server.respond;
+        auto snapshot = room(1);
+        auto file = snapshot.value("file").toObject();
+        file.insert("variants", QJsonArray{QJsonObject{{"key", key(1, 81)}}});
+        snapshot.insert("file", file);
+        snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 63}, {"seq", 1}});
+        f.server.respond = [snapshot, responses](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(81));
+        f.play.load(81, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost() && party.playing());
+        f.player.start(&f.play);
+        QVERIFY(f.player.isOpen());
+        QCOMPARE(f.player.activeWatchKey(), key(1, 81));
+        QCOMPARE(party.fileKey(), key(1));
+        QVERIFY(party.playing());
+    }
+
     void hostClosesRoomFilm_data() {
         QTest::addColumn<QString>("mode");
         QTest::newRow("stays closed") << QStringLiteral("closed");
