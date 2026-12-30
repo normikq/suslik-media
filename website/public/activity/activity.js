@@ -542,7 +542,8 @@
   function loadCollectionParts() {
     partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
-      api('api/poster?part=1&q=' + encodeURIComponent(part.name) + '&magnetId=' + part.magnetId).then(function (data) {
+      api('api/poster?part=1&q=' + encodeURIComponent(part.name)
+        + (part.magnetId ? '&magnetId=' + part.magnetId : '')).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
       }).catch(function () {
@@ -555,9 +556,11 @@
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
-    var name = entry.file.name || model.basename(entry.file.path), key = it.m.id + '|' + name.toLowerCase();
+    var aiQueries = entry.file.meta && entry.file.meta.source === 'ai' && entry.file.meta.posterQueries;
+    var name = aiQueries && aiQueries[0] || entry.file.name || model.basename(entry.file.path);
+    var key = it.m.id + '|' + name.toLowerCase();
     if (!collectionParts.has(key)) {
-      var part = { key: key, name: name, magnetId: it.m.id, data: null };
+      var part = { key: key, name: name, magnetId: aiQueries && aiQueries.length ? null : it.m.id, data: null };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();
@@ -567,7 +570,7 @@
   function entryTitle(it, entry, part) {
     if (part === undefined) part = collectionPart(it, entry);
     var meta = entry.file.meta;
-    if (meta && meta.source === 'tmdb' && meta.title) return meta.title;
+    if (meta && (meta.source === 'tmdb' || meta.source === 'ai') && meta.title) return meta.title;
     return (part && (part.title_ru || part.original)) || (meta && meta.title) || entry.label;
   }
 

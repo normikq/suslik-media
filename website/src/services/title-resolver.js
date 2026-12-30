@@ -52,7 +52,12 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
   };
 }
 
-function resolvePart(path) {
+function resolvePart(path, ai) {
+  if (ai) {
+    const { base: title, original, year, edition } = ai;
+    const posterQueries = [...new Set([original, title].filter(Boolean).map(name => withQueryYear(name, year)))];
+    return { title, original, year, edition, posterQueries, source: "ai" };
+  }
   const parsed = parseMediaName(path, { collectionPart: true });
   const cached = cachedCollectionPart(path, parsed);
   const localized = cached?.title_ru || cached?.title || cached?.original;

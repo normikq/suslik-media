@@ -666,11 +666,14 @@ class LibraryStore(context: Context) {
         else -> posterCacheKey(q, magnet)
     }
 
-    private fun partQuery(file: MFile) = file.name.ifBlank { file.path.substringAfterLast('/').substringAfterLast('\\') }
+    private fun partQueries(file: MFile) =
+        file.meta?.takeIf { it.source == "ai" }?.posterQueries?.takeIf { it.isNotEmpty() }
+            ?: listOf(file.name.ifBlank { file.path.substringAfterLast('/').substringAfterLast('\\') })
 
-    fun cachedCollectionHero(file: MFile): HeroInfo? = readHero(heroKey(partQuery(file), 0, true))?.info
+    fun cachedCollectionHero(file: MFile): HeroInfo? =
+        partQueries(file).firstNotNullOfOrNull { readHero(heroKey(it, 0, true))?.info }
 
-    suspend fun collectionHero(file: MFile): HeroInfo? = hero(listOf(partQuery(file)), collectionPart = true)
+    suspend fun collectionHero(file: MFile): HeroInfo? = hero(partQueries(file), collectionPart = true)
 
     /** Upgrade old entries while callers keep showing any artwork already in the cache. */
     suspend fun hero(queries: List<String>, season: Int = 0, collectionPart: Boolean = false, magnet: Magnet? = null): HeroInfo? {

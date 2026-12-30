@@ -401,7 +401,10 @@ fun collectionFileTitle(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m
  * the franchise (each of its titles), the torrent.
  */
 fun collectionFilePosterQueries(m: Magnet, file: MFile, baseTitle: String = cleanTitle(m.name)): List<String> {
-    file.meta?.takeIf { it.authoritative }?.title?.let { title -> return listOfNotNull(file.meta.year?.let { "$title ($it)" }, title) }
+    file.meta?.takeIf { it.authoritative }?.let { meta ->
+        if (meta.posterQueries.isNotEmpty()) return meta.posterQueries
+        meta.title?.let { title -> return listOfNotNull(meta.year?.let { "$title ($it)" }, title) }
+    }
     val raw = file.name.ifBlank { file.path.substringAfterLast('/') }
     val withoutExt = raw.replace(EXT, "")
     val year = YEAR_IN_NAME.find(withoutExt)?.value ?: YEAR_IN_NAME.find(file.path)?.value

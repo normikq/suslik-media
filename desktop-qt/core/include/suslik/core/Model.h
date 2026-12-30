@@ -53,6 +53,8 @@ struct AiTitle {
     std::optional<int> year;
     std::optional<QString> edition;
     std::optional<QString> canonicalId;
+    QStringList filmLabels;
+    bool filmsPending = false;
 
     bool accepted() const { return status == QLatin1String("accepted") && !base.trimmed().isEmpty(); }
     /// «Dune (2021)»: сервер берёт результат TMDB этого года. Пусто без оригинального названия.

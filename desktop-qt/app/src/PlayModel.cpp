@@ -179,11 +179,12 @@ PlayModel::FilmInfo PlayModel::filmInfo(const Episode &ep, int index) const {
     QString title = it ? Library::collectionTitle(*it, ep.file, hero) : cleanCollectionFilmTitle(fileName(ep.file));
     if (title.isEmpty()) title = tx(S("library.film_p"), {{"p", num(index + 1)}});
     const auto w = m_lib ? m_lib->watchInfo(watchKey(m_id, ep.file)) : std::nullopt;
-    const auto year = extractYear(fileName(ep.file));
+    const auto year = ep.file.meta.year ? ep.file.meta.year : extractYear(fileName(ep.file));
     const qint64 runtime = hero ? hero->details.value(S("runtime")).toLongLong() : 0;
     const qint64 duration = w && w->len > 0 ? w->len : runtime * 60000;
     QStringList details;
-    if (hero && !hero->year.isEmpty()) details << hero->year;
+    if (ep.file.meta.source == QLatin1String("ai") && year) details << num(*year);
+    else if (hero && !hero->year.isEmpty()) details << hero->year;
     else if (year) details << num(*year);
     if (duration > 0) details << clockText(duration);
     return {title, details.join(S(" • ")), hero ? hero->poster : QString()};

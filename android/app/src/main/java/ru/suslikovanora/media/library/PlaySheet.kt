@@ -206,7 +206,7 @@ fun PlaySheet(
         }
     }
     val filmNames = films.mapIndexed { idx, ep ->
-        ep.file.meta?.takeIf { it.source == "tmdb" }?.title
+        ep.file.meta?.takeIf { it.authoritative }?.title
             ?: collectionHeroes[ep.file.path]?.collectionTitle ?: fallbackFilmNames[idx]
     }
     val currentSeason = series?.seasons?.firstOrNull { season -> season.items.any { it.file.path == target.file.path } }

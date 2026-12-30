@@ -322,7 +322,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
         const Magnet &g = v.m;
         if (g.canAiTitle && (!g.aiTitle || g.aiTitle->stale)) aiAsk << g.id;
         if (g.aiTitle && (g.canAiTitle || g.aiTitle->status == QLatin1String("suggested") || g.aiTitle->accepted())) aiKnown << g.id;
-        if (g.canAiTitle && g.aiTitle && g.aiTitle->status == QLatin1String("suggested")) ++waiting;
+        if (g.canAiTitle && g.aiTitle && (g.aiTitle->status == QLatin1String("suggested") || g.aiTitle->filmsPending)) ++waiting;
     }
     if (!aiAsk.isEmpty()) {
         const qint64 left = m_lib->aiReadyAt() - QDateTime::currentMSecsSinceEpoch();

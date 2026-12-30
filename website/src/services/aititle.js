@@ -86,7 +86,11 @@ const PROMPT = [
   "Год — не номер сезона.",
   "kind — что это за раздача: \"movie\" — один фильм (с допами, трейлерами, частями одного фильма), \"series\" — серии",
   "сериала, аниме или шоу (один или несколько сезонов), \"collection\" — несколько разных фильмов (франшиза, трилогия,",
-  "подборка)."
+  "подборка).",
+  "Для kind=collection добавь films: один результат на каждый файл полнометражного фильма.",
+  "file — номер файла в этой раздаче. base, original, year и edition относятся к этому фильму, включая номер части и версию.",
+  "Обозначение монтажной версии, если оно есть, сохраняй в base. В original указывай каталожное название для поиска постера.",
+  "Если фильм определить нельзя или файл является дополнением, пропусти его. Не добавляй films для фильмов и сериалов."
 ].join(" ");
 
 const RESPONSE_SCHEMA = {
@@ -103,6 +107,20 @@ const RESPONSE_SCHEMA = {
           kind: { type: "STRING", enum: ["movie", "series", "collection"] },
           original: { type: "STRING" },
           year: { type: "INTEGER", nullable: true },
+          films: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                file: { type: "INTEGER" },
+                base: { type: "STRING" },
+                original: { type: "STRING" },
+                year: { type: "INTEGER", nullable: true },
+                edition: { type: "STRING", enum: [...EDITIONS] }
+              },
+              required: ["file", "base"]
+            }
+          },
           edition: {
             type: "STRING",
             enum: ["theatrical", "extended", "directors_cut", "unrated", "remastered", "default"]
@@ -178,10 +196,10 @@ function enabled() {
 const norm = s => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /** Пути видеофайлов раздачи (без sample), по алфавиту, не больше max. */
-function videoPaths(files, max = MAX_FILES) {
+function videoPaths(files, max = MAX_FILES, maxPath = MAX_PATH) {
   return (Array.isArray(files) ? files : [])
     .filter(f => f && f.type !== "folder" && VIDEO_EXT.test(String(f.path || "")) && !/(^|[\/._ -])sample([\/._ -]|$)/i.test(f.path))
-    .map(f => String(f.path).slice(0, MAX_PATH))
+    .map(f => String(f.path).slice(0, maxPath))
     .sort()
     .slice(0, max);
 }
@@ -320,8 +338,13 @@ function readyAt(owner, now = Date.now()) {
 }
 
 /** Ответ ещё годится: своей версии или уже решённый владельцем; «нет ответа» — не старше часа. */
+function needsFilms(r) {
+  return r?.kind === "collection" && r.status !== "rejected" && !Array.isArray(r.films);
+}
+
 function isFresh(r, now) {
   if (!r) return false;
+  if (needsFilms(r)) return false;
   if (r.status === "none") return (r.v || 1) >= VERSION && now - r.at <= NONE_RETRY_MS;
   return (r.v || 1) >= VERSION || r.status === "accepted" || r.status === "rejected";
 }
@@ -342,8 +365,10 @@ function publicView(r) {
     model: r.model,
     at: r.at,
     status: r.status,
-    stale: (r.v || 1) < VERSION && r.status !== "accepted" && r.status !== "rejected"
+    stale: needsFilms(r) || ((r.v || 1) < VERSION && r.status !== "accepted" && r.status !== "rejected")
   };
+  if (r.films?.length) res.films = r.films;
+  if (r.filmsPending) res.filmsPending = true;
   res.canonical_id = canonicalIdOf(res);
   return res;
 }
@@ -400,9 +425,11 @@ const oneLine = s => String(s).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " 
 
 async function callModel(list) {
   const per = Math.min(MAX_FILES, Math.max(20, Math.floor(BATCH_FILES / list.length)));
+  const filePaths = list.map(m => videoPaths(m.files, per, Infinity));
   const text = list.map((m, i) => {
-    const paths = videoPaths(m.files, per).map(oneLine);
-    return "Раздача " + (i + 1) + "\nНазвание: " + oneLine(String(m.name).slice(0, 500)) + "\nФайлы:\n" + (paths.length ? paths.join("\n") : "(нет)");
+    const files = filePaths[i].map((path, j) => `${j + 1}. ${oneLine(path.slice(-MAX_PATH))}`);
+    const confirmed = m.confirmedCollection ? "\nТип подтверждён: collection." : "";
+    return "Раздача " + (i + 1) + "\nНазвание: " + oneLine(String(m.name).slice(0, 500)) + confirmed + "\nФайлы:\n" + (files.length ? files.join("\n") : "(нет)");
   }).join("\n\n");
   const url = `${API_BASE}/models/${encodeURIComponent(config.AI_TITLE_MODEL)}:generateContent`;
   let res;
@@ -433,7 +460,21 @@ async function callModel(list) {
   const answers = new Map();
   const items = Array.isArray(parsed?.items) ? parsed.items : (parsed && typeof parsed === "object" && parsed.base ? [{ n: 1, ...parsed }] : []);
   for (const it of items) if (it && Number.isInteger(it.n) && !answers.has(it.n)) answers.set(it.n, it);
-  return { answers, usage, raw: reason ? `Gemini: ${reason}` : raw };
+  return { answers, filePaths, usage, raw: reason ? `Gemini: ${reason}` : raw };
+}
+
+function validateFilms(films, paths) {
+  const byPath = new Map();
+  for (const film of Array.isArray(films) ? films.slice(0, paths.length) : []) {
+    const path = Number.isInteger(film?.file) && paths[film.file - 1];
+    if (!path || byPath.has(path)) continue;
+    const result = validate({ ...film, kind: "movie", season: null }, path, []);
+    if (result) {
+      const { base, original, year, edition } = result;
+      byPath.set(path, { path, base, original, year, edition });
+    }
+  }
+  return [...byPath.values()];
 }
 
 /**
@@ -518,13 +559,17 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
     throw new AiError("daily", "Дневной лимит запросов к ИИ исчерпан. Попробуйте завтра.", { retryAfterMs: midnight - now });
   }
   const list = [...todo];
+  const upgrades = list.map(([key, m]) => {
+    const previous = results.get(key) || results.get(byId.get(String(m.id)));
+    return !force && previous?.status === "accepted" && needsFilms(previous) ? previous : null;
+  });
   const job = (async () => {
     // Место в лимите и кулдаун заняты на время вызова: два запроса подряд не проскочат оба
     day.calls++;
     if (!noCooldown) cooldowns.set(owner, now);
     let res;
     try {
-      res = await callModel(list.map(([, m]) => m));
+      res = await callModel(list.map(([, m], i) => upgrades[i] ? { ...m, confirmedCollection: true } : m));
     } catch (err) {
       if (err.status === 429) { day.e429++; totals.e429++; }
       else if (err.status === 503) { day.e503++; totals.e503++; }
@@ -544,17 +589,26 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
     day.outTok += Number(u.candidatesTokenCount) || 0;
     console.log(`[aititle] ${list.map(([, m]) => m.id).join(",")}: usage in=${u.promptTokenCount ?? "?"} out=${u.candidatesTokenCount ?? "?"} total=${u.totalTokenCount ?? "?"} releases=${list.length}`);
     list.forEach(([key, m], i) => {
-      const ok = validate(res.answers.get(i + 1), m.name, m.files);
-      const r = ok
+      const answer = res.answers.get(i + 1);
+      const ok = validate(answer, m.name, m.files);
+      const upgrade = upgrades[i];
+      const r = upgrade ? { ...upgrade } : ok
         ? { base: ok.base, season: ok.season, kind: ok.kind, original: ok.original, year: ok.year, edition: ok.edition, model: config.AI_TITLE_MODEL, at: now, status: "suggested", by: owner, v: VERSION }
         : { base: "", season: null, kind: null, model: config.AI_TITLE_MODEL, at: now, status: "none", by: owner, v: VERSION };
-      if (!ok) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
+      if (r.kind === "collection") {
+        const films = validateFilms(answer?.films, res.filePaths[i]);
+        if (films.length) {
+          r.films = films;
+          if (upgrade && r.status === "accepted") r.filmsPending = true;
+        }
+      }
+      if (!ok && !upgrade) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
       const batch = batchByKey.get(key) || [m];
       const batchById = new Map(batch.map(item => [String(item.id), item]));
       const replaced = results.get(key);
       let invalidated = false;
       const { watchMagnet } = require("./library");
-      if (replaced?.status === "accepted") {
+      if (!upgrade && replaced?.status === "accepted") {
         for (const [id, resultKey] of byId) {
           if (resultKey !== key) continue;
           const release = batchById.get(id) || mergeCopyInfo(watchMagnet(id), m, id);
@@ -567,7 +621,7 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         const itemId = String(item.id);
         const itemKey = byId.get(itemId);
         const previous = results.get(itemKey);
-        if (itemKey !== key && previous?.status === "accepted") {
+        if (itemKey !== key && previous?.status === "accepted" && previous !== upgrade) {
           rememberRetiredCid(itemId, previous);
           removeAcceptedTitle(item, previous);
           invalidated = true;
@@ -626,6 +680,13 @@ function decide(m, accept) {
   }
   const r = key && results.get(key);
   if (!r || r.status === "none") return null;
+  if (r.filmsPending) {
+    delete r.filmsPending;
+    if (!accept) r.films = [];
+    persist();
+    invalidateLibraryMetadata();
+    return statsView(id, r);
+  }
   const next = accept ? "accepted" : "rejected";
   if (r.status !== next) {
     const prev = r.status;

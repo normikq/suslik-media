@@ -31,7 +31,8 @@
       (Array.isArray(m.files) ? m.files : []).forEach(function (f, j) {
         if (!f || typeof f !== 'object') return;
         var link = typeof f.sourceLink === 'string' && f.sourceLink.indexOf('https://') === 0 ? f.sourceLink : null;
-        files.push({ index: j, name: str(f.name), path: str(f.path), isFolder: f.type === 'folder', size: num(f.size), link: link });
+        var filmTitle = f.meta && f.meta.source === 'ai' ? str(f.meta.title).trim() : '';
+        files.push({ index: j, name: str(f.name), path: str(f.path), isFolder: f.type === 'folder', size: num(f.size), link: link, filmTitle: filmTitle });
       });
       var id = num(m.id);
       out.push(magnet({
@@ -737,6 +738,7 @@
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
   function episodeLabel(base, s, e) {
+    if (e.file && e.file.filmTitle) return e.file.filmTitle;
     if (e.title) return e.title;
     return base + ' · ' + (s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode);
   }

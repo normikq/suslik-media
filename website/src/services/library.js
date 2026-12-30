@@ -189,9 +189,10 @@ function withResolvedTitles(data) {
     }));
     m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year });
     const parts = collection ? new Set(collectionVideos(m, ai)) : new Set();
+    const filmTitles = new Map((ai?.filmsPending ? [] : ai?.films || []).map(film => [film.path, film]));
     m.files = m.files.map(file => {
       if (parts.has(file)) {
-        const part = resolvePart(file.path);
+        const part = resolvePart(file.path, filmTitles.get(file.path));
         return part ? { ...file, meta: part } : file;
       }
       if (!file.meta) return file;

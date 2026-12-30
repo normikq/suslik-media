@@ -156,6 +156,41 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   }
   assert.equal(tmdbRequests, beforeRead);
   assert.equal(statusRequests, 1);
+
+  const collection = withPart.data.magnets[1];
+  const { files, id } = collection;
+  const key = ai.keyOf(collection.name, files);
+  ai._load({ r: { [key]: { status: "accepted", base: "Джуманджи", kind: "collection", at: 1 } }, i: { [id]: key } });
+  assert.equal(ai.resultFor(id).stale, true);
+  const parts = [
+    { file: 2, base: "Джуманджи: Новый уровень", original: "Jumanji: The Next Level", year: 2019 },
+    { file: 1, base: "Джуманджи: Зов джунглей", original: "Jumanji: Welcome to the Jungle", year: 2017 },
+    { file: 3, base: "Неизвестный фильм" }
+  ];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    assert.ok(prompt.includes("1. " + files[0].path));
+    assert.ok(prompt.includes("2. " + files[1].path));
+    return {
+      ok: true, status: 200,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+        items: [{ n: 1, base: "Новое название раздачи", kind: "collection", films: parts }]
+      }) }] } }] })
+    };
+  });
+  const { aiTitle } = await ai.suggest(collection, "u_1", Date.now());
+  assert.equal(aiTitle.base, "Джуманджи");
+  assert.equal(aiTitle.status, "accepted");
+  assert.equal(aiTitle.filmsPending, true);
+  assert.equal(aiTitle.films.length, 2);
+  assert.notEqual((await read()).data.magnets[1].files[1].meta.source, "ai");
+  ai.decide(collection, true);
+  const decided = await read();
+  assert.equal(decided.data.magnets[1].files[1].meta.title, "Джуманджи: Новый уровень");
+  assert.deepEqual(decided.data.magnets[1].files[0].meta.posterQueries, [
+    "Jumanji: Welcome to the Jungle (2017)", "Джуманджи: Зов джунглей (2017)"
+  ]);
+  assert.equal(decided.data.magnets[1].files[1].path, files[1].path);
 });
 
 test("activity model: tileTitle respects meta.source and falls back to ruTitleOf for parser", () => {

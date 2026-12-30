@@ -46,9 +46,20 @@ QString collectionHeroQuery(const MFile &file) {
     return file.name.isEmpty() ? QFileInfo(file.path).fileName() : file.name;
 }
 
+QStringList collectionHeroQueries(const MFile &file) {
+    if (file.meta.source == QLatin1String("ai") && !file.meta.posterQueries.isEmpty()) return file.meta.posterQueries;
+    return {collectionHeroQuery(file)};
+}
+
 QString collectionHeroKey(const QString &query, int season, qint64 magnetId = 0) {
     const QString key = S("part|%1|").arg(season) + query.toLower();
     return magnetId > 0 ? S("magnet:%1|").arg(magnetId) + key : key;
+}
+
+QString collectionHeroKey(const MFile &file, int season, qint64 magnetId) {
+    const auto queries = collectionHeroQueries(file);
+    return collectionHeroKey(file.meta.source == QLatin1String("ai")
+        ? file.path + QChar(0x1f) + queries.join(QChar(0x1f)) : queries.first(), season, magnetId);
 }
 
 bool isTransient(const ApiResult &r) {
@@ -801,7 +812,8 @@ void Library::askAi(const QList<qint64> &ids) {
         setAi(answers);
         int found = 0;
         for (const auto &i : m_items)
-            if (answers.contains(i.m.id) && i.m.aiTitle && i.m.aiTitle->status == QLatin1String("suggested")) ++found;
+            if (answers.contains(i.m.id) && i.m.aiTitle
+                && (i.m.aiTitle->status == QLatin1String("suggested") || i.m.aiTitle->filmsPending)) ++found;
         setStatus(found > 0 ? tx(S("library.ai_gotovo")) : tx(S("library.ai_ne_smog")), 1);
         emit aiPanelRequested(got, found == 0 ? tx(S("library.ai_ne_smog")) : QString());
     });
@@ -812,7 +824,8 @@ void Library::saveAi(const QHash<qint64, bool> &decisions) {
     for (auto it = decisions.cbegin(); it != decisions.cend(); ++it) {
         const LibraryItem *i = item(it.key());
         if (!i || !i->m.aiTitle) continue;
-        if (i->m.aiTitle->status == (it.value() ? QLatin1String("accepted") : QLatin1String("rejected"))) continue;
+        if (!i->m.aiTitle->filmsPending
+            && i->m.aiTitle->status == (it.value() ? QLatin1String("accepted") : QLatin1String("rejected"))) continue;
         todo.append(QJsonObject{{S("id"), it.key()}, {S("accept"), it.value()}});
     }
     for (int from = 0; from < todo.size(); from += AI_IDS_PER_CALL) {
@@ -822,15 +835,19 @@ void Library::saveAi(const QHash<qint64, bool> &decisions) {
             if (!r.ok()) { setStatus(ApiClient::describe(r.error), 2); return; }
             QHash<qint64, std::optional<AiTitle>> done;
             QHash<qint64, QString> tids;
+            bool collectionChanged = false;
             for (const auto &v : r.json.value(S("results")).toArray()) {
                 const QJsonObject o = v.toObject();
                 const qint64 id = o.value(S("id")).toInteger();
                 const QJsonObject ai = o.value(S("aiTitle")).toObject();
-                done.insert(id, parseAiTitle(o.value(S("aiTitle")).isObject() ? &ai : nullptr));
+                const auto result = parseAiTitle(o.value(S("aiTitle")).isObject() ? &ai : nullptr);
+                collectionChanged |= result && result->kind == QLatin1String("collection");
+                done.insert(id, result);
                 const QString tid = o.value(S("tid")).toString();
                 if (!tid.isEmpty()) tids.insert(id, tid);
             }
             setAi(done, tids);
+            if (collectionChanged) refresh();
         });
     }
 }
@@ -846,6 +863,7 @@ QString aiLabel(const AiTitle &ai) {
     if (ai.year) orig << QString::number(*ai.year);
     const QString title = S("«") + ai.base + S("»") + (orig.isEmpty() ? QString() : S(" (") + orig.join(S(", ")) + S(")")) +
                           (kind.isEmpty() ? QString() : S(" · ") + kind);
+    if (!ai.filmLabels.isEmpty()) return title + QLatin1Char('\n') + ai.filmLabels.join(QLatin1Char('\n'));
     return ai.season ? tx(S("library.ai_sezon"), {{"title", title}, {"season", QString::number(*ai.season)}}) : title;
 }
 } // namespace
@@ -1279,18 +1297,20 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     const bool series = item.playable.isSeries() && !collection;
     const QString tid = !collection && !collectionFile && isTmdbTid(item.m.tid) ? item.m.tid : QString();
     const QStringList queries = !tid.isEmpty() ? QStringList{} : series ? seriesHeroQueries(item)
-        : collectionFile ? QStringList{collectionHeroQuery(*collectionFile)}
+        : collectionFile ? collectionHeroQueries(*collectionFile)
         : item.posterQueries;
     if (queries.isEmpty() && tid.isEmpty()) return std::nullopt;
     const int heroSeason = tid.isEmpty() || tid.startsWith(QLatin1String("tmdb:tv:")) ? season : 0;
     // Keep exact metadata separate from text lookups for same-named releases.
     const QString key = !tid.isEmpty() ? S("id:") + tid + S("|s") + QString::number(heroSeason)
-        : collectionFile ? collectionHeroKey(queries.first(), season, item.m.id)
+        : collectionFile ? collectionHeroKey(*collectionFile, season, item.m.id)
         : QString::number(series) + S("|") + QString::number(season) + S("|")
             + queries.join(QChar(0x1f)).toLower();
     if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
     auto stored = m_heroIndex.get(key);
-    const bool legacyPart = !stored && collectionFile && item.m.id > 0;
+    const bool aiFilm = collectionFile && collectionFile->meta.source == QLatin1String("ai");
+    const qint64 lookupMagnet = aiFilm ? 0 : item.m.id;
+    const bool legacyPart = !stored && collectionFile && !aiFilm && item.m.id > 0;
     if (legacyPart) stored = m_heroIndex.get(collectionHeroKey(queries.first(), season));
     if (stored) {
         const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
@@ -1318,7 +1338,7 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
                     && details.value(S("directors")).isString();
                 if ((legacyPart || !complete) && !m_heroAsked.contains(key)) {
                     m_heroAsked.insert(key);
-                    requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, item.m.id);
+                    requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, lookupMagnet);
                 }
                 return h;
             }
@@ -1326,13 +1346,13 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     }
     if (!m_heroAsked.contains(key)) {
         m_heroAsked.insert(key);
-        requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, item.m.id);
+        requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, lookupMagnet);
     }
     return std::nullopt;
 }
 
 QString Library::collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero) {
-    if (file.meta.source == QLatin1String("tmdb") && !file.meta.title.isEmpty()) return file.meta.title;
+    if (file.meta.authoritative() && !file.meta.title.isEmpty()) return file.meta.title;
     if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
     if (hero && !hero->originalTitle.isEmpty()) return hero->originalTitle;
     return collectionFileTitle(item.m, file, item.baseTitle);
@@ -1351,7 +1371,7 @@ QVariantList Library::roomChoices() const {
             if (file.path.isEmpty()) return;
             std::optional<Hero> hero;
             if (collection) {
-                const auto hit = m_heroes.constFind(collectionHeroKey(collectionHeroQuery(file), 0, entry.m.id));
+                const auto hit = m_heroes.constFind(collectionHeroKey(file, 0, entry.m.id));
                 if (hit != m_heroes.cend()) hero = *hit;
             }
             const QString choiceName = collection ? collectionTitle(entry, file, hero) : name;

@@ -109,7 +109,9 @@ test("aititle: one call, the right request, then the stored answer", async () =>
   assert.ok(!c.url.includes("test-key"), "ключ не в адресе");
   assert.equal(c.body.generationConfig.temperature, 0);
   assert.equal(c.body.generationConfig.responseMimeType, "application/json");
-  assert.deepEqual(Object.keys(c.body.generationConfig.responseSchema.properties.items.items.properties), ["n", "base", "season", "kind", "original", "year", "edition"]);
+  const fields = c.body.generationConfig.responseSchema.properties.items.items.properties;
+  assert.deepEqual(Object.keys(fields), ["n", "base", "season", "kind", "original", "year", "films", "edition"]);
+  assert.deepEqual(fields.films.items.required, ["file", "base"]);
   const text = c.body.contents[0].parts[0].text;
   assert.ok(text.includes(show.name) && text.includes("Ted.Lasso.S02E02.mkv") && !text.includes("sample") && !text.includes(".srt"));
 

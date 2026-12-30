@@ -135,7 +135,8 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
             Column {
                 Text(tr("library.prodolzhit_prosmotr").uppercase(), color = Color(0xFF9AA3B8), fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 1.6.sp)
                 val bannerTitle = if (collection) {
-                    hero?.collectionTitle ?: continueItemTitle(e.item, e.target.file)
+                    e.target.file.meta?.takeIf { it.source == "ai" }?.title
+                        ?: hero?.collectionTitle ?: continueItemTitle(e.item, e.target.file)
                 } else {
                     store.titleOf(e.item)
                 }
@@ -173,7 +174,8 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
             }
             Column {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    val collectionSub = if (collection) hero?.collectionTitle?.let { title ->
+                    val partTitle = e.target.file.meta?.takeIf { it.source == "ai" }?.title ?: hero?.collectionTitle
+                    val collectionSub = if (collection) partTitle?.let { title ->
                         val next = tr("library.dalshe")
                         val prefix = if (e.sub.startsWith(next)) next else ""
                         prefix + filmSub(e.item, e.target.file, title)

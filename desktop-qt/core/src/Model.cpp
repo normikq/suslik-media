@@ -518,6 +518,14 @@ std::optional<AiTitle> parseAiTitle(const QJsonObject *a) {
         if (const QString ed = optString(*a, QStringLiteral("edition")).trimmed(); !ed.isEmpty()) t.edition = ed;
     if (hasValue(*a, QStringLiteral("canonical_id")))
         if (const QString cid = optString(*a, QStringLiteral("canonical_id")).trimmed(); !cid.isEmpty()) t.canonicalId = cid;
+    t.filmsPending = optBool(*a, QStringLiteral("filmsPending"), false);
+    for (const auto &value : a->value(QLatin1String("films")).toArray()) {
+        const auto film = value.toObject();
+        const QString title = optString(film, QStringLiteral("base")).trimmed();
+        if (title.isEmpty()) continue;
+        const auto year = optLong(film, QStringLiteral("year"));
+        t.filmLabels << (year > 0 ? QStringLiteral("%1 (%2)").arg(title).arg(year) : title);
+    }
     return t;
 }
 
@@ -732,6 +740,7 @@ QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optio
 
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitleOpt) {
     if (file.meta.authoritative() && !file.meta.title.isEmpty()) {
+        if (!file.meta.posterQueries.isEmpty()) return file.meta.posterQueries;
         if (file.meta.year) return {QStringLiteral("%1 (%2)").arg(file.meta.title).arg(*file.meta.year), file.meta.title};
         return {file.meta.title};
     }
