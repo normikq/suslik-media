@@ -188,8 +188,10 @@ test("aititle: one call, the right request, then the stored answer", async () =>
   assert.ok(!c.url.includes("test-key"), "ключ не в адресе");
   assert.equal(c.body.generationConfig.temperature, 0);
   assert.equal(c.body.generationConfig.responseMimeType, "application/json");
-  const fields = c.body.generationConfig.responseSchema.properties.items.items.properties;
+  const itemSchema = c.body.generationConfig.responseSchema.properties.items.items;
+  const fields = itemSchema.properties;
   assert.deepEqual(Object.keys(fields), ["n", "base", "season", "kind", "original", "year", "films", "edition"]);
+  assert.deepEqual(itemSchema.required, ["n", "base", "kind", "original", "films"]);
   assert.deepEqual(fields.films.items.required, ["file", "base"]);
   const text = c.body.contents[0].parts[0].text;
   assert.ok(text.includes(show.name) && text.includes("Ted.Lasso.S02E02.mkv") && !text.includes("sample") && !text.includes(".srt"));
@@ -906,4 +908,30 @@ test("aititle: accepting suggestion unlinks conflicting same-year TMDB for all c
   assert.equal(acc2.canonical_id, "m:right_film_2020:default");
   assert.equal(titles.resolveTid("magnet:" + m1.id), "cid:m:right_film_2020:default");
   assert.equal(titles.resolveTid("magnet:" + m2.id), "cid:m:right_film_2020:default");
+});
+
+test("aititle: logs a warning when a multi-file collection returns empty films", async () => {
+  reset();
+  const warnings = [];
+  const prevWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    const trilogy = {
+      id: 6501,
+      name: "Spider-Man Trilogy REMUX",
+      files: [
+        { path: "Spider-Man.2002.mkv", type: "file" },
+        { path: "Spider-Man.2.2004.mkv", type: "file" },
+        { path: "Spider-Man.3.2007.mkv", type: "file" }
+      ]
+    };
+    replies.push(gemini({ base: "Человек-паук", original: "Spider-Man", kind: "collection", year: 2002, films: [] }));
+    const { aiTitle } = await ai.suggest(trilogy, "u_1", NOW, { noCooldown: true });
+    assert.equal(aiTitle.kind, "collection");
+    assert.equal(aiTitle.films, undefined);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /\[aititle\] 6501: collection "Человек-паук" вернула пустой films \(видеофайлов: 3, в ответе: 0\)/);
+  } finally {
+    console.warn = prevWarn;
+  }
 });

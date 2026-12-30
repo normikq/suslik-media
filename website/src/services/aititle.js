@@ -87,10 +87,10 @@ const PROMPT = [
   "kind — что это за раздача: \"movie\" — один фильм (с допами, трейлерами, частями одного фильма), \"series\" — серии",
   "сериала, аниме или шоу (один или несколько сезонов), \"collection\" — несколько разных фильмов (франшиза, трилогия,",
   "подборка).",
-  "Для kind=collection добавь films: один результат на каждый файл полнометражного фильма.",
-  "file — номер файла в этой раздаче. base, original, year и edition относятся к этому фильму, включая номер части и версию.",
+  "films — обязательный массив: для kind=movie и kind=series возвращай []; для kind=collection обязательно перечисли каждый файл полнометражного фильма.",
+  "file — номер файла в этой раздаче (начиная с 1). base, original, year и edition относятся к этому фильму, включая номер части и версию.",
   "Обозначение монтажной версии, если оно есть, сохраняй в base. В original указывай каталожное название для поиска постера.",
-  "Если фильм определить нельзя или файл является дополнением, пропусти его. Не добавляй films для фильмов и сериалов."
+  "Пропускай только дополнения (трейлеры, бонусы) и файлы, по которым фильм действительно невозможно определить."
 ].join(" ");
 
 const RESPONSE_SCHEMA = {
@@ -126,7 +126,7 @@ const RESPONSE_SCHEMA = {
             enum: ["theatrical", "extended", "directors_cut", "unrated", "remastered", "default"]
           }
         },
-        required: ["n", "base", "kind", "original"]
+        required: ["n", "base", "kind", "original", "films"]
       }
     }
   },
@@ -600,6 +600,9 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         const films = validateFilms(answer?.films, res.filePaths[i]);
         if (ok?.kind === "collection" || films.length) r.films = films;
         if (films.length && upgrade && r.status === "accepted") r.filmsPending = true;
+        if (!films.length && res.filePaths[i].length >= 2) {
+          console.warn(`[aititle] ${m.id}: collection "${r.base}" вернула пустой films (видеофайлов: ${res.filePaths[i].length}, в ответе: ${Array.isArray(answer?.films) ? answer.films.length : "нет"})`);
+        }
       }
       if (!ok && !upgrade) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
       const batch = batchByKey.get(key) || [m];
