@@ -1063,6 +1063,28 @@ test("постеры одноимённых фильмов из разных с�
   assert.equal(locate(stats.rawTid(suffixed, true), `9999|${suffixed}`).targetPath, filename(1984));
 });
 
+test("двуязычный запрос постера находит часть сборника на любом из двух языков", t => {
+  const { treeCache } = require("../src/services/alldebrid");
+  const { posterIdentity, watchIdentity } = require("../src/services/watch-titles");
+  const releases = [
+    { id: 9215, name: "Матрица (1999).mkv" },
+    { id: 9216, name: "The Matrix (1999).mkv" }
+  ];
+  for (const { id, name } of releases) {
+    treeCache.set(id, [name, "Matrix Reloaded (2003).mkv"].map(path => ({ path })));
+  }
+  t.after(() => releases.forEach(({ id }) => treeCache.delete(id)));
+
+  for (const query of ["Матрица / The Matrix (1999)", "The Matrix / Матрица (1999)"]) {
+    for (const { id, name } of releases) {
+      const match = posterIdentity(query, { magnetId: id });
+      assert.equal(match.fileName + ".mkv", name);
+      assert.equal(match.expectedYear, 1999);
+      assert.equal(match.rawKey, watchIdentity(id + "|" + name).tid);
+    }
+  }
+});
+
 test("части сборника одного года сохраняют подзаголовки в постерах, комнате и медиатеке", async t => {
   const axios = require("axios");
   const { treeCache } = require("../src/services/alldebrid");

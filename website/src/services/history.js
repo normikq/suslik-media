@@ -19,7 +19,7 @@ const loaded = readVersionedJsonFile(config.HISTORY_FILE, VERSION);
 const users = Object.assign(Object.create(null), loaded?.v === VERSION ? loaded.users : null);
 const promptRecords = Object.assign(Object.create(null), loaded?.v === VERSION ? loaded.prompts : null);
 const sessions = new Map();
-const reconciledCollections = new WeakSet();
+const pendingCollectionHistories = new Set(Object.keys(users));
 const listeners = new Set();
 const save = makeJsonWriter(config.HISTORY_FILE, () => ({ v: VERSION, users, prompts: promptRecords }));
 
@@ -67,7 +67,10 @@ function boundTombstones(data) {
 
 function boundUsers() {
   const evicted = trimOldest(users, MAX_USERS, data => data.activeAt || 0);
-  for (const uid of evicted) delete promptRecords[uid];
+  for (const uid of evicted) {
+    delete promptRecords[uid];
+    pendingCollectionHistories.delete(uid);
+  }
   if (evicted.length) {
     const ids = new Set(evicted);
     for (const [key, session] of sessions) if (ids.has(session.uid)) sessions.delete(key);
@@ -143,8 +146,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   if (!OWNER_RE.test(uid)) return;
   identity ||= require("./watch-titles").watchIdentity(fileKey, next.cid);
   if (!identity.tid) return;
-  let tid = resolveTid(identity.tid);
-  if (identity.collection) tid = reconcileCollectionHistory(uid, tid);
+  const tid = reconcileCollectionHistory(uid, resolveTid(identity.tid));
   const cutoff = Math.max(cutoffFor(users[uid], tid), users[uid]?.droppedTombstonesBefore || 0);
   if (next.a <= cutoff) return;
   const { s = null, e = null } = identity;
@@ -223,7 +225,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
     Object.assign(entry, { kind, s, e, lastFileKey: fileKey, lastCid: next.cid || null });
   }
   boundItems(data, entry);
-  if (!identity.collection && tid.startsWith("raw:")) reconciledCollections.delete(data);
+  if (!identity.collection && tid.startsWith("raw:")) pendingCollectionHistories.add(uid);
   session.pending = 0;
   session.restart = false;
   session.valid = true;
@@ -351,6 +353,7 @@ function remove(uid, tid, at = Date.now()) {
     data.deletedAt = {};
     delete data.droppedTombstonesBefore;
     data.items = {};
+    pendingCollectionHistories.delete(uid);
   }
   for (const [key, session] of sessions) if (session.uid === uid && (!tid || session.tid === tid)) sessions.delete(key);
   save();
@@ -469,8 +472,9 @@ function moveSession(key, session, target) {
 }
 
 function reconcileCollectionHistory(uid, requestedTid) {
+  if (!pendingCollectionHistories.delete(uid)) return requestedTid;
   const data = users[uid];
-  if (!data || reconciledCollections.has(data)) return requestedTid;
+  if (!data) return requestedTid;
   const { legacyCollectionHistory } = require("./watch-titles");
   const requested = data.items[requestedTid];
   const resolved = requested?.kind === "movie"
@@ -492,13 +496,16 @@ function reconcileCollectionHistory(uid, requestedTid) {
     if (session) moveSession(key, session, target);
     moved.push([tid, target]);
   }
-  reconciledCollections.add(data);
   if (moved.length) {
     save();
     const { moveCollectionRating } = require("./ratings");
     for (const [old, target] of moved) moveCollectionRating(uid, old, target);
   }
   return resolved;
+}
+
+function reconcileCollectionHistories() {
+  for (const uid of pendingCollectionHistories) reconcileCollectionHistory(uid);
 }
 
 function mergeAlias(alias, target) {
@@ -547,5 +554,5 @@ setInterval(sweep, 60_000).unref();
 
 module.exports = {
   OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, onWatchProgress,
-  markWatched, remove, markPrompt, promptBlockReason, prompted, reconcileCollectionHistory, onChange, episodeKey, sweep
+  markWatched, remove, markPrompt, promptBlockReason, prompted, reconcileCollectionHistory, reconcileCollectionHistories, onChange, episodeKey, sweep
 };

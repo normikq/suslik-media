@@ -4,7 +4,7 @@ const config = require("../config");
 const { makeJsonWriter, readVersionedJsonFile } = require("../utils/json-writer");
 const { getUser } = require("./users");
 const { TID_RE, resolveTid, onAliasLinked } = require("./titles");
-const { OWNER_RE, get: watchedItem, prompted, reconcileCollectionHistory } = require("./history");
+const { OWNER_RE, get: watchedItem, prompted, reconcileCollectionHistory, reconcileCollectionHistories } = require("./history");
 
 const MAX_USERS = 2000;
 const MAX_RATINGS_PER_USER = 5000;
@@ -153,6 +153,7 @@ function moveCollectionRating(uid, source, target) {
 }
 
 function serverRating(tid, details = false, excludeUid = null) {
+  reconcileCollectionHistories();
   let total = 0;
   let count = 0;
   let hiddenCount = 0;
@@ -175,6 +176,7 @@ function serverRating(tid, details = false, excludeUid = null) {
 }
 
 function summary(uid) {
+  reconcileCollectionHistories();
   const personal = all(uid);
   const server = {};
   for (const tid of byTid.keys()) {

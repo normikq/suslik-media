@@ -194,6 +194,8 @@ test("части сборников сохраняют подзаголовки 
     ["Nymphomaniac (2013) - Vol.2.mkv", "Nymphomaniac - Vol 2", 2013],
     ["Film.1984.mkv", "Film", 1984],
     ["Film.1984-Group.mkv", "Film", 1984],
+    ["Film (1984)-Group.mkv", "Film", 1984],
+    ["Film (1984) - Subtitle.mkv", "Film - Subtitle", 1984],
     ["Film.1984.1080p.BDRip-Group.mkv", "Film", 1984],
     ["Film (1984) 2160p HDR - Group.mkv", "Film", 1984],
     ["Film (1984) RUS ENG.mkv", "Film", 1984],

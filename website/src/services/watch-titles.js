@@ -106,11 +106,14 @@ function collectionOf(magnet, ai) {
   return collectionVideos(magnet, ai).length >= 2;
 }
 
-function collectionPart(path) {
-  const name = basename(path);
+function collectionPartTitle(name) {
   const { title, year, queries } = parseMediaName(name, { collectionPart: true });
   const keyName = withQueryYear(title, year);
   return { name, title, year, queries, keyName, rawKey: rawTid(keyName, true) };
+}
+
+function collectionPart(path) {
+  return collectionPartTitle(basename(path));
 }
 
 function legacyCollectionPartIds(part) {
@@ -240,7 +243,7 @@ function posterIdentity(query, opts) {
       titleKeys, accepted: ai, releaseName: magnet.name, skipRaw: true
     };
   }
-  const { year: queryYear, queries, rawKey } = collectionPart(query);
+  const { year: queryYear, queries, rawKey } = collectionPartTitle(query);
   const queryKeys = new Set(queries.map(name => rawTid(name, true)));
   const matches = files.map(file => collectionPart(file.path))
     .filter(part => part.queries.some(name => queryKeys.has(rawTid(name, true))));

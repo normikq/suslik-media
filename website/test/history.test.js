@@ -381,6 +381,69 @@ test("collection progress merges earlier sessions and can anchor to a legacy key
   assert.equal(history.all("u_923").length, 1);
 });
 
+test("watching a standalone release starts a rewatch of the migrated collection film", () => {
+  const uid = "u_924";
+  const film = "Legacy.Standalone.1984.mkv";
+  const old = titles.rawTid(film);
+  const tid = "tmdb:movie:924";
+  const standalone = "Standalone.Localized.Title.1984.mkv";
+  const key = "924|" + standalone;
+  const start = Date.now() - 300_000;
+  titles.linkAlias(titles.rawTid(film, true), tid);
+  titles.linkAlias("magnet:924", tid);
+  treeCache.set(924, [{ path: standalone }]);
+  history.onWatchProgress(uid, "925|" + film, null,
+    { p: 190_000, l: 200_000, a: start, c: start }, { tid: old, kind: "movie" });
+
+  sync.apply(uid, { watchAnchors: [{ key, pos: 0, len: 200_000, at: start + 1 }] }, start + 1);
+  send(uid, key, 120_000, start + 120_001, null, 200_000);
+  const watched = history.get(uid, tid);
+  assert.equal(watched?.completed, true);
+  assert.equal(watched.rewatching, true);
+  assert.equal(watched.posMs, 120_000);
+  assert.equal(history.all(uid).length, 1);
+  assert.equal(titles.resolveTid(old), old);
+});
+
+test("ratings include a different user's legacy collection vote on the first read after restart", t => {
+  const { spawnSync } = require("node:child_process");
+  const file = "Legacy.Restart.1984-Group.mkv";
+  const old = titles.rawTid(file, true);
+  const target = titles.rawTid("Legacy Restart (1984)", true);
+  const voter = "u_92501", spectator = "u_92502", at = Date.now();
+  const entry = {
+    tid: old, kind: "movie", lastFileKey: "92501|" + file, firstWatchedAt: at,
+    lastWatchedAt: at, watchedSec: 160, posMs: 160_000, lenMs: len, episodes: {}
+  };
+  for (const method of ["serverRating", "summary", "detail"]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-collection-ratings-restart-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, "history.json"), JSON.stringify({
+      v: 1, users: { [voter]: { activeAt: at, clearedAllAt: 0, deletedAt: {}, items: { [old]: entry } } }
+    }));
+    fs.writeFileSync(path.join(dir, "ratings.json"), JSON.stringify({
+      v: 1, items: { [old]: { [voter]: { s: 7, ca: at, ua: at }, [spectator]: { s: 5, ca: at, ua: at } } }
+    }));
+    const result = spawnSync(process.execPath, ["-e", `
+      const assert = require("node:assert/strict");
+      const ratings = require("./src/services/ratings");
+      const titles = require("./src/services/titles");
+      const [method, voter, spectator, old, target] = process.argv.slice(1);
+      const vote = method === "serverRating" ? ratings.serverRating(target)
+        : method === "summary" ? ratings.summary(spectator).server[target]
+        : ratings.detail(spectator, target).serverRating;
+      assert.equal(vote?.avg, 7);
+      assert.equal(vote.count, 1);
+      assert.equal(ratings.get(voter, old), null);
+      assert.equal(ratings.get(spectator, old).s, 5);
+      assert.equal(titles.resolveTid(old), old);
+    `, method, voter, spectator, old, target], {
+      cwd: path.join(__dirname, ".."), encoding: "utf8", env: { ...process.env, DATA_DIR: dir }
+    });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
 test("GET history restores metadata for a removed collection and returns its migrated rating", async t => {
   const users = require("../src/services/users");
   const ratings = require("../src/services/ratings");
