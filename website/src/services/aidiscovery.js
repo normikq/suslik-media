@@ -274,21 +274,22 @@ async function enrich(it, lookup, refLookup) {
   try {
     p = await lookup(q, { type });
   } catch {}
+  const tmdbType = /^tmdb:(movie|tv):/.exec(p?.tid)?.[1];
+  if ((p?.type && p.type !== type) || (tmdbType && tmdbType !== type)) p = null;
+  const tid = p?.tid;
+  const hasTid = TID_RE.test(tid || "") && (!tmdbType || p.type !== null);
   let lang = typeof p?.lang === "string" && p.lang ? p.lang : null;
   let ref = null;
   try {
-    ref = refLookup && (!lang || !TID_RE.test(p?.tid || "")) ? await refLookup(q) : null;
+    ref = refLookup && (!lang || !hasTid) ? await refLookup(q) : null;
+    if (ref?.media_type && ref.media_type !== type) ref = null;
     if (!lang && typeof ref?.original_language === "string") lang = ref.original_language;
   } catch {}
   const poster = p && typeof p.poster === "string" ? p.poster.replace(/^\/api\/poster\/img\/w\d+\//, "/api/poster/img/w342/") : null;
-  const tid = p?.tid;
-  const hasTid = TID_RE.test(tid || "") &&
-    (!tid.startsWith("tmdb:") || (p.type !== null && tid.startsWith(`tmdb:${type}:`)));
   return {
     ...it,
     tid: hasTid ? tid
-      : ref && ["tv", "movie"].includes(ref.media_type) && Number.isSafeInteger(ref.id)
-        ? `tmdb:${ref.media_type}:${ref.id}` : null,
+      : ref?.media_type === type && Number.isSafeInteger(ref.id) ? `tmdb:${type}:${ref.id}` : null,
     poster,
     lang,
     rating: p && Number(p.rating) > 0 ? p.rating : null,

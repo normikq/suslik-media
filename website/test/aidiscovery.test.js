@@ -201,6 +201,24 @@ test("enrichment passes movie and tv types even when original names and years co
   assert.deepEqual(out.items.map(item => [item.tid, item.lang]), [["tmdb:movie:42", "en"], ["tmdb:tv:42", "ru"]]);
 });
 
+test("enrichment discards all metadata from a TMDB result of the wrong type", async () => {
+  const wrongMetadata = {
+    poster: "/api/poster/img/w500/wrong.jpg", rating: 8.6,
+    overview: "Описание одноимённого сериала", title_ru: "Название сериала", lang: "ja"
+  };
+  replies.push(gemini([THING, ARRIVAL]));
+  const out = await ai.discover("несовпадение типа", OWNER, NOW, {
+    lookup: async q => q.startsWith("The Thing")
+      ? { ...wrongMetadata, type: "tv", tid: "tmdb:movie:41" }
+      : { ...wrongMetadata, tid: "tmdb:tv:42" },
+    refLookup: async () => ({ id: 43, media_type: "tv", original_language: "ja" })
+  });
+  assert.deepEqual(out.items.map(item => [item.original, item.tid, item.lang, item.poster, item.rating, item.overview, item.tmdbTitle]), [
+    ["The Thing", null, null, null, null, null, null],
+    ["Arrival", null, null, null, null, null, null]
+  ]);
+});
+
 test("production poster lookup supplies the original language and typed TMDB identity without refLookup", async t => {
   const axios = require("axios");
   const title = "Discovery Namesake";
