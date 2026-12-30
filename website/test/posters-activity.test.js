@@ -70,22 +70,43 @@ test("collection fallback is restored from disk without the expired primary miss
   const { resolvePart } = require("../src/services/title-resolver");
   const file = "01. 12.The.Matrix.1999.1080p.mkv";
   assert.deepEqual(resolvePart(file), { title: "The Matrix", year: 1999, source: "tmdb" });
-  t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
+  const outage = t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
   const result = await searchPoster(file, { collectionPart: true, hero: true });
   assert.equal(result.poster, "/api/poster/img/w500/matrix.jpg");
   assert.equal(result.title, "The Matrix");
   assert.equal(result.tid, "tmdb:movie:603");
-  assert.equal(result.runtime, 136);
+  assert.equal(result.runtime, undefined);
   assert.equal(result.lookupUnavailable, true);
+  outage.mock.restore();
+
+  const request = t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/multi")) {
+      return { data: { results: [{ id: 603, media_type: "movie", title: "The Matrix",
+        release_date: "1999-03-31", poster_path: "/matrix.jpg" }] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    assert.ok(url.endsWith("/movie/603"), url);
+    return { data: { runtime: 130 } };
+  });
+  const online = await searchPoster("The Matrix (1999)", { collectionPart: true, hero: true });
+  assert.equal(online.tid, "tmdb:movie:603");
+  assert.equal(online.runtime, 130);
+  assert.ok(request.mock.calls.some(call => call.arguments[0].endsWith("/movie/603")));
 });
 
-test("collection part keeps legacy cached runtime for the verified poster when TMDB is unavailable", async t => {
-  const request = t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
+test("collection part fetches details by TMDB ID even when legacy details have the same poster", async t => {
+  const request = t.mock.method(axios, "get", async url => {
+    assert.ok(url.endsWith("/movie/11"), url);
+    return { data: { runtime: 92, credits: { cast: [{ name: "Current Actor" }] } } };
+  });
   const result = await searchPoster("Harbor Light (2004)", { collectionPart: true });
   assert.equal(result.tid, "tmdb:movie:11");
   assert.equal(result.poster, harbor.poster);
-  assert.equal(result.runtime, 137);
-  assert.equal(request.mock.callCount(), 0);
+  assert.equal(result.runtime, 92);
+  assert.equal(result.cast, "Current Actor");
+  assert.deepEqual(await searchPoster("Harbor Light (2004)", { collectionPart: true }), result);
+  assert.equal(request.mock.callCount(), 1);
 });
 
 test("collection part does not reuse legacy runtime from a different poster", async t => {
