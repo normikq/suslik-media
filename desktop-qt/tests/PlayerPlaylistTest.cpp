@@ -174,9 +174,10 @@ private slots:
         const auto queries = f.library.item(102)->posterQueries;
         QVERIFY(!queries.isEmpty());
         QCOMPARE(f.library.item(103)->posterQueries, queries);
-        f.library.posterPath(queries);
+        f.library.posterPath(queries, 102);
+        f.library.posterPath(queries, 103);
         QTRY_COMPARE(f.library.titleOf(*f.library.item(102)), remake);
-        QCOMPARE(f.library.titleOf(*f.library.item(103)), remake);
+        QTRY_COMPARE(f.library.titleOf(*f.library.item(103)), remake);
 
         const QList<QString> expectedTitles{russian, original, release, accepted};
         for (int id = 101; id <= 104; ++id) {

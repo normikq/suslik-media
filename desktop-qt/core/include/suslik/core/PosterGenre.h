@@ -19,11 +19,11 @@ inline PosterGenre posterGenre(const QString &code) {
     return PosterGenre::Other;
 }
 
-inline PosterGenre itemGenre(const LibraryItem &item, const QHash<QString, PosterGenre> &genres) {
+inline PosterGenre itemGenre(const LibraryItem &item, const QHash<QString, PosterGenre> &genres, qint64 magnetId = 0) {
     // Уточнённые запросы (оригинал и год) идут раньше общих.
     auto result = PosterGenre::Other;
     for (const auto &q : item.posterQueries) {
-        const auto genre = genres.value(q.toLower());
+        const auto genre = genres.value(posterCacheKey(q, magnetId));
         if (genre == PosterGenre::Anime || genre == PosterGenre::Cartoon) return genre;
         if (genre == PosterGenre::Animation) result = genre;
     }

@@ -223,7 +223,7 @@ QString PlayModel::poster() const {
         const auto hero = m_lib->heroFor(*it);
         return hero ? hero->poster : QString();
     }
-    return it ? m_lib->posterPath(it->posterQueries) : QString();
+    return it ? m_lib->posterPath(it->posterQueries, it->m.id) : QString();
 }
 
 QString PlayModel::currentWatchKey() const {

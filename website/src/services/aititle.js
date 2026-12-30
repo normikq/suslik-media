@@ -137,6 +137,7 @@ function bindResult(id, key) {
   byId.set(id, key);
   const result = results.get(key);
   if (result?.status === "rejected") rememberRetiredCid(id, result);
+  if (result?.status === "accepted") require("./titles").unlinkMagnet(id, result);
 }
 
 function load(saved) {
@@ -641,10 +642,15 @@ function decide(m, accept) {
     }
     if (next === "accepted") {
       const { identify, unlinkMagnet } = require("./titles");
-      unlinkMagnet(id, r);
+      const copies = [...byId].filter(([, resultKey]) => resultKey === key).map(([magnetId]) => magnetId);
+      if (!copies.includes(id)) copies.push(id);
+      for (const magnetId of copies) unlinkMagnet(magnetId, r);
       if (r.kind !== "collection") {
         const kind = r.kind === "series" ? "tv" : r.kind === "movie" ? "movie" : null;
-        identify({ magnetId: id, cid: canonicalIdOf(r), name: r.base || r.original, kind, year: r.year, skipRaw: true });
+        const trustedYear = r.kind === "movie" && Number.isInteger(r.year) ? r.year : null;
+        for (const magnetId of copies) {
+          identify({ magnetId, cid: canonicalIdOf(r), name: r.base || r.original, kind, year: r.year, trustedYear, skipRaw: true });
+        }
       }
     } else if (prev === "accepted" && r.kind !== "collection") {
       const { watchMagnet } = require("./library");

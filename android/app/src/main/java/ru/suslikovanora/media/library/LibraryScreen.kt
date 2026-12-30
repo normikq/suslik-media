@@ -254,7 +254,9 @@ data class ContinueEntry(
     val len: Long,
     val at: Long,
     val posterQueries: List<String> = item.posterQueries
-)
+) {
+    val posterMagnet: Magnet? get() = item.m.takeUnless { isCollection(item.playable, it) }
+}
 
 private fun nextEpisode(p: Playable.Series, file: MFile): MFile? {
     val all = p.seasons.flatMap { it.items }
@@ -568,8 +570,13 @@ private fun ContinueCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    var poster by remember(e.item.m.id, e.target.file.path) { mutableStateOf(store.cachedPoster(e.posterQueries)) }
-    LaunchedEffect(e.item.m.id, e.target.file.path) { if (poster == null) poster = store.poster(e.posterQueries) }
+    val magnet = e.posterMagnet
+    var poster by remember(magnet?.id, magnet?.tid, e.posterQueries) {
+        mutableStateOf(store.cachedPoster(e.posterQueries, magnet))
+    }
+    LaunchedEffect(magnet?.id, magnet?.tid, e.posterQueries) {
+        if (poster == null) poster = store.poster(e.posterQueries, magnet)
+    }
 
     Column(
         Modifier.width(170.dp).clip(RoundedCornerShape(14.dp))
@@ -946,8 +953,8 @@ private fun PosterTile(
     val m = item.m
     val playable = item.playable
     val queries = item.posterQueries
-    var poster by remember(m.id) { mutableStateOf(store.cachedPoster(queries)) }
-    LaunchedEffect(m.id) { if (poster == null) poster = store.poster(queries) }
+    var poster by remember(m.id, m.tid, queries) { mutableStateOf(store.cachedPoster(queries, m)) }
+    LaunchedEffect(m.id, m.tid, queries) { if (poster == null) poster = store.poster(queries, m) }
 
     val series = playable as? Playable.Series
     var seasonIdx by remember(m.id) { mutableStateOf(0) }

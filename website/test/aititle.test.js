@@ -804,3 +804,25 @@ test("aititle: concurrent force re-suggest retires accepted binding of waiter sh
   assert.equal(ai.isRejectedCid(rel1.id, acc1.canonical_id), true);
   assert.equal(ai.isRejectedCid(rel2.id, acc2.canonical_id), true);
 });
+
+test("aititle: accepting suggestion unlinks conflicting same-year TMDB for all copies sharing the key", async () => {
+  reset();
+  const titles = require("../src/services/titles");
+
+  const sharedFiles = [{ path: "Wrong.Name.2020.mkv", type: "file", size: 5_000_000_000 }];
+  const m1 = { id: 6401, name: "Wrong.Name.2020", files: sharedFiles };
+  const m2 = { id: 6402, name: "Wrong.Name.2020", files: sharedFiles };
+
+  titles.upsertTitleFromTmdb("Wrong Film", null, { title: "Wrong Film", original: "Wrong Film", year: 2020 }, { media_type: "movie", id: 64999 }, { magnetId: m1.id });
+  titles.upsertTitleFromTmdb("Wrong Film", null, { title: "Wrong Film", original: "Wrong Film", year: 2020 }, { media_type: "movie", id: 64999 }, { magnetId: m2.id });
+
+  replies.push(gemini({ base: "Правильный фильм", original: "Right Film", year: 2020, kind: "movie" }));
+  await ai.suggestMany([m1, m2], "u_1", NOW + 1000, { noCooldown: true });
+
+  const acc1 = ai.decide(m1, true);
+  const acc2 = ai.decide(m2, true);
+  assert.equal(acc1.canonical_id, "m:right_film_2020:default");
+  assert.equal(acc2.canonical_id, "m:right_film_2020:default");
+  assert.equal(titles.resolveTid("magnet:" + m1.id), "cid:m:right_film_2020:default");
+  assert.equal(titles.resolveTid("magnet:" + m2.id), "cid:m:right_film_2020:default");
+});

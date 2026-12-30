@@ -157,7 +157,17 @@ const edgeCases = [
   ["Аполлон - 13 / Apollo 13 [1995, BDRip]", { title: "Аполлон - 13", enTitle: "Apollo 13", year: 1995, episode: null }],
   ["The.Darjeeling.Limited.2007.1080p.BluRay.mkv", { title: "The Darjeeling Limited", enTitle: "The Darjeeling Limited", year: 2007 }],
   ["Вечерний экспресс «Сансет Лимитед» / The Sunset Limited (2011) WEB-DL", { title: "Вечерний экспресс «Сансет Лимитед»", enTitle: "The Sunset Limited", year: 2011 }],
-  ["Movie.2007.LIMITED.1080p.BluRay.mkv", { title: "Movie", year: 2007 }]
+  ["Movie.2007.LIMITED.1080p.BluRay.mkv", { title: "Movie", year: 2007 }],
+  ["Dune.2021.IMAX.2160p.WEB-DL.mkv", { title: "Dune", year: 2021 }],
+  ["Avatar.2009.Open.Matte.1080p.BDRip.mkv", { title: "Avatar", year: 2009 }],
+  ["Spider-Man.No.Way.Home.2021.Hybrid.2160p.WEB-DL.mkv", { title: "Spider-Man No Way Home", year: 2021 }],
+  ["Dune.2021.3D.HSBS.1080p.mkv", { title: "Dune", year: 2021 }],
+  ["Movie.2020.TVRip.avi", { title: "Movie", year: 2020 }],
+  ["Movie.2020.SATRip.mkv", { title: "Movie", year: 2020 }],
+  ["Movie.2020.DC.1080p.mkv", { title: "Movie", year: 2020 }],
+  ["Дюна.2021.RUS.ENG.1080p.mkv", { title: "Дюна", year: 2021 }],
+  ["Во все тяжкие / Breaking Bad (Сезон 1-5) [2008-2013, драма, криминал]", { title: "Во все тяжкие", enTitle: "Breaking Bad", year: 2008, season: 1 }],
+  ["Название / Name (Сезон 1, серии 1-10) [2020, США, WEB-DL]", { title: "Название", enTitle: "Name", year: 2020, season: 1, episode: 1 }]
 ];
 
 for (const [name, expected, opts] of edgeCases) {

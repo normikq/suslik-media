@@ -254,7 +254,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     QVariantMap t;
     t[S("id")] = m.id;
     t[S("title")] = m_lib->titleOf(item);
-    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries);
+    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries, m.id);
     const QString year = m_lib->yearOf(item);
     const QString type = m_lib->typeLabel(item);
     t[S("subtitle")] = year.isEmpty() ? type : year + S(" • ") + type;
@@ -489,7 +489,7 @@ void LibraryPage::rebuild() {
             const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
             auto &e = entry.map;
             e[S("poster")] = entry.collection && hero && !hero->poster.isEmpty()
-                ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, entry.target));
+                ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, entry.target), entry.collection ? 0 : item.m.id);
             e[S("backdrop")] = hero ? hero->backdrop : QString();
             e[S("logo")] = hero ? hero->logo : QString();
             e[S("overview")] = hero ? hero->overview : QString();

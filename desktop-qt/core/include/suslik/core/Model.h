@@ -174,6 +174,9 @@ QString cleanCollectionFilmTitle(const QString &raw);
 QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList continueItemPosterQueries(const LibraryItem &item, const MFile &file);
+inline QString posterCacheKey(const QString &query, qint64 magnetId) {
+    return magnetId > 0 ? QStringLiteral("magnet:%1|").arg(magnetId) + query.toLower() : query.toLower();
+}
 QStringList seriesHeroQueries(const LibraryItem &item);
 QString continueItemTitle(const LibraryItem &item, const MFile &file);
 

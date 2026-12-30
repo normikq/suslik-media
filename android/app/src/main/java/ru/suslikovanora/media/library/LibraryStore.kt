@@ -362,7 +362,8 @@ class LibraryStore(context: Context) {
     var posterVersion by mutableStateOf(0)
         private set
 
-    fun posterPathOf(item: LibraryItem): String? = item.posterQueries.firstNotNullOfOrNull { posterPaths[it.lowercase()] }
+    fun posterPathOf(item: LibraryItem): String? =
+        item.posterQueries.firstNotNullOfOrNull { posterPaths[posterCacheKey(it, item.m)] }
 
     private data class CachedVersions(
         val items: List<LibraryItem>, val posterVersion: Int, val byId: Map<Long, List<LibraryItem>>
@@ -438,7 +439,7 @@ class LibraryStore(context: Context) {
     // The Russian title TMDB has for a poster query (the server's title_ru): a tile shows it unless the AI's one was accepted
     private val ruTitles = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** What the tile says under the poster (see [tileTitle]). */
-    fun titleOf(item: LibraryItem): String = tileTitle(item) { ruTitles[it] }
+    fun titleOf(item: LibraryItem): String = tileTitle(item) { ruTitles[posterCacheKey(it, item.m)] }
     /** Grows when a title changes: the sorted / searched list depends on them. */
     var titleVersion by mutableStateOf(0)
         private set
@@ -464,16 +465,16 @@ class LibraryStore(context: Context) {
         return (System.currentTimeMillis() - at < (if (t.isEmpty()) 3L else 30L) * 86_400_000L) to changed
     }
 
-    fun cachedPoster(queries: List<String>): String? {
+    fun cachedPoster(queries: List<String>, magnet: Magnet? = null): String? {
         for (q in queries) {
-            posterMemory[q.lowercase()]?.let { return Api.BASE + it }
+            posterMemory[posterCacheKey(q, magnet)]?.let { return Api.BASE + it }
         }
         return null
     }
 
-    suspend fun poster(queries: List<String>): String? {
+    suspend fun poster(queries: List<String>, magnet: Magnet? = null): String? {
         for (q in queries) {
-            val url = posterFor(q)
+            val url = posterFor(q, magnet)
             if (url != null) return (Api.BASE + url).also { markShown(it) }
         }
         return null
@@ -509,14 +510,13 @@ class LibraryStore(context: Context) {
         if (n > 0) ru.suslikovanora.media.AppLog.write("posters: $n picture(s) not shown for 7 days removed from the cache")
     }
 
-    private fun posterLookupPath(query: String): String {
-        val id = items.firstOrNull { query in it.posterQueries }?.m?.id
-        val context = id?.let { "&magnetId=$it" }.orEmpty()
+    private fun posterLookupPath(query: String, magnet: Magnet?): String {
+        val context = magnet?.let { "&magnetId=${it.id}" }.orEmpty()
         return "/api/poster?q=" + URLEncoder.encode(query, "UTF-8") + context
     }
 
-    private suspend fun posterFor(query: String): String? {
-        val key = query.lowercase()
+    private suspend fun posterFor(query: String, magnet: Magnet?): String? {
+        val key = posterCacheKey(query, magnet)
         if (posterMemory.containsKey(key)) return posterMemory[key]
         val stored = posterPrefs.getString(key, null)
         if (stored != null) {
@@ -532,7 +532,7 @@ class LibraryStore(context: Context) {
         var url: String? = null
         try {
             val j = posterGate.withPermit {
-                Api.get(posterLookupPath(query))
+                Api.get(posterLookupPath(query, magnet))
             }
             if (j.has("animation")) recordAnimation(key, j)
             recordTitle(key, j)
@@ -591,13 +591,13 @@ class LibraryStore(context: Context) {
     }
 
     /** [season] > 0: that season's year, description and rating (the server asks TMDB for the season). */
-    fun cachedHero(queries: List<String>, season: Int = 0): HeroInfo? =
-        queries.firstNotNullOfOrNull { readHero(heroKey(it, season))?.info }
+    fun cachedHero(queries: List<String>, season: Int = 0, magnet: Magnet? = null): HeroInfo? =
+        queries.firstNotNullOfOrNull { readHero(heroKey(it, season, magnet = magnet))?.info }
 
-    private fun heroKey(q: String, season: Int, collectionPart: Boolean = false) = when {
+    private fun heroKey(q: String, season: Int, collectionPart: Boolean = false, magnet: Magnet? = null) = when {
         collectionPart -> "part|" + q.lowercase()
-        season > 0 -> q.lowercase() + "|s" + season
-        else -> q.lowercase()
+        season > 0 -> posterCacheKey(q, magnet) + "|s" + season
+        else -> posterCacheKey(q, magnet)
     }
 
     private fun partQuery(file: MFile) = file.name.ifBlank { file.path.substringAfterLast('/').substringAfterLast('\\') }
@@ -607,10 +607,10 @@ class LibraryStore(context: Context) {
     suspend fun collectionHero(file: MFile): HeroInfo? = hero(listOf(partQuery(file)), collectionPart = true)
 
     /** Upgrade old entries while callers keep showing any artwork already in the cache. */
-    suspend fun hero(queries: List<String>, season: Int = 0, collectionPart: Boolean = false): HeroInfo? {
+    suspend fun hero(queries: List<String>, season: Int = 0, collectionPart: Boolean = false, magnet: Magnet? = null): HeroInfo? {
         var fallback: HeroInfo? = null
         for (q in queries) {
-            val key = heroKey(q, season, collectionPart)
+            val key = heroKey(q, season, collectionPart, magnet)
             val cached = readHero(key)?.info
             if (cached?.hasCurrentSchema == true) return cached
             if (fallback == null) fallback = cached
@@ -620,9 +620,9 @@ class LibraryStore(context: Context) {
             try {
                 val json = posterGate.withPermit {
                     Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") +
-                        (if (collectionPart) "&part=1" else if (season > 0) "&season=$season" else ""))
+                        (if (collectionPart) "&part=1" else (if (season > 0) "&season=$season" else "") + magnet?.let { "&magnetId=${it.id}" }.orEmpty()))
                 }
-                if (!collectionPart && json.has("animation")) recordAnimation(q.lowercase(), json)
+                if (!collectionPart && json.has("animation")) recordAnimation(posterCacheKey(q, magnet), json)
                 json.put("_android_hero_schema", heroCacheSchema)
                 val info = parseHero(json) ?: continue
                 val at = System.currentTimeMillis()
@@ -691,8 +691,8 @@ class LibraryStore(context: Context) {
      * Films whose release name already says "мульт" / Pixar / anime need no genre lookup.
      */
     suspend fun classifyAnimation() {
-        val todo = ArrayList<String>()
-        val refreshGenres = ArrayList<String>()
+        val todo = ArrayList<Pair<String, Magnet>>()
+        val refreshGenres = ArrayList<Pair<String, Magnet>>()
         val now = System.currentTimeMillis()
         var postersChanged = false
         var titlesChanged = false
@@ -702,7 +702,7 @@ class LibraryStore(context: Context) {
             var posterKnown = false
             var titleFresh = false
             for (q in item.posterQueries) {
-                val key = q.lowercase()
+                val key = posterCacheKey(q, item.m)
                 val (fresh, tChg) = titleKnown(key, bump = false)
                 if (fresh) titleFresh = true
                 if (tChg) titlesChanged = true
@@ -715,24 +715,24 @@ class LibraryStore(context: Context) {
                     val code = v.substringAfter('|', "")
                     Animation.record(key, code, bump = false)
                     val ttlDays = if (code == "1|") 3L else 60L
-                    if (code == "1" || now - at >= ttlDays * 86_400_000L) refreshGenres += q
+                    if (code == "1" || now - at >= ttlDays * 86_400_000L) refreshGenres += q to item.m
                     genreKnown = true
                 }
             }
-            if (!genreKnown || !posterKnown || !titleFresh) item.posterQueries.firstOrNull()?.let { todo += it }
+            if (!genreKnown || !posterKnown || !titleFresh) item.posterQueries.firstOrNull()?.let { todo += it to item.m }
         }
         if (postersChanged) { posterVersion++; postersChanged = false }
         if (titlesChanged) { titleVersion++; titlesChanged = false }
         Animation.version++
-        val pending = (refreshGenres + todo).distinct().take(80)
+        val pending = (refreshGenres + todo).distinctBy { (q, m) -> posterCacheKey(q, m) }.take(80)
         if (pending.isEmpty()) return
         // Give visible tiles and hero banners 2.5 s of uncontested posterGate / HTTP/1.1 sockets on startup
         kotlinx.coroutines.delay(2_500)
         var asked = 0
-        for (q in pending) {
+        for ((q, magnet) in pending) {
             try {
-                val j = posterGate.withPermit { Api.get(posterLookupPath(q)) }
-                val key = q.lowercase()
+                val j = posterGate.withPermit { Api.get(posterLookupPath(q, magnet)) }
+                val key = posterCacheKey(q, magnet)
                 val url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
                 if (url != null) {
                     posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|$url").apply()
