@@ -26,6 +26,8 @@
 #include <QThreadPool>
 #include <QUrl>
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace suslik::app {
 
@@ -236,6 +238,7 @@ void Library::publishPrepared(QList<LibraryItem> updated, QList<Magnet> voiceOve
             invalidatePosters(item.m.id, old->posterQueries + item.posterQueries);
     }
     m_items = std::move(updated);
+    m_hasLibrary = true;
     seedFromMeta(m_items);
     bump();
 }
@@ -245,7 +248,9 @@ void Library::seedFromMeta(const QList<LibraryItem> &items) {
     for (const auto &item : items) {
         if (!item.m.ready() || item.posterQueries.isEmpty()) continue;
         const auto &meta = item.m.meta;
-        if (meta.poster.isEmpty() && !meta.animation.has_value() && meta.titleRu.isEmpty()) continue;
+        const QString title = !meta.titleRu.isEmpty() ? meta.titleRu
+                              : meta.authoritative() ? meta.title : QString();
+        if (meta.poster.isEmpty() && !meta.animation.has_value() && title.isEmpty()) continue;
         const QString key = posterCacheKey(item.posterQueries.first(), item.m.id);
         if (meta.poster.startsWith(QLatin1String("/api/poster/img/")) && !m_posters.contains(key)) {
             Poster p{meta.poster, meta.year ? std::optional<QString>(QString::number(*meta.year)) : std::nullopt};
@@ -260,9 +265,9 @@ void Library::seedFromMeta(const QList<LibraryItem> &items) {
             m_genres.insert(key, genre);
             m_animIndex.put(key, QString::number(now()) + QLatin1Char('|') + code);
         }
-        if (!meta.titleRu.isEmpty() && !m_ruTitles.contains(key)) {
-            m_ruTitles.insert(key, meta.titleRu);
-            m_titleIndex.put(key, QString::number(now()) + QLatin1Char('|') + meta.titleRu);
+        if (!title.isEmpty() && !m_ruTitles.contains(key)) {
+            m_ruTitles.insert(key, title);
+            m_titleIndex.put(key, QString::number(now()) + QLatin1Char('|') + title);
         }
     }
     --m_quiet;
@@ -283,27 +288,37 @@ void Library::restoreSnapshot() {
             if (!u->isShared()) m_sync.setUserId(u->id);
         }
     }
-    if (!m_items.isEmpty()) return;
+    if (m_hasLibrary || m_restoringSnapshot) return;
     const QString snapshotPath = AppDir::file(S("library.json"));
     if (!QFileInfo::exists(snapshotPath)) return;
-    const quint64 gen = ++m_loadGeneration;
+    m_restoringSnapshot = true;
+    const quint64 gen = m_loadGeneration;
     QPointer<Library> self(this);
     QThreadPool::globalInstance()->start([self, snapshotPath, gen] {
         QFile f(snapshotPath);
-        if (!f.open(QIODevice::ReadOnly)) return;
-        const auto doc = QJsonDocument::fromJson(f.readAll());
-        if (!doc.isObject()) return;
-        const QList<Magnet> list = parseLibrary(doc.object());
+        const auto doc = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()) : QJsonDocument();
+        f.close();
+        const bool valid = doc.object().value(S("magnets")).isArray();
+        const QList<Magnet> list = valid ? parseLibrary(doc.object()) : QList<Magnet>();
         QList<Magnet> library;
         QList<Magnet> voiceOvers;
         for (const Magnet &m : list) (isVoiceOverOnly(m) ? voiceOvers : library) << m;
         QList<LibraryItem> prepared = prepareItems(library);
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, gen, prepared = std::move(prepared), voiceOvers = std::move(voiceOvers)]() mutable {
-            if (!self || gen != self->m_loadGeneration || self->m_auth == 0 || !self->m_items.isEmpty()) return;
-            self->publishPrepared(std::move(prepared), std::move(voiceOvers));
-            self->classifyAnimation(true);
-            self->setStatus(tx(S("library.pokazana_sohranennaya_kopiya_o")), 0);
+        QMetaObject::invokeMethod(self, [self, gen, valid, prepared = std::move(prepared),
+                                         voiceOvers = std::move(voiceOvers)]() mutable {
+            if (!self || gen != self->m_loadGeneration) return;
+            self->m_restoringSnapshot = false;
+            if (self->m_auth != 0 && valid && !self->m_hasLibrary) {
+                self->publishPrepared(std::move(prepared), std::move(voiceOvers));
+                self->classifyAnimation(true);
+                if (!self->m_waitingForSnapshot)
+                    self->setStatus(tx(S("library.pokazana_sohranennaya_kopiya_o")), 0);
+            }
+            if (!std::exchange(self->m_waitingForSnapshot, false)) return;
+            if (self->m_auth == 0) self->finishRefresh();
+            else if (self->m_hasLibrary) self->finishNotModified();
+            else self->loadLibrary(); // 304, но снимок прочитать не удалось — повторяем без ETag.
         }, Qt::QueuedConnection);
     });
 }
@@ -432,10 +447,12 @@ void Library::cancelDeviceAuth() {
 
 void Library::logout() {
     ++m_sessionGeneration;
+    ++m_loadGeneration;
     emit sessionChanged(SessionInfo{});
     m_api.post(S("/api/logout"), {}, [](const ApiResult &) {});
     m_api.setDeviceToken(std::nullopt);
     m_items.clear();
+    m_hasLibrary = false;
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
     m_voiceOvers.clear();
@@ -444,10 +461,15 @@ void Library::logout() {
     m_sync.setUserId(std::nullopt);
     cancelDeviceAuth();
     QFile::remove(AppDir::file(S("library.json")));
+    m_libraryEtag.put(S("etag"), std::nullopt);
+    m_restoringSnapshot = false;
+    m_waitingForSnapshot = false;
+    m_loading = false;
     m_refreshQueued = false;
     m_refreshWaiters.clear();
     m_queuedRefreshWaiters.clear();
     setAuth(0);
+    emit statusChanged();
     bump();
 }
 
@@ -467,7 +489,7 @@ void Library::refresh() {
         return;
     }
     if (m_auth == -1) {
-        const bool hasSnapshot = !m_items.isEmpty();
+        const bool hasSnapshot = m_hasLibrary || m_restoringSnapshot;
         const bool hasCreds = (m_api.deviceToken().has_value() && !m_api.deviceToken()->isEmpty()) || !m_api.cookieHeader().isEmpty();
         const bool startLibraryNow = hasSnapshot || hasCreds;
         if (!hasSnapshot) {
@@ -479,74 +501,70 @@ void Library::refresh() {
         // Если есть сохранённый снимок или токен/cookie — не ждём /api/session последовательно: проверяем сессию
         // и обновляем медиатеку параллельно (при истёкшей сессии /api/library вернёт 401 и откроет экран входа).
         if (startLibraryNow) loadLibrary();
-        checkSession([this, startLibraryNow](std::optional<bool> ok) {
-            if (!startLibraryNow) {
-                m_loading = false;
-                if (ok.value_or(false) || (!ok && !m_items.isEmpty())) loadLibrary();
-                else {
-                    emit statusChanged();
-                    notifyRefreshWaiters();
-                }
-            } else if (ok == false) {
-                m_loading = false;
-                notifyRefreshWaiters();
-            }
+        checkSession([this, startLibraryNow, gen = m_loadGeneration](std::optional<bool> ok) {
+            if (gen != m_loadGeneration || startLibraryNow) return;
+            if (ok.value_or(false) || (!ok && m_hasLibrary)) loadLibrary();
+            else finishRefresh();
         });
         return;
     }
     loadLibrary();
 }
 
-void Library::notifyRefreshWaiters() {
+void Library::finishRefresh() {
+    m_loading = false;
     auto waiters = std::move(m_refreshWaiters);
     m_refreshWaiters.clear();
+    const bool queued = std::exchange(m_refreshQueued, false) && m_auth != 0;
+    if (queued) m_refreshWaiters.swap(m_queuedRefreshWaiters);
+    m_queuedRefreshWaiters.clear();
+    const quint64 gen = m_loadGeneration;
+    emit statusChanged();
     for (auto &f : waiters) f();
+    if (queued && gen == m_loadGeneration && !m_loading && m_auth != 0) loadLibrary();
+}
+
+void Library::finishNotModified() {
+    setStatus(tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(m_items.size())}}), 1);
+    scheduleClassifyAnimation();
+    m_tagsRound = 0;
+    refreshTags(0);
+    finishRefresh();
 }
 
 void Library::loadLibrary() {
     m_loading = true;
     setStatus(tx(S("library.zagruzka_torrentov_i_faylov")), 0);
     // Не изменилось с прошлой загрузки (тот же ETag): крошечный 304 вместо всего списка.
-    const std::optional<QString> known = m_items.isEmpty() ? std::nullopt : m_libraryEtag.get(S("etag"));
-    getWithRetry(m_api, S("/api/library"), known, [this](const ApiResult &r) {
-        m_loading = false;
-        // кто ждал свежего списка — после этого ответа (как бы он ни кончился)
-        struct Notify {
-            Library *l;
-            ~Notify() {
-                l->notifyRefreshWaiters();
-                if (!l->m_refreshQueued) return;
-                l->m_refreshQueued = false;
-                if (l->m_auth == 0) {
-                    l->m_queuedRefreshWaiters.clear();
-                    return;
-                }
-                for (auto &w : l->m_queuedRefreshWaiters) l->m_refreshWaiters.push_back(std::move(w));
-                l->m_queuedRefreshWaiters.clear();
-                if (!l->m_loading) l->loadLibrary();
-            }
-        } notify{this};
-        if (m_auth == 0) return;
+    const auto known = m_hasLibrary || m_restoringSnapshot ? m_libraryEtag.get(S("etag")) : std::nullopt;
+    getWithRetry(m_api, S("/api/library"), known, [this, gen = m_loadGeneration, known](const ApiResult &r) {
+        if (gen != m_loadGeneration) return;
+        if (m_auth == 0) {
+            finishRefresh();
+            return;
+        }
         if (!r.ok()) {
             if (r.error.kind == ApiError::Kind::Http && r.error.code == 401) setAuth(0);
             setStatus(ApiClient::describe(r.error), 2);
+            finishRefresh();
             return;
         }
         if (r.code == 304) {
-            setStatus(tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(m_items.size())}}), 1);
-            // медиатека с диска та же — жанры (мультфильмы) и отметки всё равно поднять: без этого после
-            // перезапуска мультфильмы узнавались только по названию
-            scheduleClassifyAnimation();
-            m_tagsRound = 0;
-            refreshTags(0);
+            if (m_hasLibrary) finishNotModified();
+            else if (m_restoringSnapshot) m_waitingForSnapshot = true;
+            else if (known) loadLibrary();
+            else {
+                setStatus(tx(S("api.oshibka_servera")), 2);
+                finishRefresh();
+            }
             return;
         }
-        const quint64 gen = ++m_loadGeneration;
         const QJsonObject json = r.json;
         const bool stale = json.value(S("stale")).toBool();
         const std::optional<QString> etag = r.etag;
         const qint64 readyAt = aiTitleReadyAt(json);
         const QString snapshotPath = AppDir::file(S("library.json"));
+        m_libraryEtag.put(S("etag"), std::nullopt);
         QPointer<Library> self(this);
         QThreadPool::globalInstance()->start([self, gen, json, stale, etag, readyAt, snapshotPath] {
             const QList<Magnet> list = parseLibrary(json);
@@ -555,21 +573,27 @@ void Library::loadLibrary() {
             QList<Magnet> voiceOvers;
             for (const Magnet &m : list) (isVoiceOverOnly(m) ? voiceOvers : library) << m;
             QList<LibraryItem> prepared = prepareItems(library);
-            QSaveFile f(snapshotPath);
-            if (f.open(QIODevice::WriteOnly)) {
-                f.write(QJsonDocument(json).toJson(QJsonDocument::Compact));
-                f.commit();
+            auto snapshot = std::make_shared<QSaveFile>(snapshotPath);
+            if (snapshot->open(QIODevice::WriteOnly)) {
+                const auto bytes = QJsonDocument(json).toJson(QJsonDocument::Compact);
+                if (snapshot->write(bytes) != bytes.size()) snapshot->cancelWriting();
             }
             if (!self) return;
-            QMetaObject::invokeMethod(self, [self, gen, stale, etag, readyAt, total,
+            QMetaObject::invokeMethod(self, [self, gen, stale, etag, readyAt, total, snapshot,
                                              prepared = std::move(prepared),
                                              voiceOvers = std::move(voiceOvers)]() mutable {
-                if (!self || gen != self->m_loadGeneration || self->m_auth == 0) return;
+                if (!self || gen != self->m_loadGeneration) return;
+                if (self->m_auth == 0) {
+                    self->finishRefresh();
+                    return;
+                }
                 self->m_aiReadyAt = readyAt;
                 self->publishPrepared(std::move(prepared), std::move(voiceOvers));
                 AudioDesk::cleanupPending(*self); // озвучки, не привязанные в прошлый раз
                 self->cleanUp(); // что оставили фильмы, ушедшие из медиатеки (постеры, прогресс, запас…)
-                self->m_libraryEtag.put(S("etag"), stale ? std::nullopt : etag);
+                // Запись временного файла была в фоне, замена снимка — только для текущей сессии.
+                if (snapshot->isOpen() && snapshot->commit() && !stale)
+                    self->m_libraryEtag.put(S("etag"), etag);
                 self->setStatus(stale ? tx(S("library.alldebrid_ne_otvetil_pokazana"), {{"size", QString::number(total)}})
                                       : tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(total)}}),
                                 stale ? 0 : 1);
@@ -577,6 +601,7 @@ void Library::loadLibrary() {
                 self->scheduleClassifyAnimation();
                 self->m_tagsRound = 0;
                 self->refreshTags(0);
+                self->finishRefresh();
             }, Qt::QueuedConnection);
         });
     });
@@ -1136,7 +1161,9 @@ void Library::classifyAnimation(bool cacheOnly) {
     for (const auto &item : m_items) {
         if (!item.m.ready()) continue;
         bool genreKnown = isCartoon(item) || isAnime(item);
-        bool posterKnown = false, titleFresh = false;
+        bool posterKnown = false;
+        const auto &meta = item.m.meta;
+        bool titleFresh = meta.authoritative() && !meta.title.isEmpty();
         for (const QString &q : item.posterQueries) {
             const QString key = posterCacheKey(q, item.m.id);
             if (titleKnown(key)) titleFresh = true;

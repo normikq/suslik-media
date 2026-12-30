@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -136,7 +137,9 @@ class LibraryStore(context: Context) {
             if (!item.m.ready) continue
             val meta = item.m.meta ?: continue
             val q = item.posterQueries.firstOrNull() ?: continue
-            if (meta.poster == null && meta.animation == null && meta.titleRu == null) continue
+            val title = meta.titleRu?.takeIf { it.isNotBlank() }
+                ?: meta.takeIf { it.authoritative }?.title?.takeIf { it.isNotBlank() }
+            if (meta.poster == null && meta.animation == null && title == null) continue
             val key = posterCacheKey(q, item.m)
             meta.poster?.takeIf { it.startsWith("/api/poster/img/") }?.let { url ->
                 if (!posterPaths.containsKey(key)) {
@@ -153,7 +156,7 @@ class LibraryStore(context: Context) {
                     animChanged = true
                 }
             }
-            meta.titleRu?.takeIf { it.isNotBlank() }?.let { ru ->
+            title?.let { ru ->
                 if (!titlePrefs.contains(key)) {
                     titleEdit.putString(key, "$now|$ru"); writeTitles = true
                     if (ruTitles.put(key, ru) != ru) titlesChanged = true
@@ -763,7 +766,8 @@ class LibraryStore(context: Context) {
             if (!item.m.ready) continue
             var genreKnown = isCartoon(item) || isAnime(item)
             var posterKnown = false
-            var titleFresh = false
+            val meta = item.m.meta
+            var titleFresh = meta?.authoritative == true && !meta.title.isNullOrBlank()
             for (q in item.posterQueries) {
                 val key = posterCacheKey(q, item.m)
                 val (fresh, tChg) = titleKnown(key, bump = false)
