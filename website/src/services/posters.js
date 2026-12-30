@@ -282,6 +282,7 @@ function heroByTid(tid, requestedSeason) {
     const body = { ...posterBody(details, localized), tid };
     applyFilmDetails(body, details, type);
     applyBannerImages(body, details, await fetchBannerImages(url, details));
+    upsertTitleFromTmdb(localized || body.original || tid, details, body, details, { skipRaw: true });
     return body;
   });
 }
@@ -289,7 +290,7 @@ function heroByTid(tid, requestedSeason) {
 // Дополнения баннера (кадр, логотип, описание по-русски — ещё 2 запроса к TMDB, с сезоном — 3) нужны только
 // «Продолжить просмотр»: их просят с ?hero=1 (до 4 названий), обычные плитки медиатеки получают один поиск.
 async function searchPoster(rawQuery, opts = {}) {
-  if (opts.collectionPart) return searchCollectionPart(rawQuery, { hero: Boolean(opts.hero) });
+  if (opts.collectionPart) return searchCollectionPart(rawQuery, { hero: Boolean(opts.hero), magnetId: opts.magnetId });
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, ...context } = posterIdentity(rawQuery, opts);
@@ -458,7 +459,8 @@ function collectionPosterBody(body, details) {
   return { ...details, title: body.title, title_ru: body.title_ru, original: body.original };
 }
 
-async function searchCollectionPart(query, { hero }) {
+async function searchCollectionPart(query, { hero, magnetId }) {
+  const partContext = magnetId ? posterIdentity(query, { magnetId }) : null;
   const queries = collectionQueries(query);
   const resultKey = collectionResultKey(queries);
   const previous = cachedCollectionQueries(queries, resultKey)?.body;
@@ -497,6 +499,11 @@ async function searchCollectionPart(query, { hero }) {
       await addBannerExtras(body, base.ref, query, hero);
       return body;
     });
+    const matchedYear = Number(base.body.year);
+    if (partContext?.rawKey && base.ref.media_type === "movie"
+      && (!partContext.expectedYear || !matchedYear || Math.abs(matchedYear - partContext.expectedYear) <= 1)) {
+      upsertTitleFromTmdb(partContext.fileName || query, null, details, base.ref, { rawKey: partContext.rawKey });
+    }
     const cached = cachedCollectionQueries(queries, resultKey)?.body;
     if (cached !== previous) require("./library").libraryChanged({ metadataOnly: true });
     const body = collectionPosterBody(base.body, details);

@@ -6,7 +6,7 @@ const stats = require("./stats");
 const history = require("./history");
 const ratings = require("./ratings");
 const { getUser } = require("./users");
-const { roomFileTid, roomFileEpisode } = require("./watch-titles");
+const { identifyRoomFile, roomFileTid, roomFileEpisode } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -98,9 +98,8 @@ function syncStatsMembers(room, now) {
 
 function startStatsSegment(room, now) {
   if (!stats.enabled || !room.file) return;
-  const { key, ad_id, canonical_id, name } = room.file;
   room._stats = {
-    fileKey: key, tid: stats.identify({ magnetId: ad_id, cid: canonical_id, name }),
+    fileKey: room.file.key, tid: identifyRoomFile(room.file),
     startedAt: now, at: now, members: new Map()
   };
   syncStatsMembers(room, now);

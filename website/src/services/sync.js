@@ -176,7 +176,7 @@ function apply(owner, body, now = Date.now(), meta) {
       d.ci = null;
     }
     history.onWatchProgress(owner, key, old, next, identity);
-    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid });
+    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid, s: identity.s, e: identity.e });
     if (anchor) continue;
     touch(d, "m" + m[1], now);
     touch(d, "*", now);

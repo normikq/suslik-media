@@ -187,7 +187,12 @@ function unlinkAlias(key, now) {
 function unlinkMagnet(magnetId, ai = null, now = Date.now()) {
   if (!/^\d{1,20}$/.test(String(magnetId))) return false;
   const key = "magnet:" + magnetId;
-  if (ai && !tmdbConflictsWithAi(resolveTid(key), ai)) return false;
+  const resolved = resolveTid(key);
+  if (ai) {
+    const aiCid = ai.kind !== "collection" && (ai.canonical_id || require("./aititle").canonicalIdOf(ai));
+    const conflictsCid = resolved.startsWith("cid:") && (!aiCid || resolved !== "cid:" + aiCid);
+    if (!conflictsCid && !tmdbConflictsWithAi(resolved, ai)) return false;
+  }
   return unlinkAlias(key, now);
 }
 

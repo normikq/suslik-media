@@ -901,3 +901,203 @@ test("число в названии не отвязывает оценки от
   assert.equal(stats.resolveTid(refreshed), tid);
   assert.equal(ratings.get("u_9106", refreshed).s, 8);
 });
+
+test("комната и голосование не склеивают части сборника и не создают raw-алиас для AI-названия", async t => {
+  const { treeCache } = require("../src/services/alldebrid");
+  const aititle = require("../src/services/aititle");
+  const part1 = "01. Party Matrix (1999).mkv";
+  const part2 = "02. Party Reloaded (2003).mkv";
+  treeCache.set(9201, [
+    { name: part1, path: part1, type: "file", size: 2_000_000_000 },
+    { name: part2, path: part2, type: "file", size: 2_000_000_000 }
+  ]);
+  const colKey9201 = aititle.keyOf("Party Matrix Trilogy", [{ path: part1 }, { path: part2 }]);
+  aititle._load({
+    r: { [colKey9201]: { base: "Матрица", original: "The Matrix", kind: "collection", year: 1999, edition: "default", status: "accepted", at: T, v: 8 } },
+    i: { "9201": colKey9201 }
+  });
+  t.after(() => {
+    treeCache.delete(9201);
+    aititle.dropMagnet(9201);
+  });
+
+  const host = { id: "u_9201", name: "Host" };
+  const room = rooms.createRoom(host, { key: `9201|${part1}`, ad_id: 9201, name: part1 });
+  t.after(() => rooms.closeRoom(room.id, host));
+  assert.equal(stats.resolveTid(stats.rawTid(part1)), stats.rawTid(part1));
+  assert.equal(stats.resolveTid("magnet:9201"), "magnet:9201");
+
+  const cand1 = { key: `9201|${part1}`, ad_id: 9201, name: part1, by: host.id };
+  const cand2 = { key: `9201|${part2}`, ad_id: 9201, name: part2, by: host.id };
+  room.candidates = [cand1, cand2];
+  stats.onPartyPick(room, "poll", cand2, new Map([[host.id, cand2.key]]), T + 5000);
+  assert.equal(stats.resolveTid(stats.rawTid(part1)), stats.rawTid(part1));
+  assert.equal(stats.resolveTid(stats.rawTid(part2)), stats.rawTid(part2));
+  assert.notEqual(stats.resolveTid(stats.rawTid(part1)), stats.resolveTid(stats.rawTid(part2)));
+
+  // Для раздачи с принятым AI-названием комната не должна привязывать rawTid к magnet/cid.
+  const aiName = "AI Room Unique Release 9202";
+  const aiKey = aititle.keyOf(aiName, [{ path: "film.mkv" }]);
+  aititle._load({
+    r: { [aiKey]: { base: "Принятый фильм", original: "Accepted Film 9202", kind: "movie", year: 2024, edition: "default", status: "accepted", at: T, v: 8 } },
+    i: { "9202": aiKey }
+  });
+  t.after(() => aititle.dropMagnet(9202));
+  const aiRoom = rooms.createRoom(host, { key: "9202|film.mkv", ad_id: 9202, name: aiName });
+  t.after(() => rooms.closeRoom(aiRoom.id, host));
+  assert.equal(stats.resolveTid(stats.rawTid(aiName)), stats.rawTid(aiName));
+});
+
+test("постер части сборника привязывает raw-идентификатор к TMDB для Recap", async t => {
+  const axios = require("axios");
+  const { treeCache } = require("../src/services/alldebrid");
+  const aititle = require("../src/services/aititle");
+  const { posterIdentity } = require("../src/services/watch-titles");
+  const part1 = "01. Recap Trilogy One (1999).mkv";
+  const part2 = "02. Recap Trilogy Two (2003).mkv";
+  treeCache.set(9203, [
+    { name: part1, path: part1, type: "file", size: 2_000_000_000 },
+    { name: part2, path: part2, type: "file", size: 2_000_000_000 }
+  ]);
+  const colKey9203 = aititle.keyOf("Recap Trilogy Collection", [{ path: part1 }, { path: part2 }]);
+  aititle._load({
+    r: { [colKey9203]: { base: "Трилогия", original: "Recap Trilogy", kind: "collection", year: 1999, edition: "default", status: "accepted", at: T, v: 8 } },
+    i: { "9203": colKey9203 }
+  });
+  t.after(() => {
+    treeCache.delete(9203);
+    aititle.dropMagnet(9203);
+  });
+
+  // Клиентский запрос по очищенному названию без префикса "01." тоже находит часть сборника.
+  const cleanedIdentity = posterIdentity("Recap Trilogy One (1999)", { magnetId: 9203 });
+  assert.equal(cleanedIdentity.rawKey, stats.rawTid(part1));
+
+  t.mock.method(axios, "get", async url => {
+    if (url.includes("/search/")) {
+      return {
+        data: {
+          results: [{
+            id: 92031, media_type: "movie", title: "Recap Trilogy One", original_title: "Recap Trilogy One",
+            release_date: "1999-03-31", poster_path: "/trilogy1.jpg", genre_ids: [878, 28]
+          }]
+        }
+      };
+    }
+    if (url.endsWith("/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Трилогия 1" } }] } };
+    }
+    if (url.endsWith("/movie/92031")) {
+      return { data: { id: 92031, genres: [{ id: 878, name: "фантастика" }], runtime: 136 } };
+    }
+    return { data: {} };
+  });
+
+  const uid = "u_9203";
+  sync.apply(uid, { watchAnchors: [{ key: `9203|${part1}`, pos: 0, len: 8_160_000, at: T }] }, T);
+  sync.apply(uid, { watch: [{ key: `9203|${part1}`, pos: 600_000, len: 8_160_000, at: T + 600_000 }] }, T + 600_000);
+  stats.flushStatsSync();
+
+  const poster = await searchPoster(part1, { collectionPart: true, magnetId: 9203 });
+  assert.equal(poster.title, "Трилогия 1");
+  assert.equal(stats.resolveTid(stats.rawTid(part1)), "tmdb:movie:92031");
+
+  const watched = events().filter(event => event.type === "watch" && event.uid === uid);
+  const summary = recap.aggregate(watched, uid, 2027);
+  assert.equal(summary.titles[0].tid, "tmdb:movie:92031");
+  assert.equal(summary.titles[0].runtimeMin, 136);
+  assert.deepEqual(summary.genres.map(g => g.key), ["фантастика"]);
+});
+
+test("hero-запрос для уже привязанного тайтла обогащает runtime и жанры в titles.items", async t => {
+  const axios = require("axios");
+  const { treeCache } = require("../src/services/alldebrid");
+  const tid = "tmdb:movie:92041";
+  treeCache.set(9204, [{ name: "Known.Hero.Film.2024.mkv", path: "Known.Hero.Film.2024.mkv", type: "file", size: 2_000_000_000 }]);
+  t.after(() => treeCache.delete(9204));
+  stats.upsertTitleFromTmdb("Known Hero Film", null, {
+    title: "Known Hero Film", year: 2024, genres: []
+  }, { id: 92041, media_type: "movie" }, { magnetId: 9204 }, T);
+  assert.equal(stats.titles.items[tid].runtimeMin, null);
+
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/movie/92041")) {
+      return {
+        data: {
+          id: 92041, title: "Известный фильм", original_title: "Known Hero Film", original_language: "en",
+          release_date: "2024-05-01", poster_path: "/hero92041.jpg", runtime: 142,
+          genres: [{ id: 18, name: "драма" }]
+        }
+      };
+    }
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    return { data: {} };
+  });
+
+  const hero = await searchPoster("Known Hero Film (2024)", { magnetId: 9204, hero: true });
+  assert.equal(hero.runtime, 142);
+  assert.equal(stats.titles.items[tid].runtimeMin, 142);
+  assert.deepEqual(stats.titles.items[tid].genres, ["драма"]);
+});
+
+test("sync передаёт сезон из AI и сбрасывает номер серии для сборника в stats", t => {
+  const { treeCache } = require("../src/services/alldebrid");
+  const aititle = require("../src/services/aititle");
+  const epPath = "Show - 01.mkv";
+  treeCache.set(9205, [{ name: epPath, path: epPath, type: "file", size: 1_000_000_000 }]);
+  const aiKey = aititle.keyOf("Show Season 2 Pack", [{ path: epPath }]);
+  aititle._load({
+    r: { [aiKey]: { base: "Шоу", original: "Show 9205", kind: "series", season: 2, year: 2023, edition: "default", status: "accepted", at: T, v: 8 } },
+    i: { "9205": aiKey }
+  });
+
+  const col1 = "Ocean 11 (2001).mkv";
+  const col2 = "Ocean 12 (2004).mkv";
+  treeCache.set(9206, [
+    { name: col1, path: col1, type: "file", size: 2_000_000_000 },
+    { name: col2, path: col2, type: "file", size: 2_000_000_000 }
+  ]);
+  const colKey9206 = aititle.keyOf("Ocean Collection", [{ path: col1 }, { path: col2 }]);
+  aititle._load({
+    r: { [colKey9206]: { base: "Друзья Оушена", original: "Ocean's", kind: "collection", year: 2001, edition: "default", status: "accepted", at: T, v: 8 } },
+    i: { "9206": colKey9206 }
+  });
+  t.after(() => {
+    treeCache.delete(9205);
+    treeCache.delete(9206);
+    aititle.dropMagnet(9205);
+    aititle.dropMagnet(9206);
+  });
+
+  const uid = "u_9205";
+  sync.apply(uid, { watchAnchors: [{ key: `9205|${epPath}`, pos: 0, len: 2_400_000, at: T }] }, T);
+  sync.apply(uid, { watch: [{ key: `9205|${epPath}`, pos: 300_000, len: 2_400_000, at: T + 300_000 }] }, T + 300_000);
+  sync.apply(uid, { watchAnchors: [{ key: `9206|${col1}`, pos: 0, len: 6_000_000, at: T + 400_000 }] }, T + 400_000);
+  sync.apply(uid, { watch: [{ key: `9206|${col1}`, pos: 300_000, len: 6_000_000, at: T + 700_000 }] }, T + 700_000);
+  stats.flushStatsSync();
+
+  const watched = events().filter(event => event.type === "watch" && event.uid === uid);
+  const seriesEvent = watched.find(event => event.fileKey === `9205|${epPath}`);
+  const collectionEvent = watched.find(event => event.fileKey === `9206|${col1}`);
+  assert.equal(seriesEvent.s, 2);
+  assert.equal(seriesEvent.e, 1);
+  assert.equal(collectionEvent.s, null);
+  assert.equal(collectionEvent.e, null);
+});
+
+test("unlinkMagnet отвязывает устаревший cid без TMDB при принятии нового AI-названия", t => {
+  const aititle = require("../src/services/aititle");
+  stats.identify({ magnetId: 9207, cid: "m:stale_client_cid_9207:default" });
+  assert.equal(stats.resolveTid("magnet:9207"), "cid:m:stale_client_cid_9207:default");
+
+  const key = aititle.keyOf("Fresh Release 9207", [{ path: "film.mkv" }]);
+  aititle._load({
+    r: { [key]: { base: "Новый фильм", original: "Fresh Film 9207", kind: "movie", year: 2025, edition: "default", status: "suggested", at: T, v: 8 } },
+    i: { "9207": key }
+  });
+  t.after(() => aititle.dropMagnet(9207));
+
+  const decided = aititle.decide({ id: 9207, name: "Fresh Release 9207", files: [{ path: "film.mkv" }] }, true);
+  assert.equal(decided.status, "accepted");
+  assert.equal(stats.resolveTid("magnet:9207"), "cid:m:fresh_film_9207_2025:default");
+});

@@ -222,7 +222,8 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   if (!canRecord(uid) || next.a <= cutoff) return;
   const magnetId = fileKey.split("|")[0];
   const tid = meta.tid || identify({ magnetId, cid: next.cid });
-  const episode = episodeOf(fileKey);
+  const hasEpisode = Object.hasOwn(meta, "s") || Object.hasOwn(meta, "e");
+  const episode = hasEpisode ? { s: meta.s ?? null, e: meta.e ?? null } : episodeOf(fileKey);
   const dev = DEVICES.has(meta.dev) ? meta.dev : null;
   const receivedAt = next.c ?? Date.now();
   const posSec = Math.floor(next.p / 1000);
@@ -286,7 +287,8 @@ function onPartySegment(event) {
 
 function onPartyPick(room, mode, winner, votes = new Map(), ts = Date.now()) {
   if (!enabled) return;
-  const candidateTid = c => identify({ magnetId: c.ad_id, cid: c.canonical_id, name: c.name });
+  const { identifyRoomFile } = require("./watch-titles");
+  const candidateTid = c => identifyRoomFile(c);
   const candidates = new Map(room.candidates.map(c => [c.key, c]));
   const participants = new Set([...room.watchers.values(), ...room.members.values()].map(m => m.id));
   for (const c of room.candidates) participants.add(c.by);

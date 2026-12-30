@@ -153,6 +153,27 @@ function watchIdentity(fileKey, cid) {
   return { tid, kind: kindOf(resolveTid(tid)) || kind || "movie", s: collection ? null : episode?.season ?? ai?.season ?? null, e: collection ? null : episode?.episode ?? null };
 }
 
+function identifyRoomFile(file) {
+  if (!file) return null;
+  const key = typeof file.key === "string" ? file.key : "";
+  const split = key.indexOf("|");
+  const keyMagnet = split > 0 && /^\d{1,20}$/.test(key.slice(0, split)) ? key.slice(0, split) : null;
+  const magnetId = file.ad_id != null && /^\d{1,20}$/.test(String(file.ad_id)) ? String(file.ad_id) : keyMagnet;
+  const magnet = magnetId ? require("./library").watchMagnet(magnetId) : null;
+  const result = magnetId ? require("./aititle").resultFor(magnetId) : null;
+  const ai = result?.status === "accepted" ? result : null;
+  if (collectionOf(magnet, ai)) {
+    const filePath = split >= 0 ? key.slice(split + 1) : file.name || "";
+    return identify({ ...collectionPart(magnet, filePath), kind: "movie" });
+  }
+  const releaseCid = releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id;
+  const path = split >= 0 ? key.slice(split + 1) : "";
+  const episode = path ? releaseEpisode(path, ai) : null;
+  const kind = ai?.kind === "movie" ? "movie"
+    : ai?.kind === "series" || episode ? "tv" : (magnetId ? kindOf(resolveTid("magnet:" + magnetId)) : null);
+  return identify({ magnetId, cid: releaseCid, name: file.name || (path ? basename(path) : null), kind, skipRaw: Boolean(ai) });
+}
+
 function roomFileTid(file) {
   if (!file) return null;
   const magnetId = file.ad_id || file.key?.split("|")[0];
@@ -201,10 +222,20 @@ function posterIdentity(query, opts) {
       titleKeys, accepted: ai, releaseName: magnet.name, skipRaw: true
     };
   }
-  const key = rawTid(query);
-  const matches = files.filter(file => rawTid(basename(file.path)) === key);
-  const exact = matches.find(file => rawTid(basename(file.path), true) === precise);
-  const file = exact || (!releaseYear(query) && matches.length === 1 ? matches[0] : null);
+  const queryYear = releaseYear(query);
+  const queryKeys = new Set([rawTid(query), ...parseMediaName(query, { collectionPart: true }).queries.map(name => rawTid(name))].filter(Boolean));
+  const matches = files.filter(file => {
+    const base = basename(file.path);
+    if (queryKeys.has(rawTid(base))) return true;
+    return parseMediaName(file.path, { collectionPart: true }).queries.some(name => queryKeys.has(rawTid(name)));
+  });
+  const exact = matches.find(file => {
+    const base = basename(file.path);
+    if (rawTid(base, true) === precise) return true;
+    const fileYear = releaseYear(base);
+    return Boolean(queryYear && fileYear && Math.abs(fileYear - queryYear) <= 1);
+  });
+  const file = exact || (!queryYear && matches.length === 1 ? matches[0] : null);
   if (!file) return { skipRaw: true };
   const part = collectionPart(magnet, file.path);
   return { fileName: part.name, rawKey: part.rawKey, expectedYear: releaseYear(part.name), expectedKind: "movie" };
@@ -272,4 +303,4 @@ async function libraryLocations() {
   return locate;
 }
 
-module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid, roomFileEpisode };
+module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, identifyRoomFile, roomFileTid, roomFileEpisode };
