@@ -330,6 +330,37 @@ test("resolvePart omits an unknown original title and year from AI metadata", ()
   });
 });
 
+test("hero lookup without a Russian translation preserves the parsed release title", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const { titles } = require("../src/services/titles");
+  const tid = "tmdb:tv:55502";
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    assert.ok(url.endsWith("/tv/55502"), url);
+    return { data: {
+      id: 55502, name: "Northern Lights", original_name: "Aurores boréales",
+      original_language: "fr", first_air_date: "2025-01-01"
+    } };
+  });
+
+  const hero = await searchPoster("", { hero: true, tid });
+  assert.equal(hero.title, "Northern Lights");
+  assert.equal(hero.title_ru, null);
+  assert.equal(titles.items[tid].title_ru, undefined);
+  const meta = resolveRelease({ name: "Северное сияние / Northern Lights S01", tid, kind: "tv" });
+  assert.equal(meta.title, "Северное сияние");
+  assert.equal(meta.source, "parser");
+});
+
+test("resolvePart preserves the subtitle and year of an internally numbered film", () => {
+  const { resolvePart } = require("../src/services/title-resolver");
+  assert.deepEqual(resolvePart("Star Wars - 01 - The Phantom Menace (1999).mkv"), {
+    title: "Star Wars - 01 - The Phantom Menace", year: 1999, source: "parser"
+  });
+});
+
 test("resolveRelease keeps Russian parsed title when TMDB has no title_ru", () => {
   const { resolveRelease } = require("../src/services/title-resolver");
   const { titles } = require("../src/services/titles");
@@ -529,7 +560,16 @@ test("a preferred collection result retires the old fallback even if the new res
 test("collection search keeps an exact numeric match when its translation is unavailable", async t => {
   const { searchPoster } = require("../src/services/posters");
   const { resolvePart } = require("../src/services/title-resolver");
-  const file = "02. 12.Monkeys.1996.BDRip";
+  const { resolveTid, titles } = require("../src/services/titles");
+  const file = "02. 12.Monkeys.1996.BDRip.mkv";
+  const magnetId = 887;
+  const files = [file, "01 - Brazil (1985).mkv"].map(name => ({
+    name, path: name, type: "file", size: 800_000_000
+  }));
+  t.mock.method(require("../src/services/library"), "watchMagnet", id =>
+    id === magnetId ? { id, name: "Terry Gilliam Collection", files } : null
+  );
+  const options = { collectionPart: true, hero: true, magnetId };
   const hour = 60 * 60 * 1000;
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
@@ -537,6 +577,7 @@ test("collection search keeps an exact numeric match when its translation is una
   let translationsAvailable = false;
   let unavailable = false;
   let searches = 0;
+  let exactDetails = 0;
   t.mock.method(axios, "get", async (url, { params }) => {
     if (unavailable) throw new Error("TMDB unavailable");
     if (/\/search\/(?:multi|movie)$/.test(url)) {
@@ -553,14 +594,19 @@ test("collection search keeps an exact numeric match when its translation is una
     }
     if (url.endsWith("/888/translations")) return { data: { translations: [] } };
     if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
-    if (/\/movie\/88[78]$/.test(url)) return { data: { runtime: 120 } };
+    if (/\/movie\/88[78]$/.test(url)) {
+      if (url.endsWith("/887")) exactDetails++;
+      return { data: { runtime: 120, credits: {}, production_countries: [] } };
+    }
     assert.fail("Unexpected TMDB request " + url);
   });
   assert.equal((await searchPoster(file, { collectionPart: true })).title, "Monkeys");
 
   now += 25 * hour;
   exactAvailable = true;
-  const exact = await searchPoster(file, { collectionPart: true, hero: true });
+  const exact = await searchPoster(file, options);
+  assert.equal(resolveTid(rawTid("12 Monkeys (1996)", true)), "tmdb:movie:887");
+  assert.equal(titles.items[exact.tid].title_ru, undefined);
   assert.equal(exact.poster, "/api/poster/img/w500/887.jpg");
   assert.equal(exact.lookupUnavailable, true);
   assert.deepEqual(resolvePart(file), { title: "12 Monkeys", year: 1996, source: "tmdb" });
@@ -572,8 +618,12 @@ test("collection search keeps an exact numeric match when its translation is una
   translationsAvailable = true;
   now += hour;
   const searchesBefore = searches;
-  assert.equal((await searchPoster(file, { collectionPart: true, hero: true })).title, "Двенадцать обезьян");
+  const translated = await searchPoster(file, options);
+  assert.equal(translated.title_ru, "Двенадцать обезьян");
+  assert.equal(translated.runtime, 120);
+  assert.equal(titles.items[exact.tid].title_ru, "Двенадцать обезьян");
   assert.equal(searches, searchesBefore);
+  assert.equal(exactDetails, 1);
   assert.deepEqual(resolvePart(file), { title: "Двенадцать обезьян", year: 1996, source: "tmdb" });
 
   now += (7 * 24 - 1) * hour;

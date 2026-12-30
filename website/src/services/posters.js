@@ -276,13 +276,17 @@ function heroByTid(tid, requestedSeason) {
     if (Number(data?.id) !== Number(id)) {
       throw Object.assign(new Error("Не удалось получить карточку TMDB."), { status: 502 });
     }
-    const localized = data.title || data.name || "";
     const genreIds = Array.isArray(data.genres) ? data.genres.map(genre => genre.id) : [];
     const details = { ...data, media_type: type, genre_ids: genreIds };
-    const body = { ...posterBody(details, localized), tid };
+    // Localized details can contain a fallback title even when TMDB has no Russian translation.
+    const [translations, images] = await Promise.all([
+      fetchPosterTranslations(details),
+      fetchBannerImages(url, details)
+    ]);
+    const body = { ...posterBody(details, russianTitle(translations, details)), tid };
     applyFilmDetails(body, details, type);
-    applyBannerImages(body, details, await fetchBannerImages(url, details));
-    upsertTitleFromTmdb(localized || body.original || tid, details, body, details, { skipRaw: true });
+    applyBannerImages(body, details, images);
+    upsertTitleFromTmdb(body.title || body.original || tid, details, body, details, { skipRaw: true });
     return body;
   });
 }
@@ -429,10 +433,12 @@ function cachedPoster(queries, type = null) {
   const list = Array.isArray(queries) ? queries : [queries];
   for (const raw of list) {
     if (typeof raw !== "string" || !raw.trim()) continue;
-    const keys = [lookupKey(raw, type, false)];
-    if (type) keys.push(lookupKey(raw, null, false));
+    const typedKey = lookupKey(raw, type, false);
+    const keys = type ? [typedKey, lookupKey(raw, null, false)] : [typedKey];
     for (const key of keys) {
       const entry = posterLookupCache.get(key);
+      const entryType = entry?.ref?.media_type || entry?.body?.type;
+      if (key !== typedKey && entryType && entryType !== type) continue;
       if (entry?.body && now - Number(entry.at || 0) < lookupTtl(entry) && (entry.ref || entry.body.poster)) {
         return entry.body;
       }
@@ -518,14 +524,14 @@ async function searchCollectionPart(query, { hero, magnetId }) {
       await addBannerExtras(body, base.ref, query, hero);
       return body;
     });
+    const body = { ...collectionPosterBody(base.body, details), tid };
     const matchedYear = Number(base.body.year);
     if (partContext?.rawKey && base.ref.media_type === "movie"
       && (!partContext.expectedYear || !matchedYear || Math.abs(matchedYear - partContext.expectedYear) <= 1)) {
-      upsertTitleFromTmdb(partContext.fileName || query, null, details, base.ref, { rawKey: partContext.rawKey });
+      upsertTitleFromTmdb(partContext.fileName || query, null, body, base.ref, { rawKey: partContext.rawKey });
     }
     const cached = cachedCollectionQueries(queries, resultKey)?.body;
     if (cached !== previous) require("./library").libraryChanged({ metadataOnly: true });
-    const body = { ...collectionPosterBody(base.body, details), tid };
     return base.translationPending ? { ...body, lookupUnavailable: true } : body;
   }
   if (collectionResultCache.delete(resultKey)) savePosterDiskCache();

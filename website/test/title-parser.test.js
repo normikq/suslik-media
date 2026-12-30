@@ -188,6 +188,7 @@ test("части сборников сохраняют подзаголовки 
   for (const [file, title, year] of [
     ["Матрица (2003) - Перезагрузка.mkv", "Матрица - Перезагрузка", 2003],
     ["Матрица (2003) - Революция.mkv", "Матрица - Революция", 2003],
+    ["Star Wars - 01 - The Phantom Menace (1999).mkv", "Star Wars - 01 - The Phantom Menace", 1999],
     ["Che (2008) - Part One.mkv", "Che - Part One", 2008],
     ["Che (2008) - Part Two.mkv", "Che - Part Two", 2008],
     ["Nymphomaniac (2013) - Vol.1.mkv", "Nymphomaniac - Vol 1", 2013],
@@ -209,5 +210,6 @@ test("части сборников сохраняют подзаголовки 
     assert.equal(parsed.title, title, file);
     assert.equal(parsed.year, year, file);
     assert.deepEqual(parsed.queries, [title], file);
+    assert.equal(parsed.episode, null, file);
   }
 });

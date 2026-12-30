@@ -304,20 +304,25 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
   const languageChanged = Boolean(originalLanguage && originalLanguage !== previous?.originalLanguage);
   const durationKey = kind === "tv" ? "episodeRuntimeMin" : "runtimeMin";
   const runtime = Number(body.runtime) || null;
-  const genres = previous?.[durationKey] && !runtime ? previous.genres : body.genres || [];
-  const enriched = (genres.length && String(genres) !== String(previous?.genres))
-    || (runtime && !previous?.[durationKey]);
+  const incomingGenres = previous?.[durationKey] && !runtime ? previous.genres : body.genres;
+  const genres = incomingGenres?.length ? incomingGenres : previous?.genres || [];
+  const genresChanged = genres.length > 0 && String(genres) !== String(previous?.genres);
+  const posterPath = body.poster?.split("/").pop() || previous?.posterPath || null;
+  const posterChanged = posterPath !== (previous?.posterPath || null);
+  const metadataChanged = namingChanged || languageChanged || genresChanged || posterChanged || revision !== aliasRevision;
+  const runtimeAdded = runtime && !previous?.[durationKey];
   if (previous?.updatedAt && !namingChanged && !languageChanged && now - previous.updatedAt < 30 * DAY) {
-    if (revision !== aliasRevision) invalidateLibraryMetadata();
-    if (enriched) {
-      if (genres.length) previous.genres = genres;
-      if (runtime && !previous[durationKey]) previous[durationKey] = runtime;
+    if (genresChanged || posterChanged || runtimeAdded) {
+      if (genresChanged) previous.genres = genres;
+      if (posterChanged) previous.posterPath = posterPath;
+      if (runtimeAdded) previous[durationKey] = runtime;
       previous.lastSeenAt = Math.max(now, previous.lastSeenAt);
       touchTitles(now);
     } else if (now - previous.lastSeenAt >= DAY) {
       previous.lastSeenAt = now;
       titlesWriter();
     }
+    if (metadataChanged) invalidateLibraryMetadata();
     return tid;
   }
   storeTitle(tid, {
@@ -328,16 +333,16 @@ function upsertTitleFromTmdb(query, match, body, ref, context = {}, now = Date.n
     kind,
     year,
     tmdbId: Number(ref.id),
-    genres: genres.length ? genres : previous?.genres || [],
+    genres,
     [durationKey]: runtime || previous?.[durationKey] || null,
-    posterPath: body.poster?.split("/").pop() || previous?.posterPath || null,
+    posterPath,
     rating: body.rating ?? previous?.rating ?? null,
     firstSeenAt: previous?.firstSeenAt ?? now,
     lastSeenAt: now,
     updatedAt: now
   });
   touchTitles(now);
-  if (namingChanged || revision !== aliasRevision) invalidateLibraryMetadata();
+  if (metadataChanged) invalidateLibraryMetadata();
   return tid;
 }
 

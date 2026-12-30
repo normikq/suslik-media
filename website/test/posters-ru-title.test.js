@@ -81,6 +81,8 @@ axios.get = async (url, { params }) => {
       }
     };
   }
+  const hero = Object.values(SEARCH).find(item => url.endsWith("/" + item.media_type + "/" + item.id));
+  if (hero) return { data: hero };
   if (/\/3\/\w+\/\d+$/.test(url)) return { data: {} };
   throw new Error("HTTP 500");
 };
@@ -102,6 +104,14 @@ test("posters: перевода нет — title_ru пуст, в баннере 
 
 test("posters: русский фильм без перевода — оригинальное название", async () => {
   assert.equal((await searchPoster("Brat")).title_ru, "Брат");
+});
+
+test("карточка по TMDB ID использует подтверждённый русский перевод или русский оригинал", async () => {
+  for (const [tid, title] of [["tmdb:movie:1", "Дюна"], ["tmdb:movie:3", "Брат"]]) {
+    const hero = await searchPoster("", { hero: true, tid });
+    assert.equal(hero.title, title);
+    assert.equal(hero.title_ru, title);
+  }
 });
 
 test("posters: переводы не пришли — название из поиска, ответ не запоминается", async () => {

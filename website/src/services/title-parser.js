@@ -126,7 +126,7 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   const seasonMark = SEASON_MARK.exec(name);
   const folderSeason = /(?:^|[/\\])(?:season|сезон|s)[ ._-]*(\d{1,2})(?=[/\\])/iu.exec(input);
   const epExplicit = EPISODE_MARK.exec(name);
-  const epDashRaw = !epExplicit && !(metadataYear && !seasonMark && !folderSeason)
+  const epDashRaw = !collectionPart && !epExplicit && !(metadataYear && !seasonMark && !folderSeason)
     ? /\s(?:~\s*(\d{1,3})|[-–]\s*(0\d|\d{2,3}|\d(?=v\d|\s*[-–~]\s*\d{1,3})))(?:v\d)?(?=[\s\[\]()_-]|$)/iu.exec(name)
     : null;
   const epDashTail = epDashRaw ? name.slice(epDashRaw.index + epDashRaw[0].length) : "";

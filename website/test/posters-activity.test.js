@@ -21,6 +21,7 @@ axios.get = async (url, opts) => {
     return { data: { results: [{ id: 7, media_type: "tv", name: "Frieren", original_name: "葬送のフリーレン", original_language: "ja",
       first_air_date: "2023-09-29", poster_path: "/fr.jpg", genre_ids: [16, 10759, 999] }] } };
   }
+  if (url.endsWith("/movie/42/translations")) return { data: { translations: [] } };
   if (/translations/.test(url)) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { name: "Провожающая в последний путь Фрирен" } }] } };
   if (/images/.test(url)) return { data: images };
   if (/movie\/42$/.test(url)) {
@@ -48,7 +49,10 @@ const legacyDetails = (body, runtime) => ({
 fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
   lookup: [
     [harborKey, { at, body: harbor, ref: { id: 11, media_type: "movie" } }],
-    [bayKey, { at, body: bay, ref: { id: 22, media_type: "movie" } }]
+    [bayKey, { at, body: bay, ref: { id: 22, media_type: "movie" } }],
+    ["fargo", { at, body: { ...harbor, type: "movie" }, ref: { id: 33, media_type: "movie" } }],
+    ["dune", { at, body: { ...bay, type: "tv" } }],
+    ["legacy", { at, body: harbor }]
   ],
   collection: [[matrixQueries, {
     at: Date.now() - 25 * 60 * 60 * 1000,
@@ -64,7 +68,16 @@ fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JS
     ["id:tmdb:tv:7", { at: Date.now(), body: { title: "Frieren", cast: "", country: "", directors: "" } }]
   ]
 }));
-const { searchPoster } = require("../src/services/posters");
+const { cachedPoster, searchPoster } = require("../src/services/posters");
+
+test("untyped cached posters only fall back to compatible media types", () => {
+  assert.equal(cachedPoster("Fargo", "tv"), null);
+  assert.equal(cachedPoster("Dune", "movie"), null);
+  assert.equal(cachedPoster("Fargo", "movie").poster, harbor.poster);
+  assert.equal(cachedPoster("Dune", "tv").poster, bay.poster);
+  assert.equal(cachedPoster(["Fargo", "Dune"], "tv").poster, bay.poster);
+  assert.equal(cachedPoster("Legacy", "tv").poster, harbor.poster);
+});
 
 test("collection fallback is restored from disk without the expired primary miss", async t => {
   const { resolvePart } = require("../src/services/title-resolver");
@@ -121,6 +134,8 @@ test("collection part does not reuse legacy runtime from a different poster", as
 test("карточка по TMDB ID содержит длительность, страну, актёров и режиссёров", async () => {
   const film = await searchPoster("", { hero: true, tid: "tmdb:movie:42" });
   assert.equal(film.runtime, 112);
+  assert.equal(film.title, "Film");
+  assert.equal(film.title_ru, null);
   assert.equal(film.country, "Франция");
   assert.equal(film.cast, "Actor");
   assert.equal(film.directors, "Director");
@@ -159,5 +174,6 @@ test("карточка сериала по TMDB ID использует созд
   const series = await searchPoster("", { hero: true, tid: "tmdb:tv:7" });
   assert.equal(series.directors, "Creator");
   assert.equal(series.creators, "Creator");
+  assert.equal(series.title_ru, "Провожающая в последний путь Фрирен");
   assert.equal(series.country, "Соединенные Штаты, XX");
 });

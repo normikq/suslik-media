@@ -20,16 +20,23 @@ const { treeCache } = require("../src/services/alldebrid");
 test("GET /api/library returns cached poster, animation, lang without hitting TMDB", async t => {
   const anime = "Spirited Away (2001) BDRip 1080p";
   const movie = "Inception (2010) BDRip 1080p";
+  const { upsertTitleFromTmdb } = require("../src/services/titles");
+  const title = "Harbor Signal";
+  const ref = { id: 77801, media_type: "movie" };
+  const metadata = { title, original: title, year: 2005, genres: ["драма"] };
+  upsertTitleFromTmdb(title, null, metadata, ref, { magnetId: 203, skipRaw: true });
   const video = name => ({ name, path: name, type: "file", size: 800_000_000 });
   treeCache.set(201, [video("Spirited.Away.2001.mkv")]);
   treeCache.set(202, [video("Inception.2010.mkv")]);
+  treeCache.set(203, [video("Harbor.Signal.2005.mkv")]);
 
   let tmdbRequests = 0;
   t.mock.method(axios, "post", async url => {
     assert.ok(url.endsWith("/magnet/status"));
     return { status: 200, data: { data: { magnets: [
       { id: 201, filename: anime, statusCode: 4 },
-      { id: 202, filename: movie, statusCode: 4 }
+      { id: 202, filename: movie, statusCode: 4 },
+      { id: 203, filename: "Harbor Signal (2005)", statusCode: 4 }
     ] } } };
   });
   t.mock.method(axios, "get", async (url, { params }) => {
@@ -109,5 +116,37 @@ test("GET /api/library returns cached poster, animation, lang without hitting TM
   assert.equal(byId.get(202).title, "Начало");
 
   assert.equal((await get("/api/library", warm.etag)).status, 304);
+
+  const updateMetadata = async (before, body, match, now) => {
+    upsertTitleFromTmdb(title, null, body, match, { skipRaw: true }, now);
+    const after = await get("/api/library", before.etag);
+    assert.equal(after.status, 200);
+    assert.notEqual(after.etag, before.etag);
+    return after;
+  };
+  const harborMeta = response => response.data.magnets.find(m => m.id === 203).meta;
+  assert.equal(harborMeta(warm).animation, false);
+  assert.equal(harborMeta(warm).lang, undefined);
+  assert.equal(harborMeta(warm).poster, undefined);
+
+  const animated = await updateMetadata(warm, { ...metadata, genres: ["мультфильм"] }, ref);
+  assert.equal(harborMeta(animated).animation, true);
+
+  const translated = await updateMetadata(animated, { ...metadata, genres: [] }, { ...ref, original_language: "ja" });
+  assert.equal(harborMeta(translated).animation, true);
+  assert.equal(harborMeta(translated).lang, "ja");
+
+  const withPoster = await updateMetadata(translated, {
+    ...metadata, genres: [], poster: "/api/poster/img/w500/harbor-signal.jpg"
+  }, ref);
+  assert.equal(harborMeta(withPoster).poster, "/api/poster/img/w500/harbor-signal.jpg");
+
+  const afterExpiry = Date.now() + 31 * 24 * 60 * 60 * 1000;
+  const refreshed = await updateMetadata(withPoster, {
+    ...metadata, poster: "/api/poster/img/w500/harbor-signal-new.jpg"
+  }, ref, afterExpiry);
+  assert.equal(harborMeta(refreshed).animation, false);
+  assert.equal(harborMeta(refreshed).poster, "/api/poster/img/w500/harbor-signal-new.jpg");
+  assert.equal(harborMeta(refreshed).lang, "ja");
   assert.equal(tmdbRequests, requestsAfterWarm);
 });
