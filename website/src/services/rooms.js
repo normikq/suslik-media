@@ -54,7 +54,7 @@ function variantOffsetsOf(room) {
 
 // Комната ждёт, пока кто-то грузится (waiting): её время стоит на месте
 function hostDurationSec(room) {
-  return room.timeline ? room.timeline.durationMs / 1000 : Infinity;
+  return room.timeline && !room.timeline.awaitingHost ? room.timeline.durationMs / 1000 : Infinity;
 }
 
 function getEstimatedPos(room, now = Date.now()) {
@@ -675,8 +675,13 @@ function setHost(room, who, clientId) {
   room.host_client_id = clientId || null;
   room.host_absent_since = 0;
 
-  const shifted = next?.timeline_key && rebaseRoomTimeline(room, next.timeline_key, next.duration_ms, now);
-  if (!stopAtEnd(room, now) && shifted) room.state.seq++;
+  if (next?.timeline_key && next.timeline_key === next.variant_key) {
+    const shifted = rebaseRoomTimeline(room, next.timeline_key, next.duration_ms, now);
+    if (!stopAtEnd(room, now) && shifted) room.state.seq++;
+  } else if (room.timeline) {
+    // Сохраняем старую шкалу для пересчёта позиции, пока новый плеер не сообщит свою.
+    room.timeline.awaitingHost = true;
+  }
 }
 
 // Ведущего нет в комнате: засекаем, с какого времени. Через минуту без него ведущим станет тот, кто в комнате
@@ -970,6 +975,12 @@ function handleRoomAction(roomId, user, action) {
 
   const state = room.state;
   const now = Date.now();
+
+  // Плеер нового ведущего присылает своё время. Команда из Activity не меняет шкалу комнаты.
+  if (room.timeline?.awaitingHost && action.client_id && action.client_id === room.host_client_id) {
+    const pos = action.type === "seek" ? Number(action.pos) : action.pos;
+    if (["play", "pause", "seek"].includes(action.type) && Number.isFinite(pos)) room.timeline = null;
+  }
 
   let queueChanged = false;
   advanceStatsSegment(room, now);
