@@ -453,9 +453,11 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
   const out = new Map(); // id -> key
   const todo = new Map(); // key -> magnet
   const batchByKey = new Map(); // key -> [magnet, ...]
+  const magnetById = new Map(); // id -> magnet
   for (const m of magnets) {
     const id = String(m.id);
     const key = keyOf(m.name, m.files);
+    magnetById.set(id, m);
     out.set(id, key);
     // ответ старой версии (без типа раздачи) — как будто его нет: спросить можно ещё раз (решённый — нет, см. isFresh)
     const fresh = k => isFresh(results.get(k), now);
@@ -480,7 +482,19 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
     // Ответ привязывается ко всем раздачам запроса, и к копиям (тот же ключ: одинаковые название и файлы), которые
     // в вызов не ушли: иначе «Принять» у копии не найдёт его (byId)
     let linked = false;
-    for (const [id, k] of out) if (results.has(k) && byId.get(id) !== k) { bindResult(id, k); linked = true; }
+    let invalidated = false;
+    for (const [id, k] of out) {
+      if (!results.has(k) || byId.get(id) === k) continue;
+      const previous = results.get(byId.get(id));
+      if (previous?.status === "accepted") {
+        rememberRetiredCid(id, previous);
+        removeAcceptedTitle(magnetById.get(id) || { id }, previous);
+        invalidated = true;
+      }
+      bindResult(id, k);
+      linked = true;
+    }
+    if (invalidated) invalidateLibraryMetadata();
     if (linked) persist();
     return {
       results: [...out].filter(([, k]) => results.has(k)).map(([id, k]) => ({ id: Number(id), aiTitle: publicView(results.get(k)) })),

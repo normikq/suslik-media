@@ -769,3 +769,49 @@ test("collection cache reconciles separate higher-priority matches and clears st
   assert.equal(missed.poster, null);
   assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "parser" });
 });
+
+test("separate higher-priority match invalidates stale fallback even when cyrillic fallback fails", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const numbered = "04. 12.Monkeys.1998.BDRip";
+  const standalone = "12.Monkeys.1998.BDRip";
+  const hour = 60 * 60 * 1000;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+
+  let mode = "fallback_only";
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (mode === "unavailable") throw new Error("TMDB unavailable");
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (mode === "weak_exact_cyrillic_fail") {
+        if (params.query === "12 Monkeys") {
+          return { data: { results: [{ id: 895, media_type: "movie", title: "12 Monkeys", original_title: "12 Monkeys", release_date: "1998-12-29", vote_count: 10, poster_path: "/895.jpg" }] } };
+        }
+        if (/[\u0400-\u04FF]/.test(params.query)) throw new Error("TMDB cyrillic fallback failed");
+        return { data: { results: [] } };
+      }
+      if (params.query === "Monkeys" && mode === "fallback_only") {
+        return { data: { results: [{ id: 896, media_type: "movie", title: "Monkeys", original_title: "Monkeys", release_date: "1998-05-01", vote_count: 900, poster_path: "/896.jpg" }] } };
+      }
+      return { data: { results: [] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (/\/movie\/89[56]$/.test(url)) return { data: { runtime: 120 } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+
+  // 1. Numbered file falls back to "Monkeys" and stores it in collectionResultCache.
+  assert.equal((await searchPoster(numbered, { collectionPart: true })).title, "Monkeys");
+  assert.deepEqual(resolvePart(numbered), { title: "Monkeys", year: 1998, source: "tmdb" });
+
+  // 2. Separate search finds weak-vote "12 Monkeys", but cyrillic fallback fails -> not cached, yet stale "Monkeys" must be cleared.
+  now += 25 * hour;
+  mode = "weak_exact_cyrillic_fail";
+  assert.equal((await searchPoster(standalone, { collectionPart: true })).title, "12 Monkeys");
+  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1998, source: "parser" });
+
+  // 3. When TMDB is unavailable, the numbered file must not return the stale "Monkeys" fallback.
+  mode = "unavailable";
+  await assert.rejects(searchPoster(numbered, { collectionPart: true }), { status: 502 });
+});

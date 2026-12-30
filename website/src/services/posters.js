@@ -393,7 +393,7 @@ function savePosterLookup(cache, key, entry) {
   savePosterDiskCache();
 }
 
-function reconcileCollectionCache(key, entry) {
+function reconcileCollectionCache(key, entry, { saveMatch = true } = {}) {
   let changed = false;
   for (const [resultKey, saved] of collectionResultCache) {
     let keys;
@@ -403,11 +403,12 @@ function reconcileCollectionCache(key, entry) {
     if (idx === -1) continue;
     const matchedIdx = keys.indexOf(saved.matchedKey);
     if (entry.ref) {
-      if (matchedIdx === -1 || idx < matchedIdx || (idx === matchedIdx && entry.at >= saved.at && saved.body !== entry.body)) {
-        collectionResultCache.set(resultKey, { ...entry, matchedKey: key });
+      if (matchedIdx === -1 || idx < matchedIdx || (saveMatch && idx === matchedIdx && entry.at >= saved.at && saved.body !== entry.body)) {
+        if (saveMatch) collectionResultCache.set(resultKey, { ...entry, matchedKey: key });
+        else collectionResultCache.delete(resultKey);
         changed = true;
       }
-    } else if (idx === matchedIdx && entry.at >= saved.at) {
+    } else if (saveMatch && idx === matchedIdx && entry.at >= saved.at) {
       collectionResultCache.delete(resultKey);
       changed = true;
     }
@@ -682,6 +683,8 @@ async function searchBase(rawQuery, type, part = false) {
       const entry = { at: matchedAt, body, ref, ...(translationPending ? { translationPending } : {}) };
       savePosterLookup(posterLookupCache, ck, entry);
       if (part) reconcileCollectionCache(ck, entry);
+    } else if (part && ref) {
+      reconcileCollectionCache(ck, { at: matchedAt, body, ref }, { saveMatch: false });
     }
 
     return { ck, body, ref, translationPending };

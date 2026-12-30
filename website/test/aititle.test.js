@@ -771,3 +771,36 @@ test("aititle: batch force re-suggest retires both releases when previously diff
   assert.equal(ai.isRejectedCid(rel1.id, acc1.canonical_id), true);
   assert.equal(ai.isRejectedCid(rel2.id, acc2.canonical_id), true);
 });
+
+test("aititle: concurrent force re-suggest retires accepted binding of waiter sharing the same key", async () => {
+  reset();
+  const titles = require("../src/services/titles");
+
+  const rel1 = { id: 6301, name: "Concurrent One (2023)", files: [{ path: "c1.mkv", type: "file", size: 1_000_000_000 }] };
+  const rel2 = { id: 6302, name: "Concurrent Two (2023)", files: [{ path: "c2.mkv", type: "file", size: 1_000_000_000 }] };
+  replies.push(gemini({ base: "Concurrent Film A", original: "Concurrent Film A", year: 2023, kind: "movie" }));
+  await ai.suggest(rel1, "u_1", NOW + 1000, { noCooldown: true });
+  const acc1 = ai.decide(rel1, true);
+  titles.identify({ magnetId: rel1.id, cid: acc1.canonical_id, tmdbId: 63001, kind: "movie", name: "Concurrent Film A", year: 2023 });
+
+  replies.push(gemini({ base: "Concurrent Film B", original: "Concurrent Film B", year: 2023, kind: "movie" }));
+  await ai.suggest(rel2, "u_1", NOW + 2000, { noCooldown: true });
+  const acc2 = ai.decide(rel2, true);
+  titles.identify({ magnetId: rel2.id, cid: acc2.canonical_id, tmdbId: 63002, kind: "movie", name: "Concurrent Film B", year: 2023 });
+
+  const sharedFiles = [{ path: "same.mkv", type: "file", size: 1_000_000_000 }];
+  const next1 = { id: rel1.id, name: "Concurrent Shared (2023)", files: sharedFiles };
+  const next2 = { id: rel2.id, name: "Concurrent Shared (2023)", files: sharedFiles };
+  replies.push(gemini({ base: "Concurrent Shared", original: "Concurrent Shared", year: 2023, kind: "movie" }));
+
+  const [r1, r2] = await Promise.all([
+    ai.suggest(next1, "u_1", NOW + 3000, { noCooldown: true, force: true }),
+    ai.suggest(next2, "u_1", NOW + 3000, { noCooldown: true, force: true })
+  ]);
+  assert.equal(r1.cached, false);
+  assert.equal(r2.cached, true);
+  assert.equal(titles.resolveTid("magnet:" + rel1.id), "magnet:" + rel1.id);
+  assert.equal(titles.resolveTid("magnet:" + rel2.id), "magnet:" + rel2.id);
+  assert.equal(ai.isRejectedCid(rel1.id, acc1.canonical_id), true);
+  assert.equal(ai.isRejectedCid(rel2.id, acc2.canonical_id), true);
+});
