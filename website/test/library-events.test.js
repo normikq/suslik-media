@@ -70,4 +70,28 @@ describe("room variant_change without initial variants array", () => {
       rooms.leaveRoom(room.id, "dev-1", true);
     }
   });
+
+  it("appends variant metadata when variant_key matches room.file.key and deduplicates repeats", () => {
+    const host = { id: "u1", name: "Host", avatar: "" };
+    const room = rooms.createRoom(host, { key: "100|movie.mkv", name: "Movie" }, "all", "dev-1");
+    rooms.joinRoom(room.id, host, "dev-1");
+    try {
+      const payload = {
+        type: "variant_change",
+        client_id: "dev-1",
+        variant_key: "100|movie.mkv",
+        variant: { key: "100|movie.mkv", label: "4K", quality: "2160p", bitrate: 24, score: 120 }
+      };
+      const first = rooms.handleRoomAction(room.id, host, payload);
+      assert.equal(first.ok, true);
+      assert.equal(first.room.file.variants.length, 1);
+      assert.equal(first.room.file.variants[0].key, "100|movie.mkv");
+
+      const second = rooms.handleRoomAction(room.id, host, payload);
+      assert.equal(second.ok, true);
+      assert.equal(second.room.file.variants.length, 1);
+    } finally {
+      rooms.leaveRoom(room.id, "dev-1", true);
+    }
+  });
 });
