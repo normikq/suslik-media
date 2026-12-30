@@ -20,7 +20,7 @@ router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req,
   const items = history.all(req.user.id)
     .map(({ episodes, ...item }) => {
       const current = item.e == null ? item : episodes?.[`S${item.s ?? 1}E${item.e}`];
-      return { ...item, currentCompleted: Boolean(current?.completed && !current.rewatching) };
+      return { ...item, currentCompleted: Boolean(item.manualTitleAt || (current?.completed && !current.rewatching)) };
     })
     .filter(item => filter === "all" || item.currentCompleted === (filter === "completed"))
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt || a.tid.localeCompare(b.tid))
@@ -39,10 +39,11 @@ router.post("/api/history/:tid/watched", ...write, parseTid, (req, res) => {
     || (cid != null && (typeof cid !== "string" || !TID_RE.test("cid:" + cid)))
     || (magnetId != null && !/^\d{1,20}$/.test(String(magnetId)))
     || (title != null && (typeof title !== "string" || title.length > 300))) return badRequest(res);
-  snapshot(req.tid, { name: title, kind: e != null ? "tv" : null });
-  const previous = history.get(req.user.id, req.tid);
+  const tid = history.reconcileCollectionHistory(req.user.id, req.tid);
+  snapshot(tid, { name: title, kind: e != null ? "tv" : null });
+  const previous = history.get(req.user.id, tid);
   const titleOnly = !completed && e == null && Boolean(previous?.manualTitleAt);
-  const watched = history.markWatched(req.user.id, req.tid, { completed, s, e, cid, magnetId });
+  const watched = history.markWatched(req.user.id, tid, { completed, s, e, cid, magnetId });
   res.json({ ok: true, watched, progressReset: !completed && !titleOnly });
 });
 

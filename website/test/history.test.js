@@ -479,6 +479,67 @@ test("GET history restores metadata for a removed collection and returns its mig
   assert.equal(items[0].inLibrary, false);
 });
 
+test("the first watched request updates the migrated collection entry for either completion value", async t => {
+  const users = require("../src/services/users");
+  const ids = ["92204", "92205"];
+  const allowed = config.DISCORD_ALLOWED_USERS;
+  config.DISCORD_ALLOWED_USERS = [...allowed, ...ids];
+  t.after(() => { config.DISCORD_ALLOWED_USERS = allowed; });
+  const server = require("../src/app").createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const file = "Watched.Route.1984.mkv";
+  const old = titles.rawTid(file), tid = titles.rawTid(file, true);
+  const at = Date.now() - 300_000;
+
+  for (const [index, completed] of [true, false].entries()) {
+    const user = users.findOrCreateUser({ id: ids[index], username: "Collection viewer" });
+    const key = `${ids[index]}|${file}`;
+    history.onWatchProgress(user.id, key, null,
+      { p: completed ? 120_000 : 190_000, l: 200_000, a: at }, { tid: old, kind: "movie" });
+    const pairing = users.createDevicePairing();
+    users.authorizeDevicePairing(pairing.user_code, user.id);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/history/${old}/watched`, {
+      method: "POST",
+      headers: { "X-Device-Token": users.pollDevicePairing(pairing.code).device_token, "Content-Type": "application/json" },
+      body: JSON.stringify({ completed })
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.deepEqual([result.watched.tid, result.watched.completed, result.progressReset], [tid, completed, !completed]);
+    assert.deepEqual(history.all(user.id).map(item => item.tid), [tid]);
+  }
+});
+
+test("GET history counts a manual whole-series mark even with a partial current episode", async t => {
+  const users = require("../src/services/users");
+  const user = users.findOrCreateUser({ id: "92206", username: "Series viewer" });
+  const allowed = config.DISCORD_ALLOWED_USERS;
+  config.DISCORD_ALLOWED_USERS = [...allowed, "92206"];
+  t.after(() => { config.DISCORD_ALLOWED_USERS = allowed; });
+  t.mock.method(require("../src/services/library"), "getCachedLibrary", async () => ({ data: { magnets: [] } }));
+  const tid = "tmdb:tv:92206";
+  const key = "92206|Series.S01E01.mkv";
+  titles.linkAlias("magnet:92206", tid);
+  history.markWatched(user.id, tid, { completed: true }, now);
+  send(user.id, key, 120_000, now + 120_000);
+  const item = history.get(user.id, tid);
+  assert.equal(item.episodes.S1E1.completed, false);
+  assert.equal(item.manualTitleAt, now);
+
+  const server = require("../src/app").createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const pairing = users.createDevicePairing();
+  users.authorizeDevicePairing(pairing.user_code, user.id);
+  const headers = { "X-Device-Token": users.pollDevicePairing(pairing.code).device_token };
+  for (const [filter, expected] of [["completed", [[tid, true]]], ["in_progress", []]]) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/history?filter=${filter}`, { headers });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).items.map(item => [item.tid, item.currentCompleted]), expected);
+  }
+});
+
 test("unmarking drops a manual-only title and syncs zero for watched versions", () => {
   const uid = "u_60";
   const manual = "tmdb:movie:600";

@@ -288,6 +288,105 @@ test("Участник может выйти из общей загрузки, �
   assert.deepEqual(deleted, [505]);
 });
 
+test("Чужую загрузку можно отменить через /api/magnets при наличии прав на удаление", async t => {
+  const config = require("../src/config");
+  const { findOrCreateUser } = require("../src/services/users");
+  const { setOnShelf } = require("../src/services/shelf");
+  const admin = findOrCreateUser({ id: 506, username: "Library admin" }, "admin");
+  const member = findOrCreateUser({ id: 507, username: "Library member" });
+  const lock = config.OWNER_LOCK;
+  config.OWNER_LOCK = true;
+  t.after(() => { config.OWNER_LOCK = lock; });
+  const ids = [506, 507, 508];
+  for (const id of ids) recordOwner(id, "u_508", "127.0.0.1");
+  setOnShelf(admin.id, 507, true);
+  const deleted = [];
+  t.mock.method(axios, "post", async (url, form) => {
+    if (url.endsWith("/magnet/status")) {
+      return { status: 200, data: { data: { magnets: ids.map(id => ({ id, statusCode: 1 })) } } };
+    }
+    assert.ok(url.endsWith("/magnet/delete"), url);
+    deleted.push(Number(form.get("id")));
+    return { status: 200, data: { status: "success" } };
+  });
+  const app = express();
+  app.use((req, res, next) => {
+    req.session = { authenticated: true, uid: req.get("X-Test-User") };
+    next();
+  });
+  app.use(routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const cancel = (id, user) => fetch(`http://127.0.0.1:${server.address().port}/api/magnets/${id}/cancel`, {
+    method: "POST", headers: { "X-Test-User": user.id }
+  });
+
+  assert.equal((await cancel(506, member)).status, 403);
+  assert.equal((await cancel(506, admin)).status, 200);
+  assert.equal((await cancel(507, admin)).status, 200);
+  config.OWNER_LOCK = false;
+  assert.equal((await cancel(508, member)).status, 200);
+  assert.deepEqual(deleted, ids);
+});
+
+test("Участник не теряет фильм с полки при завершении загрузки во время отмены", async t => {
+  const owner = "7".repeat(32);
+  const participant = "8".repeat(32);
+  const ready = { id: 602, statusCode: 1 };
+  const busy = { id: 603, statusCode: 1 };
+  const magnets = [ready, busy];
+  const { setOnShelf, shelfOf } = require("../src/services/shelf");
+  for (const { id } of magnets) {
+    recordOwner(id, owner, "127.0.0.1");
+    setOnShelf(participant, id, true);
+  }
+  const statusRequested = Promise.withResolvers();
+  const releaseStatus = Promise.withResolvers();
+  let pauseNextStatus = false;
+  t.mock.method(axios, "post", async url => {
+    assert.ok(url.endsWith("/magnet/status"), url);
+    if (pauseNextStatus) {
+      pauseNextStatus = false;
+      statusRequested.resolve();
+      await releaseStatus.promise;
+    }
+    return { status: 200, data: { data: { magnets: structuredClone(magnets) } } };
+  });
+  const app = express();
+  app.use((req, res, next) => {
+    req.session = { authenticated: true };
+    next();
+  });
+  app.use(routes);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const request = (route, dev, method = "GET") => fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+    method, headers: { cookie: `sdev=${dev}` }
+  });
+  const { downloads } = await (await request("/api/downloads", participant)).json();
+  assert.deepEqual(downloads.map(item => [item.id, item.canManage]), [[busy.id, false], [ready.id, false]]);
+  const cancel = (id, dev) => request(`/api/downloads/${id}/cancel`, dev, "POST");
+  ready.statusCode = 4;
+  const readyResponse = await cancel(ready.id, participant);
+
+  pauseNextStatus = true;
+  const ownerCancel = cancel(busy.id, owner);
+  let busyResponse;
+  try {
+    await Promise.race([statusRequested.promise, ownerCancel]);
+    busyResponse = await cancel(busy.id, participant);
+  } finally {
+    busy.statusCode = 4;
+    releaseStatus.resolve();
+  }
+  assert.equal((await ownerCancel).status, 409);
+  assert.equal(readyResponse.status, 409);
+  assert.equal(busyResponse.status, 409);
+  assert.deepEqual(shelfOf({ headers: { cookie: `sdev=${participant}` } }), new Set(["602", "603"]));
+});
+
 test("POST /api/downloads/:id/cancel с ответом 409 при завершившейся раздаче тоже сбрасывает кеш /api/library", async t => {
   const owner = "f".repeat(32);
   recordOwner(601, owner, "127.0.0.1");

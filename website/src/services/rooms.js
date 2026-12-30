@@ -1460,6 +1460,7 @@ function addSuggestion(room, user, file) {
     const cand = {
       key: f.key,
       name: f.name,
+      ad_id: f.ad_id,
       by: user.id,
       by_name: user.name,
       at: Date.now()

@@ -13,7 +13,7 @@ process.env.PASSWORD_AUTH_ENABLED = "true";
 const { createApp } = require("../src/app");
 const ratings = require("../src/services/ratings");
 const history = require("../src/services/history");
-const { linkAlias, snapshot } = require("../src/services/titles");
+const { linkAlias, rawTid, snapshot } = require("../src/services/titles");
 const { findOrCreateUser, setRatingsPrivate, createDevicePairing, authorizeDevicePairing, pollDevicePairing } = require("../src/services/users");
 
 function tokenFor(uid) {
@@ -80,6 +80,47 @@ test("ratings API validates scores and enforces Discord mutations and independen
   assert.equal((await request("/api/ratings/" + tid, token, "DELETE")).status, 200);
   assert.equal(ratings.get(visible.id, tid), null);
   await setRatingsPrivate(hidden.id, false);
+});
+
+test("the first rating and prompt requests use the migrated collection title", async t => {
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const file = "Rating.Route.1984.mkv";
+  const old = rawTid(file), tid = rawTid(file, true);
+  const seed = (id, ratedTid = "tmdb:movie:706") => {
+    const user = findOrCreateUser({ id, username: "Collection viewer" });
+    const token = tokenFor(user.id);
+    // Keep an existing rating index so the prompt's rating lookup can trigger migration.
+    ratings.set(user.id, ratedTid, 7);
+    const at = Date.now() - 300_000;
+    history.onWatchProgress(user.id, `${id}|${file}`, null,
+      { p: 190_000, l: 200_000, a: at }, { tid: old, kind: "movie" });
+    return { uid: user.id, token };
+  };
+  const request = async ({ token }, suffix, method, data) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/ratings/${old}${suffix}`, {
+      method,
+      headers: { "X-Device-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify(data)
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  const voter = seed(14);
+  const detail = await request(voter, "", "PUT", { score: 9 });
+  assert.deepEqual([detail.tid, detail.myRating, detail.watched?.tid], [tid, 9, tid]);
+  assert.equal(ratings.get(voter.uid, tid)?.s, 9);
+  assert.equal(ratings.get(voter.uid, old), null);
+
+  const viewer = seed(15);
+  assert.deepEqual(await request(viewer, "/prompt-seen", "POST", { dismissed: false }), { ok: true });
+  assert.equal(history.get(viewer.uid, tid)?.promptedCount, 1);
+
+  const deleting = seed(16, old);
+  const deleted = await request(deleting, "", "DELETE");
+  assert.deepEqual([deleted.tid, deleted.myRating, deleted.watched?.tid], [tid, null, tid]);
 });
 
 test("alias promotions keep the latest vote across both indexes", () => {

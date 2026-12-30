@@ -50,23 +50,26 @@ router.get("/api/ratings/title/:tid", requireLogin, apiLimiter, parseTid, (req, 
 router.put("/api/ratings/:tid", ...write, parseTid, (req, res) => {
   const { score, title } = req.body || {};
   if (!ratings.validScore(score) || (title != null && (typeof title !== "string" || title.length > 300))) return badRequest(res);
-  snapshot(req.tid, { name: title });
-  ratings.set(req.user.id, req.tid, score);
-  res.json(ratings.detail(req.user.id, req.tid));
+  const tid = history.reconcileCollectionHistory(req.user.id, req.tid);
+  snapshot(tid, { name: title });
+  ratings.set(req.user.id, tid, score);
+  res.json(ratings.detail(req.user.id, tid));
 });
 
 router.delete("/api/ratings/:tid", ...write, parseTid, (req, res) => {
-  ratings.remove(req.user.id, req.tid);
-  res.json(ratings.detail(req.user.id, req.tid));
+  const tid = history.reconcileCollectionHistory(req.user.id, req.tid);
+  ratings.remove(req.user.id, tid);
+  res.json(ratings.detail(req.user.id, tid));
 });
 
 router.post("/api/ratings/:tid/prompt-seen", ...write, parseTid, (req, res) => {
   if (typeof req.body?.dismissed !== "boolean") return badRequest(res);
+  const tid = history.reconcileCollectionHistory(req.user.id, req.tid);
   if (!req.body.dismissed) {
-    const reason = ratings.get(req.user.id, req.tid) ? "already_rated" : history.promptBlockReason(req.user.id, req.tid);
+    const reason = ratings.get(req.user.id, tid) ? "already_rated" : history.promptBlockReason(req.user.id, tid);
     if (reason) return res.json({ ok: false, reason });
   }
-  res.json({ ok: history.markPrompt(req.user.id, req.tid, req.body.dismissed) });
+  res.json({ ok: history.markPrompt(req.user.id, tid, req.body.dismissed) });
 });
 
 router.post("/api/ratings/privacy", ...write, async (req, res) => {

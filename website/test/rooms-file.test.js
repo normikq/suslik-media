@@ -459,6 +459,16 @@ test("room members can suggest a film without changing playback, and the author 
   assert.equal(rooms.handleRoomAction(room.id, guest, suggest).error, "Этот фильм уже выбран.");
 });
 
+test("suggestions keep distinct files from the same magnet with a shared title ID", () => {
+  const room = rooms.getOrCreateChannelRoom("123456799", host);
+  const first = { key: "759|Film.1080p.mkv", name: "Film", canonical_id: "m:film_2020:default" };
+  const second = { ...first, key: "759|Film.2160p.mkv" };
+  for (const file of [first, second, first]) {
+    assert.equal(rooms.suggestFile(room.id, host, file).ok, true);
+  }
+  assert.deepEqual(room.candidates.map(c => c.key), [first.key, second.key]);
+});
+
 test("desktop suggestions deduplicate by canonical ID and publish poster and year to Activity", () => {
   const pcUser = { id: "u_suggest_metadata", name: "Участник с ПК" };
   const room = rooms.getOrCreateChannelRoom("123456791", pcUser);

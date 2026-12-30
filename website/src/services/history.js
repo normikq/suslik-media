@@ -476,16 +476,14 @@ function reconcileCollectionHistory(uid, requestedTid) {
   const data = users[uid];
   if (!data) return requestedTid;
   const { legacyCollectionHistory } = require("./watch-titles");
-  const requested = data.items[requestedTid];
-  const resolved = requested?.kind === "movie"
-    ? legacyCollectionHistory(requested.lastFileKey, requestedTid)?.tid || requestedTid
-    : requestedTid;
+  let resolved = requestedTid;
   const moved = [];
   for (const [tid, item] of Object.entries(data.items)) {
     if (item.kind !== "movie" || !item.lastFileKey) continue;
     const part = legacyCollectionHistory(item.lastFileKey, tid);
     const target = part?.tid;
     if (!target || target === tid) continue;
+    if (tid === requestedTid) resolved = target;
     mergeEntry(data, tid, target);
     if (data.items[target] && target.startsWith("raw:")) {
       snapshot(target, { name: part.title, year: part.year, kind: "movie" });

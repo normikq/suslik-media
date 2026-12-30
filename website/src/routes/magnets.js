@@ -53,13 +53,12 @@ router.post("/api/downloads/:id/:action", requireLogin, apiLimiter, async (req, 
   if (!Number.isSafeInteger(id) || id <= 0 || !["retry", "cancel"].includes(action)) {
     return res.status(400).json({ error: "Некорректное действие с загрузкой." });
   }
+  let shelfOwner;
   if (!isOwner(id, req)) {
-    const dev = ownerOf(req);
-    if (action !== "cancel" || !dev || !shelfOf(req)?.has(String(id))) {
+    shelfOwner = ownerOf(req);
+    if (action !== "cancel" || !shelfOwner || !shelfOf(req)?.has(String(id))) {
       return res.status(403).json({ error: "Это действие доступно владельцу загрузки." });
     }
-    setOnShelf(dev, id, false);
-    return res.json({ ok: true, id });
   }
   if (downloadOperations.has(id)) return res.status(409).json({ error: "Действие с этой загрузкой уже выполняется." });
   downloadOperations.add(id);
@@ -72,6 +71,10 @@ router.post("/api/downloads/:id/:action", requireLogin, apiLimiter, async (req, 
     const statusCode = statusCodeOf(magnet);
     if (statusCode === null || statusCode === 4) {
       return res.status(409).json({ error: "Загрузка уже завершена или её состояние неизвестно." });
+    }
+    if (shelfOwner) {
+      setOnShelf(shelfOwner, id, false);
+      return res.json({ ok: true, id });
     }
     if (action === "cancel") {
       if (!handOffDownload(id, req)) await deleteMagnet(id);
@@ -189,7 +192,7 @@ router.post(["/api/magnets/:id/cancel", "/api/magnets/:id/delete"], requireLogin
             libraryChanged();
             return res.json({ ok: true, id });
           }
-        } else {
+        } else if (!admin && config.OWNER_LOCK) {
           const dev = ownerOf(req);
           if (!dev || !shelfOf(req)?.has(String(id))) {
             return res.status(403).json({ error: "Это действие доступно участникам загрузки." });
