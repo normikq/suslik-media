@@ -816,6 +816,9 @@ async function tmdbRef(query, type) {
 
 module.exports = {
   POSTER_SIZES,
+  GENRES_RU,
+  genresOf,
+  IMG_FILE,
   searchPoster,
   tmdbRef,
   cachedPoster,

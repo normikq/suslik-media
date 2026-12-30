@@ -31,6 +31,8 @@ const AI_TITLE_DAILY_MAX = Math.max(0, Number(process.env.AI_TITLE_DAILY_MAX ?? 
 const AI_DISCOVERY_MODEL = process.env.AI_DISCOVERY_MODEL || AI_TITLE_MODEL;
 const AI_DISCOVERY_COOLDOWN_SEC = Math.max(0, Number(process.env.AI_DISCOVERY_COOLDOWN_SEC ?? 5));
 const AI_DISCOVERY_DAILY_MAX = Math.max(0, Number(process.env.AI_DISCOVERY_DAILY_MAX ?? 500));
+const rawFreshHours = Number(process.env.AI_DISCOVERY_FRESH_HOURS);
+const AI_DISCOVERY_FRESH_HOURS = Number.isFinite(rawFreshHours) && rawFreshHours > 0 ? rawFreshHours : 12;
 const TRUST_PROXY = process.env.TRUST_PROXY;
 const BETA_CODE = process.env.BETA_CODE || "";
 const UPDATE_TOKEN = process.env.UPDATE_TOKEN || "";
@@ -113,6 +115,7 @@ const AI_TITLE_FILE = path.join(DATA_DIR, "ai-titles.json"); // названия
 const MARKERS_FILE = path.join(DATA_DIR, "markers-cache.json"); // заставки и титры из AniSkip (services/markers.js)
 const VARIANT_OFFSETS_FILE = path.join(DATA_DIR, "variant-offsets.json"); // подстройка времени между раздачами в комнатах (services/variant-offsets.js)
 const POSTER_LOOKUP_CACHE_FILE = path.join(DATA_DIR, "poster-lookup-cache.json"); // кеш ответов TMDB (постеры и баннеры)
+const TMDB_FRESH_CACHE_FILE = path.join(DATA_DIR, "tmdb-fresh-cache.json"); // локальный кэш новинок и трендов TMDB (services/tmdb-fresh.js)
 // (Комнаты совместного просмотра живут только в памяти: после перезапуска приложения входят заново)
 
 if (!process.env.SESSION_SECRET) {
@@ -187,6 +190,7 @@ module.exports = {
   MARKERS_FILE,
   VARIANT_OFFSETS_FILE,
   POSTER_LOOKUP_CACHE_FILE,
+  TMDB_FRESH_CACHE_FILE,
   GEMINI_API_KEY,
   AI_TITLE_MODEL,
   AI_TITLE_COOLDOWN_MIN,
@@ -194,6 +198,7 @@ module.exports = {
   AI_DISCOVERY_MODEL,
   AI_DISCOVERY_COOLDOWN_SEC,
   AI_DISCOVERY_DAILY_MAX,
+  AI_DISCOVERY_FRESH_HOURS,
   SYNC_IDLE_DAYS,
   AUTO_CLEAN,
   LIBRARY_IDLE_DAYS,

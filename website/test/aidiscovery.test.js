@@ -435,3 +435,184 @@ test("failed TMDB enrichment still excludes a watched TMDB title by original nam
   const result = await ai.discover("без повторов", owner, NOW, { lookup: async () => { throw new Error("offline"); } });
   assert.deepEqual(result.items.map(item => item.original), ["Another Film"]);
 });
+
+test("текущая дата (UTC) передаётся в запрос к Gemini, промпт содержит правило актуальности", async () => {
+  assert.match(ai.PROMPT, /Сегодня: YYYY-MM-DD/);
+  assert.match(ai.PROMPT, /не придумывай ещё не вышедшие релизы/);
+  replies.push(gemini([THING]));
+  await ai.discover("атмосферная драма", OWNER, NOW, { lookup });
+  assert.match(calls[0].body.systemInstruction.parts[0].text, /Сегодня: 2026-11-01/);
+});
+
+test("верификация свежих релизов: неподтверждённый свежий отбрасывается, сбой TMDB и старые — сохраняются", async () => {
+  const freshFake = { title: "Выдумка", original: "Fake Fresh Movie", year: 2026, kind: "movie", reason: "Не существует." };
+  const freshDown = { title: "Сбой сети", original: "Network Down Movie", year: 2025, kind: "movie", reason: "Сеть упала." };
+  const freshUnavail = { title: "Таймаут", original: "Timeout Movie", year: 2026, kind: "movie", reason: "TMDB недоступен." };
+  const freshReal = { title: "Реальный релиз", original: "Real Fresh Movie", year: 2025, kind: "movie", reason: "Вышел." };
+  const oldUnknown = { title: "Редкая классика", original: "Rare Classic", year: 1975, kind: "movie", reason: "Архив." };
+  replies.push(gemini([freshFake, freshDown, freshUnavail, freshReal, oldUnknown]));
+  const verifyLookup = async q => {
+    if (q.startsWith("Network Down")) throw new Error("tmdb down");
+    if (q.startsWith("Timeout Movie")) return { poster: null, tid: null, lookupUnavailable: true };
+    if (q.startsWith("Real Fresh")) return { tid: "tmdb:movie:9901", poster: "/api/poster/img/w500/real.jpg", year: "2026" };
+    return { poster: null, tid: null };
+  };
+  const out = await ai.discover("подборка релизов", OWNER, NOW, { lookup: verifyLookup });
+  assert.deepEqual(out.items.map(i => i.original), ["Network Down Movie", "Timeout Movie", "Real Fresh Movie", "Rare Classic"]);
+  const real = out.items.find(i => i.original === "Real Fresh Movie");
+  assert.equal(real.year, 2026, "год скорректирован на ±1 по ответу TMDB");
+  assert.equal(ai.stats(NOW).today.droppedUnverified, 1);
+  assert.ok(ai.stats(NOW).fresh && typeof ai.stats(NOW).fresh.stale === "boolean");
+});
+
+test("чувствительные ко времени запросы используют дату в ключе кэша и короткий TTL (10 минут)", async () => {
+  assert.equal(ai.isTimeSensitiveQuery("новинки кино", NOW), true);
+  assert.equal(ai.isTimeSensitiveQuery("лучшие фильмы 2026", NOW), true);
+  assert.equal(ai.isTimeSensitiveQuery("лучшие фильмы 1994", NOW), false);
+  assert.equal(ai.isTimeSensitiveQuery("осенняя меланхолия", NOW), false);
+
+  replies.push(gemini([THING]), gemini([ARRIVAL]), gemini([THING]));
+  const first = await ai.discover("новинки фантастики", OWNER, NOW, { lookup });
+  assert.equal(first.cached, false);
+  const hit = await ai.discover("новинки фантастики", "u_99", NOW + 5 * 60 * 1000, { lookup });
+  assert.equal(hit.cached, true);
+  // Через 11 минут (> 10 минут) кэш уже устарел.
+  const expired = await ai.discover("новинки фантастики", "u_98", NOW + 11 * 60 * 1000, { lookup });
+  assert.equal(expired.cached, false);
+  assert.equal(expired.items[0].original, "Arrival");
+  // Новый день — отдельный ключ кэша даже для одного и того же текста.
+  const nextDay = await ai.discover("новинки фантастики", "u_97", NOW + 24 * 3600 * 1000, { lookup });
+  assert.equal(nextDay.cached, false);
+  assert.equal(nextDay.items[0].original, "The Thing");
+});
+
+test("tool-calling: модель вызывает инструменты TMDB, enrich не повторяет lookup и суммирует токены", async () => {
+  const toolCalls = [];
+  const toolCand = {
+    tid: "tmdb:movie:77701",
+    title: "Новый триллер",
+    original: "Fresh Thriller",
+    year: 2026,
+    kind: "movie",
+    genres: ["триллер", "драма"],
+    rating: 7.9,
+    lang: "en",
+    poster: "/api/poster/img/w342/fresh777.jpg",
+    overview: "Краткое описание из TMDB."
+  };
+  const executeTool = async (name, args) => {
+    toolCalls.push({ name, args });
+    return { ok: true, candidates: [toolCand] };
+  };
+
+  replies.push(
+    {
+      status: 200,
+      body: {
+        candidates: [{
+          content: {
+            role: "model",
+            parts: [
+              { functionCall: { name: "discover_tmdb", args: { kind: "movie", year_from: 2026, genres: ["триллер"] } }, thoughtSignature: "sig1" },
+              { functionCall: { name: "get_fresh_catalog", args: { bucket: "trending", limit: 5 } } }
+            ]
+          },
+          finishReason: "STOP"
+        }],
+        usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 80 }
+      }
+    },
+    {
+      status: 200,
+      body: {
+        candidates: [{
+          content: {
+            parts: [{
+              text: "```json\n" + JSON.stringify({
+                items: [
+                  { tid: "tmdb:movie:77701", title: "Новый триллер", original: "Fresh Thriller", year: 2025, kind: "movie", reason: "Напряжённый сюжет.", genres: ["триллер"] },
+                  { tid: "tmdb:movie:99999", title: "Старый фильм", original: "Old Memory", year: 1999, kind: "movie", reason: "Из памяти." }
+                ]
+              }) + "\n```"
+            }]
+          },
+          finishReason: "STOP"
+        }],
+        usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 150 }
+      }
+    }
+  );
+
+  const localLooked = [];
+  const trackLookup = async q => {
+    localLooked.push(q);
+    return { tid: "tmdb:movie:1999", poster: "/api/poster/img/w500/old.jpg", rating: 7.2, title_ru: "Старый фильм", lang: "en" };
+  };
+
+  const out = await ai.discover("свежие триллеры 2026", OWNER, NOW, { lookup: trackLookup, executeTool });
+  assert.equal(toolCalls.length, 2);
+  assert.deepEqual(toolCalls.map(t => t.name), ["discover_tmdb", "get_fresh_catalog"]);
+  // Проверяем, что первый запрос содержал tools, а thoughtSignature сохранён в истории.
+  assert.ok(Array.isArray(calls[0].body.tools));
+  assert.equal(calls[1].body.contents[1].parts[0].thoughtSignature, "sig1");
+  assert.equal(calls[1].body.contents[2].role, "user");
+  assert.equal(calls[1].body.contents[2].parts.length, 2);
+
+  // enrich не вызывал lookup для кандидата, полученного от инструмента TMDB, а для второго (с фейковым tid) — вызвал!
+  assert.deepEqual(localLooked, ["Old Memory (1999)"]);
+  const [first, second] = out.items;
+  assert.equal(first.tid, "tmdb:movie:77701");
+  assert.equal(first.year, 2026, "год скорректирован по кандидату инструмента");
+  assert.equal(first.poster, "/api/poster/img/w342/fresh777.jpg");
+  assert.equal(first.rating, 7.9);
+  assert.equal(first.overview, "Краткое описание из TMDB.");
+  assert.equal(first._toolTid, undefined, "служебное поле не утекает в ответ");
+  assert.equal(second.tid, "tmdb:movie:1999", "неподтверждённый tid от модели проигнорирован");
+
+  const st = ai.stats(NOW);
+  assert.equal(st.today.toolCalls, 2);
+  assert.equal(st.today.inTok, 1300);
+  assert.equal(st.today.outTok, 230);
+});
+
+test("tool-calling: MAX_TOOL_ROUNDS останавливает цикл и делает финальный вызов со схемой без tools", async () => {
+  const fnReply = name => ({
+    status: 200,
+    body: {
+      candidates: [{ content: { role: "model", parts: [{ functionCall: { name, args: { kind: "movie" } } }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20 }
+    }
+  });
+  replies.push(fnReply("discover_tmdb"), fnReply("get_fresh_catalog"), gemini([THING]));
+
+  const out = await ai.discover("что посмотреть нового", OWNER, NOW, {
+    lookup,
+    executeTool: async () => ({ ok: true, candidates: [] })
+  });
+  assert.equal(calls.length, 3, "2 раунда инструментов + 1 финальный вызов");
+  assert.ok(calls[0].body.tools);
+  assert.ok(calls[1].body.tools);
+  assert.equal(calls[2].body.tools, undefined, "финальный шаг без tools");
+  assert.ok(calls[2].body.generationConfig.responseSchema, "финальный шаг со строгой схемой");
+  assert.equal(out.items[0].original, "The Thing");
+  assert.equal(ai.stats(NOW).today.toolCalls, 2);
+});
+
+test("tool-calling: сбой TMDB-инструмента не валит подбор (graceful fallback)", async () => {
+  replies.push(
+    {
+      status: 200,
+      body: {
+        candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "search_person_credits", args: { name: "Fincher" } } }] } }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 30 }
+      }
+    },
+    gemini([THING])
+  );
+  const out = await ai.discover("фильмы Финчера", OWNER, NOW, {
+    lookup,
+    executeTool: async () => { throw new Error("network boom"); }
+  });
+  assert.deepEqual(calls[1].body.contents[2].parts[0].functionResponse.response, { error: "tmdb_unavailable" });
+  assert.equal(out.items[0].original, "The Thing");
+});

@@ -10,6 +10,7 @@ const { reserveDownloadSlot } = require("../services/downloads");
 const { adUploadMagnet, adUploadTorrent, fetchTorrentFromIndexer } = require("../services/alldebrid");
 const torrentSearch = require("../../search");
 const aiDiscovery = require("../services/aidiscovery");
+const tmdbFresh = require("../services/tmdb-fresh");
 
 const router = express.Router();
 
@@ -80,6 +81,7 @@ router.post("/api/search/add", requireLogin, apiLimiter, async (req, res) => {
 // Владелец кулдауна — пользователь или устройство (cookie sdev ставится здесь же, если её ещё нет).
 router.post("/api/search/ai-discovery", requireLogin, apiLimiter, async (req, res) => {
   res.set("Cache-Control", "private, no-store");
+  tmdbFresh.refreshIfNeeded().catch(() => {});
   const query = typeof req.body?.query === "string" ? req.body.query : "";
   try {
     res.json(await aiDiscovery.discover(query, deviceId(req, res), Date.now(), {
