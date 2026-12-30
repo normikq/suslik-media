@@ -167,7 +167,11 @@ const edgeCases = [
   ["Movie.2020.DC.1080p.mkv", { title: "Movie", year: 2020 }],
   ["Дюна.2021.RUS.ENG.1080p.mkv", { title: "Дюна", year: 2021 }],
   ["Во все тяжкие / Breaking Bad (Сезон 1-5) [2008-2013, драма, криминал]", { title: "Во все тяжкие", enTitle: "Breaking Bad", year: 2008, season: 1 }],
-  ["Название / Name (Сезон 1, серии 1-10) [2020, США, WEB-DL]", { title: "Название", enTitle: "Name", year: 2020, season: 1, episode: 1 }]
+  ["Название / Name (Сезон 1, серии 1-10) [2020, США, WEB-DL]", { title: "Название", enTitle: "Name", year: 2020, season: 1, episode: 1 }],
+  ["Судная ночь / The Purge (2013) BDRip [AV1/2160p] [4K, SDR, 10-bit] [handmade Upscale AI]", { title: "Судная ночь", enTitle: "The Purge", year: 2013, queries: ["The Purge", "Судная ночь"] }],
+  ["Дюна/Dune [AV1/2160p]", { title: "Дюна", enTitle: "Dune", queries: ["Dune", "Дюна"] }],
+  ["Movies/The Purge (2013) [AV1/2160p].mkv", { title: "The Purge", enTitle: "The Purge", year: 2013 }],
+  ["Фильм / Film (2013) BDRip (Rus/Eng) [HEVC/1080p]", { title: "Фильм", enTitle: "Film", year: 2013 }]
 ];
 
 for (const [name, expected, opts] of edgeCases) {

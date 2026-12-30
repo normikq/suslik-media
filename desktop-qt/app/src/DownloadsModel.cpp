@@ -35,9 +35,13 @@ QString stateOf(const QJsonObject &d) {
     if (code == NoPeers) return S("noSeeds");
     if (code >= 5) return S("failed");
     if (code == 2 || code == 3) return S("finishing");
-    if (code == 1 && d.value(S("seeders")).toInt(-1) == 0 && d.value(S("downloadSpeed")).toInteger() <= 0)
+    const QString text = d.value(S("status")).toString().trimmed().toLower();
+    const bool downloading = code == 1 || text.contains(S("downloading")) || d.value(S("downloadSpeed")).toInteger() > 0;
+    if (!downloading && (text.contains(S("compressing")) || text.contains(S("moving")) || text.contains(S("uploading"))))
+        return S("finishing");
+    if (downloading && d.value(S("seeders")).toInt(-1) == 0 && d.value(S("downloadSpeed")).toInteger() <= 0)
         return S("searching");
-    return S(code == 1 ? "active" : "queued");
+    return S(downloading ? "active" : "queued");
 }
 void removeFromSnapshot(QJsonArray &snapshot, qint64 id) {
     const auto row = std::find_if(snapshot.begin(), snapshot.end(), [id](const QJsonValue &value) {

@@ -25,13 +25,40 @@ function parseEdition(name) {
   return EDITIONS.find(([, pattern]) => text.search(pattern) >= 0)?.[0] || "default";
 }
 
+function splitPathSegments(raw) {
+  const parts = [];
+  let start = 0;
+  let brackets = 0;
+  let parens = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "[") brackets++;
+    else if (ch === "]" && brackets > 0) brackets--;
+    else if (ch === "(") parens++;
+    else if (ch === ")" && parens > 0) parens--;
+    else if (ch === "\\") {
+      parts.push(raw.slice(start, i));
+      start = i + 1;
+    } else if (ch === "/" && !brackets && !parens) {
+      const spaced = i > 0 && /\s/.test(raw[i - 1]) && i + 1 < raw.length && /\s/.test(raw[i + 1]);
+      if (!spaced) {
+        parts.push(raw.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  parts.push(raw.slice(start));
+  return parts;
+}
+
 function mediaBasename(raw) {
-  // A spaced slash separates translated titles. Other slashes separate path components.
-  const pair = raw.split("/");
-  if (pair.length === 2 && !VIDEO_EXT.test(raw)
-    && pair.some(part => /\p{Script=Cyrillic}/u.test(part))
-    && pair.some(part => /^\s*[\p{Script=Latin}]/u.test(part))) return raw;
-  return raw.split(/\\|(?<!\s)\/|\/(?!\s)/).at(-1).trim();
+  // A spaced slash separates translated titles; slashes inside brackets/parens belong to tags.
+  // Other slashes separate path components, except a bilingual "Ru/En" title without video extension.
+  const parts = splitPathSegments(raw);
+  if (parts.length === 2 && !VIDEO_EXT.test(raw)
+    && parts.some(part => /\p{Script=Cyrillic}/u.test(part))
+    && parts.some(part => /^\s*[\p{Script=Latin}]/u.test(part))) return raw;
+  return parts.at(-1).trim();
 }
 
 function cleanTitle(text) {

@@ -457,6 +457,47 @@ private slots:
         // Первый refresh + один повторный (а не два параллельных)
         QCOMPARE(libraryCalls.load() - before, 2);
     }
+
+    void statusTextAndSpeedOverrideQueuedStatusCode() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        FakeServer server;
+        server.respond = [](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester"}})")};
+            if (req.path == "/api/downloads")
+                return FakeServer::Response{jsonResponse(R"({"downloads":[
+                    {"id":805,"name":"Downloading.ZeroCode.mkv","statusCode":0,"status":"Downloading","size":1000,"downloaded":250},
+                    {"id":804,"name":"Downloading.NoSeeds.mkv","statusCode":0,"status":"Downloading","seeders":0,"downloadSpeed":0},
+                    {"id":803,"name":"Speed.ZeroCode.mkv","statusCode":0,"status":"","downloadSpeed":1024},
+                    {"id":802,"name":"Finishing.ZeroCode.mkv","statusCode":0,"status":"Compressing / Moving"},
+                    {"id":801,"name":"Queued.ZeroCode.mkv","statusCode":0,"status":"In Queue"}
+                ]})")};
+            if (req.path == "/api/library") return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(downloads.count(), 5);
+        const auto stateAt = [&](int row) {
+            return downloads.data(downloads.index(row), Qt::UserRole + 1).toMap().value("state").toString();
+        };
+        QCOMPARE(stateAt(0), "active"_L1);
+        QCOMPARE(stateAt(1), "searching"_L1);
+        QCOMPARE(stateAt(2), "active"_L1);
+        QCOMPARE(stateAt(3), "finishing"_L1);
+        QCOMPARE(stateAt(4), "queued"_L1);
+    }
 };
 
 QTEST_MAIN(DownloadsModelTest)
