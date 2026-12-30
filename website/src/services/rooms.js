@@ -1150,6 +1150,8 @@ function activityPublicData(room) {
 // Кто и когда говорил, не хранится и не пишется в журнал.
 const SPEAK_LINGER_MS = 1500;
 // 90 с — с запасом на троттлинг setInterval (~60 с) в скрытом/перекрытом окне Discord Activity
+// (уменьшать нельзя: при полноэкранном плеере поверх Discord речь начнёт сбрасываться посреди фразы;
+// аварийный уход последнего пульта сбрасывает говорящих сразу в dropWatcherIfGone)
 const SPEAK_TTL_MS = 90 * 1000;
 const MAX_SPEAKERS = 50;
 
@@ -1262,21 +1264,37 @@ function addWatcher(room, user) {
 }
 
 // Страница на опросе (прокси Discord держит поток пачкой или поток всё время рвётся): каждый GET комнаты держит
-// человека «у пульта» ещё WATCHER_POLL_MS — иначе без потока он пропал бы из голосования, «Позвать в чат»,
-// приглушения звука (/speaking) и проверки ведущего. 90 с — с запасом на троттлинг таймеров Chromium (~60 с),
-// когда поверх Discord открыт полноэкранный плеер
+// человека «у пульта» ещё WATCHER_POLL_MS (90 с — с запасом на троттлинг таймеров Chromium ~60 с в скрытом окне).
+// Пока окно Activity на виду (?fg=1), опрос идёт каждые 3 с — достаточно WATCHER_POLL_FG_MS (15 с), чтобы при
+// аварийном закрытии без /logout пульт и приглушение не висели 90 с.
 const WATCHER_POLL_MS = 90 * 1000;
-function touchWatcher(room, user) {
+const WATCHER_POLL_FG_MS = 15 * 1000;
+function touchWatcher(room, user, foreground = false) {
   adoptIfHostAbsent(room, user, null);
   const w = watcherOf(room, user);
   if (user.id === room.host_id) room.host_absent_since = 0;
   const isNew = w.fresh;
   w.fresh = false;
-  w.seen_until = Date.now() + WATCHER_POLL_MS;
+  const ttl = foreground ? WATCHER_POLL_FG_MS : WATCHER_POLL_MS;
+  w.seen_until = Date.now() + ttl;
   clearTimeout(w.expire);
-  w.expire = setTimeout(() => dropWatcherIfGone(room, w), WATCHER_POLL_MS + 50);
+  w.expire = setTimeout(() => dropWatcherIfGone(room, w), ttl + 50);
   w.expire.unref?.();
   if (isNew) activityChanged(room);
+}
+
+// Явный выход пульта (POST /api/auth/discord/activity/logout): снимает polling-аренду сразу, не дожидаясь таймера.
+// Если у пользователя открыт SSE-поток (w.streams > 0), watcher останется до закрытия потока.
+function leaveWatcherPolling(roomId, userId) {
+  const room = rooms.get(roomId);
+  if (!room || !room.channel_id) return false;
+  const w = room.watchers.get(String(userId || ""));
+  if (!w) return false;
+  clearTimeout(w.expire);
+  w.expire = null;
+  w.seen_until = 0;
+  dropWatcherIfGone(room, w);
+  return true;
 }
 
 function watcherOf(room, user) {
@@ -1294,6 +1312,12 @@ function dropWatcherIfGone(room, w) {
   clearTimeout(w.expire);
   room.watchers.delete(w.id);
   if (rooms.get(room.id) !== room) return;
+  if (room.watchers.size === 0 && room.speakers && room.speakers.size > 0) {
+    // Ушёл последний пульт — слать speaking=false больше некому, сразу снимаем приглушение
+    for (const entry of room.speakers.values()) clearTimeout(entry.timer);
+    room.speakers.clear();
+    broadcast(room.id, "voice_changed", voicePublicData(room));
+  }
   if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
   noteHostAbsence(room);
   activityChanged(room);
@@ -1716,6 +1740,7 @@ module.exports = {
   notifyUserSettings,
   addWatcher,
   touchWatcher,
+  leaveWatcherPolling,
   suggestFile,
   unsuggestFile,
   startPoll,

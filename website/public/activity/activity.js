@@ -707,9 +707,28 @@
   // События одного человека уходят строго по очереди: два запроса подряд («говорит», сразу «замолчал») по разным
   // соединениям могли прийти на сервер наоборот — и фильм оставался приглушённым до следующей фразы.
   var voice = (function () {
-    var started = false, talking = {}, queue = {}; // discord id -> таймер повтора; discord id -> последний запрос
-    function send(userId, speaking) {
+    var started = false, talking = {}, queue = {}, retryStop = {}, syncedStop = {}; // discord id -> таймер повтора / очередь / повтор stop
+    function clearRetry(id) {
+      if (retryStop[id]) { clearTimeout(retryStop[id]); delete retryStop[id]; }
+    }
+    function isServerTalking(id) {
+      var list = S.room && S.room.voice && S.room.voice.talking;
+      return Array.isArray(list) && list.indexOf('u_' + id) >= 0;
+    }
+    function scheduleStopRetry(userId, roomId, attempt) {
+      if (attempt >= 3 || talking[userId] || !S.room || S.room.id !== roomId || !S.roomVoice || !S.token) return;
+      clearRetry(userId);
+      retryStop[userId] = setTimeout(function () {
+        delete retryStop[userId];
+        if (!talking[userId] && S.room && S.room.id === roomId && S.roomVoice && S.token) {
+          send(userId, false, attempt + 1);
+        }
+      }, 1000 * (attempt + 1));
+    }
+    function send(userId, speaking, attempt) {
       if (!S.room || !S.roomVoice || !S.token) return;
+      attempt = attempt || 0;
+      if (speaking) { clearRetry(userId); delete syncedStop[userId]; }
       var roomId = S.room.id, body = { user_id: userId, speaking: speaking };
       var prev = queue[userId] || Promise.resolve();
       var next = prev.then(function () {
@@ -717,8 +736,15 @@
           if (e && e.status === 403 && S.room && S.room.id === roomId) {
             return refreshRoom().then(function () {
               if (!S.room || S.room.id !== roomId || !S.roomVoice || !S.token) return;
-              return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () {});
+              return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () {
+                if (!speaking) scheduleStopRetry(userId, roomId, attempt);
+              });
+            }, function () {
+              if (!speaking) scheduleStopRetry(userId, roomId, attempt);
             });
+          }
+          if (!speaking && (!e || (e.status !== 400 && e.status !== 401 && e.status !== 404))) {
+            scheduleStopRetry(userId, roomId, attempt);
           }
         });
       });
@@ -735,15 +761,39 @@
       if (!S.roomVoice) return;
       var id = idOf(d);
       if (!id || talking[id]) return;
+      clearRetry(id);
+      delete syncedStop[id];
       talking[id] = setInterval(function () { send(id, true); }, 5000);
       send(id, true);
     }
     function onStop(d) {
       var id = idOf(d);
-      if (!id || !talking[id]) return;
-      clearInterval(talking[id]);
-      delete talking[id];
-      send(id, false);
+      if (!id) return;
+      var wasTalking = Boolean(talking[id]);
+      if (wasTalking) {
+        clearInterval(talking[id]);
+        delete talking[id];
+      }
+      if (wasTalking || isServerTalking(id)) send(id, false);
+    }
+    // Если мы единственный пульт в комнате и подписаны на голос, сверяем talking с сервером:
+    // зависший говорящий (после обрыва HTTP speaking=false или ухода другого пульта) снимается сам.
+    function sync() {
+      var list = S.room && S.room.voice && Array.isArray(S.room.voice.talking) ? S.room.voice.talking : [];
+      Object.keys(syncedStop).forEach(function (id) {
+        if (list.indexOf('u_' + id) < 0) delete syncedStop[id];
+      });
+      if (!S.room || !S.roomVoice || !S.token || S.voiceState !== 'on' || !S.me) return;
+      if (!Array.isArray(S.room.watchers) || S.room.watchers.length !== 1 || S.room.watchers[0].id !== S.me.id) return;
+      for (var i = 0; i < list.length; i++) {
+        var uid = list[i];
+        if (typeof uid !== 'string' || !/^u_\d{5,25}$/.test(uid)) continue;
+        var id = uid.slice(2);
+        if (!talking[id] && !queue[id] && !retryStop[id] && !syncedStop[id]) {
+          syncedStop[id] = true;
+          send(id, false);
+        }
+      }
     }
     function start() {
       if (started || !D.info.channelId) return;
@@ -751,6 +801,7 @@
       var args = { channel_id: D.info.channelId };
       Promise.all([D.subscribe('SPEAKING_START', args, onStart), D.subscribe('SPEAKING_STOP', args, onStop)]).then(function () {
         S.voiceState = 'on';
+        sync();
         render();
       }, function () {
         started = false;
@@ -761,13 +812,15 @@
     function unavailable() { if (!started) { S.voiceState = 'denied'; render(); } }
     function clear() {
       Object.keys(talking).forEach(function (id) { clearInterval(talking[id]); delete talking[id]; });
+      Object.keys(retryStop).forEach(function (id) { clearTimeout(retryStop[id]); delete retryStop[id]; });
+      syncedStop = {};
     }
     function takeTalking() {
       var ids = Object.keys(talking);
       clear();
       return ids;
     }
-    return { start: start, unavailable: unavailable, clear: clear, takeTalking: takeTalking };
+    return { start: start, unavailable: unavailable, clear: clear, takeTalking: takeTalking, sync: sync };
   })();
 
   function loadDuck() {
@@ -881,8 +934,11 @@
   }
 
   // ---- поток событий комнаты (с переходом на опрос, если прокси Discord держит поток) ----
-  function roomPath(id, suffix) {
-    return 'api/activity/rooms/' + encodeURIComponent(id) + (suffix || '') + (S.linkedRoom ? '?invite=1' : '');
+  function roomPath(id, suffix, query) {
+    var qs = [];
+    if (S.linkedRoom) qs.push('invite=1');
+    if (query) qs.push(query);
+    return 'api/activity/rooms/' + encodeURIComponent(id) + (suffix || '') + (qs.length ? '?' + qs.join('&') : '');
   }
   function startStream() {
     if (S.stream) S.stream.abort();
@@ -936,7 +992,8 @@
     if (!S.room) return Promise.resolve();
     if (refreshing) return refreshing;
     var id = S.room.id;
-    refreshing = api(roomPath(id)).then(function (r) {
+    var fg = Boolean(S.pollTimer) && typeof document !== 'undefined' && !document.hidden;
+    refreshing = api(roomPath(id, '', fg ? 'fg=1' : '')).then(function (r) {
       if (S.room && S.room.id === id) { noteServerTime(r.server_time); setRoom(r.room); }
     }, function (e) {
       if (e.status === 404 && S.room && S.room.id === id) roomClosed();
@@ -1019,9 +1076,16 @@
           if ((S.tab !== 'library' && S.tab !== 'mine') || S.sheet) render();
         }
         break;
+      case 'voice_changed':
+        if (S.room && msg.data) {
+          S.room.voice = msg.data;
+          voice.sync();
+        }
+        break;
       case 'activity_changed': {
         var d = msg.data || {}, wasPoll = !!(S.room && S.room.poll), wasSpin = !!(S.room && S.room.spin);
-        ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name', 'host_duration_ms'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
+        ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name', 'host_duration_ms', 'voice'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
+        voice.sync();
         // голосование или рулетка началась — карточка выбора у всех
         if ((!wasPoll && S.room.poll) || (!wasSpin && S.room.spin)) { S.tab = 'poll'; S.sheet = null; }
         render();
@@ -1048,6 +1112,7 @@
     var prevKey = prevRoom && prevRoom.file ? prevRoom.file.key : null;
     if (room.state && room.state.server_time) noteServerTime(room.state.server_time);
     S.room = room;
+    voice.sync();
     var key = room.file ? room.file.key : null;
     var switched = false;
     if (key && key !== prevKey && prevKey !== null && (S.tab === 'library' || S.tab === 'mine') && !isHost()) {
@@ -2715,21 +2780,31 @@
     var stopSpeakers = voice.takeTalking();
     var token = S.token;
     if (!token) return;
-    var roomId = S.room && S.roomVoice ? S.room.id : '';
+    var roomId = S.room ? S.room.id : '';
+    var hadVoice = Boolean(S.roomVoice);
     S.token = null;
     recap.setSession({});
     try {
       var headers = { Authorization: 'Bearer ' + token };
       var opts = { method: 'POST', headers: headers, keepalive: true };
-      if (roomId && stopSpeakers.length) {
+      if (roomId) {
+        var payload = { room_id: roomId };
+        if (hadVoice && stopSpeakers.length) payload.stop_speakers = stopSpeakers;
         headers['Content-Type'] = 'application/json';
-        opts.body = JSON.stringify({ room_id: roomId, stop_speakers: stopSpeakers });
+        opts.body = JSON.stringify(payload);
       }
       fetch('api/auth/discord/activity/logout', opts).catch(function () {});
     } catch (e) { /* выгрузка */ }
   }
   D.onClose(function () { if (S.stream) S.stream.abort(); logout(); });
   window.addEventListener('pagehide', function (e) { if (!e.persisted) logout(); });
+  document.addEventListener('visibilitychange', function () {
+    if (!S.pollTimer || !S.room || !S.token) return;
+    var wasBusy = Boolean(refreshing);
+    var hiding = Boolean(document.hidden);
+    var p = refreshRoom();
+    if (hiding && wasBusy) p.then(function () { if (document.hidden && S.pollTimer && S.room && S.token) refreshRoom(); });
+  });
 
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;

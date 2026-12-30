@@ -172,7 +172,12 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
 router.post("/api/auth/discord/activity/logout", (req, res) => {
   const token = (req.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   // The window can close before its last stop event reaches the server.
-  if (verifyActivityToken(token)) rooms.clearSpeakingSource(token);
+  const user = verifyActivityToken(token);
+  if (user) {
+    rooms.clearSpeakingSource(token);
+    const roomId = typeof req.body?.room_id === "string" ? req.body.room_id : "";
+    if (roomId) rooms.leaveWatcherPolling(roomId, user.id);
+  }
   revokeActivityToken(token);
   res.json({ ok: true });
 });
@@ -278,7 +283,7 @@ router.get("/api/activity/rooms/:id/events", requireLogin, limitInvitedRoomLooku
 router.get("/api/activity/rooms/:id", requireLogin, limitInvitedRoomLookup, activityRoom, (req, res) => {
   const room = req.activityRoom;
   // Опрос из Activity держит человека «у пульта», как открытый поток (rooms.touchWatcher)
-  rooms.touchWatcher(room, req.user);
+  rooms.touchWatcher(room, req.user, req.query.fg === "1");
   res.setHeader("Cache-Control", "no-store");
   res.json({
     ok: true,
