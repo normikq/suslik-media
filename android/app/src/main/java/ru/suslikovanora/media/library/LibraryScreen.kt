@@ -335,7 +335,8 @@ internal fun roomPlayTarget(items: List<LibraryItem>, file: ru.suslikovanora.med
             is Playable.Series -> playable.seasons.flatMap { season -> season.items.map { it.file } }
             else -> emptyList()
         }
-        candidates.firstOrNull { candidate -> file.matches(watchKey(item.m.id, candidate), item.m.aiTitle?.canonicalId) }
+        val canonicalId = item.effectiveCanonicalId
+        candidates.firstOrNull { candidate -> file.matches(watchKey(item.m.id, candidate), canonicalId) }
             ?.let { targetFor(item, it) }
     }
 }

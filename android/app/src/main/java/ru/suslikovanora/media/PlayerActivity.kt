@@ -761,7 +761,7 @@ class PlayerActivity : ComponentActivity() {
                     ui.variants = newVars
                     val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(newKey)
-                    val cid = canonicalId ?: Party.file?.canonicalId
+                    val cid = canonicalId
                     val prefMag = (if (!cid.isNullOrBlank()) sp.getString("vmagnet:c$cid", null) else null)
                         ?: fk?.let { sp.getString("vmagnet:$it", null) }
                     val prefQ = (if (!cid.isNullOrBlank()) sp.getString("vquality:c$cid", null) else null)
@@ -1698,7 +1698,7 @@ class PlayerActivity : ComponentActivity() {
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(watchProgress.currentWatchKey())
                     val newFk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(variantKey)
                     val mag = variantKey.substringBefore('|')
-                    val cid = canonicalId ?: Party.file?.canonicalId
+                    val cid = canonicalId
                     sp.edit().apply {
                         if (fk != null) putString("vquality:$fk", qv)
                         if (newFk != null && newFk != fk) putString("vquality:$newFk", qv)
@@ -1947,9 +1947,11 @@ class PlayerActivity : ComponentActivity() {
         // The room's canonical id only for the room's own file (a guest following the host): a guest's other film without
         // one must not pass for the room's work, or findEpisodeIndex would match its episodes by number
         val openedKeys = i?.getStringArrayListExtra(EXTRA_WATCH_KEYS).orEmpty() + listOfNotNull(i?.getStringExtra(PlayerExtras.WATCH_KEY))
-        canonicalId = i?.getStringExtra(PlayerExtras.CANONICAL_ID)
-            ?: Party.file?.takeIf { f -> openedKeys.any { k -> k == f.key || f.variants.any { it.key == k } } }?.canonicalId
         panel.collection = i?.getBooleanExtra(PlayerExtras.COLLECTION, false) == true
+        canonicalId = if (panel.collection) null else {
+            i?.getStringExtra(PlayerExtras.CANONICAL_ID)
+                ?: Party.file?.takeIf { f -> openedKeys.any { k -> k == f.key || f.variants.any { it.key == k } } }?.canonicalId
+        }
         markerQueries = i?.getStringExtra(PlayerExtras.MARKERS)?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
         roomTitles = i?.getStringArrayListExtra(PlayerExtras.ROOM_TITLES).orEmpty()
         resetMarkers()

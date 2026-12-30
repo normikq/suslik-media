@@ -73,6 +73,7 @@ import ru.suslikovanora.media.net.Api
 import ru.suslikovanora.media.net.PlaybackApi
 import ru.suslikovanora.media.core.PlaybackLinks
 import ru.suslikovanora.media.core.party.PartyFileRef
+import ru.suslikovanora.media.core.party.PartyVariant
 import ru.suslikovanora.media.party.Party
 import kotlinx.coroutines.CancellationException
 import ru.suslikovanora.media.ui.Onest
@@ -107,6 +108,60 @@ data class PlayRequest(
     val canonicalId: String? = null,
     val series: Boolean = false
 )
+
+/** A collection ID identifies the whole release, so it cannot identify any of its films. */
+internal val LibraryItem.effectiveCanonicalId: String?
+    get() = m.aiTitle?.takeIf { it.accepted }?.canonicalId
+        ?.takeIf { it.isNotBlank() && !isCollection(playable, m) }
+
+internal fun requestFor(
+    target: PlayTarget,
+    item: LibraryItem?,
+    url: String,
+    subUrls: List<String>,
+    audioUrls: List<String>,
+    fromStart: Boolean,
+    roomTitleOf: (MFile) -> String,
+    variants: List<PartyVariant>
+): PlayRequest {
+    val series = item?.playable as? Playable.Series
+    val collection = item != null && isCollection(item.playable, item.m)
+    val canonicalId = item?.effectiveCanonicalId
+    val files = target.season.takeIf { it.size > 1 && it.any { f -> f.path == target.file.path } } ?: listOf(target.file)
+    val title = if (collection) roomTitleOf(target.file) else target.label
+    val playlistRequest = if (files.size > 1) JSONObject()
+        .put("magnetId", target.magnetId).put("title", title)
+        .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
+        .toString() else null
+    return PlayRequest(
+        url = url,
+        title = title,
+        playlistRequest = playlistRequest,
+        subUrls = subUrls,
+        watchKeys = files.map { watchKey(target.magnetId, it) },
+        audioUrls = audioUrls,
+        fromStart = fromStart,
+        episodeSides = episodeSidesJson(target),
+        watchKey = watchKey(target.magnetId, target.file),
+        collection = collection,
+        markers = item?.let { markersJson(it, series, files, collection) },
+        roomTitles = files.map(roomTitleOf),
+        variants = variants,
+        canonicalId = canonicalId,
+        series = isPlaybackSeries(series, collection, canonicalId)
+    )
+}
+
+internal fun roomRef(target: PlayTarget, item: LibraryItem?, title: String): PartyFileRef {
+    val edition = item?.m?.let { magnet ->
+        magnet.aiTitle?.takeIf { it.accepted }?.edition?.takeUnless { it.isBlank() || it == "default" }
+            ?: parseEdition(magnet.name).takeUnless { it.isBlank() || it == "default" }
+    }
+    return PartyFileRef(watchKey(target.magnetId, target.file), title, item?.effectiveCanonicalId, edition)
+}
+
+private fun isPlaybackSeries(series: Playable.Series?, collection: Boolean, canonicalId: String?): Boolean =
+    (series != null && !collection) || canonicalId?.startsWith("s:") == true
 
 /**
  * What the player asks the server for the intro and credits of each episode (core.MarkersDetector.serverPath): the
@@ -227,7 +282,8 @@ fun PlaySheet(
     var mirror by remember(target) { mutableStateOf<String?>(null) }
     var subUrls by remember(target) { mutableStateOf<List<String>>(emptyList()) }
     var audioUrls by remember(target) { mutableStateOf<List<String>>(emptyList()) }
-    val isSeries = series != null && !isColl || item?.m?.aiTitle?.canonicalId?.startsWith("s:") == true
+    val canonicalId = item?.effectiveCanonicalId
+    val isSeries = isPlaybackSeries(series, isColl, canonicalId)
     var prepared by remember(target) { mutableStateOf(false) }
     fun matchingFileInVersion(ver: LibraryItem, targetEp: Pair<Int, Int>?): MFile? {
         if (targetEp != null) {
@@ -241,7 +297,7 @@ fun PlaySheet(
         return (ver.playable as? Playable.Movie)?.file ?: mainVideo(ver.m)
     }
     // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
-    val resumeAt = remember(target, store.watchVersion) {
+    val resumeAt = remember(target, store.watchVersion, canonicalId, isSeries, isColl) {
         val posPrefs = CloudSync.prefs(context, "positions")
         val wk = watchKey(target.magnetId, target.file)
         val direct = posPrefs.getLong("w:$wk", 0L).takeIf { it >= 5_000L }
@@ -258,11 +314,11 @@ fun PlaySheet(
                     if (p >= 5_000L) { sibPos = p; break }
                 }
             }
-            sibPos ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId, isSeries || isColl)
+            sibPos ?: CloudSync.watchFor(context, wk, canonicalId, isSeries || isColl)
                 ?.takeIf { it.pos >= 5_000L && !(it.len > 0L && it.pos > it.len - 15_000L) }?.pos
         }
     }
-    val info = remember(target, store.watchVersion) {
+    val info = remember(target, store.watchVersion, canonicalId, isSeries, isColl) {
         val wk = watchKey(target.magnetId, target.file)
         store.watchInfo(wk) ?: run {
             val versions = store.versionsOf(target.magnetId)
@@ -276,7 +332,7 @@ fun PlaySheet(
                     if (w != null && (best == null || w.at > best.at)) best = w
                 }
             }
-            best ?: CloudSync.watchFor(context, wk, item?.m?.aiTitle?.canonicalId, isSeries || isColl)?.let { WatchInfo(it.pos, it.len, it.at) }
+            best ?: CloudSync.watchFor(context, wk, canonicalId, isSeries || isColl)?.let { WatchInfo(it.pos, it.len, it.at) }
         }
     }
     var fromStart by remember(target) { mutableStateOf(false) }
@@ -354,27 +410,10 @@ fun PlaySheet(
 
     fun requestFor(url: String): PlayRequest {
         store.saveEpisode(target.magnetId, target.file.path)
-        val season = target.season
-        val files = season.takeIf { it.size > 1 && it.any { f -> f.path == target.file.path } } ?: listOf(target.file)
-        val keys = files.map { watchKey(target.magnetId, it) }
-        val title = if (isColl) roomTitleOf(target.file) else target.label
-        val playlistRequest = if (files.size > 1) JSONObject()
-            .put("magnetId", target.magnetId).put("title", title)
-            .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
-            .toString() else null
-        return PlayRequest(url, title, playlistRequest, subUrls, keys, audioUrls, fromStart, episodeSidesJson(target), watchKey(target.magnetId, target.file), isColl,
-            if (item == null) null else markersJson(item, series, files, isColl), roomTitles = files.map(::roomTitleOf), variants = partyVariants(),
-            canonicalId = item?.m?.aiTitle?.canonicalId, series = isSeries)
+        return requestFor(target, item, url, subUrls, audioUrls, fromStart, ::roomTitleOf, partyVariants())
     }
 
-    fun roomRef(): PartyFileRef {
-        val edition = item?.m?.let { magnet ->
-            magnet.aiTitle?.takeIf { it.accepted }?.edition?.takeUnless { it.isBlank() || it == "default" }
-                ?: parseEdition(magnet.name).takeUnless { it.isBlank() || it == "default" }
-        }
-        return PartyFileRef(watchKey(target.magnetId, target.file), roomTitleOf(target.file),
-            item?.m?.aiTitle?.canonicalId, edition)
-    }
+    fun roomRef() = roomRef(target, item, roomTitleOf(target.file))
 
     fun suggestFilm() {
         if (!Party.inRoom || queueLock != null || suggesting) return

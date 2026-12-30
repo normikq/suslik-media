@@ -202,11 +202,7 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
             LaunchedEffect(f.key, pollRound) {
                 repeat(15) {
                     delay(4000)
-                    val found = targetForKey(store.items, f.key) != null || store.items.any { item ->
-                        (f.canonicalId != null && item.m.aiTitle?.canonicalId == f.canonicalId) ||
-                                f.variants.any { v -> v.key.substringBefore('|') == item.m.id.toString() }
-                    }
-                    if (found) return@LaunchedEffect
+                    if (roomPlayTarget(store.items, f) != null) return@LaunchedEffect
                     store.refresh()
                 }
             }

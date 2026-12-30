@@ -53,6 +53,8 @@ fun formatMediaInfo(m: JSONObject): String {
 private const val POSTER_UNUSED_MS = 30L * 86_400_000L
 private const val HERO_TTL_MS = 14L * 86_400_000L
 
+internal fun LibraryItem.canonicalVersionPreferenceKey(): String? = effectiveCanonicalId?.let { "vmagnet:c$it" }
+
 class LibraryStore(context: Context) {
     private val app = context.applicationContext
     private val snapshotFile = File(app.filesDir, "library.json")
@@ -470,7 +472,7 @@ class LibraryStore(context: Context) {
     internal fun preferredVersion(versions: List<LibraryItem>): LibraryItem? {
         val saved = versions.firstNotNullOfOrNull { version ->
             playerPrefs.getString("vmagnet:m${version.m.id}", null)
-                ?: version.m.aiTitle?.canonicalId?.takeIf { it.isNotBlank() }?.let { playerPrefs.getString("vmagnet:c$it", null) }
+                ?: version.canonicalVersionPreferenceKey()?.let { playerPrefs.getString(it, null) }
         } ?: versions.firstOrNull()?.let { titleKey(it.baseTitle) }?.takeIf { it.isNotBlank() }
             ?.let { playerPrefs.getString("vmagnet:$it", null) }
         versions.firstOrNull { it.m.id == saved?.toLongOrNull() && it.m.ready }?.let { return it }
@@ -488,7 +490,7 @@ class LibraryStore(context: Context) {
         val id = item.m.id.toString()
         playerPrefs.edit().apply {
             versions.firstOrNull()?.let { titleKey(it.baseTitle) }?.takeIf { it.isNotBlank() }?.let { putString("vmagnet:$it", id) }
-            item.m.aiTitle?.canonicalId?.takeIf { it.isNotBlank() }?.let { putString("vmagnet:c$it", id) }
+            item.canonicalVersionPreferenceKey()?.let { putString(it, id) }
             for (release in versions) putString("vmagnet:m${release.m.id}", id)
         }.apply()
     }
@@ -819,15 +821,22 @@ class LibraryStore(context: Context) {
                             val pChg = url != null && notePoster(key, url, bump = false)
                             recordAnimation(key, j, bump = false)
                             val tChg = recordTitle(key, j, bump = false)
-                            val shouldBump = synchronized(bumpLock) {
+                            val bumps = synchronized(bumpLock) {
                                 if (pChg) postersChanged = true
                                 if (tChg) titlesChanged = true
                                 val t = System.currentTimeMillis()
-                                if (t - lastBumpAt >= 2_000L) { lastBumpAt = t; true } else false
+                                if (t - lastBumpAt < 2_000L) null else {
+                                    lastBumpAt = t
+                                    (postersChanged to titlesChanged).also {
+                                        postersChanged = false
+                                        titlesChanged = false
+                                    }
+                                }
                             }
-                            if (shouldBump) {
-                                if (postersChanged) { posterVersion++; postersChanged = false }
-                                if (titlesChanged) { titleVersion++; titlesChanged = false }
+                            if (bumps != null) {
+                                val (bumpPosters, bumpTitles) = bumps
+                                if (bumpPosters) posterVersion++
+                                if (bumpTitles) titleVersion++
                                 Animation.version++
                             }
                         } catch (e: CancellationException) {
