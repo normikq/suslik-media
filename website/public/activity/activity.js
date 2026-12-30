@@ -26,12 +26,12 @@
   ];
   function acceptedAi(it) {
     var ai = it.m.aiTitle;
-    return ai && ai.status === 'accepted' && ai.base ? ai : null;
+    return ai && ai.status === 'accepted' ? ai : null;
   }
   function editionOf(it) {
     var ai = acceptedAi(it);
-    return (ai && EDITIONS.find(function (ed) { return ed[0] === ai.edition; })) ||
-      EDITIONS.find(function (ed) { return ed[1].test(it.m.name); });
+    var edition = (it.m.meta && it.m.meta.edition) || (ai && ai.edition);
+    return EDITIONS.find(function (ed) { return edition ? ed[0] === edition : ed[1].test(it.m.name); });
   }
   function catalogKeys(it, poster) {
     var movie = it.playable.kind === 'movie', kind = movie ? 'm' : 's';
@@ -40,7 +40,7 @@
     var title = plain.replace(SEASON_NOISE, ' ').replace(words, ' ').trim() || plain.replace(words, ' ').trim();
     if (movie) {
       var ai = acceptedAi(it), year = /(?<!\d)(19\d{2}|20\d{2})(?!\d)/.exec(it.m.name);
-      title += '|' + (ai && ai.year || (year ? year[1] : ''));
+      title += '|' + ((it.m.meta && it.m.meta.year) || (ai && ai.base && ai.year) || (year ? year[1] : ''));
     }
     var edition = !movie && editionOf(it), suffix = edition ? '|' + edition[0] : '';
     var keys = poster ? [kind + '|poster|' + poster + suffix] : [];
@@ -806,6 +806,15 @@
     });
   }, { rootMargin: '320px 320px' }) : null;
 
+  function clearPosterObservers(container) {
+    if (!posterObserver) return;
+    container.querySelectorAll('.poster').forEach(function (el) {
+      if (!el._posterJob) return;
+      posterObserver.unobserve(el);
+      delete el._posterJob;
+    });
+  }
+
   function applyPoster(el, it, asBg) {
     posters.want(it, function (u) {
       el.style.backgroundImage = 'url("' + u + '")';
@@ -1080,11 +1089,12 @@
       presence.update();
       // Пришли жанры и рейтинг: перерисовать только плитки, поле поиска и фокус в нём не трогаем
       var mine = document.getElementById('mine-results'), lib = document.getElementById('lib-results');
-      if (mine) mine.replaceWith(mineResults());
-      if (lib) lib.replaceWith(libResults());
+      if (mine) replaceGridResults(mine, mineResults);
+      if (lib) replaceGridResults(lib, libResults);
       var fresh = document.getElementById('library-fresh');
       if (fresh) {
         var updated = viewFresh();
+        clearPosterObservers(fresh);
         if (updated) {
           var scroll = fresh.querySelector('.rail').scrollLeft;
           fresh.replaceWith(updated);
@@ -1272,7 +1282,7 @@
         if (p.roulette && reel && reel.key === p.key) break;
         if (p.key) {
           var info = resolve(p.key);
-          toast((p.roulette ? 'Рулетка выбрала «' : 'Победил «') + (info ? info.entry.label : roomMediaName(p) || 'фильм') + '» — включаем в комнате.');
+          toast((p.roulette ? 'Рулетка выбрала «' : 'Победил «') + (info ? entryTitle(info.it, info.entry) : roomMediaName(p) || 'фильм') + '» — включаем в комнате.');
           S.tab = 'now';
         } else toast(p.roulette ? 'Рулетка не выбрала фильм.' : 'Никто не проголосовал: фильм не сменился.');
         render();
@@ -1459,7 +1469,9 @@
   function render() {
     clearGridObservers();
     syncReel();
-    if (!S.room) { if (S.closed) renderClosed(); return; }
+    if (!S.room && !S.closed) return;
+    clearPosterObservers(app);
+    if (!S.room) { renderClosed(); return; }
     downloads.setActive(S.tab === 'downloads');
     var activeTab = app.querySelector('.tabs .tab.on');
     var sectionChanged = activeTab && activeTab.dataset.section !== S.tab;
@@ -2156,8 +2168,12 @@
   function clearGridObservers() {
     while (gridObservers.length) gridObservers.pop().disconnect();
   }
-  function tileGrid(list) {
+  function replaceGridResults(container, view) {
     clearGridObservers();
+    clearPosterObservers(container);
+    container.replaceWith(view());
+  }
+  function tileGrid(list) {
     var cap = list.slice(0, 240);
     var grid = h('div', { class: 'tiles' });
     var rendered = 0;
@@ -2175,7 +2191,7 @@
     var sentinel = h('div', { class: 'tiles-sentinel', 'aria-hidden': 'true' });
     grid.appendChild(sentinel);
     var obs = new IntersectionObserver(function (entries) {
-      if (!entries.some(function (e) { return e.isIntersecting; })) return;
+      if (!sentinel.isConnected || !entries.some(function (e) { return e.isIntersecting; })) return;
       sentinel.remove();
       appendBatch(TILE_BATCH);
       if (rendered < cap.length) grid.appendChild(sentinel);
@@ -2194,7 +2210,7 @@
     clearTimeout(searchTimer);
     searchTimer = setTimeout(function () {
       var el = document.getElementById('lib-results');
-      if (el) el.replaceWith(libResults()); else render();
+      if (el) replaceGridResults(el, libResults); else render();
     }, SEARCH_MS);
   }
   function libResults() {
@@ -2230,7 +2246,7 @@
     clearTimeout(mineSearchTimer);
     mineSearchTimer = setTimeout(function () {
       var el = document.getElementById('mine-results');
-      if (el) el.replaceWith(mineResults()); else render();
+      if (el) replaceGridResults(el, mineResults); else render();
     }, SEARCH_MS);
   }
   function mineResults() {
@@ -2310,16 +2326,16 @@
       if (active === on) return;
       active = on;
       if (timer) scheduleTimer();
-      if (active) refresh();
+      if (active) refresh(true);
     }
     function prepareFallbackItem(id, name) {
       var list = model.prepareItems([{ id: id, name: name, ready: false, files: [] }]);
       return list.length ? list[0] : null;
     }
-    function notifyUi(force) {
+    function notifyUi(force, rendering) {
       var countChanged = rows.length !== prevCount;
       prevCount = rows.length;
-      if (S.tab === 'downloads' || countChanged || force) render();
+      if (!rendering && (S.tab === 'downloads' || countChanged || force)) render();
     }
     function enqueueAwaiting(id) {
       var seen = Boolean(S.byId[id]);
@@ -2381,7 +2397,7 @@
       if (!Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; }
       else if (!awaitingInflight && !libTimer) libTimer = setTimeout(retryAwaiting, LIBRARY_RETRY_MS);
     }
-    function rebuildRows() {
+    function rebuildRows(rendering) {
       var now = Date.now();
       Object.keys(finished).forEach(function (k) {
         var id = Number(k);
@@ -2431,8 +2447,10 @@
           continue;
         }
         var wasExpired = Boolean(expiredRecent[oldId]);
-        if (!wasExpired) leftQueue = true;
-        if (!cancelledIds[oldId] && !wasExpired && !S.byId[oldId] && !S.voiceOverIds[oldId]) enqueueAwaiting(oldId);
+        if (!cancelledIds[oldId] && !wasExpired && !S.byId[oldId]) {
+          leftQueue = true;
+          if (!S.voiceOverIds[oldId]) enqueueAwaiting(oldId);
+        }
         delete cancelledIds[oldId];
       }
 
@@ -2453,7 +2471,7 @@
         });
       });
       syncAwaiting(leftQueue);
-      notifyUi(false);
+      notifyUi(false, rendering);
     }
     function syncLegacy() {
       snapshot = (S.legacyDownloads || []).slice();
@@ -2486,7 +2504,7 @@
         if (d && Number(d.statusCode) < 4) pollLegacyItem(rows[i].id);
       }
     }
-    function refresh() {
+    function refresh(rendering) {
       if (!S.room || !S.token || Object.keys(actions).length > 0) return;
       if (pending) return;
       if (legacy && legacyProbeAt && Date.now() - legacyProbeAt < LEGACY_PROBE_MS) {
@@ -2495,7 +2513,7 @@
           legacyPollAt = Date.now();
           loadLibrary().catch(function () {});
         }
-        rebuildRows();
+        rebuildRows(rendering);
         return;
       }
       pending = true;
@@ -3188,7 +3206,7 @@
     reel.phase = 'win';
     sfx.win();
     var info = resolve(reel.key);
-    toast('Рулетка выбрала «' + (info ? info.entry.label : roomMediaName(reel) || 'фильм') + '» — включаем в комнате.');
+    toast('Рулетка выбрала «' + (info ? entryTitle(info.it, info.entry) : roomMediaName(reel) || 'фильм') + '» — включаем в комнате.');
     render();
     var el = document.querySelector('.cand.winner');
     if (el) confetti(el.getBoundingClientRect());

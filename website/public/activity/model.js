@@ -181,10 +181,10 @@
 
   /** Принятый тип от ИИ решает сам; иначе фильмы с названиями или сильное слово в имени без пометок сезона. */
   function isCollection(p, m) {
+    if (p.kind !== 'series') return false;
     var ai = m && m.aiTitle;
     if (m && isAuthoritativeMeta(m.meta) && m.meta.kind) return m.meta.kind === 'collection';
     if (ai && ai.status === 'accepted' && ai.base && ai.kind) return ai.kind === 'collection';
-    if (p.kind !== 'series') return false;
     if (p.seasons[0] && p.seasons[0].items[0] && p.seasons[0].items[0].title != null) return true;
     return !!m && COLLECTION_STRONG.test(m.name) && !SERIES_HINT.test(m.name);
   }

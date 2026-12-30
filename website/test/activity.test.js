@@ -72,13 +72,48 @@ test("Activity: монтажи фильма считаются одной кар
     release(3, "Dune", "Dune.1984"),
     release(4, "Dune S01", "Dune.S01", "series"),
     release(5, "Dune S02", "Dune.S02", "series"),
-    release(6, "Dune S02", "Dune.S02.Uncut", "series", {
-      aiTitle: { status: "accepted", base: "Dune S02", edition: "default" }
-    })
+    release(6, "Dune S02", "Dune.S02.Uncut", "series")
   ];
   assert.deepEqual(catalogTiles(releases, null, () => true, () => 0).map(it => it.m.id), [1, 3, 4, 6]);
   // Группы вариантов для комнаты продолжают различать монтажи.
   assert.deepEqual(model.groupVersions(releases.slice(0, 3)).shown.map(it => it.m.id), [1, 2, 3]);
+});
+
+test("Activity: ключи каталога учитывают год и монтаж из метаданных", () => {
+  const poster = "/shared.jpg";
+  const regular = release(1, "DC Show", "DC.Show.S01", "series", {
+    aiTitle: { status: "accepted", base: "DC Show", edition: "default" }
+  });
+  assert.deepEqual(catalogKeys(regular, poster), ["s|poster|/shared.jpg", "s|dc show"]);
+
+  const remastered = release(2, "DC Show", "DC.Show.S02", "series", {
+    aiTitle: { status: "accepted", base: "DC Show", edition: "extended" },
+    meta: { edition: "remastered" }
+  });
+  assert.deepEqual(catalogKeys(remastered, poster), ["s|poster|/shared.jpg|remastered", "s|dc show|remastered"]);
+  remastered.m.meta.edition = "default";
+  assert.deepEqual(catalogKeys(remastered, poster), catalogKeys(regular, poster));
+
+  const film = release(3, "Dune", "Dune.2022.Extended", "movie", {
+    aiTitle: { status: "accepted", base: "Dune", year: 2020, edition: "extended" },
+    meta: { year: 2021, edition: "extended" }
+  });
+  assert.deepEqual(catalogKeys(film, poster), ["m|poster|/shared.jpg", "m|dune|2021"]);
+  assert.deepEqual(catalogTiles([film, release(4, "Dune", "Dune.2021")], null, () => true, () => 0)
+    .map(it => it.m.id), [3]);
+});
+
+test("Activity: метка сборника действует только для раздачи с несколькими видео", () => {
+  const films = ["Dune.1984.mkv", "Dune.2021.mkv"].map(path => ({ path, size: 2_000_000_000 }));
+  for (const [count, kind] of ["none", "movie", "series"].entries()) {
+    const magnet = {
+      name: "Dune Collection", files: films.slice(0, count),
+      meta: { source: "tmdb", kind: "collection" }
+    };
+    const playable = model.buildPlayable(magnet);
+    assert.equal(playable.kind, kind);
+    assert.equal(model.isCollection(playable, magnet), count === 2);
+  }
 });
 
 test("Activity: поиск, категория и личная медиатека отбирают раздачи до подсчёта карточек", () => {
@@ -1327,10 +1362,13 @@ test("Activity perf: порционный рендер, ленивые пост�
   // 1. Переключение на «Поиск»: рендерится первая порция (30 из 85), а не все 85 сразу
   const posterObserver = observers[0];
   libTab.click();
+  const assertCurrentPosters = () => {
+    assert.deepEqual(posterObserver.targets, new Set(appEl.querySelectorAll(".poster")));
+  };
   assert.equal(appEl.querySelectorAll(".tile").length, 30, "при переключении на Поиск рендерится только первая порция (30 плиток)");
   const sentinel = appEl.querySelector(".tiles-sentinel");
   assert.ok(sentinel, "должен быть маркер догрузки .tiles-sentinel");
-  assert.equal(posterObserver.targets.size >= 30, true, "постеры плиток ставятся в IntersectionObserver, а не грузятся разом");
+  assertCurrentPosters();
 
   // 2. Кеш SVG-иконок: на 30 плиток с 2-3 иконками каждая innerHTML не растёт линейно
   const svgWritesAfter30 = svgInnerHtmlWrites;
@@ -1345,9 +1383,12 @@ test("Activity perf: порционный рендер, ленивые пост�
   assert.equal(gridObserver.disconnected, true, "наблюдатель отключается после полной загрузки");
 
   // 3. Переключение на «Моя медиатека»: снова порция 30 из 40
+  const libraryPosters = [...posterObserver.targets];
   appEl.querySelector('[data-section="mine"]').click();
   const mineGridBefore = appEl.querySelector(".tiles");
   assert.equal(appEl.querySelectorAll(".tile").length, 30, "в Моей медиатеке сначала рендерится 30 из 40 плиток");
+  assertCurrentPosters();
+  assert.ok(libraryPosters.every(el => !el.isConnected && !el._posterJob));
   const mineObserver = observers[observers.length - 1];
 
   // 4. Фоновое событие комнаты (state_changed / watch_activity) НЕ перестраивает сетку медиатеки
@@ -1372,6 +1413,21 @@ test("Activity perf: порционный рендер, ленивые пост�
   const mineObserver2 = observers[observers.length - 1];
   mineObserver2.trigger(appEl.querySelector(".tiles-sentinel"));
   assert.equal(appEl.querySelectorAll(".tile").length, 40, "все 40 плиток Моей медиатеки догружаются по скроллу");
+
+  appEl.querySelector('[data-section="library"]').click();
+  const input = doc.getElementById("q");
+  const oldPosters = [...posterObserver.targets];
+  const oldSentinel = appEl.querySelector(".tiles-sentinel");
+  const oldObserver = observers.at(-1);
+  input.value = "Movie 85";
+  input.listeners.input[0]({ target: input });
+  await new Promise(r => setTimeout(r, 220));
+  assert.equal(doc.getElementById("q"), input, "поиск заменяет только результаты");
+  assert.equal(appEl.querySelectorAll(".tile").length, 1);
+  assert.equal(oldObserver.disconnected, true);
+  oldObserver.trigger(oldSentinel);
+  assertCurrentPosters();
+  assert.ok(oldPosters.every(el => !el.isConnected && !el._posterJob));
 });
 
 test("Activity: «Мои загрузки» — разбор состояний, имён, сводки и прав действий", () => {
@@ -1438,6 +1494,7 @@ test("Activity: «Мои загрузки» — разбор состояний,
 test("Activity: вкладка «Мои загрузки» отображает очередь, повторяет, отменяет и ищет другую раздачу", async t => {
   const timers = new Set();
   const intervals = new Set();
+  let appRenders = 0;
   t.after(() => {
     for (const id of timers) clearTimeout(id);
     for (const id of intervals) clearInterval(id);
@@ -1490,6 +1547,7 @@ test("Activity: вкладка «Мои загрузки» отображает 
         return child;
       },
       replaceChildren(...nodes) {
+        if (el.id === "app") appRenders++;
         el.children = [];
         for (const n of nodes) el.appendChild(n);
       },
@@ -1592,6 +1650,8 @@ test("Activity: вкладка «Мои загрузки» отображает 
   const initialDownloads = new Promise(resolve => { releaseDownloads = resolve; });
   let firstPoll = true;
   let activePoll;
+  let refreshLibrary;
+  let legacy = false;
   let holdNextPoll = false;
   let releaseStalePoll;
   const collection = {
@@ -1603,6 +1663,7 @@ test("Activity: вкладка «Мои загрузки» отображает 
       { name: "Dune.2021.mkv", path: "Dune.2021.mkv", size: 2_000_000_000 }
     ]
   };
+  let magnets = [collection];
   const roomData = {
     id: "654321",
     channel: true,
@@ -1630,8 +1691,9 @@ test("Activity: вкладка «Мои загрузки» отображает 
       return { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } };
     }
     if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
-    if (u.startsWith("api/library")) return { ok: true, status: 200, json: async () => ({ magnets: [collection] }) };
+    if (u === "api/library") return { ok: true, status: 200, json: async () => ({ magnets }) };
     if (u === "api/downloads") {
+      if (legacy) return { ok: false, status: 404, json: async () => ({}) };
       if (firstPoll) {
         firstPoll = false;
         await initialDownloads;
@@ -1675,6 +1737,7 @@ test("Activity: вкладка «Мои загрузки» отображает 
     clearTimeout: id => { timers.delete(id); clearTimeout(id); },
     setInterval: (fn, ms) => {
       if (ms === 5000 && fn.name === "refresh") activePoll = fn;
+      if (ms === 5 * 60 * 1000) refreshLibrary = fn;
       const id = setInterval(fn, Math.max(ms || 1000, 60000));
       intervals.add(id);
       return id;
@@ -1771,9 +1834,33 @@ test("Activity: вкладка «Мои загрузки» отображает 
   assert.ok(dialog && dialog.open, "кнопка «Отменить» открывает диалог подтверждения");
   const confirmBtn = dialog.querySelectorAll("button").find(b => b.fullText() === "Отменить загрузку");
   assert.ok(confirmBtn);
+  const libraryGets = () => calls.filter(c => c.method === "GET" && c.url === "api/library").length;
+  const beforeCancel = libraryGets();
   confirmBtn.click();
   await new Promise(r => setTimeout(r, 30));
   assert.ok(calls.some(c => c.method === "POST" && c.url === "api/downloads/202/cancel"), "подтверждение отправляет POST /api/downloads/202/cancel");
   assert.equal(appEl.querySelectorAll(".dl-card").length, 1, "отменённая загрузка исчезает из списка");
   assert.equal(appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge")?.textContent, "1", "счётчик на вкладке уменьшается до 1");
+  assert.equal(libraryGets(), beforeCancel, "отмена загрузки не запрашивает медиатеку");
+
+  const beforeCompletion = libraryGets();
+  magnets = [...magnets, {
+    id: 201, name: "Interstellar.2014.mkv", statusCode: 4,
+    files: [{ path: "Interstellar.2014.mkv", size: 4_000_000_000 }]
+  }];
+  refreshLibrary();
+  await new Promise(r => setImmediate(r));
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 0, "готовая раздача исчезает из очереди");
+  assert.equal(libraryGets(), beforeCompletion + 1, "обновление медиатеки уже нашло готовую раздачу");
+
+  legacy = true;
+  magnets = [...magnets, { id: 204, name: "Legacy.mkv", statusCode: 1, mine: true, files: [] }];
+  activePoll();
+  await new Promise(r => setImmediate(r));
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 1);
+  appEl.querySelector('[data-section="now"]').click();
+  const beforeLegacyTab = appRenders;
+  appEl.querySelector('[data-section="downloads"]').click();
+  assert.equal(appRenders, beforeLegacyTab + 1, "legacy-очередь отображается за одну перестройку #app");
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 1);
 });
