@@ -18,7 +18,11 @@ const { findOrCreateUser } = require("../src/services/users");
 const rooms = require("../src/services/rooms");
 const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../src/services/activity");
 const vm = require("vm");
-const { parseCustomId, catalogKeys, catalogTiles, libraryRoomSig } = require("../public/activity/activity");
+const {
+  parseCustomId, catalogKeys, catalogTiles, libraryRoomSig,
+  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow
+} = require("../public/activity/activity");
+const searchcore = require("../public/searchcore");
 const model = require("../public/activity/model");
 
 function release(id, baseTitle, name, kind = "movie", flags = {}) {
@@ -1339,4 +1343,338 @@ test("Activity perf: порционный рендер, ленивые пост�
   const mineObserver2 = observers[observers.length - 1];
   mineObserver2.trigger(appEl.querySelector(".tiles-sentinel"));
   assert.equal(appEl.querySelectorAll(".tile").length, 40, "все 40 плиток Моей медиатеки догружаются по скроллу");
+});
+
+test("Activity: «Мои загрузки» — разбор состояний, имён, сводки и прав действий", () => {
+  assert.equal(usableDownloadName("Magnet 42"), "");
+  assert.equal(usableDownloadName("без названия"), "");
+  assert.equal(usableDownloadName("a".repeat(40)), "");
+  assert.equal(usableDownloadName("  Dune.2021.1080p.WEB-DL.mkv  "), "Dune.2021.1080p.WEB-DL.mkv");
+
+  assert.equal(downloadStateOf({ statusCode: 0 }), "queued");
+  assert.equal(downloadStateOf({ statusCode: 1, seeders: 0, downloadSpeed: 0 }), "searching");
+  assert.equal(downloadStateOf({ statusCode: 1, seeders: 5, downloadSpeed: 1024 }), "active");
+  assert.equal(downloadStateOf({ statusCode: 2 }), "finishing");
+  assert.equal(downloadStateOf({ statusCode: 3 }), "finishing");
+  assert.equal(downloadStateOf({ statusCode: 15 }), "noSeeds");
+  assert.equal(downloadStateOf({ statusCode: 7 }), "failed");
+
+  const activeRow = buildDownloadRow({
+    id: 101,
+    name: "Dune.2021.1080p.WEB-DL.mkv",
+    statusCode: 1,
+    size: 4 * 1024 * 1024 * 1024,
+    downloaded: 1024 * 1024 * 1024,
+    downloadSpeed: 10 * 1024 * 1024,
+    seeders: 12,
+    canManage: true
+  }, { parseRelease: searchcore.parse });
+  assert.equal(activeRow.state, "active");
+  assert.equal(activeRow.percent, 25);
+  assert.equal(activeRow.subtitle, "2021 · 1080p · WEB-DL");
+  assert.equal(activeRow.failed, false);
+  assert.equal(activeRow.canRetry, false);
+  assert.equal(activeRow.canCancel, true);
+  assert.match(activeRow.detail, /\/с · ≈ \d+ мин$/);
+
+  const noSeedsRow = buildDownloadRow({
+    id: 102,
+    name: "Magnet 102",
+    submittedName: "Matrix.1999.BDRip.mkv",
+    statusCode: 15,
+    size: 2 * 1024 * 1024 * 1024,
+    downloaded: 512 * 1024 * 1024,
+    canManage: true
+  }, { parseRelease: searchcore.parse });
+  assert.equal(noSeedsRow.state, "noSeeds");
+  assert.equal(noSeedsRow.name, "Matrix.1999.BDRip.mkv");
+  assert.equal(noSeedsRow.failed, true);
+  assert.equal(noSeedsRow.canRetry, true);
+  assert.equal(noSeedsRow.hasPartial, true);
+  assert.match(noSeedsRow.detail, /Передача остановилась/);
+
+  const nonRetryable = buildDownloadRow({ id: 103, name: "Broken.mkv", statusCode: 8, canManage: true });
+  assert.equal(nonRetryable.canRetry, false);
+  const notOwner = buildDownloadRow({ id: 104, name: "Other.mkv", statusCode: 15, canManage: false });
+  assert.equal(notOwner.canRetry, false);
+  assert.equal(notOwner.canCancel, true);
+  const legacyRow = buildDownloadRow({ id: 105, name: "Old.mkv", statusCode: 15, canManage: true }, { legacy: true });
+  assert.equal(legacyRow.canRetry, false);
+  assert.equal(legacyRow.canCancel, false);
+
+  assert.equal(downloadsSummary([activeRow, noSeedsRow, nonRetryable]), "1 в загрузке · 1 без сидов · 1 с ошибкой");
+});
+
+test("Activity: вкладка «Мои загрузки» отображает очередь, повторяет, отменяет и ищет другую раздачу", async t => {
+  const timers = new Set();
+  const intervals = new Set();
+  t.after(() => {
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  });
+
+  function makeEl(tag) {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      children: [],
+      attributes: new Map(),
+      listeners: new Map(),
+      style: { setProperty() {} },
+      className: "",
+      dataset: {},
+      textContent: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      open: false,
+      isConnected: true,
+      classList: {
+        add(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          el.className = [...set].join(" ");
+        },
+        remove(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          el.className = [...set].join(" ");
+        },
+        contains(c) { return (el.className || "").split(/\s+/).includes(c); }
+      },
+      setAttribute(k, v) {
+        el.attributes.set(k, String(v));
+        if (k === "id") el.id = String(v);
+        if (k === "disabled") el.disabled = true;
+        if (k.startsWith("data-")) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      },
+      getAttribute(k) { return el.attributes.has(k) ? el.attributes.get(k) : null; },
+      removeAttribute(k) { el.attributes.delete(k); },
+      addEventListener(ev, fn) {
+        if (!el.listeners.has(ev)) el.listeners.set(ev, []);
+        el.listeners.get(ev).push(fn);
+      },
+      appendChild(child) {
+        if (!child) return child;
+        if (typeof child === "object") child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      replaceChildren(...nodes) {
+        el.children = [];
+        for (const n of nodes) el.appendChild(n);
+      },
+      remove() {
+        if (!el.parentNode) return;
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      },
+      showModal() { el.open = true; },
+      close() {
+        el.open = false;
+        for (const fn of el.listeners.get("close") || []) fn({ target: el, currentTarget: el });
+      },
+      click() {
+        if (el.disabled) return;
+        for (const fn of el.listeners.get("click") || []) fn({ target: el, currentTarget: el, preventDefault() {} });
+      },
+      cloneNode() {
+        const c = makeEl(el.tagName);
+        c.className = el.className;
+        return c;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = node => {
+          for (const ch of node.children || []) {
+            if (!ch || typeof ch !== "object") continue;
+            let match = false;
+            if (sel.startsWith(".")) match = ch.classList.contains(sel.slice(1));
+            else if (sel.startsWith("[data-section=")) match = ch.getAttribute("data-section") === sel.slice(14, -1).replace(/^"|"$/g, "");
+            else match = ch.tagName.toLowerCase() === sel.toLowerCase();
+            if (match) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      fullText() {
+        let out = el.textContent || "";
+        for (const ch of el.children) {
+          if (typeof ch === "string") out += ch;
+          else if (ch && typeof ch.fullText === "function") out += " " + ch.fullText();
+        }
+        return out.trim();
+      }
+    };
+    return el;
+  }
+
+  const appEl = makeEl("div");
+  appEl.id = "app";
+  const toastEl = makeEl("div");
+  toastEl.id = "toast";
+  const bodyEl = makeEl("body");
+  bodyEl.appendChild(appEl);
+  bodyEl.appendChild(toastEl);
+
+  const doc = {
+    body: bodyEl,
+    hidden: false,
+    activeElement: null,
+    createElement: tag => makeEl(tag),
+    createTextNode: text => String(text),
+    createDocumentFragment: () => makeEl("#frag"),
+    getElementById: id => (id === "app" ? appEl : id === "toast" ? toastEl : null),
+    querySelector: sel => bodyEl.querySelector(sel),
+    querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+    addEventListener() {}
+  };
+
+  let downloadsData = [
+    {
+      id: 201,
+      name: "Interstellar.2014.1080p.WEB-DL.mkv",
+      statusCode: 1,
+      status: "Downloading",
+      size: 4 * 1024 * 1024 * 1024,
+      downloaded: 2 * 1024 * 1024 * 1024,
+      downloadSpeed: 8 * 1024 * 1024,
+      seeders: 10,
+      canManage: true
+    },
+    {
+      id: 202,
+      name: "Matrix.1999.1080p.BDRip.mkv",
+      statusCode: 15,
+      status: "No peers",
+      size: 2 * 1024 * 1024 * 1024,
+      downloaded: 0,
+      downloadSpeed: 0,
+      seeders: 0,
+      canManage: true
+    }
+  ];
+  const calls = [];
+  const roomData = {
+    id: "654321",
+    channel: true,
+    host_id: "u_1",
+    host_name: "Host",
+    file: null,
+    state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
+    members: [],
+    watchers: [{ id: "u_1", name: "Host", avatar: null }],
+    candidates: [],
+    poll: null,
+    spin: null
+  };
+
+  const fakeFetch = async (url, opts = {}) => {
+    const u = String(url);
+    calls.push({ method: opts.method || "GET", url: u });
+    if (u.startsWith("activity/ru.json")) return { ok: true, status: 200, json: async () => ({}) };
+    if (u.startsWith("api/activity/config")) return { ok: true, status: 200, json: async () => ({ client_id: "123", enabled: true }) };
+    if (u.startsWith("api/auth/discord/activity")) return { ok: true, status: 200, json: async () => ({ token: "tok", user: { id: "u_1", name: "Host" } }) };
+    if (u.startsWith("api/activity/room") && !u.includes("/events")) {
+      return { ok: true, status: 200, json: async () => ({ room: roomData, server_time: Date.now(), me: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.includes("/events")) {
+      return { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } };
+    }
+    if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
+    if (u.startsWith("api/library")) return { ok: true, status: 200, json: async () => ({ magnets: [] }) };
+    if (u === "api/downloads") return { ok: true, status: 200, json: async () => ({ downloads: downloadsData }) };
+    if (u === "api/downloads/202/retry") return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
+    if (u === "api/downloads/202/cancel") {
+      downloadsData = downloadsData.filter(d => d.id !== 202);
+      return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
+    }
+    if (u.startsWith("api/search?")) return { ok: true, status: 200, json: async () => ({ results: [], providers: [] }) };
+    if (u.includes("/rutracker/search")) return { ok: true, status: 200, json: async () => ({ ok: false, error: "no pc" }) };
+    if (u.startsWith("api/poster?")) return { ok: true, status: 200, json: async () => ({ poster: null }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Array, Object, Map, Set, RegExp, Error, Promise, Intl, TextDecoder, AbortController, encodeURIComponent,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: fakeFetch,
+    document: doc,
+    requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
+    setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms) => { const id = setInterval(fn, Math.max(ms || 1000, 60000)); intervals.add(id); return id; },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    scrollTo() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.SM = { model, searchcore };
+  sandbox.SMDiscord = {
+    inDiscord: true,
+    info: { channelId: "111", customId: "" },
+    start: async () => {},
+    authorize: async () => ({ code: "c" }),
+    authenticate: async () => {},
+    setActivity: async () => {},
+    subscribe: async () => {},
+    onClose() {}
+  };
+  sandbox.SMRecap = {
+    create: () => ({
+      refreshLabels() {},
+      addEntry: el => el,
+      settingsButton: () => makeEl("button"),
+      setSession() {}
+    }),
+    headers: () => ({})
+  };
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "activity.js" });
+
+  for (let i = 0; i < 30 && !appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge"); i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const dlTab = appEl.querySelector('[data-section="downloads"]');
+  assert.ok(dlTab, "вкладка «Мои загрузки» должна быть в навигации");
+  assert.equal(dlTab.querySelector(".badge")?.textContent, "2", "счётчик на вкладке должен показывать 2 активные загрузки");
+
+  dlTab.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(appEl.querySelector(".dl-summary")?.textContent, "1 в загрузке · 1 без сидов");
+  const cards = appEl.querySelectorAll(".dl-card");
+  assert.equal(cards.length, 2, "должны отображаться обе карточки загрузок");
+  assert.equal(cards[0].classList.contains("problem"), true, "карточка с большим id (202, без сидов) идёт первой и помечена как проблемная");
+
+  const retryBtn = cards[0].querySelectorAll("button").find(b => b.fullText().includes("Повторить поиск"));
+  assert.ok(retryBtn, "у раздачи без сидов должна быть кнопка «Повторить поиск»");
+  retryBtn.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(calls.some(c => c.method === "POST" && c.url === "api/downloads/202/retry"), "кнопка «Повторить поиск» отправляет POST /api/downloads/202/retry");
+
+  const altBtn = appEl.querySelectorAll(".dl-card")[0].querySelectorAll("button").find(b => b.fullText().includes("Найти другую раздачу"));
+  assert.ok(altBtn, "у проблемной раздачи должна быть кнопка «Найти другую раздачу»");
+  altBtn.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(calls.some(c => c.url.startsWith("api/search?q=")), "«Найти другую раздачу» запускает поиск на трекерах");
+
+  appEl.querySelector('[data-section="downloads"]').click();
+  await new Promise(r => setTimeout(r, 20));
+  const cancelBtn = appEl.querySelectorAll(".dl-card")[0].querySelectorAll("button").find(b => b.fullText() === "Отменить");
+  assert.ok(cancelBtn);
+  cancelBtn.click();
+  const dialog = bodyEl.querySelector(".dl-confirm-dialog");
+  assert.ok(dialog && dialog.open, "кнопка «Отменить» открывает диалог подтверждения");
+  const confirmBtn = dialog.querySelectorAll("button").find(b => b.fullText() === "Отменить загрузку");
+  assert.ok(confirmBtn);
+  confirmBtn.click();
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(calls.some(c => c.method === "POST" && c.url === "api/downloads/202/cancel"), "подтверждение отправляет POST /api/downloads/202/cancel");
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 1, "отменённая загрузка исчезает из списка");
+  assert.equal(appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge")?.textContent, "1", "счётчик на вкладке уменьшается до 1");
 });

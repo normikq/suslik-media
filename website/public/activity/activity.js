@@ -70,6 +70,137 @@
       (r.candidates || []).map(function (c) { return c.key; }).join('\n')].join('\0');
   }
 
+  // ---- «Мои загрузки»: чистые функции (совпадают с desktop-qt DownloadsModel) ----
+  var DOWNLOAD_PLACEHOLDER_RE = /^\s*(?:(?:no[\s._-]*name|unnamed|unknown|magnet(?:\s+\d+)?|torrent|без названия)(?:\.torrent)?|[\da-f]{40}|[\da-f]{64}|[a-z2-7]{32})\s*$/i;
+  var DOWNLOAD_RIP_LABELS = { REMUX: 'BDRemux', BLURAY: 'Blu-ray', BDRIP: 'BDRip', WEBDL: 'WEB-DL', WEBRIP: 'WEBRip', HDTV: 'HDTV', DVDRIP: 'DVDRip', CAM: 'CAM / Экранка' };
+  var DOWNLOAD_STATE_LABELS = {
+    active: 'Загружается',
+    searching: 'Поиск сидов',
+    queued: 'В очереди',
+    finishing: 'Завершение',
+    noSeeds: 'Сиды не найдены',
+    failed: 'Ошибка загрузки'
+  };
+  var DOWNLOAD_SUMMARY_ORDER = [
+    ['active', 'в загрузке'],
+    ['searching', 'в поиске'],
+    ['queued', 'в очереди'],
+    ['finishing', 'завершается'],
+    ['noSeeds', 'без сидов'],
+    ['failed', 'с ошибкой']
+  ];
+
+  function usableDownloadName(name) {
+    if (typeof name !== 'string') return '';
+    var trimmed = name.trim();
+    return !trimmed || DOWNLOAD_PLACEHOLDER_RE.test(trimmed) ? '' : trimmed;
+  }
+
+  function downloadStateOf(d) {
+    var code = d && d.statusCode != null && Number.isFinite(Number(d.statusCode)) ? Number(d.statusCode) : -1;
+    if (code === 15) return 'noSeeds';
+    if (code >= 5) return 'failed';
+    if (code === 2 || code === 3) return 'finishing';
+    if (code === 1 && Number(d.seeders) === 0 && !(Number(d.downloadSpeed) > 0)) return 'searching';
+    return code === 1 ? 'active' : 'queued';
+  }
+
+  var ruNumFmt = typeof Intl !== 'undefined' && Intl.NumberFormat
+    ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
+    : null;
+  function formatDownloadBytes(value) {
+    var n = Number(value);
+    if (!(n > 0)) return '0';
+    var units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'], i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    var text = i === 0 ? String(Math.round(n)) : (ruNumFmt ? ruNumFmt.format(Math.round(n * 10) / 10) : n.toFixed(1));
+    return text + ' ' + units[i];
+  }
+
+  function downloadsSummary(rows) {
+    var parts = [];
+    for (var i = 0; i < DOWNLOAD_SUMMARY_ORDER.length; i++) {
+      var st = DOWNLOAD_SUMMARY_ORDER[i][0], label = DOWNLOAD_SUMMARY_ORDER[i][1], count = 0;
+      for (var j = 0; j < rows.length; j++) if (rows[j].state === st) count++;
+      if (count > 0) parts.push(count + ' ' + label);
+    }
+    return parts.join(' · ');
+  }
+
+  function buildDownloadRow(d, opts) {
+    opts = opts || {};
+    var id = Number(d.id);
+    var libItem = opts.libraryItem || null;
+    var libName = libItem ? usableDownloadName(libItem.m && libItem.m.name) : '';
+    var name = usableDownloadName(d.name) || libName || usableDownloadName(d.submittedName) || usableDownloadName(opts.titleHint) || '';
+    if (libName !== name || !name) libItem = null;
+    var fallbackItem = !libItem && name && opts.prepareItem ? opts.prepareItem(id, name) : null;
+    var item = libItem || fallbackItem;
+    var title = item && opts.titleOf ? opts.titleOf(item) : name;
+    if (!title) title = name || 'Получаем название…';
+    var year = item && opts.yearOf ? String(opts.yearOf(item) || '') : '';
+    var release = opts.parseRelease && name ? opts.parseRelease(name) : null;
+    var releaseYear = !year && release && release.year ? String(release.year) : year;
+    var subParts = [];
+    if (releaseYear) subParts.push(releaseYear);
+    if (release && release.resolution) subParts.push(release.resolution);
+    if (release && release.ripType && DOWNLOAD_RIP_LABELS[release.ripType]) subParts.push(DOWNLOAD_RIP_LABELS[release.ripType]);
+    var state = downloadStateOf(d);
+    var failed = state === 'failed' || state === 'noSeeds';
+    var code = d.statusCode != null && Number.isFinite(Number(d.statusCode)) ? Number(d.statusCode) : -1;
+    var size = d.size != null && Number.isFinite(Number(d.size)) ? Number(d.size) : 0;
+    var got = d.downloaded != null && Number.isFinite(Number(d.downloaded)) ? Number(d.downloaded) : -1;
+    var speed = d.downloadSpeed != null && Number.isFinite(Number(d.downloadSpeed)) ? Number(d.downloadSpeed) : 0;
+    var progress = size > 0 && got >= 0 ? Math.max(0, Math.min(1, got / size)) : -1;
+    var percent = progress >= 0 ? Math.floor(progress * 100) : -1;
+    var minutes = speed > 0 && got >= 0 && size > got ? Math.ceil((size - got) / speed / 60) : 0;
+    var bytes = '';
+    if (got > 0) bytes = formatDownloadBytes(got);
+    if (size > 0) {
+      var total = formatDownloadBytes(size);
+      bytes = got >= 0 ? (got === 0 ? '0' : bytes) + ' из ' + total : total;
+    }
+    var canManage = d.canManage !== undefined ? Boolean(d.canManage) : true;
+    var ownerKnown = opts.ownerKnown !== undefined ? Boolean(opts.ownerKnown) : true;
+    var legacy = Boolean(opts.legacy);
+    var busy = Boolean(opts.busy);
+    var retrying = Boolean(opts.retrying);
+    var stateLabel = DOWNLOAD_STATE_LABELS[retrying ? 'searching' : state] || '';
+    var detail = '';
+    if (retrying) detail = 'Запрашиваем повторный поиск сидов…';
+    else if (state === 'noSeeds') detail = got > 0
+      ? 'Передача остановилась. Повторный поиск использует ту же раздачу.'
+      : 'У раздачи нет доступных сидов. Можно повторить поиск или выбрать другую раздачу.';
+    else if (state === 'failed') detail = typeof d.status === 'string' ? d.status : '';
+    else if (state === 'searching') detail = 'Загрузка продолжится, когда появится источник.';
+    else if (state === 'active' && speed > 0) {
+      detail = formatDownloadBytes(speed) + '/с' + (minutes > 0 ? ' · ≈ ' + minutes + ' мин' : '');
+    }
+    return {
+      id: id,
+      item: item,
+      title: title,
+      name: name,
+      year: releaseYear,
+      subtitle: subParts.join(' · '),
+      state: state,
+      stateLabel: stateLabel,
+      providerStatus: typeof d.status === 'string' ? d.status : '',
+      bytes: bytes,
+      progress: progress,
+      percent: percent,
+      detail: detail,
+      failed: failed,
+      hasPartial: got > 0,
+      canRetry: !legacy && ownerKnown && canManage && failed && code !== 8 && code !== 11,
+      canCancel: !legacy,
+      canManage: canManage,
+      ownerKnown: ownerKnown,
+      busy: busy,
+      retrying: retrying
+    };
+  }
+
   var model;
   if (typeof module !== 'undefined' && module.exports) {
     model = require('./model');
@@ -77,7 +208,12 @@
       parseCustomId: parseCustomId,
       catalogKeys: catalogKeys,
       catalogTiles: catalogTiles,
-      libraryRoomSig: libraryRoomSig
+      libraryRoomSig: libraryRoomSig,
+      usableDownloadName: usableDownloadName,
+      downloadStateOf: downloadStateOf,
+      formatDownloadBytes: formatDownloadBytes,
+      downloadsSummary: downloadsSummary,
+      buildDownloadRow: buildDownloadRow
     };
     return;
   }
@@ -91,7 +227,7 @@
   var S = {
     clientId: '', token: '', site: '', me: null, recapLinkId: null, roomLinkId: null,
     room: null, linkedRoom: false, roomVoice: false, rpcVoice: null, offset: 0,
-    items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {},
+    items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {}, voiceOverIds: {}, legacyDownloads: [],
     tab: 'now', query: '', sheet: null, pollMode: 'poll',
     // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
     find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: null, busy: 0, notes: {},
@@ -138,6 +274,7 @@
     film: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 4v16M16.5 4v16M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"/>',
     grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
     bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+    download: '<path d="M12 4v11m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2"/>',
     copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.2"/><path d="M15.5 8.5V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7.5a2 2 0 002 2h2.5"/>',
     loading: '<path d="M12 3a9 9 0 109 9"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 4 5.8 4 9s-1.4 6.4-4 9c-2.6-2.6-4-5.8-4-9s1.4-6.4 4-9z"/>',
@@ -337,7 +474,17 @@
   // ---- медиатека ----
   function loadLibrary() {
     return api('api/library').then(function (j) {
-      var list = model.parseLibrary(j).filter(function (m) { return m.ready && !model.isVoiceOverOnly(m); });
+      var parsed = model.parseLibrary(j);
+      var vo = {}, legacyDl = [];
+      parsed.forEach(function (m) {
+        if (model.isVoiceOverOnly(m)) vo[m.id] = true;
+        else if (m.mine && !m.ready) legacyDl.push({
+          id: m.id, name: m.name, statusCode: m.statusCode, status: m.status, size: m.size, downloaded: m.downloaded
+        });
+      });
+      S.voiceOverIds = vo;
+      S.legacyDownloads = legacyDl;
+      var list = parsed.filter(function (m) { return m.ready && !vo[m.id]; });
       S.items = model.prepareItems(list);
       S.byId = {};
       S.items.forEach(function (it) {
@@ -354,6 +501,7 @@
       rebuildLibraryGroups();
       syncSearchNotes();
       classifyLibrary();
+      downloads.onLibraryUpdated();
     });
   }
   function versionsById(groups) {
@@ -394,7 +542,7 @@
   function loadCollectionParts() {
     partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
-      api('api/poster?part=1&q=' + encodeURIComponent(part.name) + (part.magnetId ? '&magnetId=' + part.magnetId : '')).then(function (data) {
+      api('api/poster?part=1&q=' + encodeURIComponent(part.name)).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
       }).catch(function () {
@@ -407,9 +555,9 @@
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
-    var name = entry.file.name || model.basename(entry.file.path), key = (it.m.id + '|' + name).toLowerCase();
+    var name = entry.file.name || model.basename(entry.file.path), key = name.toLowerCase();
     if (!collectionParts.has(key)) {
-      var part = { key: key, name: name, magnetId: it.m.id, data: null };
+      var part = { key: key, name: name, data: null };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();
@@ -1021,6 +1169,7 @@
     if (S.stream) S.stream.abort();
     S.stream = null; // запланированное переподключение сверяет S.stream со своим потоком и не запустится
     stopPolling();
+    downloads.stop();
     S.room = null;
     S.roomVoice = false;
     S.soundOpen = false;
@@ -1073,7 +1222,7 @@
       case 'watch_activity':
         if (S.room) {
           S.room.watch_activity = msg.data;
-          if ((S.tab !== 'library' && S.tab !== 'mine') || S.sheet) render();
+          if ((S.tab !== 'library' && S.tab !== 'mine' && S.tab !== 'downloads') || S.sheet) render();
         }
         break;
       case 'voice_changed':
@@ -1119,7 +1268,7 @@
       S.tab = 'now';
       switched = true;
     }
-    if (!switched && prevRoom && !S.sheet && (S.tab === 'library' || S.tab === 'mine') &&
+    if (!switched && prevRoom && !S.sheet && (S.tab === 'library' || S.tab === 'mine' || S.tab === 'downloads') &&
         libraryRoomSig(prevRoom) === libraryRoomSig(room)) {
       presence.update();
       return;
@@ -1277,6 +1426,7 @@
     now: ['film', 'Смотреть вместе', 'Комната'],
     library: ['search', 'Поиск', 'Поиск'],
     mine: ['bookmark', 'Моя медиатека', 'Мои'],
+    downloads: ['download', 'Мои загрузки', 'Загрузки'],
     poll: ['vote', 'Голосование', 'Опрос']
   };
 
@@ -1284,6 +1434,7 @@
     clearGridObservers();
     syncReel();
     if (!S.room) { if (S.closed) renderClosed(); return; }
+    downloads.setActive(S.tab === 'downloads');
     var activeTab = app.querySelector('.tabs .tab.on');
     var sectionChanged = activeTab && activeTab.dataset.section !== S.tab;
     if (sectionChanged) S.soundOpen = false;
@@ -1307,6 +1458,7 @@
     var page = h('main', { class: 'page', 'aria-labelledby': 'workspace-title' });
     if (S.tab === 'library') page.appendChild(viewLibrary());
     else if (S.tab === 'mine') page.appendChild(viewMine());
+    else if (S.tab === 'downloads') page.appendChild(viewDownloads());
     else if (S.tab === 'poll') page.appendChild(viewPoll());
     else page.appendChild(viewNow());
     var focusId = document.activeElement && document.activeElement.id, focusSearch = focusId === 'q' || focusId === 'mine-q' || focusId === 'aiq';
@@ -1349,10 +1501,12 @@
         ]);
     }
     var roulette = S.room.spin || reel;
+    var dlCount = downloads.count();
     return h('nav', { class: 'tabs', 'aria-label': 'Разделы Suslik Media' }, [
       tab('now'),
       tab('library'),
       tab('mine'),
+      tab('downloads', dlCount || 0),
       tab('poll', S.room.poll || roulette ? '!' : n, roulette ? 'Рулетка' : S.room.poll ? 'Голосуем' : null, roulette ? 'dice' : null),
       recapEntry
     ]);
@@ -1730,7 +1884,10 @@
       p = api('api/activity/rooms/' + S.room.id + '/rutracker/add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
         .then(function (r) { if (!r.ok) throw new Error(r.error || 'ПК не смог добавить раздачу.'); return r; });
     } else p = api('api/search/add', { id: hit.id });
-    p.then(function (r) { return waitReady(hit.uid, r.id, r.ready); })
+    p.then(function (r) {
+      if (r && r.id && !r.ready) downloads.track(r.id, hit.title);
+      return waitReady(hit.uid, r.id, r.ready);
+    })
       .then(function (id) { return libraryWith(id, 0).then(function () { useAdded(hit.uid, id, how); }); })
       .catch(function (e) { note(hit.uid, errText(e), true); });
   }
@@ -1744,6 +1901,7 @@
         setTimeout(function () {
           if (Date.now() - started > 20 * 60000) { reject(new Error('Долго качается: раздача появится в медиатеке, когда докачается.')); return; }
           api('api/magnets/' + id).then(function (st) {
+            downloads.observe(id, st);
             if (Number(st.statusCode) === 4 || st.ready) { resolve(id); return; }
             if (Number(st.statusCode) >= 5) { reject(new Error('Облако не скачало: ' + (st.status || 'ошибка'))); return; }
             var pct = st.size > 0 ? ' · ' + Math.floor(st.downloaded * 100 / st.size) + '%' : '';
@@ -2084,6 +2242,455 @@
       }).concat([h('div', { class: 'grow' }), select(S.mineLib.sort, SORTS, function (v) { setMineLib('sort', v); }, 'Сортировка')])),
       mineResults()
     ]);
+  }
+
+  // ---- «Мои загрузки»: очередь AllDebrid (как DownloadsModel / DownloadsView на ПК) ----
+  var downloads = (function () {
+    var ACTIVE_MS = 5000, BG_MS = 30000, LEGACY_PROBE_MS = 60000, LIBRARY_RETRY_MS = 2500;
+    var FINISHED_HOLD_MS = 120000, AWAITING_LIB_MS = 60000;
+    var session = 0, timer = 0, libTimer = 0, active = false;
+    var pending = false, refreshAfterRequest = false, awaitingInflight = false;
+    var loaded = false, legacy = false, legacyPollAt = 0, legacyProbeAt = 0, error = '';
+    var snapshot = [], rows = [], prevCount = 0;
+    var actions = {}, recent = {}, observed = {}, finished = {}, awaitingLibrary = {}, cancelledIds = {};
+    var legacyInflight = {}, legacyRepoll = {}, titleHints = {}, prevRaw = {};
+
+    function clearTimers() {
+      clearInterval(timer); timer = 0;
+      clearTimeout(libTimer); libTimer = 0;
+    }
+    function scheduleTimer() {
+      clearInterval(timer);
+      if (!S.room || !S.token) { timer = 0; return; }
+      timer = setInterval(refresh, active ? ACTIVE_MS : BG_MS);
+    }
+    function stop() {
+      session++;
+      clearTimers();
+      pending = false; refreshAfterRequest = false; awaitingInflight = false;
+      loaded = false; legacy = false; legacyPollAt = 0; legacyProbeAt = 0; error = '';
+      snapshot = []; rows = []; prevCount = 0;
+      actions = {}; recent = {}; observed = {}; finished = {}; awaitingLibrary = {}; cancelledIds = {};
+      legacyInflight = {}; legacyRepoll = {}; titleHints = {}; prevRaw = {};
+    }
+    function start() {
+      stop();
+      if (!S.room || !S.token) return;
+      refresh();
+      scheduleTimer();
+    }
+    function setActive(on) {
+      on = Boolean(on);
+      if (active === on) return;
+      active = on;
+      if (timer) scheduleTimer();
+      if (active) refresh();
+    }
+    function prepareFallbackItem(id, name) {
+      var list = model.prepareItems([{ id: id, name: name, ready: false, files: [] }]);
+      return list.length ? list[0] : null;
+    }
+    function notifyUi(force) {
+      var countChanged = rows.length !== prevCount;
+      prevCount = rows.length;
+      if (S.tab === 'downloads' || countChanged || force) render();
+    }
+    function enqueueAwaiting(id) {
+      var seen = Boolean(S.byId[id]);
+      if (!awaitingLibrary[id]) awaitingLibrary[id] = { expiresAt: Date.now() + AWAITING_LIB_MS, seen: seen, missing: 0 };
+      else {
+        awaitingLibrary[id].expiresAt = Date.now() + AWAITING_LIB_MS;
+        awaitingLibrary[id].seen = awaitingLibrary[id].seen || seen;
+        awaitingLibrary[id].missing = 0;
+      }
+    }
+    function triggerAwaitingRefresh() {
+      if (!S.room || !S.token || !Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; return; }
+      if (awaitingInflight) return;
+      awaitingInflight = true;
+      clearTimeout(libTimer); libTimer = 0;
+      var cur = session;
+      loadLibrary().then(function () {
+        if (cur !== session) return;
+        awaitingInflight = false;
+        onAwaitingChecked(true);
+      }, function () {
+        if (cur !== session) return;
+        awaitingInflight = false;
+        onAwaitingChecked(false);
+      });
+    }
+    function onAwaitingChecked(freshOk) {
+      var now = Date.now(), ids = Object.keys(awaitingLibrary);
+      for (var i = 0; i < ids.length; i++) {
+        var id = Number(ids[i]), entry = awaitingLibrary[id];
+        if (S.byId[id] || S.voiceOverIds[id] || now >= entry.expiresAt) {
+          delete awaitingLibrary[id];
+          continue;
+        }
+        if (freshOk) {
+          entry.missing++;
+          if (entry.missing >= (entry.seen ? 1 : 2)) delete awaitingLibrary[id];
+        }
+      }
+      if (!Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; }
+      else libTimer = setTimeout(retryAwaiting, LIBRARY_RETRY_MS);
+    }
+    function retryAwaiting() {
+      libTimer = 0;
+      if (!S.room || !S.token) { awaitingLibrary = {}; return; }
+      syncAwaiting(false);
+      if (Object.keys(awaitingLibrary).length) triggerAwaitingRefresh();
+    }
+    function syncAwaiting(immediate) {
+      var now = Date.now(), ids = Object.keys(awaitingLibrary);
+      for (var i = 0; i < ids.length; i++) {
+        var id = Number(ids[i]);
+        if (S.byId[id] || S.voiceOverIds[id] || now >= awaitingLibrary[id].expiresAt) delete awaitingLibrary[id];
+      }
+      if (immediate && S.room && S.token) {
+        if (Object.keys(awaitingLibrary).length) triggerAwaitingRefresh();
+        else loadLibrary().then(function () { if (S.tab !== 'downloads') render(); }, function () {});
+      }
+      if (!Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; }
+      else if (!awaitingInflight && !libTimer) libTimer = setTimeout(retryAwaiting, LIBRARY_RETRY_MS);
+    }
+    function rebuildRows() {
+      var now = Date.now();
+      Object.keys(finished).forEach(function (k) {
+        var id = Number(k);
+        if (now >= finished[id] || S.byId[id]) delete finished[id];
+      });
+      var next = {};
+      for (var i = 0; i < snapshot.length; i++) {
+        var d = snapshot[i], id = Number(d && d.id);
+        if (!(id > 0) || d.statusCode == null || !Number.isFinite(Number(d.statusCode))) continue;
+        if (Number(d.statusCode) === 4 || d.ready) { delete recent[id]; continue; }
+        if (S.byId[id] || finished[id]) { delete recent[id]; continue; }
+        next[id] = Object.assign({}, d);
+        delete recent[id];
+      }
+      var expiredRecent = {};
+      Object.keys(recent).forEach(function (k) {
+        var id = Number(k), rec = recent[id];
+        if (S.byId[id] || finished[id]) delete recent[id];
+        else if (now >= rec.expiresAt) { expiredRecent[id] = true; delete recent[id]; }
+        else next[id] = Object.assign({}, rec.download);
+      });
+      Object.keys(S.voiceOverIds || {}).forEach(function (k) { delete next[Number(k)]; });
+      Object.keys(observed).forEach(function (k) {
+        var id = Number(k), obs = observed[id];
+        if (!next[id] || now >= obs.expiresAt) { delete observed[id]; return; }
+        var st = obs.download, code = Number(st.statusCode);
+        if (code === 4 || st.ready) delete next[id];
+        else if (legacy || recent[id]) {
+          ['statusCode', 'status', 'size', 'downloaded', 'seeders', 'downloadSpeed'].forEach(function (field) {
+            if (st[field] !== undefined && st[field] !== null) next[id][field] = st[field];
+          });
+          var fn = usableDownloadName(st.filename);
+          if (fn) next[id].name = fn;
+        }
+      });
+      Object.keys(titleHints).forEach(function (k) { if (!next[Number(k)]) delete titleHints[Number(k)]; });
+
+      var leftQueue = false;
+      for (var j = 0; j < rows.length; j++) {
+        var oldId = rows[j].id;
+        if (next[oldId]) {
+          var prev = prevRaw[oldId];
+          if (prev) {
+            if ((next[oldId].size == null || !Number.isFinite(Number(next[oldId].size))) && prev.size != null) next[oldId].size = prev.size;
+            if ((next[oldId].downloaded == null || !Number.isFinite(Number(next[oldId].downloaded))) && prev.downloaded != null) next[oldId].downloaded = prev.downloaded;
+          }
+          continue;
+        }
+        var wasExpired = Boolean(expiredRecent[oldId]);
+        if (!wasExpired) leftQueue = true;
+        if (!cancelledIds[oldId] && !wasExpired && !S.byId[oldId] && !S.voiceOverIds[oldId]) enqueueAwaiting(oldId);
+        delete cancelledIds[oldId];
+      }
+
+      var ids = Object.keys(next).map(Number).sort(function (a, b) { return b - a; });
+      prevRaw = next;
+      rows = ids.map(function (id) {
+        return buildDownloadRow(next[id], {
+          libraryItem: S.byId[id] || null,
+          titleHint: titleHints[id] || '',
+          prepareItem: prepareFallbackItem,
+          titleOf: titleOf,
+          yearOf: yearOf,
+          parseRelease: SC && SC.parse,
+          ownerKnown: !recent[id],
+          legacy: legacy,
+          busy: actions[id] !== undefined,
+          retrying: actions[id] === true
+        });
+      });
+      syncAwaiting(leftQueue);
+      notifyUi(false);
+    }
+    function syncLegacy() {
+      snapshot = (S.legacyDownloads || []).slice();
+      rebuildRows();
+    }
+    function pollLegacyItem(id) {
+      if (!S.room || !S.token || !legacy) return;
+      if (legacyInflight[id]) { legacyRepoll[id] = true; return; }
+      delete legacyRepoll[id];
+      legacyInflight[id] = true;
+      var cur = session;
+      api('api/magnets/' + id).then(function (st) {
+        if (cur !== session) return;
+        delete legacyInflight[id];
+        observe(id, st);
+        if (!legacyRepoll[id] || !legacy) return;
+        delete legacyRepoll[id];
+        var d = prevRaw[id];
+        if (d && Number(d.statusCode) < 4) pollLegacyItem(id);
+      }, function () {
+        if (cur !== session) return;
+        delete legacyInflight[id];
+        delete legacyRepoll[id];
+      });
+    }
+    function pollLegacyItems() {
+      if (!S.room || !S.token) return;
+      for (var i = 0; i < rows.length; i++) {
+        var d = prevRaw[rows[i].id];
+        if (d && Number(d.statusCode) < 4) pollLegacyItem(rows[i].id);
+      }
+    }
+    function refresh() {
+      if (!S.room || !S.token || Object.keys(actions).length > 0) return;
+      if (pending) { refreshAfterRequest = true; return; }
+      if (legacy && legacyProbeAt && Date.now() - legacyProbeAt < LEGACY_PROBE_MS) {
+        pollLegacyItems();
+        if (!legacyPollAt || Date.now() - legacyPollAt >= (active ? ACTIVE_MS : BG_MS)) {
+          legacyPollAt = Date.now();
+          loadLibrary().catch(function () {});
+        }
+        rebuildRows();
+        return;
+      }
+      pending = true;
+      var cur = session;
+      api('api/downloads').then(function (r) {
+        if (cur !== session) return;
+        pending = false;
+        if (refreshAfterRequest) { refreshAfterRequest = false; refresh(); return; }
+        if (r && Array.isArray(r.downloads)) {
+          legacy = false;
+          error = '';
+          loaded = true;
+          snapshot = r.downloads;
+          rebuildRows();
+        } else {
+          error = 'Сервер не вернул очередь загрузок.';
+          notifyUi(false);
+        }
+      }, function (e) {
+        if (cur !== session) return;
+        pending = false;
+        if (refreshAfterRequest) { refreshAfterRequest = false; refresh(); return; }
+        if (e && e.status === 404) {
+          legacy = true;
+          legacyPollAt = Date.now();
+          legacyProbeAt = Date.now();
+          error = '';
+          loaded = true;
+          syncLegacy();
+          pollLegacyItems();
+          loadLibrary().catch(function () {});
+        } else {
+          error = errText(e);
+          notifyUi(false);
+        }
+      });
+    }
+    function track(id, name) {
+      id = Number(id);
+      if (!S.room || !S.token || !(id > 0)) return;
+      delete observed[id];
+      delete finished[id];
+      delete awaitingLibrary[id];
+      delete cancelledIds[id];
+      delete legacyRepoll[id];
+      var hint = usableDownloadName(name);
+      if (hint) titleHints[id] = hint;
+      recent[id] = { download: { id: id, statusCode: 0 }, expiresAt: Date.now() + 120000 };
+      rebuildRows();
+      refresh();
+    }
+    function observe(id, status) {
+      id = Number(id);
+      if (!S.room || !S.token || !status) return;
+      if (!recent[id] && !prevRaw[id]) return;
+      if (status.statusCode == null || !Number.isFinite(Number(status.statusCode))) return;
+      if (Number(status.statusCode) === 4 || status.ready) {
+        delete recent[id];
+        delete observed[id];
+        delete legacyRepoll[id];
+        finished[id] = Date.now() + FINISHED_HOLD_MS;
+        if (!S.byId[id]) enqueueAwaiting(id);
+      } else {
+        observed[id] = { download: status, expiresAt: Date.now() + 35000 };
+      }
+      rebuildRows();
+    }
+    function change(id, retrying) {
+      id = Number(id);
+      if (!S.room || !S.token || legacy || actions[id] !== undefined) return;
+      var row = rows.find(function (r) { return r.id === id; });
+      if (!row || !(retrying ? row.canRetry : row.canCancel)) return;
+      actions[id] = Boolean(retrying);
+      if (pending) refreshAfterRequest = true;
+      rebuildRows();
+      var cur = session;
+      api('api/downloads/' + id + '/' + (retrying ? 'retry' : 'cancel'), {}).then(function () {
+        if (cur !== session) return;
+        delete actions[id];
+        if (!retrying) {
+          cancelledIds[id] = true;
+          delete recent[id];
+          delete observed[id];
+          delete awaitingLibrary[id];
+          snapshot = snapshot.filter(function (d) { return Number(d && d.id) !== id; });
+        }
+        rebuildRows();
+        refresh();
+      }, function (e) {
+        if (cur !== session) return;
+        delete actions[id];
+        rebuildRows();
+        toast(errText(e), true);
+        refresh();
+      });
+    }
+    function onLibraryUpdated() {
+      if (!S.room || !S.token) return;
+      if (legacy) syncLegacy();
+      else if (rows.length || Object.keys(awaitingLibrary).length) rebuildRows();
+    }
+    return {
+      start: start,
+      stop: stop,
+      setActive: setActive,
+      refresh: refresh,
+      track: track,
+      observe: observe,
+      retry: function (id) { change(id, true); },
+      cancel: function (id) { change(id, false); },
+      onLibraryUpdated: onLibraryUpdated,
+      count: function () { return rows.length; },
+      state: function () { return { rows: rows, loaded: loaded, legacy: legacy, error: error, summary: downloadsSummary(rows) }; }
+    };
+  })();
+
+  function findAlternativeDownload(row) {
+    var title = row.title || row.name || '';
+    var query = row.year && title.indexOf(row.year) < 0 ? title + ' ' + row.year : title;
+    S.tab = 'library';
+    S.find.mode = 'trackers';
+    S.find.q = query;
+    searchTrackers();
+  }
+
+  function confirmCancelDownload(row) {
+    var detail = row.ownerKnown
+      ? (row.canManage
+        ? 'Раздача исчезнет из вашей очереди. Если у неё есть другие участники, загрузка продолжится для них.'
+        : 'Раздача исчезнет из «Моих загрузок» и не попадёт в вашу медиатеку. У владельца она останется.')
+      : '';
+    var dialog = h('dialog', { class: 'sheet dl-confirm-dialog', 'aria-labelledby': 'dl-cancel-heading' }, [
+      h('div', { class: 'sheet-head' }, [
+        h('h2', { id: 'dl-cancel-heading', text: 'Отменить загрузку «' + row.title + '»?' })
+      ]),
+      detail ? h('p', { class: 'muted dl-confirm-detail', text: detail }) : null,
+      h('div', { class: 'row dl-confirm-actions' }, [
+        btn('small', null, 'Назад', function () { dialog.close(); }),
+        btn('lamp small', null, 'Отменить загрузку', function () {
+          dialog.close();
+          downloads.cancel(row.id);
+        })
+      ])
+    ]);
+    dialog.addEventListener('close', function () { dialog.remove(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
+  function viewDownloads() {
+    var dl = downloads.state();
+    var kids = [];
+    if (dl.summary) {
+      kids.push(h('div', { class: 'dl-summary muted', text: dl.summary }));
+    }
+    if (dl.error) {
+      kids.push(h('div', { class: 'panel dl-error-bar' }, [
+        h('span', { class: 'bad', text: dl.error }),
+        btn('small', null, 'Обновить', function () { downloads.refresh(); })
+      ]));
+    }
+    if (dl.legacy && dl.rows.length) {
+      kids.push(h('div', { class: 'small muted dl-legacy',
+        text: 'Очередь обновляется из медиатеки. Повторный поиск и отмена станут доступны после обновления сервера.' }));
+    }
+    if (!dl.rows.length && (dl.loaded || !dl.error)) {
+      kids.push(h('div', { class: 'panel empty empty-dl' }, [
+        h('div', { class: 'empty-mine-icon' }, [icon('download')]),
+        h('div', { class: 'empty-mine-title', text: dl.loaded ? 'Очередь пуста' : 'Проверяем очередь…' }),
+        dl.loaded ? h('div', { class: 'empty-mine-sub', text: 'Добавленные раздачи появятся здесь.' }) : null,
+        dl.loaded ? btn('small blue', 'globe', 'Найти раздачу', function () { goSearch('trackers'); }) : null
+      ]));
+      return h('div', { class: 'downloads-page' }, kids);
+    }
+    var cards = dl.rows.map(function (row) {
+      var problem = row.failed;
+      var poster = h('div', { class: 'dl-poster' }, [icon('film')]);
+      if (row.item) posterInto(poster, row.item, false);
+      var statusCls = 'dl-status ' + (problem ? 'problem' : row.state === 'active' && !row.retrying ? 'active' : 'queued');
+      var progressFill = h('div', {
+        class: 'dl-bar-fill' + (problem ? ' problem' : ''),
+        style: 'width:' + (row.progress >= 0 ? Math.round(row.progress * 1000) / 10 : 0) + '%'
+      });
+      var barAttrs = {
+        class: 'dl-bar',
+        role: 'progressbar',
+        'aria-label': row.title,
+        'aria-valuemin': '0',
+        'aria-valuemax': '100'
+      };
+      if (row.percent >= 0) barAttrs['aria-valuenow'] = String(row.percent);
+      else barAttrs['aria-valuetext'] = row.stateLabel;
+
+      var actions = [
+        problem ? btn('lamp small', 'search', 'Найти другую раздачу', function () { findAlternativeDownload(row); }, { disabled: row.busy || !row.name }) : null,
+        row.canRetry ? btn('small', null, 'Повторить поиск', function () { downloads.retry(row.id); }, { disabled: row.busy }) : null,
+        row.canCancel ? btn('small', null, 'Отменить', function () { confirmCancelDownload(row); }, { disabled: row.busy }) : null
+      ].filter(Boolean);
+
+      return h('article', { class: 'panel dl-card' + (problem ? ' problem' : '') }, [
+        poster,
+        h('div', { class: 'dl-body' }, [
+          h('div', { class: 'dl-head' }, [
+            h('div', { class: 'dl-titles' }, [
+              h('div', { class: 'dl-title', text: row.title }),
+              row.subtitle ? h('div', { class: 'dl-sub small muted', text: row.subtitle }) : null
+            ]),
+            h('span', { class: statusCls }, [h('span', { class: 'dl-dot' }), row.stateLabel])
+          ]),
+          row.bytes || row.percent >= 0 ? h('div', { class: 'dl-metrics' }, [
+            h('span', { class: 'small muted', text: row.bytes }),
+            row.percent >= 0 ? h('span', { class: 'dl-pct', text: row.percent + '%' }) : null
+          ]) : null,
+          h('div', barAttrs, [progressFill]),
+          row.detail ? h('div', { class: 'dl-detail small' + (problem ? ' problem' : ' muted'), text: row.detail }) : null,
+          actions.length ? h('div', { class: 'row dl-actions' + (problem ? '' : ' end') }, actions) : null
+        ])
+      ]);
+    });
+    kids.push(h('div', { class: 'dl-list' }, cards));
+    return h('div', { class: 'downloads-page' }, kids);
   }
 
   // ---- «Посоветовать фильм»: подборка ИИ по настроению (docs/AI-DISCOVERY.md) ----
@@ -2709,6 +3316,7 @@
     return loadLibrary().catch(function (e) {
       toast('Медиатека не загрузилась: ' + errText(e), true);
     }).then(function () {
+      downloads.start();
       render();
       if (!linked && S.room) startStream();
       if (roomTimersStarted) return;
@@ -2777,6 +3385,7 @@
   // на сервере, а не ждём, пока истечёт. Каждый запуск всё равно входит заново; вернулись из кэша страницы — api()
   // на 401 войдёт сам
   function logout() {
+    downloads.stop();
     var stopSpeakers = voice.takeTalking();
     var token = S.token;
     if (!token) return;
