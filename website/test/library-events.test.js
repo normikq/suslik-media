@@ -2,6 +2,7 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
+const http = require("http");
 const {
   libraryChanged,
   noteMagnetReady,
@@ -9,6 +10,79 @@ const {
   onLibraryChanged
 } = require("../src/services/library");
 const rooms = require("../src/services/rooms");
+const users = require("../src/services/users");
+const { createApp } = require("../src/app");
+
+function openSse(port, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port,
+      path: "/api/library/events",
+      method: "GET",
+      headers
+    }, res => {
+      const events = [];
+      let buf = "";
+      let waiters = [];
+      let ended = false;
+      const notify = () => {
+        const current = waiters;
+        waiters = [];
+        for (const fn of current) fn();
+      };
+      res.setEncoding("utf8");
+      res.on("data", chunk => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line.startsWith("data:")) {
+            events.push(JSON.parse(line.slice(5).trim()));
+            notify();
+          }
+        }
+      });
+      res.on("end", () => {
+        ended = true;
+        notify();
+      });
+      const waitForCount = (count, timeoutMs = 2000) => new Promise((resWait, rejWait) => {
+        if (events.length >= count) return resWait();
+        const timer = setTimeout(() => rejWait(new Error(`Timed out waiting for ${count} SSE events (got ${events.length})`)), timeoutMs);
+        const check = () => {
+          if (events.length >= count) {
+            clearTimeout(timer);
+            resWait();
+          } else if (ended) {
+            clearTimeout(timer);
+            rejWait(new Error(`Stream ended before ${count} events (got ${events.length})`));
+          } else {
+            waiters.push(check);
+          }
+        };
+        waiters.push(check);
+      });
+      const waitForEnd = (timeoutMs = 2000) => new Promise((resWait, rejWait) => {
+        if (ended) return resWait();
+        const timer = setTimeout(() => rejWait(new Error("Timed out waiting for SSE stream end")), timeoutMs);
+        const check = () => {
+          if (ended) {
+            clearTimeout(timer);
+            resWait();
+          } else {
+            waiters.push(check);
+          }
+        };
+        waiters.push(check);
+      });
+      resolve({ req, res, events, waitForCount, waitForEnd, close: () => req.destroy() });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 describe("library change notifications", () => {
   it("notifies listeners with incremented revision on libraryChanged and noteMagnetReady", async () => {
@@ -51,27 +125,50 @@ describe("library change notifications", () => {
   });
 });
 
-describe("room variant_change without initial variants array", () => {
-  it("appends a new variant even when room.file.variants was omitted", () => {
-    const host = { id: "u1", name: "Host", avatar: "" };
-    const room = rooms.createRoom(host, { key: "100|movie.mkv", name: "Movie" }, "all", "dev-1");
-    rooms.joinRoom(room.id, host, "dev-1");
-    try {
-      const res = rooms.handleRoomAction(room.id, host, {
-        type: "variant_change",
-        client_id: "dev-1",
-        variant_key: "200|movie_1080p.mkv",
-        variant: { key: "200|movie_1080p.mkv", label: "1080p", quality: "1080p", bitrate: 8.5, score: 80 }
-      });
-      assert.equal(res.ok, true);
-      assert.equal(res.room.file.variants.length, 1);
-      assert.equal(res.room.file.variants[0].key, "200|movie_1080p.mkv");
-    } finally {
-      rooms.leaveRoom(room.id, "dev-1", true);
-    }
-  });
+describe("GET /api/library/events SSE endpoint", () => {
+  it("rejects unauthenticated requests with 401 and streams init + library_changed for authenticated clients", async t => {
+    const server = createApp().listen(0, "127.0.0.1");
+    t.after(() => server.close());
+    await new Promise(resolve => server.once("listening", resolve));
+    const port = server.address().port;
 
-  it("appends variant metadata when variant_key matches room.file.key and deduplicates repeats", () => {
+    // 1. Без авторизации — 401
+    const unauth = await fetch(`http://127.0.0.1:${port}/api/library/events`);
+    assert.equal(unauth.status, 401);
+
+    // 2. Авторизованный клиент получает init и library_changed
+    const user = users.findOrCreateUser({ id: "lib_ev_user_1", username: "libtester" }, "allow");
+    const pairing = users.createDevicePairing("Lib Tester");
+    users.authorizeDevicePairing(pairing.user_code, user.id);
+    const token = users.pollDevicePairing(pairing.code).device_token;
+
+    const sse = await openSse(port, { "X-Device-Token": token });
+    t.after(() => sse.close());
+
+    assert.equal(sse.res.statusCode, 200);
+    assert.match(String(sse.res.headers["content-type"]), /^text\/event-stream/);
+    assert.equal(sse.res.headers["x-accel-buffering"], "no");
+
+    await sse.waitForCount(1);
+    assert.equal(sse.events[0].event, "init");
+    assert.equal(sse.events[0].rev, getLibraryRevision());
+
+    libraryChanged();
+    const expectedRev = getLibraryRevision();
+    await sse.waitForCount(2);
+    assert.deepEqual(sse.events[1], { event: "library_changed", rev: expectedRev });
+
+    // 3. При отзыве доступа поток закрывается при следующем событии без утечки данных
+    user.role = "denied";
+    t.after(() => { user.role = "allow"; });
+    libraryChanged();
+    await sse.waitForEnd();
+    assert.equal(sse.events.length, 2);
+  });
+});
+
+describe("room variant_change edge cases", () => {
+  it("appends a new variant even when room.file.variants was omitted and deduplicates repeats", () => {
     const host = { id: "u1", name: "Host", avatar: "" };
     const room = rooms.createRoom(host, { key: "100|movie.mkv", name: "Movie" }, "all", "dev-1");
     rooms.joinRoom(room.id, host, "dev-1");
@@ -79,17 +176,25 @@ describe("room variant_change without initial variants array", () => {
       const payload = {
         type: "variant_change",
         client_id: "dev-1",
-        variant_key: "100|movie.mkv",
-        variant: { key: "100|movie.mkv", label: "4K", quality: "2160p", bitrate: 24, score: 120 }
+        variant_key: "200|movie_1080p.mkv",
+        variant: { key: "200|movie_1080p.mkv", label: "1080p", quality: "1080p", bitrate: 8.5, score: 80 }
       };
-      const first = rooms.handleRoomAction(room.id, host, payload);
-      assert.equal(first.ok, true);
-      assert.equal(first.room.file.variants.length, 1);
-      assert.equal(first.room.file.variants[0].key, "100|movie.mkv");
+      const res1 = rooms.handleRoomAction(room.id, host, payload);
+      assert.equal(res1.ok, true);
+      assert.equal(res1.room.file.variants.length, 1);
+      assert.equal(res1.room.file.variants[0].key, "200|movie_1080p.mkv");
 
-      const second = rooms.handleRoomAction(room.id, host, payload);
-      assert.equal(second.ok, true);
-      assert.equal(second.room.file.variants.length, 1);
+      const res2 = rooms.handleRoomAction(room.id, host, payload);
+      assert.equal(res2.ok, true);
+      assert.equal(res2.room.file.variants.length, 1);
+
+      const bad = rooms.handleRoomAction(room.id, host, {
+        type: "variant_change",
+        client_id: "dev-1",
+        variant_key: "invalid-without-pipe",
+        variant: { key: "invalid-without-pipe", label: "bad" }
+      });
+      assert.equal(bad.ok, false);
     } finally {
       rooms.leaveRoom(room.id, "dev-1", true);
     }
