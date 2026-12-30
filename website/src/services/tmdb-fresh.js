@@ -245,6 +245,15 @@ async function performRefresh(now) {
     return false;
   }
 
+  // Защита от затирания полноценного кэша частичным срезом при сбое большинства эндпоинтов.
+  const hadSubstantialCache = state.items.length >= 20;
+  const tooFewRequestsOk = okCount < Math.ceil(requests.length / 2);
+  const tooFewItems = byTid.size < Math.min(20, Math.floor(state.items.length / 2));
+  if (hadSubstantialCache && (tooFewRequestsOk || tooFewItems)) {
+    lastErrorAt = now;
+    return false;
+  }
+
   const ranked = [...byTid.values()]
     .sort((a, b) =>
       (b.item.buckets?.length || 0) - (a.item.buckets?.length || 0) ||

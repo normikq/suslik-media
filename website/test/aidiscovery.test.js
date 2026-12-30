@@ -616,3 +616,145 @@ test("tool-calling: сбой TMDB-инструмента не валит под�
   assert.deepEqual(calls[1].body.contents[2].parts[0].functionResponse.response, { error: "tmdb_unavailable" });
   assert.equal(out.items[0].original, "The Thing");
 });
+
+test("раунд 0 возвращает свободный текст вместо JSON -> fallback withSchema возвращает подборку", async () => {
+  assert.match(ai.PROMPT, /\{"items":\[\{"title":/);
+  replies.push(
+    {
+      status: 200,
+      body: {
+        candidates: [{ content: { role: "model", parts: [{ text: "Вот отличные фильмы: Нечто (1982)." }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 50 }
+      }
+    },
+    gemini([THING])
+  );
+  const out = await ai.discover("атмосферный ужас", OWNER, NOW, { lookup });
+  assert.equal(calls.length, 2, "после свободного текста сделан дожимающий вызов со схемой");
+  assert.ok(calls[0].body.tools);
+  assert.equal(calls[0].body.generationConfig.responseSchema, undefined);
+  assert.equal(calls[1].body.tools, undefined, "fallback без tools");
+  assert.ok(calls[1].body.generationConfig.responseSchema, "fallback с responseSchema");
+  assert.equal(out.items[0].original, "The Thing");
+  assert.equal(ai.stats(NOW).today.inTok, 500);
+  assert.equal(ai.stats(NOW).today.outTok, 250);
+});
+
+test("раунд 1 после инструмента возвращает текст -> fallback withSchema сохраняет кандидатов инструмента", async () => {
+  const toolCand = {
+    tid: "tmdb:movie:88801",
+    title: "Новый нуар",
+    original: "Fresh Noir",
+    year: 2026,
+    kind: "movie",
+    genres: ["триллер"],
+    rating: 7.7,
+    lang: "en",
+    poster: "/api/poster/img/w342/noir888.jpg",
+    overview: "Описание из инструмента."
+  };
+  replies.push(
+    {
+      status: 200,
+      body: {
+        candidates: [{
+          content: { role: "model", parts: [{ functionCall: { id: "call_1", name: "discover_tmdb", args: { kind: "movie" } } }] },
+          finishReason: "STOP"
+        }],
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 40 }
+      }
+    },
+    {
+      status: 200,
+      body: {
+        candidates: [{ content: { role: "model", parts: [{ text: "Советую посмотреть Новый нуар (2026)!" }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 30 }
+      }
+    },
+    gemini([{ tid: "tmdb:movie:88801", title: "Новый нуар", original: "Fresh Noir", year: 2026, kind: "movie", reason: "Мрачный детектив." }])
+  );
+
+  const localLooked = [];
+  const out = await ai.discover("новые триллеры", OWNER, NOW, {
+    lookup: async q => { localLooked.push(q); return null; },
+    executeTool: async () => ({ ok: true, candidates: [toolCand] })
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].body.contents[2].parts[0].functionResponse.id, "call_1", "id functionCall проброшен");
+  assert.equal(calls[2].body.tools, undefined);
+  assert.ok(calls[2].body.generationConfig.responseSchema);
+  assert.deepEqual(localLooked, [], "кандидат из инструмента сохранён после fallback");
+  assert.equal(out.items[0].tid, "tmdb:movie:88801");
+  assert.equal(out.items[0].poster, "/api/poster/img/w342/noir888.jpg");
+});
+
+test("JSON в Markdown-блоке с текстом до и после парсится без лишнего вызова", async () => {
+  const payload = JSON.stringify({ items: [THING] });
+  replies.push({
+    status: 200,
+    body: {
+      candidates: [{
+        content: {
+          parts: [{ text: `Вот моя подборка:\n\`\`\`json\n${payload}\n\`\`\`\nПриятного просмотра!` }]
+        },
+        finishReason: "STOP"
+      }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 100 }
+    }
+  });
+  const out = await ai.discover("классика ужасов", OWNER, NOW, { lookup });
+  assert.equal(calls.length, 1, "без лишнего fallback-вызова");
+  assert.equal(out.items[0].original, "The Thing");
+});
+
+test("ответ инструмента-массива нормализуется в plain object; короткое title не склеивает чужой фильм", async () => {
+  const otherShort = {
+    tid: "tmdb:movie:44401",
+    title: "Оно",
+    original: "Another Movie",
+    year: 2020,
+    kind: "movie",
+    poster: "/api/poster/img/w342/other.jpg"
+  };
+  replies.push(
+    {
+      status: 200,
+      body: {
+        candidates: [{
+          content: {
+            role: "model",
+            parts: [
+              { functionCall: { id: "c_arr", name: "discover_tmdb", args: { kind: "movie" } } },
+              { functionCall: { id: "c_ok", name: "get_fresh_catalog", args: { limit: 1 } } }
+            ]
+          },
+          finishReason: "STOP"
+        }]
+      }
+    },
+    gemini([{ title: "Оно", original: "It", year: 2020, kind: "movie", reason: "Ужасы." }])
+  );
+  const localLooked = [];
+  const out = await ai.discover("страшное кино", OWNER, NOW, {
+    lookup: async q => {
+      localLooked.push(q);
+      return { tid: "tmdb:movie:55502", poster: "/api/poster/img/w500/realit.jpg" };
+    },
+    executeTool: async name => name === "discover_tmdb" ? ["bad-array"] : { ok: true, candidates: [otherShort] }
+  });
+  assert.deepEqual(calls[1].body.contents[2].parts[0].functionResponse, {
+    id: "c_arr",
+    name: "discover_tmdb",
+    response: { error: "tmdb_unavailable" }
+  });
+  assert.deepEqual(localLooked, ["It (2020)"], "короткое русское название с другим original не склеено");
+  assert.equal(out.items[0].tid, "tmdb:movie:55502");
+});
+
+test("isTimeSensitiveQuery ловит расширенные формулировки актуальности", () => {
+  for (const q of ["новые сериалы", "премьеры месяца", "что вышло", "лучшее прошлого года", "сейчас в прокате"]) {
+    assert.equal(ai.isTimeSensitiveQuery(q, NOW), true, `ожидалось true для "${q}"`);
+  }
+  assert.equal(ai.isTimeSensitiveQuery("лучшие фильмы 1994", NOW), false);
+  assert.equal(ai.isTimeSensitiveQuery("осенняя меланхолия", NOW), false);
+});

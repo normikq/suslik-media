@@ -184,3 +184,43 @@ test("without TMDB_API_KEY does nothing and returns empty list; total failure ke
   assert.deepEqual(tmdbFresh.selectCandidates({ kind: "movie" }), []);
   assert.equal(await tmdbFresh.refreshIfNeeded({ force: true, now: NOW + 2000 }), false);
 });
+
+test("partial failure of most endpoints does not overwrite a full cache", async t => {
+  t.mock.method(globalThis, "fetch", async url => {
+    const u = new URL(url);
+    const p = u.pathname.replace(/^\/3/, "");
+    const results = p === "/discover/movie" && u.searchParams.get("page") === "1"
+      ? Array.from({ length: 40 }, (_, i) => ({
+        id: 2000 + i,
+        title: `Film ${i}`,
+        original_title: `Film ${i}`,
+        release_date: "2026-04-01",
+        genre_ids: [18]
+      }))
+      : [];
+    return { ok: true, status: 200, json: async () => ({ results }) };
+  });
+  assert.equal(await tmdbFresh.refreshIfNeeded({ force: true, now: NOW }), true);
+  assert.equal(tmdbFresh.getSnapshot().length, 40);
+
+  // Ответил только 1 из 12 запросов с 2 фильмами — полный кэш из 40 должен сохраниться.
+  t.mock.method(globalThis, "fetch", async url => {
+    const u = new URL(url);
+    const p = u.pathname.replace(/^\/3/, "");
+    if (p === "/tv/on_the_air" && u.searchParams.get("page") === "1") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          results: [
+            { id: 99, name: "Show A", original_name: "Show A", first_air_date: "2026-01-01" },
+            { id: 100, name: "Show B", original_name: "Show B", first_air_date: "2026-01-02" }
+          ]
+        })
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}) };
+  });
+  assert.equal(await tmdbFresh.refreshIfNeeded({ force: true, now: NOW + 1000 }), false);
+  assert.equal(tmdbFresh.getSnapshot().length, 40, "полный кэш не затёрт частичным сбоем");
+});

@@ -171,3 +171,76 @@ test("graceful fallback returns tmdb_unavailable on TMDB failure", async t => {
   const res = await tools.executeTool("discover_tmdb", { kind: "movie" }, { now: NOW });
   assert.deepEqual(res, { error: "tmdb_unavailable" });
 });
+
+test("discover_tmdb caps future releases and lowers vote_count.gte for current year", async t => {
+  const seenUrls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    seenUrls.push(new URL(url));
+    return { ok: true, status: 200, json: async () => ({ results: [] }) };
+  });
+  await tools.executeTool("discover_tmdb", { kind: "movie", year_from: 2026 }, { now: NOW });
+  assert.equal(seenUrls[0].searchParams.get("primary_release_date.lte"), "2026-11-01");
+  assert.equal(seenUrls[0].searchParams.get("vote_count.gte"), "15");
+
+  await tools.executeTool("discover_tmdb", { kind: "series", year_from: 2026, sort_by: "vote_average.desc" }, { now: NOW });
+  assert.equal(seenUrls[1].searchParams.get("first_air_date.lte"), "2026-11-01");
+  assert.equal(seenUrls[1].searchParams.get("vote_count.gte"), "25");
+
+  // Нормализация sort_by при несовпадении типа.
+  await tools.executeTool("discover_tmdb", { kind: "series", sort_by: "primary_release_date.desc" }, { now: NOW });
+  assert.equal(seenUrls[2].searchParams.get("sort_by"), "first_air_date.desc");
+});
+
+test("search_person_credits matches original_name and keys cache by UTC date", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    calls++;
+    const u = new URL(url);
+    const p = u.pathname.replace(/^\/3/, "");
+    if (p === "/search/person") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          results: [
+            { id: 1, name: "Другой Актёр", original_name: "Other Actor" },
+            { id: 2, name: "Дэвид Финчер", original_name: "David Fincher" }
+          ]
+        })
+      };
+    }
+    if (p === "/person/2/combined_credits") {
+      return { ok: true, status: 200, json: async () => ({ cast: [], crew: [] }) };
+    }
+    throw new Error("unexpected url: " + url);
+  });
+  const first = await tools.executeTool("search_person_credits", { name: "David Fincher", role: "director" }, { now: NOW });
+  assert.equal(first.person, "Дэвид Финчер");
+  assert.equal(calls, 2);
+  // Тот же день — из кэша.
+  await tools.executeTool("search_person_credits", { name: "David Fincher", role: "director" }, { now: NOW + 1000 });
+  assert.equal(calls, 2);
+  // Следующий день — свежий запрос (фильтр <= today мог измениться).
+  await tools.executeTool("search_person_credits", { name: "David Fincher", role: "director" }, { now: NOW + 24 * 3600 * 1000 });
+  assert.equal(calls, 4);
+});
+
+test("find_similar_tmdb falls back to /similar when /recommendations fails", async t => {
+  t.mock.method(globalThis, "fetch", async url => {
+    const u = new URL(url);
+    const p = u.pathname.replace(/^\/3/, "");
+    if (p === "/search/movie") {
+      return { ok: true, status: 200, json: async () => ({ results: [{ id: 10, title: "Прибытие", original_title: "Arrival", release_date: "2016-11-11" }] }) };
+    }
+    if (p === "/movie/10/recommendations") {
+      return { ok: false, status: 502, json: async () => ({}) };
+    }
+    if (p === "/movie/10/similar") {
+      return { ok: true, status: 200, json: async () => ({ results: [{ id: 12, title: "Контакт", original_title: "Contact", release_date: "1997-07-11" }] }) };
+    }
+    throw new Error("unexpected url: " + url);
+  });
+  const res = await tools.executeTool("find_similar_tmdb", { title: "Arrival", year: 2016, kind: "movie" }, { now: NOW });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.candidates.map(c => c.tid), ["tmdb:movie:12"]);
+});

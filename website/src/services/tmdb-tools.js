@@ -235,9 +235,12 @@ async function runDiscoverTmdb(args = {}, opts = {}) {
   if (sortBy === "primary_release_date.desc" && mediaType === "tv") sortBy = "first_air_date.desc";
   if (sortBy === "first_air_date.desc" && mediaType === "movie") sortBy = "primary_release_date.desc";
 
+  const isCurrentYearQuery = yearFrom !== null && yearFrom >= currentYear;
   let minVotes = mediaType === "tv" ? 30 : 50;
-  if (sortBy === "vote_average.desc") minVotes = mediaType === "tv" ? 100 : 200;
-  else if (sortBy === "primary_release_date.desc" || sortBy === "first_air_date.desc") minVotes = mediaType === "tv" ? 10 : 20;
+  if (sortBy === "vote_average.desc") minVotes = isCurrentYearQuery ? (mediaType === "tv" ? 25 : 50) : (mediaType === "tv" ? 100 : 200);
+  else if (isCurrentYearQuery || sortBy === "primary_release_date.desc" || sortBy === "first_air_date.desc") {
+    minVotes = mediaType === "tv" ? 10 : 15;
+  }
 
   const params = {
     language: "ru-RU",
@@ -246,12 +249,8 @@ async function runDiscoverTmdb(args = {}, opts = {}) {
     "vote_count.gte": minVotes
   };
   if (yearFrom) params[`${dateField}.gte`] = `${yearFrom}-01-01`;
-  if (yearTo) {
-    const end = yearTo >= currentYear ? today : `${yearTo}-12-31`;
-    params[`${dateField}.lte`] = end;
-  } else if (sortBy.endsWith("_date.desc")) {
-    params[`${dateField}.lte`] = today;
-  }
+  // Всегда ограничиваем верхнюю границу текущей датой, чтобы в выдачу не попадали невышедшие анонсы.
+  params[`${dateField}.lte`] = yearTo && yearTo < currentYear ? `${yearTo}-12-31` : today;
   if (genreIds.length) params.with_genres = genreIds.join(",");
   if (language) params.with_original_language = language;
   if (minRating !== null) params["vote_average.gte"] = minRating;
@@ -282,7 +281,7 @@ async function runSearchPersonCredits(args = {}, opts = {}) {
   const role = VALID_ROLES.has(args.role) ? args.role : "any";
   const today = new Date(now).toISOString().slice(0, 10);
 
-  const cacheKey = JSON.stringify(["person", norm(name), role]);
+  const cacheKey = JSON.stringify(["person", norm(name), role, today]);
   const hit = cacheGet(cacheKey, now);
   if (hit) return hit;
 
@@ -298,7 +297,7 @@ async function runSearchPersonCredits(args = {}, opts = {}) {
     return empty;
   }
   const targetNorm = norm(name);
-  const person = people.slice(0, 3).find(p => norm(p.name) === targetNorm) || people[0];
+  const person = people.slice(0, 3).find(p => [p.name, p.original_name].some(n => norm(n) === targetNorm)) || people[0];
 
   const credits = await fetchTmdb(`/person/${person.id}/combined_credits`, { language: "ru-RU" }, opts);
   const cast = Array.isArray(credits?.cast) ? credits.cast : [];
@@ -396,15 +395,23 @@ async function runFindSimilarTmdb(args = {}, opts = {}) {
     }
   };
 
-  const recs = await fetchTmdb(`/${mType}/${mId}/recommendations`, { language: "ru-RU" }, opts);
-  pushResults(recs?.results);
+  let recsOk = false;
+  let simOk = false;
+  try {
+    const recs = await fetchTmdb(`/${mType}/${mId}/recommendations`, { language: "ru-RU" }, opts);
+    recsOk = true;
+    pushResults(recs?.results);
+  } catch {}
 
   if (candidates.length < 10) {
     try {
       const sim = await fetchTmdb(`/${mType}/${mId}/similar`, { language: "ru-RU" }, opts);
+      simOk = true;
       pushResults(sim?.results);
     } catch {}
   }
+
+  if (!recsOk && !simOk) throw new Error("tmdb_unavailable");
 
   const result = {
     ok: true,
