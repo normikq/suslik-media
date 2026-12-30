@@ -147,6 +147,48 @@ private slots:
         Store::resetForTests();
     }
 
+    void collectionPartHeroKeepsCachedArtworkAndRequestsEachMagnet() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const QString fileName = QStringLiteral("Dune.1984.mkv");
+        MFile file;
+        file.name = file.path = fileName;
+        LibraryItem first;
+        first.m.id = 42;
+        first.m.name = QStringLiteral("Dune Collection");
+        first.m.meta.source = QStringLiteral("tmdb");
+        first.m.meta.kind = QStringLiteral("collection");
+        LibraryItem second = first;
+        second.m.id = 43;
+        const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
+        Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("part|0|dune.1984.mkv"),
+            stamp + QStringLiteral(R"({"poster":"/api/poster/img/w500/cached.jpg","title_ru":"Cached","original":"Dune",
+                "details":{"cast":"","country":"","directors":"","details_version":2}})"));
+
+        FakeServer server;
+        server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                          R"({"poster":"/api/poster/img/w500/fresh.jpg","title_ru":"Fresh"})";
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        QCOMPARE(library.heroFor(first, 0, &file).value_or(Library::Hero{}).russianTitle, QStringLiteral("Cached"));
+        QCOMPARE(library.heroFor(second, 0, &file).value_or(Library::Hero{}).russianTitle, QStringLiteral("Cached"));
+        QTRY_COMPARE(library.heroFor(first, 0, &file).value_or(Library::Hero{}).russianTitle, QStringLiteral("Fresh"));
+        QTRY_COMPARE(library.heroFor(second, 0, &file).value_or(Library::Hero{}).russianTitle, QStringLiteral("Fresh"));
+        QSet<QString> magnets;
+        for (const auto &request : server.requests) {
+            const QUrl url(QString::fromUtf8(request.path));
+            QCOMPARE(url.path(), QStringLiteral("/api/poster"));
+            const QUrlQuery query(url);
+            QCOMPARE(query.queryItemValue(QStringLiteral("part")), QStringLiteral("1"));
+            QCOMPARE(query.queryItemValue(QStringLiteral("q")), fileName);
+            magnets.insert(query.queryItemValue(QStringLiteral("magnetId")));
+        }
+        QCOMPARE(server.requests.size(), 2);
+        QCOMPARE(magnets, (QSet<QString>{QStringLiteral("42"), QStringLiteral("43")}));
+    }
+
     void roomFilmUsesTheSeasonOfTheFile() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

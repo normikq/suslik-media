@@ -134,10 +134,7 @@ QString DownloadsModel::summary() const {
 
 void DownloadsModel::refresh() {
     if (!m_library || m_library->authenticated() != 1 || !m_actions.isEmpty()) return;
-    if (m_pending) {
-        m_refreshAfterRequest = true;
-        return;
-    }
+    if (m_pending) return;
     if (m_legacy && m_legacyProbe.isValid() && m_legacyProbe.elapsed() < LegacyProbeInterval) {
         pollLegacyItems();
         const int interval = m_active ? ActiveInterval : BackgroundInterval;

@@ -101,7 +101,7 @@
     if (code === 15) return 'noSeeds';
     if (code >= 5) return 'failed';
     if (code === 2 || code === 3) return 'finishing';
-    if (code === 1 && Number(d.seeders) === 0 && !(Number(d.downloadSpeed) > 0)) return 'searching';
+    if (code === 1 && d.seeders != null && Number(d.seeders) === 0 && !(Number(d.downloadSpeed) > 0)) return 'searching';
     return code === 1 ? 'active' : 'queued';
   }
 
@@ -542,7 +542,7 @@
   function loadCollectionParts() {
     partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
-      api('api/poster?part=1&q=' + encodeURIComponent(part.name)).then(function (data) {
+      api('api/poster?part=1&q=' + encodeURIComponent(part.name) + '&magnetId=' + part.magnetId).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
       }).catch(function () {
@@ -555,9 +555,9 @@
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
-    var name = entry.file.name || model.basename(entry.file.path), key = name.toLowerCase();
+    var name = entry.file.name || model.basename(entry.file.path), key = it.m.id + '|' + name.toLowerCase();
     if (!collectionParts.has(key)) {
-      var part = { key: key, name: name, data: null };
+      var part = { key: key, name: name, magnetId: it.m.id, data: null };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();
@@ -2462,7 +2462,7 @@
     }
     function refresh() {
       if (!S.room || !S.token || Object.keys(actions).length > 0) return;
-      if (pending) { refreshAfterRequest = true; return; }
+      if (pending) return;
       if (legacy && legacyProbeAt && Date.now() - legacyProbeAt < LEGACY_PROBE_MS) {
         pollLegacyItems();
         if (!legacyPollAt || Date.now() - legacyPollAt >= (active ? ACTIVE_MS : BG_MS)) {

@@ -40,8 +40,9 @@ QString collectionHeroQuery(const MFile &file) {
     return file.name.isEmpty() ? QFileInfo(file.path).fileName() : file.name;
 }
 
-QString collectionHeroKey(const QString &query, int season = 0) {
-    return S("part|%1|").arg(season) + query.toLower();
+QString collectionHeroKey(const QString &query, int season, qint64 magnetId = 0) {
+    const QString key = S("part|%1|").arg(season) + query.toLower();
+    return magnetId > 0 ? S("magnet:%1|").arg(magnetId) + key : key;
 }
 
 bool isTransient(const ApiResult &r) {
@@ -1156,11 +1157,14 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     const int heroSeason = tid.isEmpty() || tid.startsWith(QLatin1String("tmdb:tv:")) ? season : 0;
     // Keep exact metadata separate from text lookups for same-named releases.
     const QString key = !tid.isEmpty() ? S("id:") + tid + S("|s") + QString::number(heroSeason)
-        : collectionFile ? collectionHeroKey(queries.first(), season)
+        : collectionFile ? collectionHeroKey(queries.first(), season, item.m.id)
         : QString::number(series) + S("|") + QString::number(season) + S("|")
             + queries.join(QChar(0x1f)).toLower();
     if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
-    if (const auto stored = m_heroIndex.get(key)) {
+    auto stored = m_heroIndex.get(key);
+    const bool legacyPart = !stored && collectionFile && item.m.id > 0;
+    if (legacyPart) stored = m_heroIndex.get(collectionHeroKey(queries.first(), season));
+    if (stored) {
         const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
         if (now() - at < HERO_TTL_DAYS * DAY) {
             const QJsonObject j = QJsonDocument::fromJson(after(*stored, QLatin1Char('|')).toUtf8()).object();
@@ -1184,9 +1188,9 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
                     && details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
                     && details.value(S("cast")).isString() && details.value(S("country")).isString()
                     && details.value(S("directors")).isString();
-                if (!complete && !m_heroAsked.contains(key)) {
+                if ((legacyPart || !complete) && !m_heroAsked.contains(key)) {
                     m_heroAsked.insert(key);
-                    requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, collectionFile ? 0 : item.m.id);
+                    requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, item.m.id);
                 }
                 return h;
             }
@@ -1194,7 +1198,7 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     }
     if (!m_heroAsked.contains(key)) {
         m_heroAsked.insert(key);
-        requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, collectionFile ? 0 : item.m.id);
+        requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, item.m.id);
     }
     return std::nullopt;
 }
@@ -1219,7 +1223,7 @@ QVariantList Library::roomChoices() const {
             if (file.path.isEmpty()) return;
             std::optional<Hero> hero;
             if (collection) {
-                const auto hit = m_heroes.constFind(collectionHeroKey(collectionHeroQuery(file)));
+                const auto hit = m_heroes.constFind(collectionHeroKey(collectionHeroQuery(file), 0, entry.m.id));
                 if (hit != m_heroes.cend()) hero = *hit;
             }
             const QString choiceName = collection ? collectionTitle(entry, file, hero) : name;
@@ -1304,7 +1308,8 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
     const QString q = tid.isEmpty() ? queries[index] : QString();
     const QString identity = tid.isEmpty() ? S("&q=") + formEncode(q) : S("&tid=") + formEncode(tid);
     const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString())
-        + (collectionPart ? S("&part=1") : (tid.isEmpty() && magnetId > 0 ? S("&magnetId=%1").arg(magnetId) : QString()));
+        + (collectionPart ? S("&part=1") : QString())
+        + (tid.isEmpty() && magnetId > 0 ? S("&magnetId=%1").arg(magnetId) : QString());
     getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid, collectionPart, magnetId](const ApiResult &r) {
         const auto tryNextQuery = [&] {
             if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid, collectionPart, magnetId);

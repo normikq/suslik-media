@@ -25,6 +25,42 @@ class DownloadsModelTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void overlappingRefreshesApplyTheInFlightSnapshot() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("SUSLIK_APPDIR", dir.path().toUtf8());
+        Store::setDirectory(dir.path());
+
+        int requests = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/downloads") {
+                ++requests;
+                return FakeServer::Response{jsonResponse(R"({"downloads":[{"id":501,"name":"Slow.Movie.mkv","statusCode":1}]})"), 200};
+            }
+            if (req.path == "/api/library") return FakeServer::Response{jsonResponse(R"({"magnets":[]})")};
+            if (req.path.startsWith("/api/tags")) return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        DownloadsModel downloads;
+        downloads.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(requests, 1);
+        QVERIFY(!downloads.loaded());
+        downloads.refresh();
+        downloads.refresh();
+        QTRY_COMPARE(downloads.count(), 1);
+        QVERIFY(downloads.loaded());
+        QCOMPARE(requests, 1);
+    }
+
     void finishedDownloadLeavesQueueAndAppearsInLibrary() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

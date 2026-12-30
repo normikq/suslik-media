@@ -1353,6 +1353,7 @@ test("Activity: «Мои загрузки» — разбор состояний,
 
   assert.equal(downloadStateOf({ statusCode: 0 }), "queued");
   assert.equal(downloadStateOf({ statusCode: 1, seeders: 0, downloadSpeed: 0 }), "searching");
+  assert.equal(downloadStateOf({ statusCode: 1, seeders: null, downloadSpeed: null }), "active");
   assert.equal(downloadStateOf({ statusCode: 1, seeders: 5, downloadSpeed: 1024 }), "active");
   assert.equal(downloadStateOf({ statusCode: 2 }), "finishing");
   assert.equal(downloadStateOf({ statusCode: 3 }), "finishing");
@@ -1558,12 +1559,22 @@ test("Activity: вкладка «Мои загрузки» отображает 
     }
   ];
   const calls = [];
+  let releaseDownloads;
+  const initialDownloads = new Promise(resolve => { releaseDownloads = resolve; });
+  let firstPoll = true;
+  let activePoll;
+  const collection = {
+    id: 303, name: "Dune Collection", statusCode: 4, files: [
+      { name: "Dune.1984.mkv", path: "Dune.1984.mkv", size: 2_000_000_000 },
+      { name: "Dune.2021.mkv", path: "Dune.2021.mkv", size: 2_000_000_000 }
+    ]
+  };
   const roomData = {
     id: "654321",
     channel: true,
     host_id: "u_1",
     host_name: "Host",
-    file: null,
+    file: { key: "303|Dune.1984.mkv", name: "Dune" },
     state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
     members: [],
     watchers: [{ id: "u_1", name: "Host", avatar: null }],
@@ -1585,8 +1596,14 @@ test("Activity: вкладка «Мои загрузки» отображает 
       return { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } };
     }
     if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
-    if (u.startsWith("api/library")) return { ok: true, status: 200, json: async () => ({ magnets: [] }) };
-    if (u === "api/downloads") return { ok: true, status: 200, json: async () => ({ downloads: downloadsData }) };
+    if (u.startsWith("api/library")) return { ok: true, status: 200, json: async () => ({ magnets: [collection] }) };
+    if (u === "api/downloads") {
+      if (firstPoll) {
+        firstPoll = false;
+        await initialDownloads;
+      }
+      return { ok: true, status: 200, json: async () => ({ downloads: downloadsData }) };
+    }
     if (u === "api/downloads/202/retry") return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
     if (u === "api/downloads/202/cancel") {
       downloadsData = downloadsData.filter(d => d.id !== 202);
@@ -1607,7 +1624,12 @@ test("Activity: вкладка «Мои загрузки» отображает 
     requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
     setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
     clearTimeout: id => { timers.delete(id); clearTimeout(id); },
-    setInterval: (fn, ms) => { const id = setInterval(fn, Math.max(ms || 1000, 60000)); intervals.add(id); return id; },
+    setInterval: (fn, ms) => {
+      if (ms === 5000 && fn.name === "refresh") activePoll = fn;
+      const id = setInterval(fn, Math.max(ms || 1000, 60000));
+      intervals.add(id);
+      return id;
+    },
     clearInterval: id => { intervals.delete(id); clearInterval(id); },
     scrollTo() {}
   };
@@ -1637,15 +1659,26 @@ test("Activity: вкладка «Мои загрузки» отображает 
   const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
   vm.runInNewContext(src, sandbox, { filename: "activity.js" });
 
-  for (let i = 0; i < 30 && !appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge"); i++) {
+  for (let i = 0; i < 30 && !calls.some(c => c.url === "api/downloads"); i++) {
     await new Promise(r => setTimeout(r, 10));
   }
   const dlTab = appEl.querySelector('[data-section="downloads"]');
   assert.ok(dlTab, "вкладка «Мои загрузки» должна быть в навигации");
-  assert.equal(dlTab.querySelector(".badge")?.textContent, "2", "счётчик на вкладке должен показывать 2 активные загрузки");
+  assert.ok(calls.some(c => {
+    const url = new URL(c.url, "http://localhost");
+    return url.pathname === "/api/poster" && url.searchParams.get("part") === "1"
+      && url.searchParams.get("q") === "Dune.1984.mkv" && url.searchParams.get("magnetId") === "303";
+  }), "запрос постера части должен передавать ID раздачи");
 
   dlTab.click();
-  await new Promise(r => setTimeout(r, 20));
+  assert.equal(typeof activePoll, "function");
+  activePoll();
+  activePoll();
+  assert.equal(calls.filter(c => c.url === "api/downloads").length, 1);
+  releaseDownloads();
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.filter(c => c.url === "api/downloads").length, 1, "медленный ответ применяется без повторного запроса");
+  assert.equal(appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge")?.textContent, "2");
   assert.equal(appEl.querySelector(".dl-summary")?.textContent, "1 в загрузке · 1 без сидов");
   const cards = appEl.querySelectorAll(".dl-card");
   assert.equal(cards.length, 2, "должны отображаться обе карточки загрузок");
