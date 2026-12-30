@@ -901,11 +901,12 @@ function handleRoomAction(roomId, user, action) {
     if (m) {
       let changed = false;
       let vk = variantKeyFor(room.file, action.variant_key);
-      if (!vk && room.file && Array.isArray(room.file.variants) && action.variant && typeof action.variant === "object") {
+      if (room.file && action.variant && typeof action.variant === "object") {
+        const variants = Array.isArray(room.file.variants) ? room.file.variants : [];
         const own = cleanVariant({ ...action.variant, key: action.variant_key });
-        if (own && VARIANT_KEY_RE.test(own.key) && room.file.variants.length < MAX_VARIANTS) {
-          room.file.variants = [...room.file.variants, own];
-          vk = own.key;
+        if (own && VARIANT_KEY_RE.test(own.key) && !variants.some(v => v.key === own.key) && variants.length < MAX_VARIANTS) {
+          room.file.variants = [...variants, own];
+          if (!vk) vk = own.key;
           changed = true;
         }
       }

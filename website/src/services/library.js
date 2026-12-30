@@ -14,6 +14,9 @@ let libraryLastGoodAt = 0;
 let libraryLastGoodGen = -1;
 let libraryFresh = null; // { at, data } — the last AllDebrid answer, reused for a few seconds
 let libraryGen = 0;
+let libraryRevision = 1;
+const libraryChangeListeners = new Set();
+let libraryNotifyTimer = null;
 const pendingReady = new Set();
 let metadataRevision = 0;
 const resolvedRevisions = new WeakMap();
@@ -30,6 +33,33 @@ function invalidateLibraryCache() {
   libraryInflight = null;
 }
 
+function bumpLibraryRevision() {
+  libraryRevision++;
+  if (libraryChangeListeners.size === 0 || libraryNotifyTimer) return;
+  libraryNotifyTimer = setTimeout(() => {
+    libraryNotifyTimer = null;
+    const rev = libraryRevision;
+    for (const fn of libraryChangeListeners) {
+      try {
+        fn(rev);
+      } catch {}
+    }
+  }, 300);
+  libraryNotifyTimer.unref?.();
+}
+
+function getLibraryRevision() {
+  return libraryRevision;
+}
+
+function onLibraryChanged(fn) {
+  if (typeof fn !== "function") return () => {};
+  libraryChangeListeners.add(fn);
+  return () => {
+    libraryChangeListeners.delete(fn);
+  };
+}
+
 function invalidateForReadyMagnets(ids) {
   const knownReady = new Set(libraryLastGood?.magnets.filter(m => m.statusCode === 4).map(m => m.id));
   let changed = false;
@@ -38,7 +68,10 @@ function invalidateForReadyMagnets(ids) {
     pendingReady.add(id);
     changed = true;
   }
-  if (changed) invalidateLibraryCache();
+  if (changed) {
+    invalidateLibraryCache();
+    bumpLibraryRevision();
+  }
   return changed;
 }
 
@@ -61,10 +94,14 @@ function noteMagnetReady(id) {
 // also discard in-flight AllDebrid responses from the previous generation.
 function libraryChanged({ metadataOnly = false } = {}) {
   metadataRevision++;
-  if (metadataOnly) return;
+  if (metadataOnly) {
+    bumpLibraryRevision();
+    return;
+  }
   pendingReady.clear();
   invalidateLibraryCache();
   resetStatusCache();
+  bumpLibraryRevision();
 }
 
 // Connect downloads slot listener to library invalidation
@@ -299,6 +336,8 @@ module.exports = {
   magnetTid,
   libraryChanged,
   noteMagnetReady,
+  getLibraryRevision,
+  onLibraryChanged,
   buildLibrary,
   getLibrary,
   getCachedLibrary,

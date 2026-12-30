@@ -207,13 +207,33 @@ PlayerModel::PlayerModel(QObject *parent)
         if (changed) emit qualityVariantsChanged();
     });
 
-    // Ведущий сменил качество: у гостей метка [Хост] переезжает на его вариант (комната шлёт variant_key участника)
+    // Ведущий сменил качество или в комнату добавили новую версию: обновляем метку [Хост] и список версий
     connect(this, &PlayerModel::partyChanged, this, [this] {
+        bool changed = false;
+        if (m_open && !m_closing && !m_preview && partyFilm()) {
+            const Party *p = Party::instance();
+            if (p && p->file() && !p->file()->variants.isEmpty()) {
+                for (const auto &v : p->file()->variants) {
+                    bool have = false;
+                    for (const auto &e : m_req.variants) if (e.key == v.key) { have = true; break; }
+                    if (!have) {
+                        m_req.variants << v;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    std::stable_sort(m_req.variants.begin(), m_req.variants.end(),
+                                     [](const auto &a, const auto &b) { return a.score > b.score; });
+                }
+            }
+        }
         const QString h = hostVariantKey();
-        if (h == m_shownHostKey) return;
-        m_shownHostKey = h;
-        emit hostVariantKeyChanged();
-        emit qualityVariantsChanged();
+        const bool hostChanged = (h != m_shownHostKey);
+        if (hostChanged) {
+            m_shownHostKey = h;
+            emit hostVariantKeyChanged();
+        }
+        if (hostChanged || changed) emit qualityVariantsChanged();
     });
 
     m_tickTimer.setInterval(1000);

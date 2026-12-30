@@ -20,6 +20,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -129,6 +132,12 @@ Library::Library(ApiClient &api, CloudSync &sync, QObject *parent)
     m_profileNote = tx(S("profile.checking"));
     m_pollTimer.setInterval(2000);
     connect(&m_pollTimer, &QTimer::timeout, this, &Library::pollDeviceAuth);
+    m_eventsReconnect.setSingleShot(true);
+    connect(&m_eventsReconnect, &QTimer::timeout, this, &Library::openEvents);
+}
+
+Library::~Library() {
+    stopEvents();
 }
 
 void Library::bump() {
@@ -159,7 +168,86 @@ void Library::setStatus(const QString &s, int kind) {
 void Library::setAuth(int a) {
     if (m_auth == a) return;
     m_auth = a;
+    if (m_auth == 1) openEvents();
+    else {
+        stopEvents();
+        m_eventsRev = 0;
+    }
     emit authenticatedChanged();
+}
+
+void Library::openEvents() {
+    if (m_auth != 1) return;
+    stopEvents();
+    const int gen = ++m_eventsGen;
+    QNetworkRequest req = m_api.request(S("/api/library/events"));
+    req.setRawHeader("Accept", "text/event-stream");
+    req.setRawHeader("Accept-Encoding", "identity");
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_api.network()->get(req);
+    m_eventsStream = reply;
+    m_eventsBuf.clear();
+    auto status = [reply] { return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(); };
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply, gen, status] {
+        if (gen != m_eventsGen) return;
+        if (status() < 200 || status() > 299) return;
+        m_eventsFailures = 0;
+        m_eventsBuf += reply->readAll();
+        int nl;
+        while ((nl = m_eventsBuf.indexOf('\n')) >= 0) {
+            const QString line = QString::fromUtf8(m_eventsBuf.left(nl)).trimmed();
+            m_eventsBuf.remove(0, nl + 1);
+            if (!line.startsWith(QLatin1String("data:"))) continue;
+            const QByteArray payload = line.mid(5).trimmed().toUtf8();
+            const QJsonDocument doc = QJsonDocument::fromJson(payload);
+            if (!doc.isObject()) continue;
+            const QJsonObject obj = doc.object();
+            const QString ev = obj.value(S("event")).toString();
+            const qint64 rev = obj.value(S("rev")).toInteger();
+            if (ev == QLatin1String("init")) {
+                if (rev > 0) {
+                    const bool missed = m_eventsRev > 0 && rev != m_eventsRev;
+                    m_eventsRev = rev;
+                    if (missed) refresh();
+                }
+            } else if (ev == QLatin1String("library_changed")) {
+                if (rev <= 0 || rev > m_eventsRev) {
+                    if (rev > 0) m_eventsRev = rev;
+                    refresh();
+                }
+            }
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, status] {
+        reply->deleteLater();
+        if (m_eventsStream == reply) m_eventsStream = nullptr;
+        if (gen != m_eventsGen || m_auth != 1) return;
+        const int code = status();
+        // 401/403 — сессия не действует, 404 — старый сервер без потока обновлений медиатеки
+        if (code == 401 || code == 403 || code == 404) return;
+        scheduleEventsReconnect();
+    });
+}
+
+void Library::stopEvents() {
+    ++m_eventsGen;
+    m_eventsReconnect.stop();
+    m_eventsBuf.clear();
+    if (m_eventsStream) {
+        QNetworkReply *r = m_eventsStream;
+        m_eventsStream = nullptr;
+        r->disconnect(this);
+        r->abort();
+        r->deleteLater();
+    }
+}
+
+void Library::scheduleEventsReconnect() {
+    if (m_auth != 1 || m_eventsReconnect.isActive()) return;
+    const int step = std::min(m_eventsFailures, 4);
+    ++m_eventsFailures;
+    m_eventsReconnect.start(2000 << step); // 2, 4, 8, 16, 32 с
 }
 
 const LibraryItem *Library::item(qint64 id) const {

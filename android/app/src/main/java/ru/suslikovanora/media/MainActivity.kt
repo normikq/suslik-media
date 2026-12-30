@@ -484,10 +484,15 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    override fun onStart() { super.onStart(); Foreground.visible.value = true }
+    override fun onStart() {
+        super.onStart()
+        Foreground.visible.value = true
+        LibraryStore.acquireEvents(store)
+    }
     override fun onStop() {
         stoppedAt = android.os.SystemClock.elapsedRealtime()
         Foreground.visible.value = false
+        LibraryStore.releaseEvents(store)
         runCatching { CookieManager.getInstance().flush() } // login saved for sure before the app may be killed
         super.onStop()
     }

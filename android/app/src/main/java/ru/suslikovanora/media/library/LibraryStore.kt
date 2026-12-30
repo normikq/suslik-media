@@ -10,17 +10,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Request
 import org.json.JSONObject
 import ru.suslikovanora.media.net.Api
 import java.io.File
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import ru.suslikovanora.media.tr
 
 enum class StatusKind { Info, Ok, Error }
@@ -68,9 +76,138 @@ class LibraryStore(context: Context) {
     companion object {
         @Volatile private var sharedMagnets: List<Magnet> = emptyList()
         @Volatile private var sharedItems: List<LibraryItem> = emptyList()
+        @Volatile var sharedRevision: Long = 0L
+            private set
         private val sharedPosterPaths = java.util.concurrent.ConcurrentHashMap<String, String>()
         private val sharedServerTags = java.util.concurrent.ConcurrentHashMap<Long, List<String>>()
         private val sharedServerProfiles = java.util.concurrent.ConcurrentHashMap<Long, ru.suslikovanora.media.core.party.PartyVariant>()
+
+        // Поток SSE /api/library/events: открыт, пока приложение на экране (MainActivity или PlayerActivity).
+        private val eventsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val eventsClient by lazy {
+            Api.client.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+        }
+        private val activeStores = LinkedHashSet<LibraryStore>()
+        private val sharedListeners = LinkedHashSet<() -> Unit>()
+        private var eventsJob: Job? = null
+        @Volatile private var eventsCall: Call? = null
+        private var lastEventRev = 0L
+
+        fun addSharedListener(listener: () -> Unit) {
+            sharedListeners += listener
+        }
+
+        fun removeSharedListener(listener: () -> Unit) {
+            sharedListeners -= listener
+        }
+
+        fun acquireEvents(store: LibraryStore) {
+            activeStores += store
+            ensureEventsRunning()
+        }
+
+        fun releaseEvents(store: LibraryStore) {
+            activeStores -= store
+            if (activeStores.isEmpty()) stopEvents()
+        }
+
+        fun ensureEventsRunning() {
+            if (activeStores.isEmpty()) return
+            if (activeStores.none { it.authenticated != false }) {
+                stopEvents()
+                return
+            }
+            if (eventsJob?.isActive == true) return
+            eventsJob = eventsScope.launch { runEventsLoop() }
+        }
+
+        fun stopEvents(resetRev: Boolean = false) {
+            eventsJob?.cancel()
+            eventsJob = null
+            eventsCall?.cancel()
+            eventsCall = null
+            if (resetRev) lastEventRev = 0L
+        }
+
+        private suspend fun runEventsLoop() {
+            var failures = 0
+            while (eventsScope.isActive && activeStores.isNotEmpty()) {
+                val target = activeStores.lastOrNull { it.authenticated != false } ?: break
+                try {
+                    withContext(Dispatchers.IO) {
+                        val req = Request.Builder()
+                            .url(Api.BASE + "/api/library/events")
+                            .header("Accept", "text/event-stream")
+                            .header("Accept-Encoding", "identity")
+                            .get()
+                            .build()
+                        val call = eventsClient.newCall(req)
+                        eventsCall = call
+                        call.execute().use { res ->
+                            if (!isActive) return@use
+                            if (res.code == 401 || res.code == 403 || res.code == 404) {
+                                throw StopEventsException()
+                            }
+                            if (!res.isSuccessful) throw Api.HttpError(res.code, res.body?.string().orEmpty())
+                            failures = 0
+                            val src = res.body?.source() ?: throw java.io.IOException("no body")
+                            while (isActive) {
+                                val line = src.readUtf8Line() ?: break
+                                if (!line.startsWith("data:")) continue
+                                val payload = line.substring(5).trim()
+                                val obj = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                                val ev = obj.optString("event")
+                                val rev = obj.optLong("rev", 0L)
+                                if (ev == "init" && rev > 0L) {
+                                    val missed = lastEventRev > 0L && rev != lastEventRev
+                                    lastEventRev = rev
+                                    if (missed) {
+                                        eventsScope.launch { triggerRefreshAll() }
+                                    }
+                                } else if (ev == "library_changed") {
+                                    if (rev <= 0L || rev > lastEventRev) {
+                                        if (rev > 0L) lastEventRev = rev
+                                        eventsScope.launch { triggerRefreshAll() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: StopEventsException) {
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (!eventsScope.isActive || activeStores.isEmpty()) break
+                    val step = failures.coerceAtMost(4)
+                    failures++
+                    delay(2000L shl step)
+                } finally {
+                    eventsCall = null
+                }
+                if (target.authenticated == false) break
+            }
+        }
+
+        private suspend fun triggerRefreshAll() {
+            val primary = activeStores.firstOrNull { it.authenticated != false } ?: return
+            primary.refresh()
+            for (s in activeStores.toList()) {
+                if (s !== primary) s.syncFromShared()
+            }
+        }
+
+        private class StopEventsException : Exception()
+    }
+
+    private var localSharedRevision = 0L
+
+    fun syncFromShared() {
+        if (sharedRevision == localSharedRevision || sharedItems.isEmpty()) return
+        magnets = sharedMagnets
+        items = sharedItems
+        localSharedRevision = sharedRevision
+        metadataVersion++
     }
 
     fun ensureLoadedSync() {
@@ -120,8 +257,11 @@ class LibraryStore(context: Context) {
         items = prepared
         sharedMagnets = list
         sharedItems = prepared
+        sharedRevision++
+        localSharedRevision = sharedRevision
         seedFromMeta(prepared)
         metadataVersion++
+        for (l in sharedListeners.toList()) l()
     }
 
     private fun seedFromMeta(list: List<LibraryItem>) {
@@ -302,6 +442,7 @@ class LibraryStore(context: Context) {
         if (s.authenticated) saveCachedProfile(u) else saveCachedProfile(null)
         CloudSync.userId = if (s.authenticated) profile?.id else null
         authenticated = s.authenticated
+        if (s.authenticated) ensureEventsRunning() else stopEvents(resetRev = true)
         s.authenticated
     } catch (e: CancellationException) { throw e } catch (e: Exception) {
         null // offline: keep whatever we know
@@ -309,7 +450,10 @@ class LibraryStore(context: Context) {
 
     suspend fun login(password: String): String? = try {
         Api.post("/api/login", JSONObject().put("password", password))
-        if (checkSession() == null) authenticated = true
+        if (checkSession() == null) {
+            authenticated = true
+            ensureEventsRunning()
+        }
         null
     } catch (e: Exception) {
         Api.describe(e)
@@ -340,6 +484,7 @@ class LibraryStore(context: Context) {
                 CloudSync.userId = profile?.id
                 pairing = null
                 authenticated = true
+                ensureEventsRunning()
                 true
             }
             DevicePoll.Expired -> { pairing = null; false }
@@ -359,6 +504,7 @@ class LibraryStore(context: Context) {
         CloudSync.userId = null
         pairing = null
         authenticated = false
+        stopEvents(resetRev = true)
         magnets = emptyList()
         items = emptyList()
         loadedOnce = false
@@ -367,8 +513,13 @@ class LibraryStore(context: Context) {
 
     private val libraryEtagPrefs by lazy { app.getSharedPreferences("library_etag", Context.MODE_PRIVATE) }
 
+    private var refreshQueued = false
+
     suspend fun refresh() {
-        if (loading) return
+        if (loading) {
+            refreshQueued = true
+            return
+        }
         loading = true
         status = tr("library.zagruzka_torrentov_i_faylov"); statusKind = StatusKind.Info
         try {
@@ -396,10 +547,17 @@ class LibraryStore(context: Context) {
             status = if (stale) tr("library.pokazana_sohranennaya_kopiya_o") else ""
             statusKind = if (stale) StatusKind.Info else StatusKind.Ok
         } catch (e: Exception) {
-            if (e is Api.HttpError && e.code == 401) authenticated = false
+            if (e is Api.HttpError && e.code == 401) {
+                authenticated = false
+                stopEvents(resetRev = true)
+            }
             status = Api.describe(e); statusKind = StatusKind.Error
         } finally {
             loading = false
+        }
+        if (refreshQueued) {
+            refreshQueued = false
+            if (authenticated != false) refresh()
         }
     }
 

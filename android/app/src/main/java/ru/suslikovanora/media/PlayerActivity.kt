@@ -848,17 +848,43 @@ class PlayerActivity : ComponentActivity() {
         override val minRoomMs: Long get() = roomShiftMs().let { if (it < 0L) -it else 0L }
     }
 
-    /** Версии фильма из своей медиатеки для ключа ownVariantsKey: считаются один раз на файл, не на каждый тик комнаты. */
+    /** Версии фильма из своей медиатеки для ключа ownVariantsKey: пересчитываются при смене файла или обновлении медиатеки. */
     private var ownVariantsKey: String? = null
+    private var ownVariantsRev: Long = -1L
     private var ownVariants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
 
     private fun cachedOwnVariants(wk: String?): List<ru.suslikovanora.media.core.party.PartyVariant> {
         if (wk == null) return emptyList()
-        if (wk != ownVariantsKey || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
+        libraryStore.syncFromShared()
+        val rev = LibraryStore.sharedRevision
+        if (wk != ownVariantsKey || rev != ownVariantsRev || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
             ownVariantsKey = wk
+            ownVariantsRev = rev
             ownVariants = variantsForWatchKey(wk)
         }
         return ownVariants
+    }
+
+    private fun refreshLiveVariants() {
+        val wk = watchProgress.currentWatchKey() ?: return
+        val localVariants = cachedOwnVariants(wk)
+        val rf = Party.file
+        val matchesRoom = rf != null && (rf.matches(wk, canonicalId) ||
+            ui.activeVariantKey?.let { rf.matches(it, canonicalId) } == true ||
+            localVariants.any { rf.matches(it.key, canonicalId) })
+        val roomVariants = if (matchesRoom) rf!!.variants else emptyList()
+        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
+        val extra = roomVariants.filter { it.key !in ownKeys }
+        val merged = when {
+            localVariants.isEmpty() -> roomVariants
+            extra.isEmpty() -> localVariants
+            else -> (localVariants + extra).sortedByDescending { it.score }
+        }
+        if (merged.isNotEmpty() && merged != ui.variants) ui.variants = merged
+    }
+
+    private val sharedLibraryListener: () -> Unit = {
+        handler.post { if (alive && !leaving) refreshLiveVariants() }
     }
 
     private val partySync: PlayerPartySync by lazy {
@@ -2177,6 +2203,8 @@ class PlayerActivity : ComponentActivity() {
     // ---- lifecycle -------------------------------------------------------------------------
     override fun onStart() {
         super.onStart()
+        LibraryStore.acquireEvents(libraryStore)
+        LibraryStore.addSharedListener(sharedLibraryListener)
         partySync.hostReturned()
         audioSession.setActive(true)
         BurstProxy.onScreenOn()
@@ -2400,6 +2428,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        LibraryStore.removeSharedListener(sharedLibraryListener)
+        LibraryStore.releaseEvents(libraryStore)
         partySync.hostAway(perceivedPosition())
         if (!waitingForEpisodeVariant) player?.let { p ->
             playbackPosition = perceivedPosition()

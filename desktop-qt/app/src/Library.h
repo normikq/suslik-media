@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QVariantMap>
@@ -14,6 +15,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+
+class QNetworkReply;
 
 namespace suslik::core {
 class ApiClient;
@@ -51,6 +54,7 @@ class Library : public QObject {
 
 public:
     Library(ApiClient &api, CloudSync &sync, QObject *parent = nullptr);
+    ~Library() override;
 
     int authenticated() const { return m_auth; }
     bool loading() const { return m_loading; }
@@ -218,6 +222,9 @@ private:
     void scheduleClassifyAnimation();
     void refreshTags(int round);
     void loadLibrary();
+    void openEvents();
+    void stopEvents();
+    void scheduleEventsReconnect();
     void finishNotModified();
     void finishRefresh();
     void setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids = {});
@@ -254,6 +261,12 @@ private:
     bool m_waitingForSnapshot = false;
     bool m_loading = false;
     bool m_refreshQueued = false;
+    QPointer<QNetworkReply> m_eventsStream;
+    QByteArray m_eventsBuf;
+    int m_eventsGen = 0;
+    int m_eventsFailures = 0;
+    qint64 m_eventsRev = 0;
+    QTimer m_eventsReconnect;
     QString m_status;
     int m_statusKind = 0;
     QString m_profileName, m_profileNote, m_avatar;
