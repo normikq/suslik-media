@@ -220,6 +220,7 @@ private slots:
         {
             Library library(api, sync);
             library.start();
+            QTRY_COMPARE_WITH_TIMEOUT(library.count(), 1, 2000);
             QCOMPARE(library.roomFilm(QStringLiteral("42|Series/Series.S01E01.mkv")).value("year").toString(), QStringLiteral("2021"));
             QCOMPARE(library.roomFilm(QStringLiteral("42|Series/Series.S02E01.mkv")).value("year").toString(), QStringLiteral("2022"));
             QCOMPARE(library.roomFilm(QStringLiteral("42|missing.mkv")).value("year").toString(), QStringLiteral("2020"));

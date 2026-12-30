@@ -117,7 +117,55 @@ class LibraryStore(context: Context) {
         items = prepared
         sharedMagnets = list
         sharedItems = prepared
+        seedFromMeta(prepared)
         metadataVersion++
+    }
+
+    private fun seedFromMeta(list: List<LibraryItem>) {
+        val now = System.currentTimeMillis()
+        var postersChanged = false
+        var titlesChanged = false
+        var animChanged = false
+        val posterEdit = posterPrefs.edit()
+        val animEdit = animPrefs.edit()
+        val titleEdit = titlePrefs.edit()
+        var writePosters = false
+        var writeAnim = false
+        var writeTitles = false
+        for (item in list) {
+            if (!item.m.ready) continue
+            val meta = item.m.meta ?: continue
+            val q = item.posterQueries.firstOrNull() ?: continue
+            if (meta.poster == null && meta.animation == null && meta.titleRu == null) continue
+            val key = posterCacheKey(q, item.m)
+            meta.poster?.takeIf { it.startsWith("/api/poster/img/") }?.let { url ->
+                if (!posterPaths.containsKey(key)) {
+                    posterEdit.putString(key, "$now|$url"); writePosters = true
+                    posterMemory[key] = url
+                    if (notePoster(key, url, bump = false)) postersChanged = true
+                }
+            }
+            meta.animation?.let { anim ->
+                if (!animPrefs.contains(key)) {
+                    val code = posterGenreCode(anim, meta.lang)
+                    animEdit.putString(key, "$now|$code"); writeAnim = true
+                    Animation.record(key, code, bump = false)
+                    animChanged = true
+                }
+            }
+            meta.titleRu?.takeIf { it.isNotBlank() }?.let { ru ->
+                if (!titlePrefs.contains(key)) {
+                    titleEdit.putString(key, "$now|$ru"); writeTitles = true
+                    if (ruTitles.put(key, ru) != ru) titlesChanged = true
+                }
+            }
+        }
+        if (writePosters) posterEdit.apply()
+        if (writeAnim) animEdit.apply()
+        if (writeTitles) titleEdit.apply()
+        if (postersChanged) posterVersion++
+        if (titlesChanged) titleVersion++
+        if (animChanged) Animation.version++
     }
 
     // A torrent of only .mka is an uploaded voice-over (/api/custom-audio): it plays inside its film, not as a tile (as on the PC).
@@ -312,21 +360,36 @@ class LibraryStore(context: Context) {
         withContext(Dispatchers.IO) { snapshotLock.withLock { runCatching { snapshotFile.delete() } } }
     }
 
+    private val libraryEtagPrefs by lazy { app.getSharedPreferences("library_etag", Context.MODE_PRIVATE) }
+
     suspend fun refresh() {
         if (loading) return
         loading = true
         status = tr("library.zagruzka_torrentov_i_faylov"); statusKind = StatusKind.Info
         try {
-            val json = Api.get("/api/library")
+            val knownEtag = if (items.isNotEmpty()) libraryEtagPrefs.getString("etag", null) else null
+            val res = Api.getConditional("/api/library", knownEtag)
+            if (res.notModified) {
+                loadedOnce = true
+                lastRefreshAt = System.currentTimeMillis()
+                status = ""
+                statusKind = StatusKind.Ok
+                return
+            }
+            val json = res.json
             val list = withContext(Dispatchers.Default) { parseLibrary(json) }
             publish(list)
             cleanUp(items) // what films that left the library left behind (posters, progress, reserve…)
             prunePosters() // once per start: pictures not shown for 7 days
             loadedOnce = true
             lastRefreshAt = System.currentTimeMillis()
+            val stale = json.optBoolean("stale")
+            libraryEtagPrefs.edit().apply {
+                if (stale || res.etag.isNullOrBlank()) remove("etag") else putString("etag", res.etag)
+            }.apply()
             withContext(Dispatchers.IO) { snapshotLock.withLock { runCatching { snapshotFile.writeText(json.toString()) } } }
-            status = if (json.optBoolean("stale")) tr("library.pokazana_sohranennaya_kopiya_o") else ""
-            statusKind = if (json.optBoolean("stale")) StatusKind.Info else StatusKind.Ok
+            status = if (stale) tr("library.pokazana_sohranennaya_kopiya_o") else ""
+            statusKind = if (stale) StatusKind.Info else StatusKind.Ok
         } catch (e: Exception) {
             if (e is Api.HttpError && e.code == 401) authenticated = false
             status = Api.describe(e); statusKind = StatusKind.Error
@@ -728,29 +791,45 @@ class LibraryStore(context: Context) {
         if (pending.isEmpty()) return
         // Give visible tiles and hero banners 2.5 s of uncontested posterGate / HTTP/1.1 sockets on startup
         kotlinx.coroutines.delay(2_500)
-        var asked = 0
-        for ((q, magnet) in pending) {
-            try {
-                val j = posterGate.withPermit { Api.get(posterLookupPath(q, magnet)) }
-                val key = posterCacheKey(q, magnet)
-                val url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
-                if (url != null) {
-                    posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|$url").apply()
-                    posterMemory[key] = url
+        val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
+        val bumpLock = Any()
+        var lastBumpAt = System.currentTimeMillis()
+        kotlinx.coroutines.coroutineScope {
+            repeat(minOf(4, pending.size)) {
+                launch {
+                    while (true) {
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= pending.size) break
+                        val (q, magnet) = pending[idx]
+                        try {
+                            val j = posterGate.withPermit { Api.get(posterLookupPath(q, magnet)) }
+                            val key = posterCacheKey(q, magnet)
+                            val url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
+                            if (url != null) {
+                                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|$url").apply()
+                                synchronized(posterMemory) { posterMemory[key] = url }
+                            }
+                            val pChg = url != null && notePoster(key, url, bump = false)
+                            recordAnimation(key, j, bump = false)
+                            val tChg = recordTitle(key, j, bump = false)
+                            val shouldBump = synchronized(bumpLock) {
+                                if (pChg) postersChanged = true
+                                if (tChg) titlesChanged = true
+                                val t = System.currentTimeMillis()
+                                if (t - lastBumpAt >= 2_000L) { lastBumpAt = t; true } else false
+                            }
+                            if (shouldBump) {
+                                if (postersChanged) { posterVersion++; postersChanged = false }
+                                if (titlesChanged) { titleVersion++; titlesChanged = false }
+                                Animation.version++
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
-                if (url != null && notePoster(key, url, bump = false)) postersChanged = true
-                recordAnimation(key, j, bump = false)
-                if (recordTitle(key, j, bump = false)) titlesChanged = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
             }
-            if (++asked % 5 == 0) {
-                if (postersChanged) { posterVersion++; postersChanged = false }
-                if (titlesChanged) { titleVersion++; titlesChanged = false }
-                Animation.version++
-            }
-            kotlinx.coroutines.delay(120)
         }
         if (postersChanged) posterVersion++
         if (titlesChanged) titleVersion++

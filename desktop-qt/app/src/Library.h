@@ -207,6 +207,8 @@ private:
     void setStatus(const QString &s, int kind);
     void setAuth(int a);
     void publish(const QList<Magnet> &list);
+    void publishPrepared(QList<LibraryItem> updated, QList<Magnet> voiceOvers);
+    void seedFromMeta(const QList<LibraryItem> &items);
     void restoreSnapshot();
     void checkSession(std::function<void(std::optional<bool>)> done);
     void applyProfile(const std::optional<UserProfile> &u);
@@ -245,6 +247,7 @@ private:
     QList<Magnet> m_voiceOvers;
     int m_auth = -1;
     quint64 m_sessionGeneration = 0, m_privacyGeneration = 0;
+    quint64 m_loadGeneration = 0;
     bool m_loading = false;
     bool m_refreshQueued = false;
     QString m_status;
@@ -274,7 +277,9 @@ private:
     bool m_mediaBusy = false;
     QList<QPair<qint64, QString>> m_classifyTodo;
     bool m_classifyRunning = false;
+    int m_classifyInflight = 0;
     int m_classifyDone = 0;
+    qint64 m_classifyBumpAt = 0;
     int m_quiet = 0;          // > 0 — bump() только отмечает изменение (m_quietDirty)
     bool m_quietDirty = false;
     std::shared_ptr<std::function<void()>> m_classifyStep;
@@ -286,6 +291,7 @@ private:
         QHash<qint64, QList<LibraryItem>> versions;
         QHash<qint64, qint64> roots;
     };
+    const VersionGroups &ensureVersionGroups(core::VersionGrouping grouping) const;
     mutable std::optional<VersionGroups> m_sameEditionGroups;
     mutable std::optional<VersionGroups> m_allMovieEditionGroups;
 };

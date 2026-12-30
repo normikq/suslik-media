@@ -432,7 +432,11 @@ struct VersionKey {
     std::optional<int> year;
     int quality;
     explicit VersionKey(const LibraryItem &i)
-        : item(i), seasons(itemSeasons(i)), part(itemPart(i)), year(releaseYear(i)), quality(smartQualityScore(i.m.name)) {}
+        : item(i),
+          seasons(i.cachedVersionKey.valid ? i.cachedVersionKey.seasons : itemSeasons(i)),
+          part(i.cachedVersionKey.valid ? i.cachedVersionKey.part : itemPart(i)),
+          year(i.cachedVersionKey.valid ? i.cachedVersionKey.year : releaseYear(i)),
+          quality(i.cachedVersionKey.valid ? i.cachedVersionKey.quality : smartQualityScore(i.m.name)) {}
 };
 
 /// Сезоны по порядку (спецвыпуски после, потом без сезона), часть, год, лучшее качество, больший размер. Порядок полный.
@@ -533,6 +537,12 @@ static MediaMeta parseMediaMeta(const QJsonValue &value) {
         const QString query = entry.toString().trimmed();
         if (!query.isEmpty()) meta.posterQueries << query;
     }
+    const QString poster = json.value(QLatin1String("poster")).toString().trimmed();
+    if (poster.startsWith(QLatin1String("/api/poster/img/"))) meta.poster = poster;
+    meta.titleRu = json.value(QLatin1String("title_ru")).toString().trimmed();
+    if (meta.titleRu.isEmpty()) meta.titleRu = json.value(QLatin1String("titleRu")).toString().trimmed();
+    if (const QJsonValue animV = json.value(QLatin1String("animation")); animV.isBool()) meta.animation = animV.toBool();
+    meta.lang = json.value(QLatin1String("lang")).toString().trimmed();
     return meta;
 }
 
@@ -872,6 +882,8 @@ std::optional<Season> watchedSeason(const LibraryItem &item, const QString &path
     return std::nullopt;
 }
 
+static void fillCachedKeys(LibraryItem &item);
+
 LibraryItem LibraryItem::withAiTitle(const std::optional<AiTitle> &ai) const {
     LibraryItem out = *this;
     const auto accepted = [](const std::optional<AiTitle> &title) {
@@ -883,7 +895,41 @@ LibraryItem LibraryItem::withAiTitle(const std::optional<AiTitle> &ai) const {
     out.playable = buildPlayable(out.m);
     out.posterQueries = posterQueriesOf(out.m, out.baseTitle, out.playable);
     out.searchText = searchTextOf(out.m);
+    fillCachedKeys(out);
     return out;
+}
+
+static void fillCachedKeys(LibraryItem &item) {
+    item.groupKind = item.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s");
+    QString ed;
+    if (!item.m.meta.edition.isEmpty()) {
+        if (item.m.meta.edition != QLatin1String("default")) ed = item.m.meta.edition;
+    } else if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
+        const QString &e = *ai->edition;
+        if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
+            e == QLatin1String("unrated") || e == QLatin1String("remastered"))
+            ed = e;
+    }
+    if (ed.isEmpty() && item.m.meta.edition.isEmpty()) ed = parseEdition(item.m.name);
+    item.groupEdKey = ed.isEmpty() ? QString() : (QLatin1Char('|') + ed);
+    if (isBlank(item.baseTitle)) {
+        item.groupFallbackKey.clear();
+    } else if (item.groupKind == QLatin1String("m")) {
+        QString year;
+        if (item.m.meta.year) year = QString::number(*item.m.meta.year);
+        else if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->year) year = QString::number(*ai->year);
+        else if (const auto y = YEAR_IN_NAME.match(item.m.name); y.hasMatch()) year = y.captured(0);
+        item.groupFallbackKey = QStringLiteral("m|") + titleKey(item.baseTitle) + QLatin1Char('|') + year;
+    } else {
+        item.groupFallbackKey = QStringLiteral("s|") + titleKey(item.baseTitle);
+    }
+    item.cachedVersionKey = CachedVersionKey{
+        itemSeasons(item),
+        itemPart(item),
+        releaseYear(item),
+        smartQualityScore(item.m.name),
+        true
+    };
 }
 
 QList<LibraryItem> prepareItems(const QList<Magnet> &list) {
@@ -892,7 +938,9 @@ QList<LibraryItem> prepareItems(const QList<Magnet> &list) {
     for (const Magnet &m : list) {
         const QString base = titleOf(m);
         const Playable playable = buildPlayable(m);
-        out << LibraryItem{m, playable, base, posterQueriesOf(m, base, playable), searchTextOf(m)};
+        LibraryItem item{m, playable, base, posterQueriesOf(m, base, playable), searchTextOf(m)};
+        fillCachedKeys(item);
+        out << std::move(item);
     }
     return out;
 }
@@ -989,6 +1037,41 @@ std::optional<int> releaseYear(const LibraryItem &item) {
     return std::nullopt;
 }
 
+static inline bool isAsciiDigit(QChar c) { return c >= QLatin1Char('0') && c <= QLatin1Char('9'); }
+static inline bool isRomanChar(QChar c) {
+    return c == QLatin1Char('i') || c == QLatin1Char('I') ||
+           c == QLatin1Char('v') || c == QLatin1Char('V') ||
+           c == QLatin1Char('x') || c == QLatin1Char('X');
+}
+
+static std::optional<int> partAfterBase(const QString &text, const QString &baseTitle) {
+    const qsizetype baseLen = baseTitle.size();
+    const qsizetype textLen = text.size();
+    qsizetype from = 0;
+    while (from <= textLen - baseLen) {
+        const qsizetype idx = text.indexOf(baseTitle, from, Qt::CaseInsensitive);
+        if (idx < 0) return std::nullopt;
+        from = idx + 1;
+        if (idx > 0 && text[idx - 1].isLetterOrNumber()) continue;
+        qsizetype i = idx + baseLen;
+        if (i >= textLen || !text[i].isSpace()) continue;
+        while (i < textLen && text[i].isSpace()) ++i;
+        if (i >= textLen) return std::nullopt;
+        const QChar c = text[i];
+        qsizetype end = i;
+        if (isAsciiDigit(c)) {
+            while (end < textLen && end - i < 2 && isAsciiDigit(text[end])) ++end;
+        } else if (isRomanChar(c)) {
+            while (end < textLen && end - i < 4 && isRomanChar(text[end])) ++end;
+        } else {
+            continue;
+        }
+        if (end < textLen && text[end].isLetterOrNumber()) continue;
+        if (auto n = numberOrRoman(text.mid(i, end - i))) return n;
+    }
+    return std::nullopt;
+}
+
 std::optional<int> itemPart(const LibraryItem &item) {
     const QString &text = item.m.name;
     if (const auto m = PART_EXPLICIT.match(text); m.hasMatch())
@@ -999,9 +1082,7 @@ std::optional<int> itemPart(const LibraryItem &item) {
         if (ok) return n;
     }
     if (!isBlank(item.baseTitle)) {
-        const RE afterBase = rx(NB + RE::escape(item.baseTitle) + QStringLiteral(R"(\s+(\d{1,2}|[IVX]{1,4}))") + NA, true);
-        if (const auto m = afterBase.match(text); m.hasMatch())
-            if (auto n = numberOrRoman(m.captured(1))) return n;
+        if (auto n = partAfterBase(text, item.baseTitle)) return n;
     }
     return std::nullopt;
 }
@@ -1173,24 +1254,33 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
     for (const LibraryItem &it : list) {
         const QString &base = it.baseTitle;
         if (it.playable.isNone() || !it.m.ready() || isBlank(base)) { shown << it; continue; }
-        const QString kind = it.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s");
-        QString ed;
-        if (grouping == VersionGrouping::SameEdition || !it.playable.isMovie()) {
-            if (!it.m.meta.edition.isEmpty()) {
-                if (it.m.meta.edition != QLatin1String("default")) ed = it.m.meta.edition;
-            } else if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
-                const QString &e = *ai->edition;
-                if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
-                    e == QLatin1String("unrated") || e == QLatin1String("remastered"))
-                    ed = e;
+        const QString kind = it.groupKind.isEmpty()
+                                 ? (it.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s"))
+                                 : it.groupKind;
+        QString edKey;
+        if (grouping != VersionGrouping::AllMovieEditions || !it.playable.isMovie()) {
+            if (!it.groupKind.isEmpty()) {
+                edKey = it.groupEdKey;
+            } else {
+                QString ed;
+                if (!it.m.meta.edition.isEmpty()) {
+                    if (it.m.meta.edition != QLatin1String("default")) ed = it.m.meta.edition;
+                } else if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->edition && !ai->edition->isEmpty()) {
+                    const QString &e = *ai->edition;
+                    if (e == QLatin1String("theatrical") || e == QLatin1String("extended") || e == QLatin1String("directors_cut") ||
+                        e == QLatin1String("unrated") || e == QLatin1String("remastered"))
+                        ed = e;
+                }
+                if (ed.isEmpty() && it.m.meta.edition.isEmpty()) ed = parseEdition(it.m.name);
+                edKey = ed.isEmpty() ? QString() : (QLatin1Char('|') + ed);
             }
-            if (ed.isEmpty() && it.m.meta.edition.isEmpty()) ed = parseEdition(it.m.name);
         }
-        const QString edKey = ed.isEmpty() ? QString() : (QLatin1Char('|') + ed);
         QStringList keys;
         if (posterOf)
             if (auto p = posterOf(it)) keys << kind + QStringLiteral("|poster|") + *p + edKey;
-        if (kind == QLatin1String("m")) {
+        if (!it.groupFallbackKey.isEmpty()) {
+            keys << it.groupFallbackKey + edKey;
+        } else if (kind == QLatin1String("m")) {
             QString year;
             if (it.m.meta.year) year = QString::number(*it.m.meta.year);
             else if (const AiTitle *ai = it.m.acceptedAi(); ai && ai->year) year = QString::number(*ai->year);

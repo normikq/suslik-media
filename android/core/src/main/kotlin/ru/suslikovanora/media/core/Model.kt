@@ -10,7 +10,11 @@ data class MediaMeta(
     val kind: String?,
     val edition: String?,
     val source: String?,
-    val posterQueries: List<String>
+    val posterQueries: List<String>,
+    val poster: String? = null,
+    val titleRu: String? = null,
+    val animation: Boolean? = null,
+    val lang: String? = null
 ) {
     val authoritative get() = source == "ai" || source == "tmdb"
 }
@@ -25,7 +29,11 @@ private fun parseMediaMeta(json: JSONObject?): MediaMeta? {
         kind = text("kind"), edition = text("edition"), source = text("source"),
         posterQueries = if (queries == null) emptyList() else (0 until queries.length()).mapNotNull {
             (queries.opt(it) as? String)?.takeIf(String::isNotBlank)
-        }
+        },
+        poster = text("poster")?.takeIf { it.startsWith("/api/poster/img/") },
+        titleRu = text("title_ru") ?: text("titleRu"),
+        animation = if (json.has("animation") && !json.isNull("animation")) json.optBoolean("animation") else null,
+        lang = text("lang")
     )
 }
 
@@ -798,13 +806,44 @@ private fun parseRoman(s: String): Int? = when (s.uppercase(Locale.ROOT)) {
  * Explicit part or film number: «Part 2», «Часть 3», «2-я часть», or a number / Roman numeral right after the title
  * («Rocky IV», «Тачки 2»). A Roman numeral elsewhere in the name is not a part: «X-Men» is not part 10.
  */
+private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
+private fun isRomanChar(c: Char): Boolean = c == 'i' || c == 'I' || c == 'v' || c == 'V' || c == 'x' || c == 'X'
+
+private fun partAfterBase(text: String, baseTitle: String): Int? {
+    val baseLen = baseTitle.length
+    val textLen = text.length
+    var from = 0
+    while (from <= textLen - baseLen) {
+        val idx = text.indexOf(baseTitle, startIndex = from, ignoreCase = true)
+        if (idx < 0) return null
+        from = idx + 1
+        if (idx > 0 && text[idx - 1].isLetterOrDigit()) continue
+        var i = idx + baseLen
+        if (i >= textLen || !text[i].isWhitespace()) continue
+        while (i < textLen && text[i].isWhitespace()) i++
+        if (i >= textLen) return null
+        val c = text[i]
+        var end = i
+        if (isAsciiDigit(c)) {
+            while (end < textLen && end - i < 2 && isAsciiDigit(text[end])) end++
+        } else if (isRomanChar(c)) {
+            while (end < textLen && end - i < 4 && isRomanChar(text[end])) end++
+        } else {
+            continue
+        }
+        if (end < textLen && text[end].isLetterOrDigit()) continue
+        val raw = text.substring(i, end)
+        (raw.toIntOrNull() ?: parseRoman(raw))?.let { return it }
+    }
+    return null
+}
+
 fun itemPart(item: LibraryItem): Int? {
     val text = item.m.name
     PART_EXPLICIT.find(text)?.groupValues?.get(1)?.let { raw -> (raw.toIntOrNull() ?: parseRoman(raw))?.let { return it } }
     PART_ORDINAL.find(text)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
     if (item.baseTitle.isNotBlank()) {
-        val afterBase = Regex(NB + Regex.escape(item.baseTitle) + """\s+(\d{1,2}|[IVX]{1,4})""" + NA, IC).find(text)
-        afterBase?.groupValues?.get(1)?.let { raw -> (raw.toIntOrNull() ?: parseRoman(raw))?.let { return it } }
+        partAfterBase(text, item.baseTitle)?.let { return it }
     }
     return null
 }

@@ -1,6 +1,8 @@
 // Перенос android/core/src/test/.../ModelTest.kt.
 #include "TestUtil.h"
 #include "suslik/core/PosterGenre.h"
+#include <QElapsedTimer>
+#include <QJsonArray>
 
 using namespace suslik::core;
 using namespace testutil;
@@ -695,6 +697,106 @@ private slots:
         QCOMPARE(smartQualityScore(S("Film.1080p.BluRay.dts.x264.mkv")), 335);
         QCOMPARE(smartQualityScore(S("Atmosphere.2020.720p.WEB.mkv")), 210);
         QCOMPARE(smartQualityScore(S("Film.1920x1080.HDRip.mkv")), 300);
+    }
+
+    void itemPartEdgeCases() {
+        auto itemWithBase = [](const QString &name, const QString &base) {
+            LibraryItem it = prepareItems({magnet(1, name, S("Ready"), 4, 1000, 1000, {MFile{0, name + S(".mkv"), name + S(".mkv"), false, 1000, S("https://host/1")}})}).first();
+            it.baseTitle = base;
+            return it;
+        };
+        QCOMPARE(itemPart(itemWithBase(S("Rocky IV (1985) 1080p"), S("Rocky"))), std::optional<int>(4));
+        QCOMPARE(itemPart(itemWithBase(S("Тачки 2 / Cars 2 (2011) BDRip"), S("Тачки"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("Тачки 2 / Cars 2 (2011) BDRip"), S("Cars"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("X-Men Days of Future Past (2014)"), S("X-Men"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("X-Men 3 (2006)"), S("X-Men"))), std::optional<int>(3));
+        QCOMPARE(itemPart(itemWithBase(S("Dune Part 2 (2024)"), S("Dune"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("Фильм Часть 3 (2020)"), S("Фильм"))), std::optional<int>(3));
+        QCOMPARE(itemPart(itemWithBase(S("Фильм 2-я часть (2020)"), S("Фильм"))), std::optional<int>(2));
+        // Parentheses & regex special chars in baseTitle
+        QCOMPARE(itemPart(itemWithBase(S("Foo (Bar) 2 1080p"), S("Foo (Bar)"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("A+B [C] IV 1080p"), S("A+B [C]"))), std::optional<int>(4));
+        QCOMPARE(itemPart(itemWithBase(S("Test.Title 2 WEB-DL"), S("Test.Title"))), std::optional<int>(2));
+        // Boundary checks
+        QCOMPARE(itemPart(itemWithBase(S("MyRocky IV (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("Rocky 123 (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("Rocky IVX (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("Rocky IIa (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("MyRocky Rocky 2 (1979)"), S("Rocky"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("rocky iv 1080p"), S("Rocky"))), std::optional<int>(4));
+        QCOMPARE(itemPart(itemWithBase(S("Rocky"), S("Rocky"))), std::nullopt);
+    }
+
+    void parseLibraryCachedMetaFields() {
+        QJsonObject meta;
+        meta.insert(S("title"), S("Унесённые призраками"));
+        meta.insert(S("title_ru"), S("Унесённые призраками"));
+        meta.insert(S("original"), S("Spirited Away"));
+        meta.insert(S("year"), 2001);
+        meta.insert(S("kind"), S("movie"));
+        meta.insert(S("source"), S("tmdb"));
+        meta.insert(S("poster"), S("/api/poster/img/w500/spirited.jpg"));
+        meta.insert(S("animation"), true);
+        meta.insert(S("lang"), S("ja"));
+        QJsonObject m;
+        m.insert(S("id"), 42);
+        m.insert(S("name"), S("Spirited.Away.2001.1080p"));
+        m.insert(S("status"), S("Ready"));
+        m.insert(S("statusCode"), 4);
+        m.insert(S("meta"), meta);
+        QJsonObject root;
+        root.insert(S("magnets"), QJsonArray{m});
+        const QList<Magnet> parsed = parseLibrary(root);
+        QCOMPARE(parsed.size(), 1);
+        QCOMPARE(parsed[0].meta.poster, S("/api/poster/img/w500/spirited.jpg"));
+        QCOMPARE(parsed[0].meta.titleRu, S("Унесённые призраками"));
+        QCOMPARE(parsed[0].meta.animation, std::optional<bool>(true));
+        QCOMPARE(parsed[0].meta.lang, S("ja"));
+    }
+
+    void benchmark500Releases() {
+        QList<Magnet> list;
+        list.reserve(500);
+        for (int i = 1; i <= 500; ++i) {
+            const int film = i % 100;
+            const int year = 2000 + (film % 25);
+            const char *res = (i % 5 == 0) ? "2160p REMUX" : (i % 5 == 1) ? "1080p BluRay" : (i % 5 == 2) ? "1080p WEB-DL" : (i % 5 == 3) ? "720p" : "480p";
+            const QString name = QStringLiteral("Film %1 (%2) %3").arg(film).arg(year).arg(QLatin1String(res));
+            const qint64 sz = qint64(i % 5 + 1) * 5000000000LL;
+            list << magnet(i, name, S("Ready"), 4, sz, sz, {MFile{0, name + S(".mkv"), name + S(".mkv"), false, sz, S("https://host/%1").arg(i)}});
+        }
+        QElapsedTimer timer;
+        timer.start();
+        const QList<LibraryItem> prepared = prepareItems(list);
+        const qint64 t1 = timer.nsecsElapsed();
+        const auto [shown, versions] = groupVersions(prepared, {}, VersionGrouping::AllMovieEditions);
+        const qint64 t2 = timer.nsecsElapsed();
+        int sortedCount = 0;
+        for (auto it = versions.constBegin(); it != versions.constEnd(); ++it)
+            sortedCount += int(sortVersions(it.value()).size());
+        const qint64 t3 = timer.nsecsElapsed();
+        qInfo("Desktop Core 500 releases: prepare=%.2fms group=%.2fms sort=%.2fms total=%.2fms (shown=%lld groups=%lld sorted=%d)",
+              t1 / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, t3 / 1e6,
+              qlonglong(shown.size()), qlonglong(versions.size()), sortedCount);
+        QCOMPARE(shown.size(), 100);
+        // Verify single-pass category grouping equivalence with per-category grouping
+        auto catOf = [](const LibraryItem &it) { return it.playable.isMovie() ? 1 : 2; };
+        QList<LibraryItem> byCat[3];
+        for (const auto &it : prepared) byCat[catOf(it)] << it;
+        int oldCounts[3] = {};
+        for (int k = 1; k < 3; ++k) oldCounts[k] = int(groupVersions(byCat[k], {}, VersionGrouping::AllMovieEditions).first.size());
+        QHash<qint64, qint64> roots;
+        for (auto it = versions.constBegin(); it != versions.constEnd(); ++it)
+            for (const auto &ver : it.value()) roots.insert(ver.m.id, it.key());
+        QSet<qint64> seen[3];
+        int newCounts[3] = {};
+        for (const auto &it : prepared) {
+            const int c = catOf(it);
+            const qint64 r = roots.value(it.m.id, it.m.id);
+            if (!seen[c].contains(r)) { seen[c].insert(r); ++newCounts[c]; }
+        }
+        QCOMPARE(newCounts[1], oldCounts[1]);
+        QCOMPARE(newCounts[2], oldCounts[2]);
     }
 };
 

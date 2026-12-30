@@ -174,13 +174,14 @@ class MainActivity : ComponentActivity() {
             // Если есть сохранённый снимок — не ждём checkSession() последовательно: сессия и медиатека идут параллельно
             // (если сессия протухла, /api/library вернёт 401 и откроет экран входа).
             val hasSnapshot = store.magnets.isNotEmpty()
+            val startRefreshNow = hasSnapshot || ru.suslikovanora.media.net.Api.hasSavedCredentials()
             val sessionJob = async { store.checkSession() }
-            if (hasSnapshot) launch { store.refresh() }
+            if (startRefreshNow) launch { store.refresh() }
             val ok = sessionJob.await()
             // New version on the own server? Asked at every start, alongside the library load (offline: quietly nothing).
             if (ok == true) launch { update = Updater.check(this@MainActivity) }
             if (ok == true) add.resume()
-            if (!hasSnapshot && ok == true) store.refresh()
+            if (!startRefreshNow && ok == true) store.refresh()
         }
         // Dolby Vision / HDR / DTS marks (the server looks into the files) and the TV banners' pictures: once the library is there
         // (also when it arrives later: first start without a snapshot, sign-in after the start)

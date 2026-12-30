@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -168,13 +169,33 @@ fun itemCategory(item: LibraryItem): Category = when {
     else -> Category.Other
 }
 
-@Composable
-internal fun groupedCategoryCounts(store: LibraryStore, mine: Boolean): Map<Category, Int> =
-    remember(store.items, mine, Animation.version, store.posterVersion) {
-        store.items.filter { it.m.ready && (!mine || it.m.mine) }.groupBy(::itemCategory).mapValues { (_, releases) ->
-            groupVersions(releases, VersionGrouping.AllMovieEditions, store::posterPathOf).first.size
+private fun computeCategoryCounts(items: List<LibraryItem>, mine: Boolean, store: LibraryStore): Map<Category, Int> {
+    val (_, versionsMap) = groupVersions(items, VersionGrouping.AllMovieEditions, store::posterPathOf)
+    val rootOf = HashMap<Long, Long>(versionsMap.size * 2)
+    for ((rootId, group) in versionsMap) for (v in group) rootOf[v.m.id] = rootId
+    val seen = HashMap<Category, HashSet<Long>>()
+    val counts = HashMap<Category, Int>()
+    for (item in items) {
+        if (!item.m.ready || (mine && !item.m.mine)) continue
+        val cat = itemCategory(item)
+        val root = rootOf[item.m.id] ?: item.m.id
+        if (seen.getOrPut(cat) { HashSet() }.add(root)) {
+            counts[cat] = (counts[cat] ?: 0) + 1
         }
     }
+    return counts
+}
+
+@Composable
+internal fun groupedCategoryCounts(store: LibraryStore, mine: Boolean): Map<Category, Int> {
+    val state by produceState(
+        initialValue = emptyMap<Category, Int>(),
+        store.items, mine, Animation.version, store.posterVersion
+    ) {
+        value = withContext(Dispatchers.Default) { computeCategoryCounts(store.items, mine, store) }
+    }
+    return state
+}
 
 fun itemTypeLabel(item: LibraryItem): String {
     val films = collectionFilms(item)
@@ -385,21 +406,48 @@ fun LibraryScreen(
     val category = LibraryNav.of(mineOnly)
     val tv = Tv.isTv(LocalContext.current)
     val all = store.items
-    val source = remember(all, mineOnly) { all.filter { it.m.ready && (!mineOnly || it.m.mine) } }
-    val filtered = remember(source, query, category, Animation.version, store.titleVersion) {
-        val q = query.trim()
-        // the Russian title from TMDB and translit are searched too: «дюна» finds «Dune.2021.2160p», «завод» finds «Zavod_2018»
-        var list = if (q.isEmpty()) source else source.filter { matchesLibrarySearch(it, store.titleOf(it), q) }
-        if (category != Category.All) {
-            list = list.filter { itemCategory(it) == category }
+    data class LibraryView(
+        val shown: List<LibraryItem> = emptyList(),
+        val versionsOf: Map<Long, List<LibraryItem>> = emptyMap(),
+        val counts: Map<Category, Int> = emptyMap()
+    )
+    val viewState by produceState(
+        initialValue = LibraryView(),
+        all, mineOnly, query, category, Animation.version, store.titleVersion, store.posterVersion, tv
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val q = query.trim()
+            val ready = all.filter { it.m.ready && (!mineOnly || it.m.mine) }
+            val titles = ready.associate { it.m.id to store.titleOf(it).lowercase(Locale.ROOT) }
+            val sortedReady = ready.sortedWith(compareByDescending<LibraryItem> { it.m.favorite }.thenBy { titles[it.m.id] })
+            val (allShown, allVersions) = groupVersions(sortedReady, VersionGrouping.AllMovieEditions, store::posterPathOf)
+            val counts = if (tv) emptyMap() else run {
+                val rootOf = HashMap<Long, Long>(allVersions.size * 2)
+                for ((rootId, group) in allVersions) for (v in group) rootOf[v.m.id] = rootId
+                val seen = HashMap<Category, HashSet<Long>>()
+                val out = HashMap<Category, Int>()
+                for (item in sortedReady) {
+                    val cat = itemCategory(item)
+                    val root = rootOf[item.m.id] ?: item.m.id
+                    if (seen.getOrPut(cat) { HashSet() }.add(root)) {
+                        out[cat] = (out[cat] ?: 0) + 1
+                    }
+                }
+                out
+            }
+            val (shownList, versionsMap) = if (q.isEmpty() && category == Category.All) {
+                allShown to allVersions
+            } else {
+                var list = if (q.isEmpty()) sortedReady else sortedReady.filter { matchesLibrarySearch(it, store.titleOf(it), q) }
+                if (category != Category.All) list = list.filter { itemCategory(it) == category }
+                groupVersions(list, VersionGrouping.AllMovieEditions, store::posterPathOf)
+            }
+            LibraryView(shownList, versionsMap, counts)
         }
-        val titles = list.associate { it.m.id to store.titleOf(it).lowercase(Locale.ROOT) }
-        list.sortedWith(compareByDescending<LibraryItem> { it.m.favorite }.thenBy { titles[it.m.id] })
     }
-    val (shown, versionsOf) = remember(filtered, store.posterVersion) {
-        groupVersions(filtered, VersionGrouping.AllMovieEditions, store::posterPathOf)
-    }
-    val counts = if (tv) emptyMap() else groupedCategoryCounts(store, mineOnly)
+    val shown = viewState.shown
+    val versionsOf = viewState.versionsOf
+    val counts = viewState.counts
 
     // A page is 3 rows of posters on a TV and 5 on a phone: as many in a row as the screen fits (the grid's own rule:
     // 152 dp posters, 12 dp apart, 16 dp margins). A new search or category starts from the first page.
@@ -415,7 +463,7 @@ fun LibraryScreen(
     // Worked out here, not inside the grid's item: the item forgets it whenever it scrolls off the screen, and every
     // return read the progress of every file of the library again — scrolling stuttered while the row was there.
     val showContinue = query.isBlank() && category == Category.All && !mineOnly
-    val continueAll = remember(all, store.watchVersion, store.posterVersion, showContinue) {
+    val continueAll = remember(all, store.watchVersion, showContinue) {
         if (showContinue) continueEntries(all, store) else emptyList()
     }
 

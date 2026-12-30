@@ -20,6 +20,10 @@ struct MediaMeta {
     QString edition;
     QString source;
     QStringList posterQueries;
+    QString poster;
+    QString titleRu;
+    std::optional<bool> animation;
+    QString lang;
     bool authoritative() const { return source == QLatin1String("ai") || source == QLatin1String("tmdb"); }
     bool operator==(const MediaMeta &) const = default;
 };
@@ -134,6 +138,15 @@ struct Playable {
     bool operator==(const Playable &) const = default;
 };
 
+struct CachedVersionKey {
+    std::optional<std::pair<int, int>> seasons;
+    std::optional<int> part;
+    std::optional<int> year;
+    int quality = 0;
+    bool valid = false;
+    bool operator==(const CachedVersionKey &) const = default;
+};
+
 /// Всё, что нужно плитке: считается один раз на загрузку медиатеки.
 struct LibraryItem {
     Magnet m;
@@ -141,9 +154,17 @@ struct LibraryItem {
     QString baseTitle;
     QStringList posterQueries;
     QString searchText;
+    // Предвычисленные ключи группировки и сортировки (заполняются в prepareItems / withAiTitle).
+    QString groupKind;
+    QString groupEdKey;
+    QString groupFallbackKey;
+    CachedVersionKey cachedVersionKey;
     /// То же с изменённым ответом ИИ: название и запросы постера следуют за ним.
     LibraryItem withAiTitle(const std::optional<AiTitle> &ai) const;
-    bool operator==(const LibraryItem &) const = default;
+    bool operator==(const LibraryItem &other) const {
+        return m == other.m && playable == other.playable && baseTitle == other.baseTitle &&
+               posterQueries == other.posterQueries && searchText == other.searchText;
+    }
 };
 
 /// Сезон, который называет раздача, если она называет ровно один.

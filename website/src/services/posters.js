@@ -424,6 +424,23 @@ function collectionResultKey(queries) {
   return JSON.stringify(queries.map(name => lookupKey(name, "movie", true)));
 }
 
+function cachedPoster(queries, type = null) {
+  const now = Date.now();
+  const list = Array.isArray(queries) ? queries : [queries];
+  for (const raw of list) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const keys = [lookupKey(raw, type, false)];
+    if (type) keys.push(lookupKey(raw, null, false));
+    for (const key of keys) {
+      const entry = posterLookupCache.get(key);
+      if (entry?.body && now - Number(entry.at || 0) < lookupTtl(entry) && (entry.ref || entry.body.poster)) {
+        return entry.body;
+      }
+    }
+  }
+  return null;
+}
+
 function cachedCollectionPart(query, parsed) {
   return cachedCollectionQueries(collectionQueries(query, parsed))?.body ?? null;
 }
@@ -784,9 +801,16 @@ async function fetchAvatarImage(userId, avatarUrl) {
   return { file: cached, contentType };
 }
 
+/** Ссылка для TheIntroDB из того же поиска и кэша, что у постеров. */
+async function tmdbRef(query, type) {
+  return (await searchBase(query, type)).ref || null;
+}
+
 module.exports = {
   POSTER_SIZES,
   searchPoster,
+  tmdbRef,
+  cachedPoster,
   cachedCollectionPart,
   getPosterImagePath,
   fetchPosterImage,
