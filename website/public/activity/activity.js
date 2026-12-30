@@ -539,11 +539,25 @@
   function keyOf(it, entry) { return model.watchKey(it.m.id, entry.file); }
 
   var collectionParts = new Map(), partQueue = [], partRequests = 0, partRender = 0;
+  async function fetchCollectionPart(part) {
+    var match = null, error = null;
+    for (var query of part.queries) {
+      try {
+        var data = await api('api/poster?part=1&q=' + encodeURIComponent(query)
+          + (part.magnetId ? '&magnetId=' + part.magnetId : ''));
+        if (data.poster) return data;
+        if (!match && (data.type || data.title || data.title_ru || data.original || data.year || data.runtime)) match = data;
+      } catch (e) {
+        error = e;
+      }
+    }
+    if (!match && error) throw error;
+    return match;
+  }
   function loadCollectionParts() {
     partQueue.splice(0, 3 - partRequests).forEach(function (part) {
       partRequests++;
-      api('api/poster?part=1&q=' + encodeURIComponent(part.name)
-        + (part.magnetId ? '&magnetId=' + part.magnetId : '')).then(function (data) {
+      fetchCollectionPart(part).then(function (data) {
         part.data = data;
         if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
       }).catch(function () {
@@ -557,10 +571,12 @@
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
     var aiQueries = entry.file.meta && entry.file.meta.source === 'ai' && entry.file.meta.posterQueries;
-    var name = aiQueries && aiQueries[0] || entry.file.name || model.basename(entry.file.path);
-    var key = it.m.id + '|' + name.toLowerCase();
+    var hasAiQueries = aiQueries && aiQueries.length > 0;
+    var queries = hasAiQueries ? aiQueries : [entry.file.name || model.basename(entry.file.path)];
+    var magnetId = hasAiQueries ? null : it.m.id;
+    var key = JSON.stringify([it.m.id, magnetId, queries.map(function (query) { return query.toLowerCase(); })]);
     if (!collectionParts.has(key)) {
-      var part = { key: key, name: name, magnetId: aiQueries && aiQueries.length ? null : it.m.id, data: null };
+      var part = { key: key, queries: queries, magnetId: magnetId, data: null };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();

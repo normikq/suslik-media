@@ -1567,7 +1567,10 @@ test("Activity: вкладка «Мои загрузки» отображает 
   let releaseStalePoll;
   const collection = {
     id: 303, name: "Dune Collection", statusCode: 4, files: [
-      { name: "Dune.1984.mkv", path: "Dune.1984.mkv", size: 2_000_000_000 },
+      {
+        name: "Dune.1984.mkv", path: "Dune.1984.mkv", size: 2_000_000_000,
+        meta: { title: "Дюна", source: "ai", posterQueries: ["Dune (1984)", "Дюна (1984)"] }
+      },
       { name: "Dune.2021.mkv", path: "Dune.2021.mkv", size: 2_000_000_000 }
     ]
   };
@@ -1624,7 +1627,11 @@ test("Activity: вкладка «Мои загрузки» отображает 
       return { ok: true, status: 200, json: async () => ({ id: 202, ready: false }) };
     }
     if (u.includes("/rutracker/search")) return { ok: true, status: 200, json: async () => ({ ok: false, error: "no pc" }) };
-    if (u.startsWith("api/poster?")) return { ok: true, status: 200, json: async () => ({ poster: null }) };
+    if (u.startsWith("api/poster?")) {
+      const q = new URL(u, "http://localhost").searchParams.get("q");
+      const data = q === "Дюна (1984)" ? { poster: "/api/poster/img/w500/dune.jpg", year: "1984" } : { poster: null };
+      return { ok: true, status: 200, json: async () => data };
+    }
     return { ok: true, status: 200, json: async () => ({}) };
   };
 
@@ -1677,11 +1684,11 @@ test("Activity: вкладка «Мои загрузки» отображает 
   }
   const dlTab = appEl.querySelector('[data-section="downloads"]');
   assert.ok(dlTab, "вкладка «Мои загрузки» должна быть в навигации");
-  assert.ok(calls.some(c => {
-    const url = new URL(c.url, "http://localhost");
-    return url.pathname === "/api/poster" && url.searchParams.get("part") === "1"
-      && url.searchParams.get("q") === "Dune.1984.mkv" && url.searchParams.get("magnetId") === "303";
-  }), "запрос постера части должен передавать ID раздачи");
+  const partLookups = calls.map(c => new URL(c.url, "http://localhost"))
+    .filter(url => url.pathname === "/api/poster" && url.searchParams.get("part") === "1");
+  assert.deepEqual(partLookups.map(url => [url.searchParams.get("q"), url.searchParams.get("magnetId")]), [
+    ["Dune (1984)", null], ["Дюна (1984)", null]
+  ]);
 
   dlTab.click();
   assert.equal(typeof activePoll, "function");

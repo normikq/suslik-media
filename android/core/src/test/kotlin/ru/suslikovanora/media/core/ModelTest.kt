@@ -885,4 +885,17 @@ class ModelTest {
         assertEquals("Властелин колец: Братство Кольца", collectionFileTitle(lotrMagnet, lotrTmdbFile, "Властелин колец"))
         assertEquals(listOf("Властелин колец: Братство Кольца (2001)", "Властелин колец: Братство Кольца"), collectionFilePosterQueries(lotrMagnet, lotrTmdbFile, "Властелин колец"))
     }
+
+    @Test
+    fun collectionFilmUsesAiPosterQueriesOrFallsBackToTitleAndYear() {
+        val aiQueries = listOf("Spider-Man 2 (2004)", "Человек-паук 2.1 (2004)")
+        val meta = MediaMeta("Человек-паук 2.1", "Spider-Man 2", 2004, null, "extended", "ai", aiQueries)
+        val file = MFile(0, "part.mkv", "part.mkv", false, 2_000_000_000L, null, meta = meta)
+        val collection = Magnet(1L, "Spider-Man Collection", "Ready", 4, 0L, 0L, listOf(file), false)
+        assertEquals(aiQueries, collectionFilePosterQueries(collection, file))
+        assertEquals(
+            listOf("Человек-паук 2.1 (2004)", "Человек-паук 2.1"),
+            collectionFilePosterQueries(collection, file.copy(meta = meta.copy(posterQueries = emptyList())))
+        )
+    }
 }

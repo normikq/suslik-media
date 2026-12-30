@@ -465,7 +465,8 @@ async function callModel(list) {
 
 function validateFilms(films, paths) {
   const byPath = new Map();
-  for (const film of Array.isArray(films) ? films.slice(0, paths.length) : []) {
+  for (const film of Array.isArray(films) ? films : []) {
+    if (byPath.size >= paths.length) break;
     const path = Number.isInteger(film?.file) && paths[film.file - 1];
     if (!path || byPath.has(path)) continue;
     const result = validate({ ...film, kind: "movie", season: null }, path, []);
@@ -597,10 +598,8 @@ async function suggestMany(magnets, owner, now = Date.now(), { noCooldown = fals
         : { base: "", season: null, kind: null, model: config.AI_TITLE_MODEL, at: now, status: "none", by: owner, v: VERSION };
       if (r.kind === "collection") {
         const films = validateFilms(answer?.films, res.filePaths[i]);
-        if (films.length) {
-          r.films = films;
-          if (upgrade && r.status === "accepted") r.filmsPending = true;
-        }
+        if (ok || films.length) r.films = films;
+        if (films.length && upgrade && r.status === "accepted") r.filmsPending = true;
       }
       if (!ok && !upgrade) { totals.none++; console.warn(`[aititle] ${m.id}: нет ответа: ${String(res.raw).slice(0, 300)}`); }
       const batch = batchByKey.get(key) || [m];

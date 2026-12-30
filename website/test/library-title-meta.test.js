@@ -160,7 +160,8 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   const collection = withPart.data.magnets[1];
   const { files, id } = collection;
   const key = ai.keyOf(collection.name, files);
-  ai._load({ r: { [key]: { status: "accepted", base: "Джуманджи", kind: "collection", at: 1 } }, i: { [id]: key } });
+  const legacyCollection = { r: { [key]: { status: "accepted", base: "Джуманджи", kind: "collection", at: 1 } }, i: { [id]: key } };
+  ai._load(structuredClone(legacyCollection));
   assert.equal(ai.resultFor(id).stale, true);
   const parts = [
     { file: 2, base: "Джуманджи: Новый уровень", original: "Jumanji: The Next Level", year: 2019 },
@@ -184,6 +185,15 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   assert.equal(aiTitle.filmsPending, true);
   assert.equal(aiTitle.films.length, 2);
   assert.notEqual((await read()).data.magnets[1].files[1].meta.source, "ai");
+  const declined = ai.decide(collection, false);
+  assert.equal(declined.status, "accepted");
+  assert.equal(declined.filmsPending, undefined);
+  assert.equal(declined.films, undefined);
+  assert.equal(declined.stale, false);
+  for (const file of (await read()).data.magnets[1].files) assert.notEqual(file.meta?.source, "ai");
+
+  ai._load(structuredClone(legacyCollection));
+  await ai.suggest(collection, "u_2", Date.now());
   ai.decide(collection, true);
   const decided = await read();
   assert.equal(decided.data.magnets[1].files[1].meta.title, "Джуманджи: Новый уровень");
@@ -310,6 +320,13 @@ test("watch-titles collectionOf ignores BDMV, Russian extras, small clips, and n
     name: "Dekalog (Criterion Collection)",
     files: [1, 2, 3, 4, 5].map(n => ({ path: `Dekalog ${n}.mkv`, size: 2_000_000_000 }))
   }), false);
+});
+
+test("resolvePart omits an unknown original title and year from AI metadata", () => {
+  const { resolvePart } = require("../src/services/title-resolver");
+  assert.deepEqual(resolvePart("part.mkv", { base: "Фильм", original: null, year: null, edition: "default" }), {
+    title: "Фильм", edition: "default", posterQueries: ["Фильм"], source: "ai"
+  });
 });
 
 test("resolveRelease keeps Russian parsed title when TMDB has no title_ru", () => {

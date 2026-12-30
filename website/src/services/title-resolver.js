@@ -56,7 +56,7 @@ function resolvePart(path, ai) {
   if (ai) {
     const { base: title, original, year, edition } = ai;
     const posterQueries = [...new Set([original, title].filter(Boolean).map(name => withQueryYear(name, year)))];
-    return { title, original, year, edition, posterQueries, source: "ai" };
+    return { title, ...(original ? { original } : {}), ...(year ? { year } : {}), edition, posterQueries, source: "ai" };
   }
   const parsed = parseMediaName(path, { collectionPart: true });
   const cached = cachedCollectionPart(path, parsed);

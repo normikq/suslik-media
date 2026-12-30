@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <climits>
 #include <map>
+#include <tuple>
 
 // Регулярные выражения — те же, что в Model.kt. PCRE2 без UCP ведёт себя как Java здесь: \d, \s, \b — только ASCII,
 // а [\p{L}\p{N}] и регистр без учёта (в UTF-режиме) — по всему Юникоду, как Kotlin с IGNORE_CASE (UNICODE_CASE).
@@ -895,11 +896,14 @@ static void fillCachedKeys(LibraryItem &item);
 
 LibraryItem LibraryItem::withAiTitle(const std::optional<AiTitle> &ai) const {
     LibraryItem out = *this;
-    const auto accepted = [](const std::optional<AiTitle> &title) {
-        return title && title->accepted() ? title : std::nullopt;
+    const auto releaseFields = [](const AiTitle &title) {
+        return std::tie(title.base, title.original, title.year, title.kind, title.season, title.edition, title.canonicalId);
     };
-    if (accepted(m.aiTitle) != accepted(ai)) out.m.meta = {};
     out.m.aiTitle = ai;
+    const auto *previous = m.acceptedAi();
+    const auto *next = out.m.acceptedAi();
+    if (bool(previous) != bool(next) || (previous && next && releaseFields(*previous) != releaseFields(*next)))
+        out.m.meta = {};
     out.baseTitle = titleOf(out.m);
     out.playable = buildPlayable(out.m);
     out.posterQueries = posterQueriesOf(out.m, out.baseTitle, out.playable);

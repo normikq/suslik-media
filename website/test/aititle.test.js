@@ -60,6 +60,65 @@ function reset() {
   replies = [];
 }
 
+const collection = {
+  id: 501, name: "Dune Collection", files: [{ path: "Dune.1984.mkv" }, { path: "Dune.2021.mkv" }]
+};
+const collectionReply = { base: "Дюна", kind: "collection" };
+
+function loadAcceptedCollection() {
+  const key = ai.keyOf(collection.name, collection.files);
+  ai._load({ r: { [key]: { ...collectionReply, status: "accepted", at: NOW } }, i: { [collection.id]: key } });
+}
+
+for (const upgrade of [false, true]) {
+  for (const films of [[], [{ file: 0, base: "Invalid" }]]) {
+    test(`aititle: caches a collection with ${films.length ? "invalid" : "empty"} films (upgrade=${upgrade})`, async () => {
+      reset();
+      if (upgrade) loadAcceptedCollection();
+      replies.push(gemini({ ...collectionReply, films }));
+      const { aiTitle } = await ai.suggest(collection, "u_1", NOW);
+      assert.equal(aiTitle.status, upgrade ? "accepted" : "suggested");
+      assert.equal(aiTitle.stale, false);
+      assert.equal(aiTitle.filmsPending, undefined);
+      assert.equal(aiTitle.films, undefined);
+      assert.equal((await ai.suggest(collection, "u_1", NOW + 1)).cached, true);
+      assert.equal(calls.length, 1);
+    });
+  }
+}
+
+test("aititle: a missing collection answer keeps an accepted collection eligible for retry", async () => {
+  reset();
+  loadAcceptedCollection();
+  replies.push(gemini([]), gemini({ ...collectionReply, films: [] }));
+  const first = await ai.suggest(collection, "u_1", NOW);
+  assert.equal(first.aiTitle.status, "accepted");
+  assert.equal(first.aiTitle.stale, true);
+  assert.equal((await ai.suggest(collection, "u_2", NOW + 1)).aiTitle.stale, false);
+  assert.equal(calls.length, 2);
+});
+
+test("aititle: validates all film entries until each path is matched and can decline an upgrade", async () => {
+  reset();
+  loadAcceptedCollection();
+  replies.push(gemini({ ...collectionReply, films: [
+    { file: 9, base: "Invalid" }, { file: 1, base: "Дюна (1984)" },
+    { file: 1, base: "Duplicate" }, { file: 2, base: "Дюна (2021)" }
+  ] }));
+  const { aiTitle } = await ai.suggest(collection, "u_1", NOW);
+  assert.equal(aiTitle.filmsPending, true);
+  assert.deepEqual(aiTitle.films.map(film => [film.path, film.base]), [
+    ["Dune.1984.mkv", "Дюна (1984)"], ["Dune.2021.mkv", "Дюна (2021)"]
+  ]);
+  const declined = ai.decide(collection, false);
+  assert.equal(declined.status, "accepted");
+  assert.equal(declined.filmsPending, undefined);
+  assert.equal(declined.films, undefined);
+  assert.equal(declined.stale, false);
+  assert.equal((await ai.suggest(collection, "u_1", NOW + 1)).cached, true);
+  assert.equal(calls.length, 1);
+});
+
 test("aititle: season must be mentioned in the name or the paths", () => {
   assert.equal(ai.seasonMentioned(2, ["Ted.Lasso.S02E01.mkv"]), true);
   assert.equal(ai.seasonMentioned(2, ["Сериал [2 сезон]"]), true);

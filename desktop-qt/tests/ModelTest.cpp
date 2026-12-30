@@ -433,6 +433,30 @@ private slots:
         QVERIFY(!parseAiTitle(&b)->kind);
     }
 
+    void parsesCollectionFilmSuggestionsAndKeepsReleaseMetadata() {
+        const auto accepted = json(R"json({"base":"Дюна","kind":"collection","status":"accepted"})json");
+        const auto pending = json(R"json({
+            "base":"Дюна","kind":"collection","status":"accepted","filmsPending":true,
+            "films":[{"base":"Дюна","year":1984},{"base":"Дюна: Часть вторая"},{"base":""}]
+        })json");
+        Magnet collection = magnet(1, S("Dune Collection"), S("Ready"), 4, 0, 0, {});
+        collection.aiTitle = parseAiTitle(&accepted);
+        collection.meta.title = S("Дюна");
+        collection.meta.kind = S("collection");
+        collection.meta.source = S("ai");
+        const auto item = prepareItems({collection}).first();
+        const auto proposal = parseAiTitle(&pending);
+        QVERIFY(proposal);
+        QVERIFY(proposal->filmsPending);
+        QCOMPARE(proposal->filmLabels, (QStringList{S("Дюна (1984)"), S("Дюна: Часть вторая")}));
+        const auto updated = item.withAiTitle(proposal);
+        QVERIFY(updated.m.meta == item.m.meta);
+        QVERIFY(updated.m.aiTitle->filmsPending);
+        auto renamed = *proposal;
+        renamed.base = S("Новое название");
+        QVERIFY(!item.withAiTitle(renamed).m.meta.authoritative());
+    }
+
     void numbersInTitlesArePreservedForPosterSearch() {
         const QString movie = S("Blade.Runner.2049.2017.2160p.mkv");
         const QString series = S("Blade.Runner.2099");
@@ -671,6 +695,11 @@ private slots:
         QCOMPARE(collectionFileTitle(lotr, lotrTmdb, S("Властелин колец")), S("Властелин колец: Братство Кольца"));
         QCOMPARE(collectionFilePosterQueries(lotr, lotrTmdb, S("Властелин колец")),
                  (QStringList{S("Властелин колец: Братство Кольца (2001)"), S("Властелин колец: Братство Кольца")}));
+
+        MFile lotrAi = lotrTmdb;
+        lotrAi.meta.source = S("ai");
+        lotrAi.meta.posterQueries = QStringList{S("The Fellowship of the Ring (2001)"), S("Братство Кольца (2001)")};
+        QCOMPARE(collectionFilePosterQueries(lotr, lotrAi, S("Властелин колец")), lotrAi.meta.posterQueries);
 
         MFile lotr2{2, S("02. Две крепости (2002).mkv"), S("02. Две крепости (2002).mkv"), false, 2000000000LL, S("https://link2")};
         const Playable collPlayable = buildPlayable(magnet(13, S("Властелин колец: Трилогия"), S("Ready"), 4, 0, 0, {lotrTmdb, lotr2}));

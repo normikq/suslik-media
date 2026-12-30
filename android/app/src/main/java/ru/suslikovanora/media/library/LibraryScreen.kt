@@ -301,7 +301,8 @@ internal fun targetFor(item: LibraryItem, file: MFile): PlayTarget? {
                 val sides = season.filter { it.path != e.file.path }.mapNotNull { f -> f.link?.let { it to (subtitlesFor(m, f) to externalAudioFor(m, f)) } }
                     .filter { (_, v) -> v.first.isNotEmpty() || v.second.isNotEmpty() }.toMap()
                 val label = if (isColl) {
-                    val fTitle = e.title?.takeIf { it.isNotBlank() } ?: collectionFileTitle(m, e.file, baseTitle)
+                    val fTitle = e.file.meta?.takeIf { it.authoritative }?.title
+                        ?: e.title?.takeIf { it.isNotBlank() } ?: collectionFileTitle(m, e.file, baseTitle)
                     baseTitle + " • " + fTitle
                 } else {
                     episodeLabel(baseTitle, s, e)
