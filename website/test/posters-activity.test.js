@@ -36,7 +36,20 @@ axios.get = async (url, opts) => {
 // Fresh entries from older versions lack credits or the corrected TV metadata.
 const matrixKey = "part\0the matrix (1999)";
 const matrixQueries = JSON.stringify(["part\0" + "12 the matrix (1999)", matrixKey]);
+const harborKey = "part\0harbor light (2004)";
+const bayKey = "part\0lighthouse bay (2004)";
+const harbor = { title: "Harbor Light", original: "Harbor Light", year: "2004", poster: "/api/poster/img/w500/harbor.jpg" };
+const bay = { title: "Lighthouse Bay", original: "Lighthouse Bay", year: "2004", poster: "/api/poster/img/w500/bay.jpg" };
+const at = Date.now();
+const legacyDetails = (body, runtime) => ({
+  at,
+  body: { ...body, runtime, details_version: 2, cast: "Actor", country: "France", directors: "Director" }
+});
 fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
+  lookup: [
+    [harborKey, { at, body: harbor, ref: { id: 11, media_type: "movie" } }],
+    [bayKey, { at, body: bay, ref: { id: 22, media_type: "movie" } }]
+  ],
   collection: [[matrixQueries, {
     at: Date.now() - 25 * 60 * 60 * 1000,
     body: { title: "The Matrix", year: "1999", poster: "/api/poster/img/w500/matrix.jpg" },
@@ -44,6 +57,9 @@ fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JS
     matchedKey: matrixKey
   }]],
   hero: [
+    [matrixKey, legacyDetails({ title: "The Matrix", year: "1999", poster: "/api/poster/img/w500/matrix.jpg" }, 136)],
+    [harborKey + "\0details", legacyDetails(harbor, 137)],
+    [bayKey + "\0details", legacyDetails({ ...bay, poster: "/api/poster/img/w500/other-bay.jpg" }, 140)],
     ["id:tmdb:movie:42", { at: Date.now(), body: { title: "Film", genres: ["драма"], cast: null, country: null, directors: null } }],
     ["id:tmdb:tv:7", { at: Date.now(), body: { title: "Frieren", cast: "", country: "", directors: "" } }]
   ]
@@ -59,7 +75,26 @@ test("collection fallback is restored from disk without the expired primary miss
   assert.equal(result.poster, "/api/poster/img/w500/matrix.jpg");
   assert.equal(result.title, "The Matrix");
   assert.equal(result.tid, "tmdb:movie:603");
+  assert.equal(result.runtime, 136);
   assert.equal(result.lookupUnavailable, true);
+});
+
+test("collection part keeps legacy cached runtime for the verified poster when TMDB is unavailable", async t => {
+  const request = t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
+  const result = await searchPoster("Harbor Light (2004)", { collectionPart: true });
+  assert.equal(result.tid, "tmdb:movie:11");
+  assert.equal(result.poster, harbor.poster);
+  assert.equal(result.runtime, 137);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test("collection part does not reuse legacy runtime from a different poster", async t => {
+  const request = t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
+  const result = await searchPoster("Lighthouse Bay (2004)", { collectionPart: true });
+  assert.equal(result.tid, "tmdb:movie:22");
+  assert.equal(result.poster, bay.poster);
+  assert.equal(result.runtime, undefined);
+  assert.equal(request.mock.callCount(), 1);
 });
 
 test("карточка по TMDB ID содержит длительность, страну, актёров и режиссёров", async () => {

@@ -468,8 +468,27 @@ function cachedCollectionQueries(queries, resultKey = collectionResultKey(querie
   return null;
 }
 
-function collectionDetailsKey(key, hero, tid) {
-  return key + "\0" + tid + (hero ? "" : "\0details");
+function collectionDetailsKey(key, hero, tid, body) {
+  const suffix = hero ? "" : "\0details";
+  const currentKey = key + "\0" + tid + suffix;
+  const current = heroCache.get(currentKey);
+  if (!body.poster || (current && hasFilmDetails(current.body) && Date.now() - current.at < POSTER_HIT_TTL_MS)) {
+    return currentKey;
+  }
+
+  // Old entries lack a TMDB ID. Only migrate details tied to the verified poster.
+  const legacyKey = key + suffix;
+  const legacy = heroCache.get(legacyKey);
+  if (legacy && Date.now() - legacy.at < POSTER_HIT_TTL_MS && hasFilmDetails(legacy.body)
+    && legacy.body.poster === body.poster
+    && (!body.original || !legacy.body.original || body.original === legacy.body.original)
+    && (!body.year || !legacy.body.year || body.year === legacy.body.year)) {
+    heroCache.delete(legacyKey);
+    heroCache.delete(currentKey);
+    heroCache.set(currentKey, legacy);
+    savePosterDiskCache();
+  }
+  return currentKey;
 }
 
 function collectionPosterBody(body, details) {
@@ -491,7 +510,7 @@ async function searchCollectionPart(query, { hero, magnetId }) {
       const cached = cachedCollectionQueries(queries, resultKey);
       if (!cached) throw error;
       const tid = `tmdb:${cached.ref.media_type}:${cached.ref.id}`;
-      const details = heroCache.get(collectionDetailsKey(cached.key, hero, tid));
+      const details = heroCache.get(collectionDetailsKey(cached.key, hero, tid, cached.body));
       if (details && Date.now() - details.at < POSTER_HIT_TTL_MS
         && hasFilmDetails(details.body) && details.body.poster === cached.body.poster) {
         return { ...collectionPosterBody(cached.body, details.body), tid, lookupUnavailable: true };
@@ -513,7 +532,7 @@ async function searchCollectionPart(query, { hero, magnetId }) {
       }
     }
     const tid = `tmdb:${base.ref.media_type}:${base.ref.id}`;
-    const details = await cachedHero(collectionDetailsKey(base.ck, hero, tid), async () => {
+    const details = await cachedHero(collectionDetailsKey(base.ck, hero, tid, base.body), async () => {
       const body = { ...base.body };
       await addBannerExtras(body, base.ref, query, hero);
       return body;
