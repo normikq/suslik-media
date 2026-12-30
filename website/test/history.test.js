@@ -264,6 +264,39 @@ test("same-named remakes in a collection stay independent even when the ordinary
   assert.deepEqual(history.all(uid).map(item => item.tid), [titles.rawTid(first, true), titles.rawTid(second, true)]);
 });
 
+test("legacy collection history merges into the dated entry for each account", () => {
+  const film = "History.Remake.1984.mkv";
+  const recent = "History.Remake.1984-Group.mkv";
+  const remake = "History.Remake.2021.mkv";
+  const pack = name => [name, "History.Sequel.2024.mkv"].map(path => ({ path }));
+  treeCache.set(910, pack(film));
+  treeCache.set(911, pack(recent));
+  treeCache.set(912, pack(remake));
+  const oldTid = titles.rawTid(film);
+  const oldSuffixTid = titles.rawTid(recent, true);
+  const oldProgress = (uid, key, tid, p, a) => history.onWatchProgress(uid, key, null,
+    { p, l: len, a, c: a }, { tid, kind: "movie" });
+
+  oldProgress("u_910", `910|${film}`, oldTid, 120_000, now);
+  oldProgress("u_910", `911|${recent}`, oldSuffixTid, 180_000, now + 60_000);
+  oldProgress("u_910", `910|${film}`, titles.rawTid(film, true), 240_000, now + 120_000);
+  oldProgress("u_912", `912|${remake}`, oldTid, 180_000, now);
+
+  treeCache.delete(910);
+  const items = history.all("u_910");
+  assert.equal(items.length, 1);
+  assert.equal(items[0].tid, titles.rawTid(film, true));
+  assert.equal(items[0].posMs, 240_000);
+  assert.equal(items[0].firstWatchedAt, now);
+  assert.equal(history.all("u_912")[0].tid, titles.rawTid(remake, true));
+  assert.equal(titles.resolveTid(oldTid), oldTid);
+
+  oldProgress("u_911", `910|${film}`, oldTid, 120_000, now);
+  send("u_911", `911|${recent}`, 240_000, now + 120_000);
+  assert.equal(history.all("u_911").length, 1);
+  assert.equal(history.get("u_911", titles.rawTid(film, true)).posMs, 240_000);
+});
+
 test("unmarking drops a manual-only title and syncs zero for watched versions", () => {
   const uid = "u_60";
   const manual = "tmdb:movie:600";

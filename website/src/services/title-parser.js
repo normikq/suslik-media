@@ -3,6 +3,7 @@
 const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i;
 const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv|rip)|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
 const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc)(?![\p{L}\p{N}]).*$/iu;
+const YEAR_RELEASE_GROUP = /((?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)[ ._]*[-–—]\s*\p{L}[\p{L}\p{N}._-]*$/u;
 const POST_YEAR_LANGUAGES = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
 const EPISODE_PAIR = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu;
 const SEASON_MARK = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезон|season)(?!\p{L})/iu;
@@ -70,6 +71,7 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   let name = mediaBasename(input).replace(VIDEO_EXT, "");
   name = name.replace(/^(?:\[[^\]]+\][ ._-]*)+/, "")
     .replace(/^[\w.]+-raws?\b[\s-]*/i, "");
+  if (collectionPart) name = name.replace(YEAR_RELEASE_GROUP, "$1");
   const prefix = collectionPart ? COLLECTION_PREFIX.exec(name) : null;
   // Keep bare numbers and numeric title prefixes such as 12.Monkeys and 9-я рота.
   const part = prefix?.groups;

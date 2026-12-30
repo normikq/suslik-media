@@ -1034,7 +1034,13 @@ test("постеры одноимённых фильмов из разных с�
   });
 
   const keys = originals.map(({ magnet, year }) => `${magnet}|${filename(year)}`);
+  const suffixed = "Recap.Remake.1984-Group.mkv";
+  treeCache.set(9213, [suffixed, "Recap.Sequel.1986.mkv"].map(path => ({ path, size: 2_000_000_000 })));
+  t.after(() => treeCache.delete(9213));
   assert.notEqual(watchIdentity(keys[0]).tid, watchIdentity(keys[1]).tid);
+  assert.equal(watchIdentity(`9213|${suffixed}`).tid, watchIdentity(keys[0]).tid);
+  const suffixedPoster = await searchPoster(suffixed, { collectionPart: true, magnetId: 9213 });
+  assert.equal(suffixedPoster.year, "1984");
   for (const { magnet, year } of originals) {
     const poster = await searchPoster(filename(year), { collectionPart: true, magnetId: magnet, hero: year === 2021 });
     assert.equal(poster.year, String(year));
@@ -1054,6 +1060,7 @@ test("постеры одноимённых фильмов из разных с�
   const locate = await libraryLocations();
   assert.equal(locate(undated, `9999|${filename(2021)}`).magnetId, 9212);
   assert.equal(locate("tmdb:movie:92111", keys[0]).targetPath, filename(1984));
+  assert.equal(locate(stats.rawTid(suffixed, true), `9999|${suffixed}`).targetPath, filename(1984));
 });
 
 test("hero-запрос для уже привязанного тайтла обогащает runtime и жанры в titles.items", async t => {

@@ -92,6 +92,7 @@ function get(uid, tid) {
 }
 
 function all(uid) {
+  reconcileCollectionHistory(uid);
   return Object.values(users[uid]?.items || {});
 }
 
@@ -142,6 +143,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   identity ||= require("./watch-titles").watchIdentity(fileKey, next.cid);
   if (!identity.tid) return;
   const tid = resolveTid(identity.tid);
+  if (identity.collection && !users[uid]?.items[tid]) reconcileCollectionHistory(uid, tid);
   const cutoff = Math.max(cutoffFor(users[uid], tid), users[uid]?.droppedTombstonesBefore || 0);
   if (next.a <= cutoff) return;
   const { s = null, e = null } = identity;
@@ -161,7 +163,8 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   }
 
   if (!session || next.a - session.at > SESSION_MS) {
-    const sameTitle = !old?.tid || resolveTid(old.tid) === tid;
+    const sameTitle = !old?.tid || resolveTid(old.tid) === tid
+      || (identity.collection && require("./watch-titles").legacyCollectionHistoryTid(fileKey, old.tid) === tid);
     const canAnchor = !session && old && sameTitle && old.a > cutoff && old.a < next.a && next.a - old.a <= SESSION_MS;
     const anchor = canAnchor && !next.anchor ? old : next;
     const gap = unit?.completed && next.a - unit.lastWatchedAt >= REWATCH_GAP_DAYS * DAY;
@@ -404,64 +407,94 @@ function mergeUnit(left, right) {
   };
 }
 
+function mergeEntry(data, alias, target) {
+  const old = data.items[alias];
+  const deleted = data.deletedAt[alias];
+  if (!old && !deleted) return false;
+  if (deleted) data.deletedAt[target] = Math.max(deleted, data.deletedAt[target] || 0);
+  const cutoff = cutoffFor(data, target);
+  let current = data.items[target];
+  if (current?.lastWatchedAt <= cutoff) {
+    delete data.items[target];
+    current = null;
+  }
+  if (old?.lastWatchedAt > cutoff) {
+    const episodes = { ...old.episodes, ...current?.episodes };
+    for (const [key, episode] of Object.entries(old.episodes)) {
+      if (current?.episodes[key]) episodes[key] = mergeUnit(episode, current.episodes[key]);
+    }
+    const merged = current ? mergeUnit(old, current) : old;
+    const manualTitleAt = Math.max(old.manualTitleAt || 0, current?.manualTitleAt || 0);
+    const manualTitleClearedAt = Math.max(old.manualTitleClearedAt || 0, current?.manualTitleClearedAt || 0);
+    const entry = data.items[target] = {
+      ...merged, tid: target, episodes,
+      manualTitleAt: manualTitleAt > manualTitleClearedAt ? manualTitleAt : undefined,
+      manualTitleClearedAt: manualTitleClearedAt || undefined,
+      kind: kindOf(target) || current?.kind || old.kind,
+      promptedCount: Math.max(old.promptedCount, current?.promptedCount || 0),
+      promptDismissed: old.promptDismissed || Boolean(current?.promptDismissed)
+    };
+    if (entry.kind === "tv" && (Object.keys(episodes).length || manualTitleAt || manualTitleClearedAt))
+      Object.assign(entry, episodeTotals(entry));
+  }
+  delete data.items[alias];
+  if (data.items[target]) boundItems(data, data.items[target]);
+  delete data.deletedAt[alias];
+  return true;
+}
+
+function mergePrompt(prompts, alias, target) {
+  if (!prompts?.[alias]) return false;
+  const source = prompts[alias];
+  const current = prompts[target];
+  prompts[target] = {
+    count: Math.max(source.count, current?.count || 0),
+    dismissed: source.dismissed || Boolean(current?.dismissed),
+    at: Math.max(source.at || 0, current?.at || 0)
+  };
+  delete prompts[alias];
+  return true;
+}
+
+function moveSession(key, session, target) {
+  sessions.delete(key);
+  if (session.at <= cutoffFor(users[session.uid], target)) return;
+  session.tid = target;
+  const dest = unitKey(session.uid, target, session.s, session.e);
+  if (!(sessions.get(dest)?.at >= session.at)) sessions.set(dest, session);
+}
+
+function reconcileCollectionHistory(uid, onlyTarget) {
+  const data = users[uid];
+  if (!data) return;
+  const { legacyCollectionHistoryTid } = require("./watch-titles");
+  let dirty = false;
+  for (const [tid, item] of Object.entries(data.items)) {
+    if (item.kind !== "movie" || !item.lastFileKey) continue;
+    const target = legacyCollectionHistoryTid(item.lastFileKey, tid);
+    if (!target || target === tid || (onlyTarget && target !== onlyTarget)) continue;
+    mergeEntry(data, tid, target);
+    mergePrompt(promptRecords[uid], tid, target);
+    const key = unitKey(uid, tid, null, null);
+    const session = sessions.get(key);
+    if (session) moveSession(key, session, target);
+    dirty = true;
+  }
+  if (dirty) save();
+}
+
 function mergeAlias(alias, target) {
-  let changed = false;
+  let dirty = false;
   for (const data of Object.values(users)) {
-    const old = data.items[alias];
-    const deleted = data.deletedAt[alias];
-    if (!old && !deleted) continue;
-    if (deleted) data.deletedAt[target] = Math.max(deleted, data.deletedAt[target] || 0);
-    const cutoff = cutoffFor(data, target);
-    let current = data.items[target];
-    if (current?.lastWatchedAt <= cutoff) {
-      delete data.items[target];
-      current = null;
-    }
-    if (old?.lastWatchedAt > cutoff) {
-      const episodes = { ...old.episodes, ...current?.episodes };
-      for (const [key, episode] of Object.entries(old.episodes)) {
-        if (current?.episodes[key]) episodes[key] = mergeUnit(episode, current.episodes[key]);
-      }
-      const merged = current ? mergeUnit(old, current) : old;
-      const manualTitleAt = Math.max(old.manualTitleAt || 0, current?.manualTitleAt || 0);
-      const manualTitleClearedAt = Math.max(old.manualTitleClearedAt || 0, current?.manualTitleClearedAt || 0);
-      const entry = data.items[target] = {
-        ...merged, tid: target, episodes,
-        manualTitleAt: manualTitleAt > manualTitleClearedAt ? manualTitleAt : undefined,
-        manualTitleClearedAt: manualTitleClearedAt || undefined,
-        kind: kindOf(target) || current?.kind || old.kind,
-        promptedCount: Math.max(old.promptedCount, current?.promptedCount || 0),
-        promptDismissed: old.promptDismissed || Boolean(current?.promptDismissed)
-      };
-      if (entry.kind === "tv" && (Object.keys(episodes).length || manualTitleAt || manualTitleClearedAt))
-        Object.assign(entry, episodeTotals(entry));
-    }
-    delete data.items[alias];
-    if (data.items[target]) boundItems(data, data.items[target]);
-    delete data.deletedAt[alias];
-    changed = true;
+    if (mergeEntry(data, alias, target)) dirty = true;
   }
   for (const prompts of Object.values(promptRecords)) {
-    if (!prompts[alias]) continue;
-    const source = prompts[alias];
-    const current = prompts[target];
-    prompts[target] = {
-      count: Math.max(source.count, current?.count || 0),
-      dismissed: source.dismissed || Boolean(current?.dismissed),
-      at: Math.max(source.at || 0, current?.at || 0)
-    };
-    delete prompts[alias];
-    changed = true;
+    if (mergePrompt(prompts, alias, target)) dirty = true;
   }
   for (const [key, session] of sessions) {
-    if (session.tid !== alias) continue;
-    sessions.delete(key);
-    if (session.at <= cutoffFor(users[session.uid], target)) continue;
-    session.tid = target;
-    const dest = unitKey(session.uid, target, session.s, session.e);
-    if (!(sessions.get(dest)?.at >= session.at)) sessions.set(dest, session);
+    if (session.tid === alias) moveSession(key, session, target);
   }
-  if (changed) save();
+  if (dirty) save();
 }
 
 const storedIds = new Set([

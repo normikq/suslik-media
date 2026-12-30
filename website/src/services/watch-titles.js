@@ -108,8 +108,24 @@ function collectionOf(magnet, ai) {
 
 function collectionPart(path) {
   const name = basename(path);
-  // Parts in different collections can be remakes with the same name.
-  return { name, rawKey: rawTid(name, true) };
+  const normalized = name.normalize("NFKC");
+  const { year } = parseMediaName(normalized, { collectionPart: true });
+  const date = year && [...normalized.matchAll(/(?<![\p{L}\p{N}])(?:19|20)\d{2}(?![\p{L}\p{N}])/gu)]
+    .findLast(match => Number(match[0]) === year);
+  // Keep the release year, while ignoring everything after it in a release filename.
+  const keyName = date ? normalized.slice(0, date.index + date[0].length) : normalized;
+  return { name, year, keyName, rawKey: rawTid(keyName, true) };
+}
+
+function legacyCollectionHistoryTid(fileKey, tid) {
+  const split = fileKey?.indexOf("|") ?? -1;
+  if (typeof tid !== "string" || !tid.startsWith("raw:") || split < 1
+    || !/^\d{1,20}$/.test(fileKey.slice(0, split)) || !fileKey.slice(split + 1)) return null;
+  const part = collectionPart(fileKey.slice(split + 1));
+  // Older watch progress only used these raw keys for collection files, so the
+  // saved file key is enough even if its torrent has since been replaced.
+  if (!part.rawKey || tid === part.rawKey || (tid !== rawTid(part.name) && tid !== rawTid(part.name, true))) return null;
+  return resolveTid(part.rawKey);
 }
 
 function releaseKind(magnet, ai) {
@@ -145,7 +161,7 @@ function watchIdentity(fileKey, cid) {
   const tid = collection
     ? identify({ ...collectionPart(path), kind: "movie" })
     : identify({ magnetId, cid: releaseCid, name, kind, skipRaw: Boolean(ai) });
-  return { tid, kind: kindOf(resolveTid(tid)) || kind || "movie", s: collection ? null : episode?.season ?? ai?.season ?? null, e: collection ? null : episode?.episode ?? null };
+  return { tid, collection, kind: kindOf(resolveTid(tid)) || kind || "movie", s: collection ? null : episode?.season ?? ai?.season ?? null, e: collection ? null : episode?.episode ?? null };
 }
 
 function identifyRoomFile(file) {
@@ -217,17 +233,17 @@ function posterIdentity(query, opts) {
       titleKeys, accepted: ai, releaseName: magnet.name, skipRaw: true
     };
   }
-  const queryYear = releaseYear(query);
-  const queryKeys = new Set([rawTid(query), ...parseMediaName(query, { collectionPart: true }).queries.map(name => rawTid(name))].filter(Boolean));
+  const { year: queryYear, queries } = parseMediaName(query, { collectionPart: true });
+  const queryKeys = new Set([rawTid(query), ...queries.map(name => rawTid(name))].filter(Boolean));
   const matches = files.filter(file => {
     const base = basename(file.path);
     if (queryKeys.has(rawTid(base))) return true;
     return parseMediaName(file.path, { collectionPart: true }).queries.some(name => queryKeys.has(rawTid(name)));
   });
   const exact = matches.find(file => rawTid(basename(file.path), true) === precise);
-  const sameYear = queryYear && matches.filter(file => releaseYear(basename(file.path)) === queryYear);
+  const sameYear = queryYear && matches.filter(file => collectionPart(file.path).year === queryYear);
   const nearYear = queryYear && matches.filter(file => {
-    const fileYear = releaseYear(basename(file.path));
+    const fileYear = collectionPart(file.path).year;
     return fileYear && Math.abs(fileYear - queryYear) <= 1;
   });
   const file = exact || (sameYear?.length === 1 ? sameYear[0] : null)
@@ -235,7 +251,7 @@ function posterIdentity(query, opts) {
     || (!queryYear && matches.length === 1 ? matches[0] : null);
   if (!file) return { skipRaw: true };
   const part = collectionPart(file.path);
-  return { fileName: part.name, rawKey: part.rawKey, expectedYear: releaseYear(part.name), expectedKind: "movie" };
+  return { fileName: part.keyName, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie" };
 }
 
 let locationCache;
@@ -278,8 +294,9 @@ async function libraryLocations() {
     if (exact?.paths.has(path)) return { ...exact.location, targetPath: path };
     const resolved = resolveTid(tid);
     // Older history entries can still carry the title key that discarded the year.
-    const datedPart = path && resolved === resolveTid(rawTid(basename(path)))
-      ? byTid.get(resolveTid(collectionPart(path).rawKey)) : null;
+    const legacyPart = path && (resolved === resolveTid(rawTid(basename(path)))
+      || resolved === resolveTid(rawTid(basename(path), true)));
+    const datedPart = legacyPart ? byTid.get(resolveTid(collectionPart(path).rawKey)) : null;
     const matches = datedPart || byTid.get(resolved) || (path === "" && exact ? [exact] : []);
     if (!matches.length) return { inLibrary: false, magnetId: null, targetPath: null };
     const previous = path ? roomFileEpisode(fileKey) : null;
@@ -298,4 +315,4 @@ async function libraryLocations() {
   return locate;
 }
 
-module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, identifyRoomFile, roomFileTid, roomFileEpisode };
+module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, legacyCollectionHistoryTid, posterIdentity, libraryLocations, identifyRoomFile, roomFileTid, roomFileEpisode };
