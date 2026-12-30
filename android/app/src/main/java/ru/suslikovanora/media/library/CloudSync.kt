@@ -28,9 +28,18 @@ object CloudSync {
     /** Пользователь сервера ("u_<id>" — вход через Discord); ставит [LibraryStore]. */
     @Volatile var userId: String? = null
         set(value) {
-            synchronized(watchAnchors) {
-                if (field != value) watchAnchors.clear()
-                field = value
+            val switched = synchronized(watchAnchors) {
+                if (field == value) false
+                else {
+                    watchAnchors.clear()
+                    sync = WatchSync(store)
+                    field = value
+                    true
+                }
+            }
+            if (switched) {
+                changes.value++
+                historyChanges.value++
             }
             kick()
         }
@@ -40,10 +49,22 @@ object CloudSync {
     internal val historyChanges = MutableStateFlow(0)
     private val watchAnchors = LinkedHashMap<String, WatchEntry>()
 
-    private lateinit var watch: SharedPreferences     // "magnetId|path" -> "pos|len|at" (LibraryStore.watchInfo)
-    private lateinit var positions: SharedPreferences // "w:magnetId|path" -> мс, с чего продолжит плеер
-    private lateinit var ui: SharedPreferences        // "track:audio:m42", "track:spu:*"… (PlayerTrackSelector), "track:at:m42"
-    private lateinit var state: SharedPreferences
+    private lateinit var app: Context
+    private val watch get() = prefs(app, "watch")
+    private val positions get() = prefs(app, "positions")
+    private val ui get() = prefs(app, "player_ui")
+    private val state get() = prefs(app, "sync")
+
+    internal fun prefs(context: Context, name: String): SharedPreferences = synchronized(watchAnchors) {
+        val legacy = context.applicationContext.getSharedPreferences("sync", Context.MODE_PRIVATE)
+        val user = userId?.takeIf(WatchSync::eligible)
+        val owner = legacy.getString("owner", null)
+            ?: legacy.getString("cursor", null)?.substringBefore('|')?.takeIf(WatchSync::eligible)
+            ?: user
+        if (owner != null && !legacy.contains("owner")) legacy.edit().putString("owner", owner).apply()
+        val scope = if (owner == user) name else "${name}_${user ?: "local"}"
+        context.applicationContext.getSharedPreferences(scope, Context.MODE_PRIVATE)
+    }
 
     private fun parseWatch(key: String, v: Any?): WatchEntry? {
         val p = (v as? String)?.split('|') ?: return null
@@ -62,7 +83,19 @@ object CloudSync {
             watch.edit().putString(e.key, "${e.pos}|${e.len}|${e.at}$suffix").apply()
             // Плеер продолжает по "positions" (PlayerWatchProgress): досмотренное и первые секунды — с начала
             val done = e.len > 0 && e.pos > e.len - 15_000L
-            positions.edit().apply { if (done || e.pos < 5_000L) remove("w:${e.key}") else putLong("w:${e.key}", e.pos) }.apply()
+            val resume = positions
+            resume.edit().apply {
+                if (done || e.pos < 5_000L) {
+                    remove("w:${e.key}")
+                    for ((key, value) in resume.all) {
+                        if (key.startsWith("watch:pos:") && value == e.key) {
+                            val urlKey = key.removePrefix("watch:")
+                            remove(urlKey)
+                            remove("at:$urlKey")
+                        }
+                    }
+                } else putLong("w:${e.key}", e.pos)
+            }.apply()
         }
         override fun trackAt(key: String) = ui.getLong("track:at:$key", 0L)
         override fun putTrack(e: TrackEntry) {
@@ -103,24 +136,22 @@ object CloudSync {
             get() = state.getString("cursor", null)
             set(value) { state.edit().putString("cursor", value).apply() }
     }
-    private val sync = WatchSync(store)
+    @Volatile private var sync = WatchSync(store)
     private val kicks = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var started = false
 
     @Synchronized fun init(ctx: Context) {
         if (started) return
-        val app = ctx.applicationContext
-        watch = app.getSharedPreferences("watch", Context.MODE_PRIVATE)
-        positions = app.getSharedPreferences("positions", Context.MODE_PRIVATE)
-        ui = app.getSharedPreferences("player_ui", Context.MODE_PRIVATE)
-        state = app.getSharedPreferences("sync", Context.MODE_PRIVATE)
+        app = ctx.applicationContext
         started = true
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { loop() }
     }
 
     /** Плеер сохранил прогресс (уже записан в "watch"). */
     fun noteWatch(key: String, pos: Long, len: Long, at: Long, cid: String? = null) {
-        if (started && WatchSync.eligible(userId)) sync.noteWatch(WatchEntry(key, pos, len, at, cid))
+        synchronized(watchAnchors) {
+            if (started && WatchSync.eligible(userId)) sync.noteWatch(WatchEntry(key, pos, len, at, cid))
+        }
     }
 
     internal fun noteWatchAnchor(key: String, pos: Long, len: Long, cid: String?) {
@@ -133,7 +164,7 @@ object CloudSync {
 
     /** Ищет прогресс просмотра по прямому ключу или по canonicalId (с учётом сезона/серии для сериалов). */
     fun watchFor(ctx: Context, key: String?, cid: String? = null, series: Boolean = false): WatchEntry? {
-        val wPrefs = if (started) watch else ctx.applicationContext.getSharedPreferences("watch", Context.MODE_PRIVATE)
+        val wPrefs = prefs(ctx, "watch")
         return ru.suslikovanora.media.core.sync.watchForFile(key, cid, series, direct = {
             parseWatch(it, wPrefs.getString(it, null))
         }) {
@@ -169,25 +200,33 @@ object CloudSync {
         var lastPull = 0L
         var lastPush = 0L
         var kicked = true
+        var lastAccountSync: WatchSync? = null
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-            val user = userId
+            val (user, accountSync) = synchronized(watchAnchors) { userId to sync }
+            if (lastAccountSync !== accountSync) {
+                lastAccountSync = accountSync
+                lastPull = 0L
+                lastPush = 0L
+                kicked = true
+            }
             val now = System.currentTimeMillis()
             val hasAnchors = synchronized(watchAnchors) { watchAnchors.isNotEmpty() }
             // По [kick]: своё уходит сразу (закрыли плеер), пустой onResume (бывает часто) — не чаще раза в 30 с;
             // своё во время фильма — раз в 2 минуты
-            val due = hasAnchors || (kicked && (sync.hasPending || now - lastPull > 30_000L)) ||
-                (sync.hasPending && now - lastPush > 2 * 60_000L)
+            val due = hasAnchors || (kicked && (accountSync.hasPending || now - lastPull > 30_000L)) ||
+                (accountSync.hasPending && now - lastPush > 2 * 60_000L)
             if (due && user != null && WatchSync.eligible(user)) {
                 try {
                     var changed = 0
                     var historyChanged = false
                     var rounds = 0
                     do {
-                        if (userId != user) break
-                        val anchors = synchronized(watchAnchors) {
-                            if (userId == user) watchAnchors.values.take(WatchSync.BATCH) else emptyList()
-                        }
-                        val sent = sync.request(user)
+                        val batch = synchronized(watchAnchors) {
+                            if (sync !== accountSync) null
+                            else accountSync.request(user) to watchAnchors.values.take(WatchSync.BATCH)
+                        } ?: break
+                        val (sent, anchors) = batch
+                        sent.body.put("owner", user)
                         if (anchors.isNotEmpty()) {
                             sent.body.put("watchAnchors", JSONArray().apply {
                                 anchors.forEach { entry ->
@@ -197,13 +236,15 @@ object CloudSync {
                             })
                         }
                         val result = Api.post(WatchSync.PATH, sent.body)
-                        if (userId != user) break
-                        synchronized(watchAnchors) {
-                            if (userId == user) anchors.forEach { entry ->
-                                if (watchAnchors[entry.key] == entry) watchAnchors.remove(entry.key)
+                        changed += synchronized(watchAnchors) {
+                            if (sync !== accountSync) null
+                            else {
+                                anchors.forEach { entry ->
+                                    if (watchAnchors[entry.key] == entry) watchAnchors.remove(entry.key)
+                                }
+                                accountSync.onResponse(sent, result)
                             }
-                        }
-                        changed += sync.onResponse(sent, result)
+                        } ?: break
                         historyChanged = historyChanged || (result.optJSONObject("accepted")?.optInt("watch") ?: 0) > 0 ||
                             (result.optJSONArray("watch")?.length() ?: 0) > 0
                     } while (sent.more && ++rounds < 20 && userId == user)

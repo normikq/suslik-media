@@ -124,5 +124,6 @@ dependencies {
     implementation("androidx.media3:media3-database:$media3")
     implementation("androidx.media3:media3-ui:$media3")
 
+    testImplementation("org.json:json:20240303")
     testImplementation(kotlin("test")) // plain JVM tests of the app's own rules (app/src/test)
 }

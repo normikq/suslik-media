@@ -64,6 +64,35 @@ private slots:
         QVERIFY(Store::of(S("sync")).get(S("cursor"))->startsWith(S("u_123|5000|")));
     }
 
+    void accountSwitchIsolatesSavedProgressAndDiscardsAnInFlightResponse() {
+        FakeServer srv;
+        srv.respond = [&srv](const FakeServer::Request &) {
+            if (srv.requests.size() == 1) {
+                return FakeServer::Response{
+                    "HTTP/1.1 200 OK\r\n\r\n{\"now\":5000,\"watch\":[{\"key\":\"3|late.mkv\",\"pos\":42000,\"len\":90000,\"at\":4000}]}", 200};
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\n\r\n{\"now\":6000}"};
+        };
+        ApiClient api(srv.base());
+        CloudSync sync(api);
+        sync.setUserId(S("u_1"));
+        sync.accountStore(S("watch")).put(S("1|local.mkv"), S("42000|90000|1000"));
+        QTRY_COMPARE(srv.requests.size(), 1);
+        sync.noteWatchAnchor({S("1|local.mkv"), 42000, 90000, 2000});
+        sync.setUserId(S("u_2"));
+        QTRY_COMPARE(srv.requests.size(), 2);
+        const auto body = QJsonDocument::fromJson(srv.requests.last().body).object();
+        QCOMPARE(body.value(S("owner")).toString(), S("u_2"));
+        QVERIFY(body.value(S("watch")).toArray().isEmpty());
+        QVERIFY(body.value(S("watchAnchors")).isUndefined());
+        QVERIFY(!sync.accountStore(S("watch")).get(S("3|late.mkv")));
+        sync.setUserId(S("shared"));
+        QVERIFY(!sync.accountStore(S("watch")).get(S("1|local.mkv")));
+        sync.setUserId(S("u_1"));
+        QVERIFY(sync.accountStore(S("watch")).get(S("1|local.mkv")));
+        QVERIFY(!sync.accountStore(S("watch")).get(S("3|late.mkv")));
+    }
+
     void sharedPasswordDoesNotSync() {
         FakeServer srv;
         ApiClient api(srv.base());

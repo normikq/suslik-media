@@ -406,3 +406,146 @@ test("newer data files are backed up before an older server writes them", t => {
     assert.equal(fs.readFileSync(path.join(dir, backup), "utf8"), original);
   }
 });
+
+test("unmarking S1E1 never clears an identically numbered episode in S2", () => {
+  const uid = "u_304";
+  const tid = "tmdb:tv:3041";
+  titles.linkAlias("magnet:3041", tid);
+  const second = "3041|Show.S02E01.mkv";
+  history.markWatched(uid, tid, { completed: true, s: null, e: 1 }, now);
+  send(uid, second, 120_000, now + 120_000);
+  history.markWatched(uid, tid, { completed: false, s: 1, e: 1 }, now + 125_000);
+  assert.equal(sync.getProgress(uid, second).pos, 120_000);
+  assert.equal(history.get(uid, tid).episodes.S1E1, undefined);
+});
+
+test("clearing a whole-series mark preserves the episodes and their resume positions", () => {
+  const uid = "u_305";
+  const tid = "tmdb:tv:3051";
+  const key = "3051|Show.S01E01.mkv";
+  titles.linkAlias("magnet:3051", tid);
+  history.markWatched(uid, tid, { completed: true }, now);
+  send(uid, key, 120_000, now + 120_000);
+  const before = structuredClone(history.get(uid, tid));
+  const result = history.markWatched(uid, tid, { completed: false }, now + 125_000);
+  assert.equal(result.manualTitleAt, undefined);
+  assert.equal(result.completed, false);
+  assert.equal(result.posMs, before.posMs);
+  assert.deepEqual(result.episodes, before.episodes);
+  assert.equal(sync.getProgress(uid, key).pos, 120_000);
+  history.markWatched(uid, tid, { completed: true }, now + 130_000);
+  assert.equal(history.get(uid, tid).manualTitleAt, now + 130_000);
+  assert.equal(history.get(uid, tid).episodes.S1E1.completed, false);
+});
+
+test("real playback right after a manual film mark counts as another viewing", () => {
+  const uid = "u_306";
+  const tid = "tmdb:movie:3061";
+  const key = "3061|Airship.mkv";
+  titles.linkAlias("magnet:3061", tid);
+  history.markWatched(uid, tid, { completed: true }, now);
+  sync.apply(uid, { watchAnchors: [{ key, pos: 0, len, at: now + 1000 }] }, now + 1000);
+  send(uid, key, 120_000, now + 121_000);
+  assert.equal(history.get(uid, tid).rewatching, true);
+  assert.equal(history.get(uid, tid).manual, false);
+  for (let pos = 1_000_000; pos <= 5_000_000; pos += 1_000_000)
+    send(uid, key, pos, now + pos + 1000);
+  send(uid, key, 5_700_000, now + 5_701_000);
+  assert.equal(history.get(uid, tid).watchCount, 2);
+  assert.equal(history.get(uid, tid).rewatching, false);
+});
+
+test("new partial playback after unmark cannot erase completed playback on an alias", () => {
+  const uid = "u_307";
+  const alias = "magnet:3071";
+  const target = "tmdb:movie:3071";
+  const key = "3071|Compass.mkv";
+  const identity = { tid: alias, kind: "movie" };
+  history.markWatched(uid, target, { completed: true }, now);
+  history.onWatchProgress(uid, key, null, { p: 120_000, l: len, a: now + 120_000 }, identity);
+  history.markWatched(uid, alias, { completed: false }, now + 121_000);
+  history.onWatchProgress(uid, key, null, { p: 120_000, l: len, a: now + 250_000 }, identity);
+  assert.equal(history.get(uid, alias).manual, false);
+  titles.linkAlias(alias, target);
+  assert.equal(history.get(uid, target).completed, true);
+});
+
+test("a later seek anchor does not discard earlier playback queued in the same push", () => {
+  const uid = "u_308";
+  const key = "3081|Compass.mkv";
+  const tid = "magnet:3081";
+  sync.apply(uid, {
+    watchAnchors: [{ key, pos: 700_000, len, at: now + 130_000 }, { key, pos: 0, len, at: now }],
+    watch: [{ key, pos: 120_000, len, at: now + 120_000 }]
+  }, now + 130_000);
+  assert.equal(history.get(uid, tid).posMs, 120_000);
+  assert.equal(history.get(uid, tid).watchedSec, 120);
+  assert.equal(sync.getProgress(uid, key).pos, 120_000);
+});
+
+test("continuous 4x playback qualifies for server history", () => {
+  const uid = "u_309";
+  const key = "3091|Airship.mkv";
+  sync.apply(uid, { watchAnchors: [{ key, pos: 0, len, at: now }] }, now);
+  send(uid, key, 120_000, now + 30_000);
+  assert.equal(history.get(uid, "magnet:3091").watchedSec, 120);
+});
+
+test("alias promotion preserves a newer whole-series clear", () => {
+  const uid = "u_310";
+  const alias = "cid:s:observatory";
+  const target = "tmdb:tv:3101";
+  history.markWatched(uid, alias, { completed: true }, now);
+  history.markWatched(uid, target, { completed: true }, now + 1);
+  history.onWatchProgress(uid, "3101|Show.S01E01.mkv", null,
+    { p: 120_000, l: len, a: now + 120_000 }, { tid: target, kind: "tv", s: 1, e: 1 });
+  history.markWatched(uid, target, { completed: false }, now + 125_000);
+  titles.linkAlias(alias, target);
+  assert.equal(history.get(uid, target).manualTitleAt, undefined);
+  assert.equal(history.get(uid, target).completed, false);
+});
+
+test("unlink leaves the old title history and pending playback with their original title", () => {
+  const uid = "u_311";
+  const old = "tmdb:movie:3111";
+  const next = "magnet:3111";
+  const key = "3111|Unlinked Observatory.mkv";
+  const rejectedCid = "m:unrelated-film";
+  const correctedCid = "m:unlinked-observatory";
+  titles.snapshot(old, { name: "Unrelated Film", kind: "movie" });
+  titles.linkAlias(next, old);
+  titles.linkAlias("cid:" + rejectedCid, old);
+  send(uid, key, 120_000, now, rejectedCid);
+  history.markPrompt(uid, old, true);
+  titles.unlinkRejectedTitle({ id: 3111, name: "Unlinked Observatory" }, rejectedCid, "movie", "Unlinked Observatory.mkv");
+  send(uid, key, 245_000, now + 125_000, correctedCid);
+  assert.equal(history.get(uid, next), null);
+  assert.equal(history.get(uid, old).posMs, 120_000);
+  assert.equal(history.prompted(uid)[old].dismissed, true);
+  send(uid, key, 365_000, now + 245_000, correctedCid);
+  assert.equal(history.get(uid, next).watchedSec, 120);
+});
+
+test("history deletion suppresses stale anchors while retaining independent resume data", () => {
+  const uid = "u_312";
+  const key = "3121|Horizon.mkv";
+  const tid = "magnet:3121";
+  send(uid, key, 120_000, now);
+  history.remove(uid, tid, now + 130_000);
+  sync.apply(uid, { watchAnchors: [{ key, pos: 120_000, len, at: now + 125_000 }],
+    watch: [{ key, pos: 125_000, len, at: now + 129_000 }] }, now + 131_000);
+  assert.equal(history.get(uid, tid), null);
+  assert.equal(sync.getProgress(uid, key).pos, 125_000);
+});
+
+test("history locates the requested episode across ready releases and defaults unknown season to one", async t => {
+  const { libraryLocations } = require("../src/services/watch-titles");
+  const tid = "tmdb:tv:3131";
+  t.mock.method(require("../src/services/library"), "getCachedLibrary", async () => ({ data: { magnets: [
+    { id: 3132, tid, statusCode: 4, files: [{ path: "Show.S02E01.mkv" }] },
+    { id: 3131, tid, statusCode: 4, files: [{ path: "Show.E01.mkv" }] }
+  ] } }));
+  const locate = await libraryLocations();
+  assert.equal(locate(tid, null, null, 1).magnetId, 3131);
+  assert.equal(locate(tid, "3130|Missing.S02E01.mkv", 2, 1).magnetId, 3132);
+});

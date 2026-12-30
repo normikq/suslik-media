@@ -544,3 +544,22 @@ test("participants using a shared password can only remove their own proposals",
   assert.equal(rooms.handleRoomAction(room.id, shared, { ...remove, client_id: "shared_other" }).ok, false);
   assert.equal(rooms.handleRoomAction(room.id, shared, { ...remove, client_id: "shared_author" }).ok, true);
 });
+
+test("a whole-series mark applies to the playing and suggested episodes until cleared", () => {
+  const { findOrCreateUser } = require("../src/services/users");
+  const history = require("../src/services/history");
+  const { linkAlias } = require("../src/services/titles");
+  const user = findOrCreateUser({ id: 7480, username: "Viewer" });
+  const tid = "tmdb:tv:748";
+  linkAlias("magnet:748", tid);
+  const room = rooms.getOrCreateChannelRoom("74800", user);
+  rooms.joinRoom(room.id, user, "pc_episode");
+  rooms.handleRoomAction(room.id, user, { type: "change_file", file: { key: "748|Show.S02E02.mkv", name: "Сериал" } }, "pc_episode");
+  assert.equal(rooms.suggestFile(room.id, user, { key: "748|Show.S01E02.mkv", name: "Сериал" }).ok, true);
+  history.markWatched(user.id, tid, { completed: true });
+  const activity = rooms.getRoomPublicData(room).watch_activity;
+  assert.equal(activity.current.viewers[0].watched, true);
+  assert.equal(activity.candidates[0].viewers[0].watched, true);
+  history.markWatched(user.id, tid, { completed: false });
+  assert.deepEqual(rooms.getRoomPublicData(room).watch_activity.current.viewers, []);
+});

@@ -1,5 +1,6 @@
 #include "LibraryPage.h"
 
+#include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
 
@@ -567,7 +568,7 @@ void LibraryPage::open(qint64 id) {
     }
     const auto vs = m_versionsOf.value(id);
     if (vs.size() > 1) {
-        auto &ui = core::Store::of(S("player_ui"));
+        auto &ui = m_lib->sync().accountStore(S("player_ui"));
         qint64 preferredId = -1;
         QString savedMag;
         for (const auto &v : vs) {
@@ -754,7 +755,7 @@ void LibraryPage::chooseVersion(qint64 id) {
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;
     const auto vs = m_lib->versionsOf(id, VersionGrouping::AllMovieEditions);
-    auto &ui = core::Store::of(S("player_ui"));
+    auto &ui = m_lib->sync().accountStore(S("player_ui"));
     const QString mag = QString::number(id);
     ui.put(S("vmagnet:m") + mag, mag);
     if (!vs.isEmpty()) {

@@ -254,7 +254,10 @@ router.get("/api/activity/rooms/:id/events", requireLogin, limitInvitedRoomLooku
   const send = sseSender(res);
   // Сначала «у пульта» (остальным — activity_changed), потом свой поток: себе — снимок init, где ты уже есть
   const leave = rooms.addWatcher(room, req.user);
-  const removeListener = rooms.addListener(room.id, msg => send(`data: ${msg}\n\n`));
+  const removeListener = rooms.addListener(room.id, msg => {
+    if (req.user.role === "denied") return res.end();
+    send(`data: ${msg}\n\n`);
+  });
   send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now() })}\n\n`);
   const pingTimer = setInterval(() => {
     if (!resolveAuth(req)) {

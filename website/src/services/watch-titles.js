@@ -76,6 +76,17 @@ function episodeOf(path) {
   return { season: season ? Number(season[1]) : null, episode: Number(number[1]) };
 }
 
+function releaseEpisode(path, ai) {
+  const episode = episodeOf(path);
+  return episode && { ...episode, season: episode.season ?? (ai?.status === "accepted" ? ai.season : null) ?? null };
+}
+
+function roomFileEpisode(key) {
+  const split = key.indexOf("|");
+  const result = require("./aititle").resultFor(key.slice(0, split), { link: false });
+  return releaseEpisode(key.slice(split + 1), result);
+}
+
 function collectionVideos(magnet, ai) {
   const videos = videoFiles(magnet?.files);
   if (ai?.status === "accepted" && ai.kind) return ai.kind === "collection" ? videos : [];
@@ -128,7 +139,7 @@ function watchIdentity(fileKey, cid) {
   const magnet = watchMagnet(magnetId);
   const result = require("./aititle").resultFor(magnetId);
   const ai = result?.status === "accepted" ? result : null;
-  const episode = episodeOf(path);
+  const episode = releaseEpisode(path, ai);
   const collection = collectionOf(magnet, ai);
   const releaseCid = releaseCanonicalId(magnetId, cid) || ai?.canonical_id;
   const kind = collection || ai?.kind === "movie" ? "movie"
@@ -212,10 +223,11 @@ async function libraryLocations() {
   if (locationCache && locationCache.data === data && locationCache.revision === revision) return locationCache.locate;
   const byTid = new Map();
   const byId = new Map();
-  function add(tid, location, paths) {
+  function add(tid, location, paths, ai) {
     if (!tid) return;
     tid = resolveTid(tid);
-    if (!byTid.has(tid)) byTid.set(tid, { location, paths });
+    if (!byTid.has(tid)) byTid.set(tid, []);
+    byTid.get(tid).push({ location, paths, ai });
   }
   for (const magnet of data?.magnets || []) {
     if (Number(magnet.statusCode) !== 4) continue;
@@ -224,7 +236,7 @@ async function libraryLocations() {
     const location = { inLibrary: true, magnetId: magnet.id, targetPath: videos[0]?.path || null };
     const paths = new Set(videos.map(file => file.path));
     byId.set(String(magnet.id), { location, paths });
-    add(magnet.tid || "magnet:" + magnet.id, location, paths);
+    add(magnet.tid || "magnet:" + magnet.id, location, paths, ai);
     if (collectionOf(magnet, ai)) {
       const parts = videos.map(({ path }) => ({ path, raw: rawTid(basename(path)), precise: rawTid(basename(path), true) }));
       const keys = new Map();
@@ -242,22 +254,22 @@ async function libraryLocations() {
     const exact = split >= 0 ? byId.get(fileKey.slice(0, split)) : null;
     const path = split >= 0 ? fileKey.slice(split + 1) : null;
     if (exact?.paths.has(path)) return { ...exact.location, targetPath: path };
-    const match = byTid.get(resolveTid(tid)) || (path === "" ? exact : null);
-    if (!match) return { inLibrary: false, magnetId: null, targetPath: null };
-    const previous = path ? episodeOf(path) : null;
+    const matches = byTid.get(resolveTid(tid)) || (path === "" && exact ? [exact] : []);
+    if (!matches.length) return { inLibrary: false, magnetId: null, targetPath: null };
+    const previous = path ? roomFileEpisode(fileKey) : null;
     const e = episode ?? previous?.episode;
-    const s = season ?? previous?.season;
-    if (e == null) return match.location;
-    for (const candidate of match.paths) {
-      const parsed = episodeOf(candidate);
-      if (parsed?.episode === e && (s == null || (parsed.season ?? 1) === s)) {
-        return { ...match.location, targetPath: candidate };
+    const s = season ?? previous?.season ?? 1;
+    if (e != null) for (const match of matches) {
+      for (const candidate of match.paths) {
+        const parsed = releaseEpisode(candidate, match.ai);
+        if (parsed?.episode === e && (parsed.season ?? 1) === s)
+          return { ...match.location, targetPath: candidate };
       }
     }
-    return match.location;
+    return matches[0].location;
   };
   if (data) locationCache = { data, revision: aliasVersion(), locate };
   return locate;
 }
 
-module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid };
+module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, posterIdentity, libraryLocations, roomFileTid, roomFileEpisode };

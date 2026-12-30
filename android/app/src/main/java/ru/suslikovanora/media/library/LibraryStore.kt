@@ -58,7 +58,7 @@ class LibraryStore(context: Context) {
     private val posterPrefs = app.getSharedPreferences("posters", Context.MODE_PRIVATE)
     private val animPrefs = app.getSharedPreferences("poster_anim", Context.MODE_PRIVATE)
     private val titlePrefs = app.getSharedPreferences("poster_title", Context.MODE_PRIVATE) // query -> "time|Русское название" or "time|"
-    private val episodePrefs = app.getSharedPreferences("last_episode", Context.MODE_PRIVATE)
+    private val episodePrefs get() = CloudSync.prefs(app, "last_episode")
     private val profilePrefs = app.getSharedPreferences("profile_cache", Context.MODE_PRIVATE)
     private val heroPrefs = app.getSharedPreferences("hero_cache", Context.MODE_PRIVATE)
 
@@ -384,7 +384,7 @@ class LibraryStore(context: Context) {
         return byId[magnetId].orEmpty()
     }
 
-    private val playerPrefs = app.getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+    private val playerPrefs get() = CloudSync.prefs(app, "player_ui")
 
     internal fun seasonVersion(season: SeasonOptions, fallback: Long? = null): Long {
         for (id in season.sources.keys) {
@@ -811,7 +811,7 @@ class LibraryStore(context: Context) {
     }
 
     // ---- watch progress written by the player (prefs "watch": "magnetId|path" -> "pos|len|at") ----
-    private val watchPrefs = app.getSharedPreferences("watch", Context.MODE_PRIVATE)
+    private val watchPrefs get() = CloudSync.prefs(app, "watch")
     /** All of the prefs read in one pass, never changed after: a reset swaps in a new one, so no reader sees half of it. */
     private class WatchSnap(val byKey: Map<String, WatchInfo>, val magnets: Set<Long>)
     @Volatile private var watchSnap: WatchSnap? = null
@@ -901,7 +901,7 @@ class LibraryStore(context: Context) {
         prune(mediaPrefs, keep::keepsKey)
         prune(watchPrefs, keep::keepsKey)
         prune(episodePrefs, keep::keepsKey)
-        prune(app.getSharedPreferences("positions", Context.MODE_PRIVATE)) { !it.startsWith("w:") || keep.keepsKey(it) }
+        prune(CloudSync.prefs(app, "positions")) { !it.startsWith("w:") || keep.keepsKey(it) }
         val reserves = BurstProxy.forgetRetired { it in keep.links }
         if (n + reserves > 0) ru.suslikovanora.media.AppLog.write(
             "library cleanup: $n entries and ${goneUrls.size} poster(s) of films no longer in the library, $reserves reserve(s) on disk")

@@ -142,8 +142,9 @@ int WatchSync::onResponse(const Sent &sent, const QJsonObject &res) {
         const WatchEntry e{optString(o, QStringLiteral("key")), optLong(o, QStringLiteral("pos"), -1), optLong(o, QStringLiteral("len"), 0),
                            optLong(o, QStringLiteral("at"), 0), nonEmpty(o, QStringLiteral("cid"))};
         if (!e.key.contains(QLatin1Char('|')) || e.pos < 0 || e.at <= 0) continue;
-        if (const auto mine = m_store.watch(e.key); mine && mine->at >= e.at) continue;
-        if (const auto *p = m_watch.get(e.key); p && p->at >= e.at) continue;
+        if (const auto mine = m_store.watch(e.key);
+            mine && (mine->at > e.at || (mine->at == e.at && (e.pos != 0 || mine->pos == 0)))) continue;
+        if (const auto *p = m_watch.get(e.key); p && (p->at > e.at || (p->at == e.at && e.pos != 0))) continue;
         m_watch.remove(e.key); // старее пришедшего: не должно уйти обратно
         m_store.putWatch(e);
         ++changed;

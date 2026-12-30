@@ -148,7 +148,10 @@ router.get("/api/rooms/:id/events", requireLogin, (req, res) => {
   res.on("error", () => {});
   const send = sseSender(res);
 
-  const removeListener = addListener(room.id, msg => send(`data: ${msg}\n\n`));
+  const removeListener = addListener(room.id, msg => {
+    if (req.user.role === "denied") return res.end();
+    send(`data: ${msg}\n\n`);
+  });
 
   const pingTimer = setInterval(() => {
     // Вход отозван (бот снял роль, вышли, пароль отключён): поток закрывается, а не слушает комнату дальше.

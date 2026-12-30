@@ -66,6 +66,19 @@ class WatchSyncTest {
     }
 
     @Test
+    fun aServerResetWinsAtTheSameTimestamp() {
+        val store = MemStore()
+        val key = "1|a.mkv"
+        store.putWatch(WatchEntry(key, 45_000, 100_000, 500))
+        val sync = WatchSync(store)
+        val sent = sync.request("u_1")
+        val response = JSONObject("""{"now":500,"watch":[{"key":"1|a.mkv","pos":0,"len":100000,"at":500}]}""")
+        assertEquals(1, sync.onResponse(sent, response))
+        assertEquals(0L, store.watch(key)?.pos)
+        assertEquals(0, sync.onResponse(sync.request("u_1"), response))
+    }
+
+    @Test
     fun newerRemoteWinsOlderIsIgnored() {
         val store = MemStore()
         store.cursor = "u_1|10"

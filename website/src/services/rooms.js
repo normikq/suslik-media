@@ -6,7 +6,7 @@ const stats = require("./stats");
 const history = require("./history");
 const ratings = require("./ratings");
 const { getUser } = require("./users");
-const { roomFileTid, episodeOf } = require("./watch-titles");
+const { roomFileTid, roomFileEpisode } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -223,12 +223,12 @@ function watchActivity(room) {
   function movie(file) {
     if (!file) return null;
     const tid = roomFileTid(file);
-    const episode = episodeOf(file.key.slice(file.key.indexOf("|") + 1));
+    const episode = roomFileEpisode(file.key);
     const viewers = [];
     if (tid) for (const user of visible) {
       const item = history.get(user.id, tid);
       const watched = item?.kind === "tv" && episode ? item.episodes[history.episodeKey(episode.season, episode.episode)] : item;
-      const completed = Boolean(watched?.completed);
+      const completed = Boolean(item?.manualTitleAt || watched?.completed);
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }
@@ -1389,13 +1389,11 @@ function suggestFile(roomId, user, file) {
 function sameSuggestion(a, b) {
   if (a.key === b.key) return true;
   if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
-  const [aRelease, aPath] = [a.key.slice(0, a.key.indexOf("|")), a.key.slice(a.key.indexOf("|") + 1)];
-  const [bRelease, bPath] = [b.key.slice(0, b.key.indexOf("|")), b.key.slice(b.key.indexOf("|") + 1)];
-  if (aRelease === bRelease) return false;
-  const aEpisode = episodeOf(aPath);
-  const bEpisode = episodeOf(bPath);
-  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:");
-  return !!aEpisode && !!bEpisode && aEpisode.season === bEpisode.season && aEpisode.episode === bEpisode.episode;
+  if (a.ad_id === b.ad_id) return false;
+  const aEpisode = roomFileEpisode(a.key);
+  const bEpisode = roomFileEpisode(b.key);
+  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:") && roomFileTid(a) === roomFileTid(b);
+  return !!aEpisode && !!bEpisode && (aEpisode.season ?? 1) === (bEpisode.season ?? 1) && aEpisode.episode === bEpisode.episode;
 }
 
 function addSuggestion(room, user, file) {

@@ -5,6 +5,7 @@
 #include "suslik/core/Store.h"
 
 #include <QJsonDocument>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <algorithm>
 
@@ -52,6 +53,56 @@ private slots:
         QTRY_VERIFY(std::any_of(server.requests.cbegin(), server.requests.cend(), [](const auto &req) {
             return req.path == "/api/sync";
         }));
+    }
+
+    void serverTitleOnlyUnmarkDoesNotResetEpisodeProgress() {
+        FakeServer server;
+        server.response = "HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"progressReset\":false}";
+        ApiClient api(server.base());
+        RatingsModel model(api);
+        SessionInfo session;
+        session.authenticated = true;
+        session.user = UserProfile{u"u_123"_s};
+        model.applySession(session);
+        QSignalSpy reset(&model, &RatingsModel::progressReset);
+        QSignalSpy changed(&model, &RatingsModel::historyChanged);
+        model.markWatched(u"tmdb:tv:3"_s, false, u"Series"_s, 700, -1, -1);
+        QTRY_COMPARE(changed.size(), 1);
+        QVERIFY(reset.isEmpty());
+    }
+
+    void delayedSessionDoesNotRollBackPrivacy() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        Store::of(u"profile_cache"_s).put(u"user"_s, uR"({"id":"u_123","role":"member","ratings_private":false})"_s);
+        FakeServer server;
+        server.respond = [](const FakeServer::Request &request) {
+            const QByteArray header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+            if (request.path == "/api/session")
+                return FakeServer::Response{header + R"({"authenticated":true,"user":{"id":"u_123","role":"member","ratings_private":false}})", 450};
+            if (request.path == "/api/ratings/privacy")
+                return FakeServer::Response{header + R"({"private":true})"};
+            return FakeServer::Response{header + "{}"};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        RatingsModel model(api);
+        connect(&library, &Library::sessionChanged, &model, &RatingsModel::applySession);
+        connect(&model, &RatingsModel::privacyChanged, &library, &Library::updateRatingsPrivate);
+        model.applySession(SessionInfo::parse(QJsonDocument::fromJson(
+            R"({"authenticated":true,"user":{"id":"u_123","role":"member","ratings_private":false}})").object()));
+        int sessions = 0;
+        connect(&library, &Library::sessionChanged, &model, [&] { ++sessions; });
+        library.refresh();
+        QTRY_VERIFY(std::any_of(server.requests.cbegin(), server.requests.cend(), [](const auto &request) {
+            return request.path == "/api/session";
+        }));
+        model.setPrivate(true);
+        QTRY_VERIFY(model.privateRatings());
+        QTRY_COMPARE(sessions, 1);
+        QVERIFY(model.privateRatings());
     }
 
     void markingWatchedKeepsOpenTitle() {

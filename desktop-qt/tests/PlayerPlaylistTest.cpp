@@ -124,6 +124,18 @@ class PlayerPlaylistTest : public QObject {
     QTemporaryDir directory;
 
 private slots:
+    void ratingPromptCountsFourTimesPlaybackButSkipsJumps() {
+        PlayerModel player;
+        player.m_req.watchKeys = {QStringLiteral("80|Film.mkv")};
+        player.m_index = 0;
+        player.m_rate = 4;
+        player.observeRatePlayback(0, 1000, true);
+        player.observeRatePlayback(4000, 2000, true);
+        player.observeRatePlayback(8000, 3000, true);
+        player.observeRatePlayback(28000, 4000, true);
+        QCOMPARE(player.m_ratePlayedMs, 8000);
+    }
+
     void initTestCase() {
         QVERIFY(directory.isValid());
         qputenv("SUSLIK_APPDIR", directory.path().toUtf8());
@@ -671,7 +683,7 @@ private slots:
         const QString cid = QStringLiteral("s:series");
         const QString previous = QStringLiteral("90|Opening.mkv");
         const QString next = QStringLiteral("90|Aftermath.mkv");
-        auto &watch = Store::of(QStringLiteral("watch"));
+        auto &watch = f.sync.accountStore(QStringLiteral("watch"));
         watch.put(previous, QStringLiteral("65000|2400000|1|") + cid);
         watch.put(QStringLiteral("91|Opening.mkv"), QStringLiteral("85000|2400000|2|") + cid);
         const auto direct = f.library.watchInfoWithFallback(previous, cid);

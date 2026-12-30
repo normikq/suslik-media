@@ -168,8 +168,8 @@ class WatchSync(private val store: SyncStore) {
                 val e = WatchEntry(o.optString("key"), o.optLong("pos", -1), o.optLong("len", 0), o.optLong("at", 0), cid)
                 if ('|' !in e.key || e.pos < 0 || e.at <= 0) continue
                 val mine = store.watch(e.key)
-                if (mine != null && mine.at >= e.at) continue
-                if (pendingWatch[e.key]?.let { it.at >= e.at } == true) continue
+                if (mine != null && (mine.at > e.at || mine.at == e.at && (e.pos != 0L || mine.pos == 0L))) continue
+                if (pendingWatch[e.key]?.let { it.at > e.at || it.at == e.at && e.pos != 0L } == true) continue
                 pendingWatch.remove(e.key) // старее пришедшего: не должно уйти обратно
                 store.putWatch(e); changed++
             }

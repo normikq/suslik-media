@@ -901,3 +901,36 @@ test("вход с другого устройства: старое устрой
   assert.equal(rooms.joinRoom(room.id, alice, "an_new").ok, true);
   rooms.leaveRoom(room.id, "an_new", true);
 });
+
+test("Activity stops sending watch activity as soon as a viewer is denied", async t => {
+  const { createApp } = require("../src/app");
+  const history = require("../src/services/history");
+  const host = findOrCreateUser({ id: 39471, username: "Host" });
+  const guest = findOrCreateUser({ id: 39472, username: "Guest" });
+  const room = rooms.getOrCreateChannelRoom("123456789000039471", host);
+  rooms.joinRoom(room.id, host, "pc_watch");
+  rooms.handleRoomAction(room.id, host, {
+    type: "change_file", file: { key: "39471|Horizon.mkv", name: "Horizon" }
+  }, "pc_watch");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+
+  const { token } = issueActivityToken(guest.id);
+  const headers = { Authorization: `Bearer ${token}` };
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const route = `/api/activity/rooms/${room.id}`;
+  const response = await fetch(address + route + "/events?invite=1", { headers, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await reader.read()).value), /"event":"init"/);
+    guest.role = "denied";
+    history.markWatched(host.id, "magnet:39471", { completed: true });
+    assert.equal((await reader.read()).done, true);
+    assert.equal((await fetch(address + route + "?invite=1", { headers })).status, 401);
+  } finally {
+    await reader.cancel();
+    rooms.closeRoom(room.id, host);
+  }
+});

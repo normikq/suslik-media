@@ -105,7 +105,6 @@ QStringList nameTags(const LibraryItem &item) {
 Library::Library(ApiClient &api, CloudSync &sync, QObject *parent)
     : QObject(parent), m_api(api), m_sync(sync), m_libraryEtag(Store::of(S("library_etag"))), m_posterIndex(Store::of(S("posters"))),
       m_animIndex(Store::of(S("poster_anim"))), m_titleIndex(Store::of(S("poster_title"))), m_mediaIndex(Store::of(S("media_info"))),
-      m_episodes(Store::of(S("last_episode"))), m_watch(Store::of(S("watch"))), m_hidden(Store::of(S("continue_hidden"))),
       m_profileStore(Store::of(S("profile_cache"))), m_heroIndex(Store::of(S("hero_cache"))) {
     m_status = tx(S("library.nazhmite_obnovit_chtoby_zagruz"));
     m_profileName = tx(S("profile.user"));
@@ -156,7 +155,7 @@ static QString seasonKey(qint64 id, int number) {
 }
 
 qint64 Library::seasonVersion(const SeasonOptions &season, qint64 fallback) const {
-    auto &ui = core::Store::of(S("player_ui"));
+    auto &ui = m_sync.accountStore(S("player_ui"));
     for (const auto id : season.ids) {
         const auto saved = ui.get(seasonKey(id, season.number));
         if (saved && season.sources.contains(saved->toLongLong())) return saved->toLongLong();
@@ -168,7 +167,7 @@ void Library::saveSeasonVersion(qint64 id, int number) {
     const auto seasons = seriesSeasons(versionsOf(id));
     for (const auto &s : seasons) {
         if (s.number != number || !s.sources.contains(id)) continue;
-        auto &ui = core::Store::of(S("player_ui"));
+        auto &ui = m_sync.accountStore(S("player_ui"));
         const auto value = QString::number(id);
         bool changed = false;
         for (const auto source : s.ids) {
@@ -268,18 +267,27 @@ void Library::applyProfile(const std::optional<UserProfile> &u) {
         m_avatar = av.startsWith(QLatin1Char('/')) ? S("image://suslik") + av : av;
     }
     if (u && !u->id.isEmpty()) {
-        QJsonObject o{{S("id"), u->id}, {S("name"), u->name}, {S("role"), u->role}};
+        QJsonObject o{{S("id"), u->id}, {S("name"), u->name}, {S("role"), u->role},
+                      {S("ratings_private"), u->ratingsPrivate}};
         if (u->avatarUrl && !u->avatarUrl->isEmpty()) o.insert(S("avatar"), *u->avatarUrl);
         m_profileStore.put(S("user"), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)));
     }
     emit profileChanged();
 }
 
+void Library::updateRatingsPrivate(const QString &userId, bool value) {
+    auto profile = QJsonDocument::fromJson(m_profileStore.get(S("user")).value_or(QString()).toUtf8()).object();
+    if (profile.value(S("id")).toString() != userId) return;
+    profile.insert(S("ratings_private"), value);
+    m_profileStore.put(S("user"), QString::fromUtf8(QJsonDocument(profile).toJson(QJsonDocument::Compact)));
+    ++m_privacyGeneration;
+}
+
 // Профиль ставится ДО authenticated: смена флага закрывает экран входа.
 void Library::checkSession(std::function<void(std::optional<bool>)> done) {
     const int initialAuth = m_auth;
     const quint64 generation = ++m_sessionGeneration;
-    getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth, generation](const ApiResult &r) {
+    getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth, generation, privacyGeneration = m_privacyGeneration](const ApiResult &r) {
         if (m_auth != initialAuth || generation != m_sessionGeneration) { done(false); return; }
         if (!r.ok() || !r.json.value(S("authenticated")).isBool()) {
             // Если профиль уже подняли из кэша — не стираем его при временном сетевом сбое
@@ -288,7 +296,12 @@ void Library::checkSession(std::function<void(std::optional<bool>)> done) {
             done(std::nullopt);
             return;
         }
-        const SessionInfo s = SessionInfo::parse(r.json);
+        SessionInfo s = SessionInfo::parse(r.json);
+        if (s.user && privacyGeneration != m_privacyGeneration) {
+            const auto cached = QJsonDocument::fromJson(m_profileStore.get(S("user")).value_or(QString()).toUtf8()).object();
+            if (cached.value(S("id")).toString() == s.user->id)
+                s.user->ratingsPrivate = cached.value(S("ratings_private")).toBool();
+        }
         // приложение Discord нашего сервера (активность «Смотрит»): запоминаем между запусками
         if (s.discordClientId) Store::of(QStringLiteral("settings")).put(QStringLiteral("discord_client_id"), s.discordClientId->trimmed());
         applyProfile(s.authenticated ? s.user : std::nullopt);
@@ -510,9 +523,9 @@ void Library::cleanUp() {
     for (const QString &p : gonePaths)
         if (!keptPaths.contains(p)) QFile::remove(posterFile(p));
     prune(m_mediaIndex, keepsKey);
-    prune(m_watch, keepsKey);
-    prune(m_episodes, keepsKey);
-    prune(m_hidden, keepsKey);
+    prune(m_sync.accountStore(S("watch")), keepsKey);
+    prune(m_sync.accountStore(S("last_episode")), keepsKey);
+    prune(m_sync.accountStore(S("continue_hidden")), keepsKey);
     prunePosterFiles();
 }
 
@@ -1422,11 +1435,11 @@ static std::optional<WatchInfo> parseWatchInfoVal(const std::optional<QString> &
 }
 
 std::optional<WatchInfo> Library::watchInfo(const QString &key) const {
-    return parseWatchInfoVal(m_watch.get(key));
+    return parseWatchInfoVal(m_sync.accountStore(S("watch")).get(key));
 }
 
 std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, const std::optional<QString> &cid) const {
-    if (const auto direct = parseWatchInfoVal(m_watch.get(key))) return direct;
+    if (const auto direct = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(key))) return direct;
 
     const qsizetype bar = key.indexOf(QLatin1Char('|'));
     const qint64 magId = bar > 0 ? key.left(bar).toLongLong() : 0;
@@ -1450,14 +1463,14 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
             if (ver.m.id == magId) continue;
             if (ver.playable.isMovie()) {
                 if (targetEp) continue;
-                const auto w = parseWatchInfoVal(m_watch.get(watchKey(ver.m.id, ver.playable.file)));
+                const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, ver.playable.file)));
                 if (w && (!best || w->at > best->at)) best = w;
             } else if (targetEp) {
                 for (const auto &s : ver.playable.seasons) {
                     if (s.season != targetEp->first) continue;
                     for (const auto &e : s.items) {
                         if (e.episode == targetEp->second) {
-                            const auto w = parseWatchInfoVal(m_watch.get(watchKey(ver.m.id, e.file)));
+                            const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, e.file)));
                             if (w && (!best || w->at > best->at)) best = w;
                         }
                     }
@@ -1466,11 +1479,11 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
         }
     }
 
-    // 2. Поиск по canonicalId (cid) в m_watch (в т.ч. пришедшее с других устройств)
+    // 2. Поиск по canonicalId (cid), включая прогресс с других устройств
     if (effCid && !effCid->isEmpty()) {
         const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
         const QString cidSuffix = QLatin1Char('|') + *effCid;
-        const QHash<QString, QString> all = m_watch.all();
+        const QHash<QString, QString> all = m_sync.accountStore(S("watch")).all();
         for (auto it = all.cbegin(); it != all.cend(); ++it) {
             if (it.key() == key || !it.value().endsWith(cidSuffix)) continue;
             // Соседний файл в раздаче — другая серия или часть сборника.
@@ -1513,7 +1526,7 @@ void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QStr
     }
 
     bool changed = false;
-    const auto entries = m_watch.all();
+    const auto entries = m_sync.accountStore(S("watch")).all();
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         const QString &key = it.key();
         const qint64 id = before(key, QLatin1Char('|')).toLongLong();
@@ -1521,7 +1534,9 @@ void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QStr
             if (!magnets.contains(id) && !cids.contains(it.value().section(QLatin1Char('|'), 3, 3))) continue;
             const auto *entry = item(id);
             if (entry && isCollection(entry->playable, &entry->m)) continue;
-            if (episode >= 0 && core::episodePair(after(key, QLatin1Char('|')), season) != std::pair{season, episode})
+            const auto ai = entry ? entry->m.acceptedAi() : nullptr;
+            const auto path = after(key, QLatin1Char('|'));
+            if (episode >= 0 && core::episodePair(path, ai ? ai->season.value_or(1) : 1) != std::pair{season, episode})
                 continue;
         }
         changed |= m_sync.resetLocalWatch(key, requestedAt);
@@ -1544,7 +1559,7 @@ void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::o
     const QString val = (effCid && !effCid->isEmpty())
                             ? QStringLiteral("%1|%2|%3|%4").arg(pos).arg(safeLen).arg(at).arg(*effCid)
                             : QStringLiteral("%1|%2|%3").arg(pos).arg(safeLen).arg(at);
-    m_watch.put(key, val);
+    m_sync.accountStore(S("watch")).put(key, val);
     m_sync.noteWatch(key, pos, safeLen, at, effCid);
 }
 
@@ -1561,7 +1576,7 @@ std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m)
 
 QSet<qint64> Library::watchedSince(qint64 since) const {
     QSet<qint64> ids;
-    const QHash<QString, QString> all = m_watch.all();
+    const QHash<QString, QString> all = m_sync.accountStore(S("watch")).all();
     for (auto it = all.cbegin(); it != all.cend(); ++it) {
         // ключ «magnetId|путь», значение «pos|len|at»
         const qsizetype bar = it.key().indexOf(QLatin1Char('|'));
@@ -1573,16 +1588,16 @@ QSet<qint64> Library::watchedSince(qint64 since) const {
     return ids;
 }
 
-qint64 Library::continueHiddenAt(qint64 id) const { return m_hidden.get(QString::number(id)).value_or(QString()).toLongLong(); }
+qint64 Library::continueHiddenAt(qint64 id) const { return m_sync.accountStore(S("continue_hidden")).get(QString::number(id)).value_or(QString()).toLongLong(); }
 
 void Library::hideContinue(const QVariantList &ids) {
     const QString t = QString::number(now());
-    for (const auto &v : ids) m_hidden.put(QString::number(v.toLongLong()), t);
+    for (const auto &v : ids) m_sync.accountStore(S("continue_hidden")).put(QString::number(v.toLongLong()), t);
     bump();
 }
 
-std::optional<QString> Library::lastEpisode(qint64 id) const { return m_episodes.get(QString::number(id)); }
-void Library::saveEpisode(qint64 id, const QString &path) { m_episodes.put(QString::number(id), path); }
+std::optional<QString> Library::lastEpisode(qint64 id) const { return m_sync.accountStore(S("last_episode")).get(QString::number(id)); }
+void Library::saveEpisode(qint64 id, const QString &path) { m_sync.accountStore(S("last_episode")).put(QString::number(id), path); }
 
 bool Library::hasFile(qint64 magnetId, const QString &path) const {
     for (const LibraryItem &it : m_items) {

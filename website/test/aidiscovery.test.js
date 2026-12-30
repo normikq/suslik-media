@@ -236,3 +236,16 @@ test("discovery matches watched raw titles and unlinked releases against TMDB re
   assert.equal(titles.resolveTid(thing), thing);
   assert.equal(titles.resolveTid(arrival), arrival);
 });
+
+test("failed TMDB enrichment still excludes a watched TMDB title by original name", async () => {
+  const history = require("../src/services/history");
+  const { snapshot } = require("../src/services/titles");
+  const owner = "u_760";
+  const tid = "tmdb:movie:760";
+  snapshot(tid, { name: "Original Observers", kind: "movie" });
+  history.markWatched(owner, tid, { completed: true }, NOW);
+  replies.push(gemini([{ title: "Наблюдатели", original: "Original Observers", kind: "movie", year: 2005, reason: "A", },
+    { title: "Другая лента", original: "Another Film", kind: "movie", year: 2004, reason: "B" }]));
+  const result = await ai.discover("без повторов", owner, NOW, { lookup: async () => { throw new Error("offline"); } });
+  assert.deepEqual(result.items.map(item => item.original), ["Another Film"]);
+});

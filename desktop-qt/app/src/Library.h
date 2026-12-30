@@ -174,6 +174,7 @@ public:
     std::optional<QString> lastEpisode(qint64 id) const;
     void saveEpisode(qint64 id, const QString &path);
     /// Прогресс изменился (плеер, другое устройство): плитки пересчитываются.
+    void updateRatingsPrivate(const QString &userId, bool value);
     void resetWatchProgress(const QString &tid, qint64 magnetId, const QString &fileKey,
                             const QString &lastFileKey, int season, int episode, qint64 requestedAt);
     Q_INVOKABLE void bumpWatch() { bump(); }
@@ -237,13 +238,13 @@ private:
 
     ApiClient &m_api;
     CloudSync &m_sync;
-    Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex, &m_episodes, &m_watch, &m_hidden;
+    Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex;
     Store &m_profileStore, &m_heroIndex;
 
     QList<LibraryItem> m_items;
     QList<Magnet> m_voiceOvers;
     int m_auth = -1;
-    quint64 m_sessionGeneration = 0;
+    quint64 m_sessionGeneration = 0, m_privacyGeneration = 0;
     bool m_loading = false;
     bool m_refreshQueued = false;
     QString m_status;

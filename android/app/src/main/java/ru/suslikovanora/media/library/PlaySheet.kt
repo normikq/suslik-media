@@ -242,7 +242,7 @@ fun PlaySheet(
     }
     // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
     val resumeAt = remember(target, store.watchVersion) {
-        val posPrefs = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
+        val posPrefs = CloudSync.prefs(context, "positions")
         val wk = watchKey(target.magnetId, target.file)
         val direct = posPrefs.getLong("w:$wk", 0L).takeIf { it >= 5_000L }
         if (direct != null) direct

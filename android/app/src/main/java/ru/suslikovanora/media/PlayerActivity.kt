@@ -1,5 +1,6 @@
 package ru.suslikovanora.media
 
+import ru.suslikovanora.media.library.CloudSync
 import ru.suslikovanora.media.core.*
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -758,7 +759,7 @@ class PlayerActivity : ComponentActivity() {
                 if (newKey != null) {
                     val newVars = variantsForWatchKey(newKey)
                     ui.variants = newVars
-                    val sp = getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+                    val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(newKey)
                     val cid = canonicalId ?: Party.file?.canonicalId
                     val prefMag = (if (!cid.isNullOrBlank()) sp.getString("vmagnet:c$cid", null) else null)
@@ -1693,7 +1694,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val qv: String? = currentVariant?.let { if (it.quality.isNotBlank()) it.quality else it.label }
                 if (!qv.isNullOrBlank()) {
-                    val sp = getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+                    val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(watchProgress.currentWatchKey())
                     val newFk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(variantKey)
                     val mag = variantKey.substringBefore('|')
