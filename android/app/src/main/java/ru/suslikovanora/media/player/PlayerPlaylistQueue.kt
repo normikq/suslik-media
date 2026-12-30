@@ -36,7 +36,7 @@ class PlayerPlaylistQueue(
         /** The card «Следующая: …» shows [title], starting in [seconds]. */
         fun onNextCountdown(title: String, seconds: Int)
         fun onNextCardDismissed()
-        fun onEpisodePreparationFailed(roomKey: String?)
+        fun onEpisodePreparationFailed()
     }
 
     companion object {
@@ -114,22 +114,35 @@ class PlayerPlaylistQueue(
         notifyUiUpdated()
     }
 
-    fun playEntry(index: Int, finished: Boolean = false, roomKey: String? = null, isCurrent: () -> Boolean = { true }) {
-        if (state != QueueState.Ready || index !in queue.indices || index == queueIndex) return
+    fun playEntry(
+        index: Int,
+        finished: Boolean = false,
+        roomKey: String? = null,
+        isCurrent: () -> Boolean = { true },
+        onAborted: ((cancelled: Boolean) -> Unit)? = null
+    ): Boolean {
+        if (state != QueueState.Ready || index !in queue.indices || index == queueIndex) return false
         hideNextCard()
         transition?.cancel()
         transition = scope.launch {
             val entry = callback.prepareEntry(queue[index], index)
             if (!callback.isActivityAlive() || !isCurrent()) return@launch
             if (entry == null) {
-                callback.onEpisodePreparationFailed(roomKey)
+                if (onAborted != null) onAborted(false) else callback.onEpisodePreparationFailed()
                 return@launch
             }
             callback.onSaveCurrentPosition(finished)
             queueIndex = index
             callback.onPlayEntry(entry, index, roomKey)
             notifyUiUpdated()
+        }.also { job ->
+            if (onAborted != null) job.invokeOnCompletion { error ->
+                if (error is CancellationException) handler.post {
+                    if (callback.isActivityAlive() && isCurrent()) onAborted(true)
+                }
+            }
         }
+        return true
     }
 
     /** [finished]: from the card on the end credits — the current one counts as watched. */

@@ -2,6 +2,7 @@ package ru.suslikovanora.media.core
 
 import org.json.JSONObject
 import ru.suslikovanora.media.core.party.EpisodeFollow
+import ru.suslikovanora.media.core.party.EpisodeSwitchRetry
 import ru.suslikovanora.media.core.party.PartyEvent
 import ru.suslikovanora.media.core.party.PartyProtocol
 import ru.suslikovanora.media.core.party.PartyRoom
@@ -36,6 +37,29 @@ class AndroidPlaybackRegressionTest {
         assertFalse(session.complete(secondLoad, false))
         assertTrue(session.complete(thirdLoad, false))
         assertEquals(EpisodeFollow.Notify, episodeFollow(session.state, 2))
+    }
+
+    @Test fun cancelledRoomEpisodeCanRetryAndRepeatedFailuresGiveControlBack() {
+        val retry = EpisodeSwitchRetry()
+        retry.select("room" to "episode")
+        val cancelled = assertNotNull(retry.start(0))
+        assertNull(retry.start(0))
+        assertFalse(retry.aborted(cancelled, 0, cancelled = true))
+        assertNull(retry.start(2999))
+
+        for (now in listOf(3000L, 6000L, 9000L, 12000L)) {
+            val attempt = assertNotNull(retry.start(now))
+            assertEquals(now == 12000L, retry.aborted(attempt, now, cancelled = false))
+        }
+        assertTrue(retry.exhausted)
+        assertNull(retry.start(60_000))
+
+        retry.select("room" to "next episode")
+        assertFalse(retry.exhausted)
+        val current = assertNotNull(retry.start(60_000))
+        assertFalse(retry.aborted(cancelled, 60_000, cancelled = true))
+        assertNull(retry.start(60_000))
+        assertFalse(retry.aborted(current, 60_000, cancelled = false))
     }
 
     @Test fun fallbackNeverBorrowsProgressForAnUnnumberedEpisodeOrTheSameTorrent() {

@@ -811,13 +811,9 @@ class PlayerActivity : ComponentActivity() {
                 ui.nextTitle = null
                 if (ended) root.keepScreenOn = false
             }
-            override fun onEpisodePreparationFailed(roomKey: String?) {
-                if (roomKey != null) {
-                    partySync.retryEpisode(roomKey)
-                } else {
-                    showControlsTemporarily()
-                    Toast.makeText(this@PlayerActivity, tr("player.ne_udalos_otkryt_seriyu"), Toast.LENGTH_LONG).show()
-                }
+            override fun onEpisodePreparationFailed() {
+                showControlsTemporarily()
+                Toast.makeText(this@PlayerActivity, tr("player.ne_udalos_otkryt_seriyu"), Toast.LENGTH_LONG).show()
             }
         })
     }
@@ -873,9 +869,13 @@ class PlayerActivity : ComponentActivity() {
             override fun title(): String = roomTitles.getOrNull(watchProgress.keys.indexOf(watchProgress.currentWatchKey())) ?: currentTitle
             override fun ready(): Boolean = alive && !leaving && !keptOnStop && player != null && !waitingForEpisodeVariant
             override fun queueState(): QueueState = playlistQueue.state
-            override fun playIndex(i: Int, roomKey: String) {
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean {
                 val roomId = Party.roomId
-                playlistQueue.playEntry(i, roomKey = roomKey) { roomId == Party.roomId && roomKey == Party.file?.key }
+                return playlistQueue.playEntry(i, roomKey = roomKey, onAborted = onAborted,
+                    isCurrent = { roomId == Party.roomId && roomKey == Party.file?.key })
+            }
+            override fun episodeUnavailable() {
+                Toast.makeText(this@PlayerActivity, tr("player.ne_udalos_otkryt_seriyu"), Toast.LENGTH_LONG).show()
             }
             override fun notice(text: String) = showSeekLabel(text)
             override fun onTick(roomFilmReady: Boolean) {

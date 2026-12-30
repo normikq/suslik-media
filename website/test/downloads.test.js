@@ -389,3 +389,34 @@ test("повторные статусы готовой раздачи не за�
   assert.equal(b.data.magnets[0].statusCode, 4);
   assert.equal(b.data.magnets[0].files.length, 1);
 });
+
+test("после сетевого сбоя фоновая загрузка не блокирует обновление готовой раздачи", async t => {
+  const { getLibrary, getMagnetStatuses, libraryChanged } = require("../src/services/library");
+  const config = require("../src/config");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const magnet = { id: 701, filename: "Film.2026.mkv", statusCode: 1 };
+  let fail = true;
+  t.mock.method(axios, "post", async url => {
+    const reply = magnets => ({ status: 200, data: { data: { magnets } } });
+    if (url.endsWith("/magnet/status")) return reply([{ ...magnet }]);
+    assert.ok(url.endsWith("/magnet/files"));
+    if (magnet.statusCode !== 4) return reply([{ id: magnet.id, files: [] }]);
+    if (fail) throw new Error("test: upstream connection timed out");
+    return reply([{ id: magnet.id, files: [{ n: magnet.filename, s: 1000, l: "https://example.com/701" }] }]);
+  });
+
+  libraryChanged();
+  assert.equal((await getLibrary()).data.magnets[0].statusCode, 1);
+  now += config.LIBRARY_CACHE_MS + 1;
+  magnet.statusCode = 4;
+  assert.equal((await getLibrary()).data.magnets[0].statusCode, 1);
+  await new Promise(setImmediate);
+
+  fail = false;
+  await getMagnetStatuses();
+  const recovered = await getLibrary();
+  assert.equal(recovered.stale, false);
+  assert.equal(recovered.data.magnets[0].statusCode, 4);
+  assert.equal(recovered.data.magnets[0].files.length, 1);
+});

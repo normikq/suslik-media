@@ -109,6 +109,43 @@ test("передача ведущего сохраняет момент филь
   assert.equal(room.state.playing, true);
 });
 
+test("после отключения ведущего новый ведущий продолжает с той же сцены", () => {
+  const a = "44|Long.mkv", b = "45|Short.mkv";
+  const room = rooms.createRoom(host, {
+    key: a, name: "Фильм", variants: [{ key: a, name: "Длинная" }, { key: b, name: "Короткая" }]
+  }, "host", "pc_host");
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const send = (user, client_id, body) => rooms.handleRoomAction(room.id, user, { ...body, client_id });
+  send(host, "pc_host", { type: "variant_change", variant_key: a, duration_ms: 120_000 });
+  send(guest, "pc_guest", { type: "variant_change", variant_key: b, duration_ms: 90_000 });
+  send(host, "pc_host", { type: "pause", pos: 100 });
+
+  rooms.leaveRoom(room.id, "pc_host", true);
+  assert.equal(rooms.promoteIfHostGone(room), true);
+  assert.equal(room.host_id, guest.id);
+  assert.equal(room.state.pos, 70);
+  assert.equal(room.state.playing, false);
+});
+
+test("передача ведущего без поправки не увеличивает seq дважды при остановке", () => {
+  const a = "46|Long.mkv", b = "47|Short.mkv";
+  const room = rooms.createRoom(host, {
+    key: a, name: "Фильм", variants: [{ key: a, name: "Длинная" }, { key: b, name: "Короткая" }]
+  }, "host", "pc_host");
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const send = (user, client_id, body) => rooms.handleRoomAction(room.id, user, { ...body, client_id });
+  send(host, "pc_host", { type: "variant_change", variant_key: a, duration_ms: 300_000 });
+  send(guest, "pc_guest", { type: "variant_change", variant_key: b, duration_ms: 90_000 });
+  send(host, "pc_host", { type: "play", pos: 100 });
+  const seq = room.state.seq;
+  assert.equal(rooms.transferHost(room.id, host, guest.id, "pc_host").ok, true);
+  assert.equal(room.state.pos, 90);
+  assert.equal(room.state.playing, false);
+  assert.equal(room.state.seq, seq + 1);
+});
+
 test("таймер комнаты останавливается на длительности ведущего даже на повышенной скорости", t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

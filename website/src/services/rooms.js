@@ -54,12 +54,7 @@ function variantOffsetsOf(room) {
 
 // Комната ждёт, пока кто-то грузится (waiting): её время стоит на месте
 function hostDurationSec(room) {
-  if (room.file) {
-    for (const m of room.members.values()) {
-      if (m.duration_ms > 0 && isRoomHost(room, { id: m.id }, m.client_id)) return m.duration_ms / 1000;
-    }
-  }
-  return Infinity;
+  return room.timeline ? room.timeline.durationMs / 1000 : Infinity;
 }
 
 function getEstimatedPos(room, now = Date.now()) {
@@ -174,6 +169,7 @@ function createRoom(hostUser, file = null, controls = "all", hostClientId = null
     host_client_id: normHostClientId,
     host_absent_since: 0, // когда ведущего нет в комнате (noteHostAbsence); 0 — он здесь
     had_members: false, // кто-нибудь уже открывал поток комнаты: до этого комната создателя «его», усыновлять её рано
+    timeline: null, // Шкала позиции комнаты, сохраняется при отключении плеера ведущего
     file: cleanFile(file), // { key, name, ad_id }: из тела запроса — та же проверка, что у change_file
     controls: controls === "host" ? "host" : "all",
     state: {
@@ -672,25 +668,15 @@ function promoteIfHostGone(room) {
 
 function setHost(room, who, clientId) {
   const now = Date.now();
-  const previous = room.members.get(room.host_client_id);
   const next = room.members.get(clientId);
-  const from = previous?.timeline_key || previous?.variant_key;
-  const to = next?.timeline_key || next?.variant_key;
-  const changeTimeline = room.file && from && to && from !== to;
-  const pos = changeTimeline ? getEstimatedPos(room, now) : 0;
   advanceStatsSegment(room, now);
   room.host_id = who.id;
   room.host_name = who.name;
   room.host_client_id = clientId || null;
   room.host_absent_since = 0;
 
-  if (changeTimeline) {
-    const shift = variantShiftMs(from, to, previous.duration_ms, next.duration_ms);
-    room.state.pos = Math.max(0, pos + shift / 1000);
-    room.state.anchor_server_ms = now;
-    room.state.seq++;
-  }
-  stopAtEnd(room, now);
+  const shifted = next?.timeline_key && rebaseRoomTimeline(room, next.timeline_key, next.duration_ms, now);
+  if (!stopAtEnd(room, now) && shifted) room.state.seq++;
 }
 
 // Ведущего нет в комнате: засекаем, с какого времени. Через минуту без него ведущим станет тот, кто в комнате
@@ -814,8 +800,17 @@ function timelineShiftMs(myDurationMs, hostDurationMs) {
   return Math.abs(d) >= SHIFT_MIN_MS && Math.abs(d) <= SHIFT_MAX_MS ? d : 0;
 }
 
-function variantShiftMs(from, to, previousDuration, nextDuration) {
-  return variantOffsets.get(from, to) ?? timelineShiftMs(nextDuration, previousDuration);
+function rebaseRoomTimeline(room, key, durationMs, now) {
+  const previous = room.timeline;
+  const shift = previous && previous.key !== key
+    ? variantOffsets.get(previous.key, key) ?? timelineShiftMs(durationMs, previous.durationMs)
+    : 0;
+  if (shift !== 0) {
+    room.state.pos = Math.max(0, getEstimatedPos(room, now) + shift / 1000);
+    room.state.anchor_server_ms = now;
+  }
+  room.timeline = { key, durationMs };
+  return shift !== 0;
 }
 
 // Длина раздачи из запроса, мс: от 1 с до 24 ч, иначе null
@@ -917,21 +912,16 @@ function handleRoomAction(roomId, user, action) {
       }
       const d = durationOf(action.duration_ms);
       if (d && (m.duration_ms !== d || m.timeline_key !== vk)) {
-        // Ведущий перешёл на другую раздачу: время комнаты переезжает на её шкалу, и все, ведущий тоже, перематываются
-        // одной командой. Сдвиг — сохранённая подстройка пары (variant_offset), иначе разница длин (лишнее — в начале)
-        if (m.timeline_key && m.timeline_key !== vk && m.duration_ms && room.file && isRoomHost(room, user, action.client_id)) {
-          const shift = variantShiftMs(m.timeline_key, vk, m.duration_ms, d);
-          if (shift !== 0) {
-            room.state.pos = Math.max(0, getEstimatedPos(room) + shift / 1000);
-            room.state.anchor_server_ms = Date.now();
-            room.state.seq++;
-          }
-        }
         m.duration_ms = d;
         m.timeline_key = vk;
         changed = true;
       }
-      if (stopAtEnd(room) || changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      const now = Date.now();
+      const shifted = d && room.file && isRoomHost(room, user, action.client_id)
+        && rebaseRoomTimeline(room, vk, d, now);
+      const ended = stopAtEnd(room, now);
+      if (shifted && !ended) room.state.seq++;
+      if (ended || shifted || changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
     return { ok: true, room: getRoomPublicData(room) };
   }
@@ -1020,6 +1010,7 @@ function handleRoomAction(roomId, user, action) {
       if (action.file != null && !file) return { ok: false, error: "Неверный формат файла." };
       finishStatsSegment(room, now);
       room.file = file; // { key, name, ad_id }
+      room.timeline = null;
       if (file && !room.poll && !room.spin) queueChanged = removeCurrentCandidate(room);
       startStatsSegment(room, now);
       state.pos = file && Number.isFinite(action.pos) ? Math.max(0, action.pos) : 0;
