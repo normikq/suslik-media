@@ -195,13 +195,15 @@ function startLibraryFetch() {
         libraryLastGoodAt = now;
         libraryLastGoodGen = gen;
         if (gen === libraryGen) {
-          pendingReady.clear();
           libraryFresh = { at: now, data: d };
         }
         return d;
       })
       .finally(() => {
-        if (libraryInflight === job) libraryInflight = null;
+        if (libraryInflight === job) {
+          libraryInflight = null;
+          pendingReady.clear();
+        }
       });
     libraryInflight = job;
   }

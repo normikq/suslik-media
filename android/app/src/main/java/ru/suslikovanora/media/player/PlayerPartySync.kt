@@ -7,6 +7,7 @@ import ru.suslikovanora.media.core.clockText
 import ru.suslikovanora.media.core.party.PartyFileRef
 import ru.suslikovanora.media.core.party.QueueState
 import ru.suslikovanora.media.core.party.EpisodeFollow
+import ru.suslikovanora.media.core.party.EpisodeSwitchRetry
 import ru.suslikovanora.media.core.party.episodeFollow
 import ru.suslikovanora.media.core.party.PartyLink
 import ru.suslikovanora.media.core.party.PartyNotice
@@ -56,7 +57,8 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         /** The film is open and on screen (not opening the next episode's tracks, not parked behind the lock screen). */
         fun ready(): Boolean
         fun queueState(): QueueState
-        fun playIndex(i: Int, roomKey: String)
+        fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean
+        fun episodeUnavailable()
         fun notice(text: String)
         /** Called every tick: the player's own look for a guest («● Вместе», locked seeking). */
         fun onTick(roomFilmReady: Boolean)
@@ -68,8 +70,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
     private val engine = PartySyncEngine(AndroidPartyLink, log = { AppLog.write(it) }, notice = { n -> noticeText(n)?.let(cb::notice) })
     private var player: SyncPlayer? = null
     private var lastKey: String? = null
-    private var switchedTo: String? = null
-    private var retryEpisodeAt = 0L
+    private val episodeRetry = EpisodeSwitchRetry()
     private var running = false
     private var visible = false
     /** This player showed the room's film (a guest's player closes when the host closes it). */
@@ -93,13 +94,8 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
 
     fun sessionOpened(roomId: String?) {
         lastKey = null
-        switchedTo = null
-        retryEpisodeAt = 0L
+        episodeRetry.select(null)
         showedRoomFilm = Party.isGuest && roomId != null && roomId == Party.roomId
-    }
-
-    fun retryEpisode(roomKey: String) {
-        if (switchedTo == roomKey) retryEpisodeAt = SystemClock.elapsedRealtime() + 3000L
     }
 
     /** The player closes: when the host closes the room's film, the room pauses (nobody would be watching it). */
@@ -161,7 +157,9 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         val matchesFilm = rf?.matches(activeKey, cid) == true || rf?.matches(key, cid) == true ||
             (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
         Party.reportWatching(Party.inRoom && matchesFilm)
-        val follow = episodeFollow(cb.queueState(), roomEpIdx)
+        val roomId = Party.roomId
+        episodeRetry.select(if (Party.isGuest && !matchesFilm && roomId != null && rk != null) roomId to rk else null)
+        val follow = if (episodeRetry.exhausted) EpisodeFollow.Notify else episodeFollow(cb.queueState(), roomEpIdx)
         if (Party.isGuest) {
             val handled = if (matchesFilm || (showedRoomFilm && follow != EpisodeFollow.Notify)) rk else null
             if (Party.playerHandlingFile != handled) Party.playerHandlingFile = handled
@@ -174,16 +172,15 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
             return
         } else if (!Party.inRoom) showedRoomFilm = false
 
-        if (rk == null || matchesFilm) {
-            switchedTo = null
-            retryEpisodeAt = 0L
-        } else if (Party.isGuest && Party.state.playing && cb.ready() && follow == EpisodeFollow.Switch &&
-            (switchedTo != rk || (retryEpisodeAt != 0L && SystemClock.elapsedRealtime() >= retryEpisodeAt))
-        ) {
-            switchedTo = rk
-            retryEpisodeAt = 0L
-            AppLog.write("[party] room episode -> $roomEpIdx")
-            cb.playIndex(roomEpIdx, rk)
+        if (rk != null && !matchesFilm && Party.isGuest && Party.state.playing && cb.ready() && follow == EpisodeFollow.Switch) {
+            episodeRetry.start(SystemClock.elapsedRealtime())?.let { ticket ->
+                val onAborted: (Boolean) -> Unit = { cancelled ->
+                    if (episodeRetry.aborted(ticket, SystemClock.elapsedRealtime(), cancelled)) cb.episodeUnavailable()
+                }
+                AppLog.write("[party] room episode -> $roomEpIdx")
+                val started = cb.playIndex(roomEpIdx, rk, onAborted)
+                if (!started) onAborted(false)
+            }
         }
         val roomFilmReady = Party.inRoom && matchesFilm && cb.ready()
         cb.onTick(roomFilmReady)
