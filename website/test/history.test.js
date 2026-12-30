@@ -297,6 +297,125 @@ test("legacy collection history merges into the dated entry for each account", (
   assert.equal(history.get("u_911", titles.rawTid(film, true)).posMs, 240_000);
 });
 
+test("collection subtitles from the same year have independent history", () => {
+  const uid = "u_918";
+  const first = "Матрица (2003) - Перезагрузка.mkv";
+  const second = "Матрица (2003) - Революция.mkv";
+  treeCache.set(918, [first, second].map(path => ({ path })));
+  const old = titles.rawTid("Матрица (2003)", true);
+  const a = titles.rawTid("Матрица - Перезагрузка (2003)", true);
+  const b = titles.rawTid("Матрица - Революция (2003)", true);
+  history.onWatchProgress(uid, `918|${first}`, null, { p: 120_000, l: len, a: now }, { tid: old, kind: "movie" });
+  send(uid, `918|${second}`, 150_000, now + 30_000);
+  assert.equal(history.get(uid, a)?.posMs, 120_000);
+  assert.equal(history.get(uid, b)?.posMs, 150_000);
+  assert.equal(history.all(uid).length, 2);
+  assert.equal(titles.resolveTid(old), old);
+});
+
+test("collection history migrates before unmark, prompts, removal and room watch status", () => {
+  const ratings = require("../src/services/ratings");
+  const rooms = require("../src/services/rooms");
+  const { findOrCreateUser } = require("../src/services/users");
+  const file = "Legacy.Prompt.1984.mkv";
+  const other = "Legacy.Prompt (1984) 2160p HDR - Group.mkv";
+  const key = `919|${file}`, otherKey = `920|${other}`;
+  treeCache.set(919, [{ path: file }, { path: "Legacy.Sequel.1987.mkv" }]);
+  treeCache.set(920, [{ path: other }, { path: "Legacy.Sequel.1987.mkv" }]);
+  const old = titles.rawTid(file), tid = titles.rawTid(file, true);
+  const start = Date.now() - 300_000;
+  const seed = uid => history.onWatchProgress(uid, key, null,
+    { p: 190_000, l: 200_000, a: start, c: start }, { tid: old, kind: "movie" });
+
+  seed("u_919");
+  sync.apply("u_919", { watchAnchors: [{ key: otherKey, pos: 20_000, len: 200_000, at: start + 1 }] }, start + 1);
+  send("u_919", otherKey, 30_000, start + 10_001, null, 200_000);
+  assert.equal(history.markWatched("u_919", tid, { completed: false }, start + 40_000)?.completed, false);
+  assert.equal(history.all("u_919").length, 1);
+  assert.equal(history.all("u_919")[0].posMs, 0);
+  assert.equal(sync.getProgress("u_919", key).pos, 0);
+  assert.equal(sync.getProgress("u_919", otherKey).pos, 0);
+
+  seed("u_920");
+  assert.equal(history.promptBlockReason("u_920", tid), null);
+  assert.equal(history.markPrompt("u_920", tid, true), true);
+  assert.equal(history.promptBlockReason("u_920", tid), "already_prompted");
+  assert.equal(history.prompted("u_920")[old], undefined);
+
+  seed("u_921");
+  history.remove("u_921", tid, start + 40_000);
+  assert.equal(history.all("u_921").length, 0);
+
+  const member = findOrCreateUser({ id: 92201, username: "Collection viewer" });
+  const spectator = "u_92202";
+  ratings.set(member.id, old, 9);
+  ratings.set(spectator, old, 5);
+  seed(member.id);
+  const room = rooms.createRoom(member, { key, name: file }, "all", "history_client");
+  rooms.joinRoom(room.id, member, "history_client");
+  const viewer = rooms.getRoomPublicData(room).watch_activity.current.viewers.find(v => v.id === member.id);
+  assert.equal(viewer?.score, 9);
+  assert.equal(viewer?.watched, true);
+  assert.equal(ratings.all(member.id).has(old), false);
+  assert.equal(ratings.get(spectator, old)?.s, 5);
+  assert.equal(titles.resolveTid(old), old);
+  rooms.leaveRoom(room.id, "history_client", true);
+});
+
+test("collection progress merges earlier sessions and can anchor to a legacy key", () => {
+  const film = "Legacy.Anchor.1984-Group.mkv";
+  const key = "922|" + film;
+  treeCache.set(922, [{ path: film }, { path: "Legacy.Anchor.Sequel.1987.mkv" }]);
+  const old = titles.rawTid(film, true);
+  const tid = titles.rawTid("Legacy Anchor (1984)", true);
+  const start = Date.now() - 300_000;
+
+  history.onWatchProgress("u_922", key, { tid: old, p: 120_000, l: len, a: start },
+    { p: 240_000, l: len, a: start + 120_000 });
+  assert.equal(history.get("u_922", tid)?.watchedSec, 120);
+
+  history.onWatchProgress("u_923", key, null, { p: 150_000, l: len, a: start + 30_000 }, { tid, kind: "movie" });
+  history.onWatchProgress("u_923", key, null, { p: 180_000, l: len, a: start + 60_000 }, { tid: old, kind: "movie" });
+  history.onWatchProgress("u_923", key, null, { p: 240_000, l: len, a: start + 120_000 });
+  assert.equal(history.get("u_923", tid)?.watchedSec, 390);
+  assert.equal(history.all("u_923").length, 1);
+});
+
+test("GET history restores metadata for a removed collection and returns its migrated rating", async t => {
+  const users = require("../src/services/users");
+  const ratings = require("../src/services/ratings");
+  const user = users.findOrCreateUser({ id: 92203, username: "Legacy History" });
+  const allowed = config.DISCORD_ALLOWED_USERS;
+  config.DISCORD_ALLOWED_USERS = [...allowed, "92203"];
+  t.after(() => { config.DISCORD_ALLOWED_USERS = allowed; });
+  const file = "Unavailable (2008) - Part Two.mkv";
+  const old = titles.rawTid("Unavailable (2008)", true);
+  const tid = titles.rawTid("Unavailable - Part Two (2008)", true);
+  assert.equal(treeCache.has(92203), false);
+  assert.equal(titles.titles.items[tid], undefined);
+  ratings.set(user.id, old, 8);
+  history.onWatchProgress(user.id, `92203|${file}`, null, { p: 180_000, l: len, a: now }, { tid: old, kind: "movie" });
+  t.mock.method(require("../src/services/library"), "getCachedLibrary", async () => ({ data: { magnets: [] } }));
+  const app = require("../src/app").createApp();
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const pairing = users.createDevicePairing();
+  users.authorizeDevicePairing(pairing.user_code, user.id);
+  const token = users.pollDevicePairing(pairing.code).device_token;
+  const response = await fetch("http://127.0.0.1:" + server.address().port + "/api/history", {
+    headers: { "X-Device-Token": token }
+  });
+  assert.equal(response.status, 200);
+  const { items } = await response.json();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].tid, tid);
+  assert.equal(items[0].title, "Unavailable - Part Two");
+  assert.equal(items[0].year, 2008);
+  assert.equal(items[0].myRating, 8);
+  assert.equal(items[0].inLibrary, false);
+});
+
 test("unmarking drops a manual-only title and syncs zero for watched versions", () => {
   const uid = "u_60";
   const manual = "tmdb:movie:600";

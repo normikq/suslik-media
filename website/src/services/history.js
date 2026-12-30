@@ -2,7 +2,7 @@
 
 const config = require("../config");
 const { makeJsonWriter, readVersionedJsonFile } = require("../utils/json-writer");
-const { TID_RE, resolveTid, onAliasLinked, kindOf } = require("./titles");
+const { TID_RE, resolveTid, onAliasLinked, kindOf, snapshot } = require("./titles");
 
 const OWNER_RE = /^u_\d{1,25}$/;
 const DAY = 86_400_000;
@@ -19,6 +19,7 @@ const loaded = readVersionedJsonFile(config.HISTORY_FILE, VERSION);
 const users = Object.assign(Object.create(null), loaded?.v === VERSION ? loaded.users : null);
 const promptRecords = Object.assign(Object.create(null), loaded?.v === VERSION ? loaded.prompts : null);
 const sessions = new Map();
+const reconciledCollections = new WeakSet();
 const listeners = new Set();
 const save = makeJsonWriter(config.HISTORY_FILE, () => ({ v: VERSION, users, prompts: promptRecords }));
 
@@ -88,7 +89,7 @@ function boundItems(data, item) {
 }
 
 function get(uid, tid) {
-  return users[uid]?.items[resolveTid(tid)] || null;
+  return users[uid]?.items[reconcileCollectionHistory(uid, resolveTid(tid))] || null;
 }
 
 function all(uid) {
@@ -142,15 +143,15 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   if (!OWNER_RE.test(uid)) return;
   identity ||= require("./watch-titles").watchIdentity(fileKey, next.cid);
   if (!identity.tid) return;
-  const tid = resolveTid(identity.tid);
-  if (identity.collection && !users[uid]?.items[tid]) reconcileCollectionHistory(uid, tid);
+  let tid = resolveTid(identity.tid);
+  if (identity.collection) tid = reconcileCollectionHistory(uid, tid);
   const cutoff = Math.max(cutoffFor(users[uid], tid), users[uid]?.droppedTombstonesBefore || 0);
   if (next.a <= cutoff) return;
   const { s = null, e = null } = identity;
   const kind = kindOf(tid) || identity.kind || (e == null ? "movie" : "tv");
   const ep = kind === "tv" ? episodeKey(s, e) : null;
   const key = unitKey(uid, tid, ep ? s ?? 1 : null, ep ? e : null);
-  const item = get(uid, tid);
+  const item = users[uid]?.items[tid];
   let unit = ep ? item?.episodes[ep] : item;
   let session = sessions.get(key);
   if (session && next.a <= session.at) return;
@@ -164,7 +165,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
 
   if (!session || next.a - session.at > SESSION_MS) {
     const sameTitle = !old?.tid || resolveTid(old.tid) === tid
-      || (identity.collection && require("./watch-titles").legacyCollectionHistoryTid(fileKey, old.tid) === tid);
+      || (identity.collection && require("./watch-titles").legacyCollectionHistory(fileKey, old.tid)?.tid === tid);
     const canAnchor = !session && old && sameTitle && old.a > cutoff && old.a < next.a && next.a - old.a <= SESSION_MS;
     const anchor = canAnchor && !next.anchor ? old : next;
     const gap = unit?.completed && next.a - unit.lastWatchedAt >= REWATCH_GAP_DAYS * DAY;
@@ -222,6 +223,7 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
     Object.assign(entry, { kind, s, e, lastFileKey: fileKey, lastCid: next.cid || null });
   }
   boundItems(data, entry);
+  if (!identity.collection && tid.startsWith("raw:")) reconciledCollections.delete(data);
   session.pending = 0;
   session.restart = false;
   session.valid = true;
@@ -300,8 +302,8 @@ function unmarkWatched(uid, tid, s, e, at) {
 
 function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } = {}, at = Date.now()) {
   if (!OWNER_RE.test(uid) || !TID_RE.test(tid) || typeof completed !== "boolean") return null;
-  tid = resolveTid(tid);
-  const previous = get(uid, tid);
+  tid = reconcileCollectionHistory(uid, resolveTid(tid));
+  const previous = users[uid]?.items[tid];
   const kind = kindOf(tid) || previous?.kind || (e == null ? "movie" : "tv");
   if (kind === "tv" && e == null && previous?.e != null &&
       !previous.manualTitleAt && !(completed && previous.manualTitleClearedAt)) {
@@ -339,7 +341,7 @@ function remove(uid, tid, at = Date.now()) {
   if (!OWNER_RE.test(uid) || (tid && !TID_RE.test(tid))) return;
   const data = bucket(uid, at);
   if (tid) {
-    tid = resolveTid(tid);
+    tid = reconcileCollectionHistory(uid, resolveTid(tid));
     pruneTombstones(data, at);
     data.deletedAt[tid] = Math.max(data.deletedAt[tid] || 0, at);
     boundTombstones(data);
@@ -356,8 +358,9 @@ function remove(uid, tid, at = Date.now()) {
 }
 
 function promptBlockReason(uid, tid) {
-  const item = get(uid, tid);
-  const record = promptRecords[uid]?.[resolveTid(tid)];
+  tid = reconcileCollectionHistory(uid, resolveTid(tid));
+  const item = users[uid]?.items[tid];
+  const record = promptRecords[uid]?.[tid];
   if (record?.dismissed || item?.promptDismissed
     || (item?.kind === "tv" && (record?.count || item.promptedCount > 0))
     || (item?.completed && item.promptedCount >= item.watchCount)) return "already_prompted";
@@ -366,8 +369,8 @@ function promptBlockReason(uid, tid) {
 
 function markPrompt(uid, tid, dismissed) {
   if (!OWNER_RE.test(uid)) return false;
-  tid = resolveTid(tid);
-  const item = get(uid, tid);
+  tid = reconcileCollectionHistory(uid, resolveTid(tid));
+  const item = users[uid]?.items[tid];
   const record = promptRecords[uid]?.[tid];
   if (!item && !record) return false;
   if (!dismissed && promptBlockReason(uid, tid)) return false;
@@ -385,8 +388,9 @@ function markPrompt(uid, tid, dismissed) {
 }
 
 function prompted(uid) {
+  const items = all(uid);
   const out = Object.fromEntries(Object.entries(promptRecords[uid] || {}).map(([tid, { count, dismissed }]) => [tid, { count, dismissed }]));
-  for (const item of all(uid)) {
+  for (const item of items) {
     if (item.promptedCount || item.promptDismissed) out[item.tid] = {
       count: Math.max(item.promptedCount, out[item.tid]?.count || 0),
       dismissed: item.promptDismissed || Boolean(out[item.tid]?.dismissed)
@@ -464,23 +468,37 @@ function moveSession(key, session, target) {
   if (!(sessions.get(dest)?.at >= session.at)) sessions.set(dest, session);
 }
 
-function reconcileCollectionHistory(uid, onlyTarget) {
+function reconcileCollectionHistory(uid, requestedTid) {
   const data = users[uid];
-  if (!data) return;
-  const { legacyCollectionHistoryTid } = require("./watch-titles");
-  let dirty = false;
+  if (!data || reconciledCollections.has(data)) return requestedTid;
+  const { legacyCollectionHistory } = require("./watch-titles");
+  const requested = data.items[requestedTid];
+  const resolved = requested?.kind === "movie"
+    ? legacyCollectionHistory(requested.lastFileKey, requestedTid)?.tid || requestedTid
+    : requestedTid;
+  const moved = [];
   for (const [tid, item] of Object.entries(data.items)) {
     if (item.kind !== "movie" || !item.lastFileKey) continue;
-    const target = legacyCollectionHistoryTid(item.lastFileKey, tid);
-    if (!target || target === tid || (onlyTarget && target !== onlyTarget)) continue;
+    const part = legacyCollectionHistory(item.lastFileKey, tid);
+    const target = part?.tid;
+    if (!target || target === tid) continue;
     mergeEntry(data, tid, target);
+    if (data.items[target] && target.startsWith("raw:")) {
+      snapshot(target, { name: part.title, year: part.year, kind: "movie" });
+    }
     mergePrompt(promptRecords[uid], tid, target);
     const key = unitKey(uid, tid, null, null);
     const session = sessions.get(key);
     if (session) moveSession(key, session, target);
-    dirty = true;
+    moved.push([tid, target]);
   }
-  if (dirty) save();
+  reconciledCollections.add(data);
+  if (moved.length) {
+    save();
+    const { moveCollectionRating } = require("./ratings");
+    for (const [old, target] of moved) moveCollectionRating(uid, old, target);
+  }
+  return resolved;
 }
 
 function mergeAlias(alias, target) {
@@ -529,5 +547,5 @@ setInterval(sweep, 60_000).unref();
 
 module.exports = {
   OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, onWatchProgress,
-  markWatched, remove, markPrompt, promptBlockReason, prompted, onChange, episodeKey, sweep
+  markWatched, remove, markPrompt, promptBlockReason, prompted, reconcileCollectionHistory, onChange, episodeKey, sweep
 };

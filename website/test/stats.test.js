@@ -971,7 +971,7 @@ test("постер части сборника привязывает raw-иде
 
   // Клиентский запрос по очищенному названию без префикса "01." тоже находит часть сборника.
   const cleanedIdentity = posterIdentity("Recap Trilogy One (1999)", { magnetId: 9203 });
-  assert.equal(cleanedIdentity.rawKey, stats.rawTid(part1, true));
+  assert.equal(cleanedIdentity.rawKey, stats.rawTid("Recap Trilogy One (1999)", true));
 
   t.mock.method(axios, "get", async url => {
     if (url.includes("/search/")) {
@@ -1000,7 +1000,7 @@ test("постер части сборника привязывает raw-иде
 
   const poster = await searchPoster(part1, { collectionPart: true, magnetId: 9203 });
   assert.equal(poster.title, "Трилогия 1");
-  assert.equal(stats.resolveTid(stats.rawTid(part1, true)), "tmdb:movie:92031");
+  assert.equal(stats.resolveTid(stats.rawTid("Recap Trilogy One (1999)", true)), "tmdb:movie:92031");
 
   const watched = events().filter(event => event.type === "watch" && event.uid === uid);
   const summary = recap.aggregate(watched, uid, 2027);
@@ -1061,6 +1061,55 @@ test("постеры одноимённых фильмов из разных с�
   assert.equal(locate(undated, `9999|${filename(2021)}`).magnetId, 9212);
   assert.equal(locate("tmdb:movie:92111", keys[0]).targetPath, filename(1984));
   assert.equal(locate(stats.rawTid(suffixed, true), `9999|${suffixed}`).targetPath, filename(1984));
+});
+
+test("части сборника одного года сохраняют подзаголовки в постерах, комнате и медиатеке", async t => {
+  const axios = require("axios");
+  const { treeCache } = require("../src/services/alldebrid");
+  const { watchIdentity, posterIdentity, identifyRoomFile, roomFileTid, libraryLocations } = require("../src/services/watch-titles");
+  const parts = [
+    ["Матрица (2003) - Перезагрузка.mkv", "Матрица - Перезагрузка", 2003],
+    ["Матрица (2003) - Революция.mkv", "Матрица - Революция", 2003],
+    ["Che (2008) - Part One.mkv", "Che - Part One", 2008],
+    ["Che (2008) - Part Two.mkv", "Che - Part Two", 2008],
+    ["Nymphomaniac (2013) - Vol.1.mkv", "Nymphomaniac - Vol 1", 2013],
+    ["Nymphomaniac (2013) - Vol.2.mkv", "Nymphomaniac - Vol 2", 2013]
+  ];
+  const magnetId = 9214;
+  const files = parts.map(([path]) => ({ path, size: 2_000_000_000 }));
+  treeCache.set(magnetId, files);
+  t.after(() => treeCache.delete(magnetId));
+  t.mock.method(require("../src/services/library"), "getCachedLibrary", async () => ({
+    data: { magnets: [{ id: magnetId, name: "Film Collection", statusCode: 4, files }] }
+  }));
+  const requests = [];
+  t.mock.method(axios, "get", async (url, opts) => {
+    if (!url.includes("/search/")) return { data: url.endsWith("/translations") ? { translations: [] } : {} };
+    requests.push(opts.params.query.toLowerCase());
+    return { data: { results: parts.map(([, title, year], i) => ({
+      id: 92140 + i, media_type: "movie", title, original_title: title,
+      release_date: `${year}-12-01`, poster_path: `/part-${i}.jpg`
+    })) } };
+  });
+
+  const ids = new Set();
+  for (const [i, [file, title, year]] of parts.entries()) {
+    const key = `${magnetId}|${file}`;
+    const part = posterIdentity(file, { magnetId });
+    assert.equal(part.fileName, `${title} (${year})`);
+    const raw = watchIdentity(key).tid;
+    assert.equal(part.rawKey, raw);
+    ids.add(raw);
+    assert.equal(identifyRoomFile({ key }), raw);
+    assert.equal(roomFileTid({ key }), raw);
+    const poster = await searchPoster(file, { collectionPart: true, magnetId });
+    assert.ok(requests.includes(title.toLowerCase()), JSON.stringify(requests));
+    assert.equal(poster.original, title);
+    const tid = `tmdb:movie:${92140 + i}`;
+    assert.equal(roomFileTid({ key }), tid);
+    assert.equal((await libraryLocations())(tid, null).targetPath, file);
+  }
+  assert.equal(ids.size, parts.length);
 });
 
 test("hero-запрос для уже привязанного тайтла обогащает runtime и жанры в titles.items", async t => {

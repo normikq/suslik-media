@@ -183,3 +183,29 @@ test("монтажные версии разбираются по отдельн
     ["Film Unrated", "unrated"], ["Film Remastered", "remastered"], ["Unratedness", "default"]
   ]) assert.equal(parseEdition(name), edition);
 });
+
+test("части сборников сохраняют подзаголовки после года и отбрасывают теги раздачи", () => {
+  for (const [file, title, year] of [
+    ["Матрица (2003) - Перезагрузка.mkv", "Матрица - Перезагрузка", 2003],
+    ["Матрица (2003) - Революция.mkv", "Матрица - Революция", 2003],
+    ["Che (2008) - Part One.mkv", "Che - Part One", 2008],
+    ["Che (2008) - Part Two.mkv", "Che - Part Two", 2008],
+    ["Nymphomaniac (2013) - Vol.1.mkv", "Nymphomaniac - Vol 1", 2013],
+    ["Nymphomaniac (2013) - Vol.2.mkv", "Nymphomaniac - Vol 2", 2013],
+    ["Film.1984.mkv", "Film", 1984],
+    ["Film.1984-Group.mkv", "Film", 1984],
+    ["Film.1984.1080p.BDRip-Group.mkv", "Film", 1984],
+    ["Film (1984) 2160p HDR - Group.mkv", "Film", 1984],
+    ["Film (1984) RUS ENG.mkv", "Film", 1984],
+    ["Film.2021.mkv", "Film", 2021],
+    ["2001 A Space Odyssey (1968).mkv", "2001 A Space Odyssey", 1968],
+    ["1917 (2019).mkv", "1917", 2019],
+    ["Blade Runner 2049.mkv", "Blade Runner 2049", null],
+    ["1984 (1984).mkv", "1984", 1984]
+  ]) {
+    const parsed = parse(file, { collectionPart: true });
+    assert.equal(parsed.title, title, file);
+    assert.equal(parsed.year, year, file);
+    assert.deepEqual(parsed.queries, [title], file);
+  }
+});
