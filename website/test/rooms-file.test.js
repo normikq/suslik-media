@@ -109,6 +109,54 @@ test("передача ведущего сохраняет момент филь
   assert.equal(room.state.playing, true);
 });
 
+test("до получения длительности новый ведущий может начать за пределами старой раздачи", t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const a = "48|Short.mkv", b = "49|Long.mkv";
+  const room = rooms.createRoom(host, {
+    key: a, name: "Фильм", variants: [{ key: a, name: "Короткая" }, { key: b, name: "Длинная" }]
+  }, "host", "pc_host");
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const send = (user, client_id, body) => rooms.handleRoomAction(room.id, user, { ...body, client_id });
+  assert.equal(send(host, "pc_host", { type: "variant_change", variant_key: a, duration_ms: 90_000 }).ok, true);
+  assert.equal(send(guest, "pc_guest", { type: "variant_change", variant_key: b }).ok, true);
+  send(host, "pc_host", { type: "pause", pos: 70 });
+  assert.equal(rooms.transferHost(room.id, host, guest.id, "pc_host").ok, true);
+
+  const started = send(guest, "pc_guest", { type: "play", pos: 110 });
+  assert.equal(started.room.state.current_pos, 110);
+  assert.equal(started.room.state.playing, true);
+  now += 1_000;
+  rooms.sweepRooms();
+  assert.equal(rooms.getRoomPublicData(room).state.current_pos, 111);
+
+  const reported = send(guest, "pc_guest", { type: "variant_change", variant_key: b, duration_ms: 120_000 });
+  assert.equal(reported.room.state.current_pos, 111);
+  assert.equal(reported.room.state.playing, true);
+  now += 10_000;
+  rooms.sweepRooms();
+  assert.equal(room.state.pos, 120);
+  assert.equal(room.state.playing, false);
+});
+
+test("запоздавшая длительность переносит позицию, оставшуюся на прежней шкале", () => {
+  const a = "50|Short.mkv", b = "51|Long.mkv";
+  const room = rooms.createRoom(host, {
+    key: a, name: "Фильм", variants: [{ key: a, name: "Короткая" }, { key: b, name: "Длинная" }]
+  }, "host", "pc_host");
+  rooms.joinRoom(room.id, host, "pc_host");
+  rooms.joinRoom(room.id, guest, "pc_guest");
+  const send = (user, client_id, body) => rooms.handleRoomAction(room.id, user, { ...body, client_id });
+  send(host, "pc_host", { type: "variant_change", variant_key: a, duration_ms: 90_000 });
+  send(host, "pc_host", { type: "pause", pos: 70 });
+  assert.equal(rooms.transferHost(room.id, host, guest.id, "pc_host").ok, true);
+
+  const reported = send(guest, "pc_guest", { type: "variant_change", variant_key: b, duration_ms: 120_000 });
+  assert.equal(reported.room.state.current_pos, 100);
+  assert.equal(reported.room.state.playing, false);
+});
+
 test("после отключения ведущего новый ведущий продолжает с той же сцены", () => {
   const a = "44|Long.mkv", b = "45|Short.mkv";
   const room = rooms.createRoom(host, {
