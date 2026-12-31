@@ -16,6 +16,17 @@ using namespace suslik::app;
 using namespace suslik::core;
 using testutil::FakeServer;
 
+namespace {
+void serveLibrary(FakeServer &server, const QByteArray &libraryJson) {
+    server.respond = [libraryJson](const FakeServer::Request &req) {
+        if (req.path == "/api/session")
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+        const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
+        return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+    };
+}
+} // namespace
+
 class LibraryPosterTest : public QObject {
     Q_OBJECT
 
@@ -482,8 +493,6 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         Store::setDirectory(directory.path());
-        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
-        QVERIFY(snapshot.open(QIODevice::WriteOnly));
         const QByteArray libraryJson = R"({"magnets":[
             {"id":1,"name":"Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]","statusCode":4,"size":26200000000,
              "meta":{"source":"tmdb","title":"Киберпанк: Бегущие по краю","original":"Cyberpunk: Edgerunners","kind":"series"},
@@ -512,16 +521,9 @@ private slots:
             {"id":9,"name":"Solo Movie (2024) 1080p","statusCode":4,"size":4000000000,
              "files":[{"name":"Solo.mkv","path":"Solo.mkv","size":4000000000}]}
         ]})";
-        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
-        snapshot.close();
 
         FakeServer server;
-        server.respond = [libraryJson](const FakeServer::Request &req) {
-            if (req.path == "/api/session")
-                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
-            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
-            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
-        };
+        serveLibrary(server, libraryJson);
         ApiClient api(server.base());
         CloudSync sync(api);
         {
@@ -620,19 +622,9 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         Store::setDirectory(directory.path());
-        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
-        QVERIFY(snapshot.open(QIODevice::WriteOnly));
-        const QByteArray libraryJson = conflictTmdbLibraryJson();
-        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
-        snapshot.close();
 
         FakeServer server;
-        server.respond = [libraryJson](const FakeServer::Request &req) {
-            if (req.path == "/api/session")
-                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
-            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
-            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
-        };
+        serveLibrary(server, conflictTmdbLibraryJson());
         ApiClient api(server.base());
         CloudSync sync(api);
         {
@@ -708,19 +700,9 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         Store::setDirectory(directory.path());
-        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
-        QVERIFY(snapshot.open(QIODevice::WriteOnly));
-        const QByteArray libraryJson = conflictTmdbLibraryJson();
-        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
-        snapshot.close();
 
         FakeServer server;
-        server.respond = [libraryJson](const FakeServer::Request &req) {
-            if (req.path == "/api/session")
-                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
-            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
-            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
-        };
+        serveLibrary(server, conflictTmdbLibraryJson());
         ApiClient api(server.base());
         CloudSync sync(api);
         {
