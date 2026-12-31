@@ -408,6 +408,15 @@ test("форматы Кинозала, Rutor и год в начале двуя�
   assert.equal(r3.year, 1999);
   assert.equal(r3.season, 1);
 
+  // NNM-Club: HDTVRip не должен протекать в название
+  const n1 = parse("Охота на пиранью (2006) HDTVRip [AV1/1080p] [Телеверсия]");
+  assert.equal(n1.title, "Охота на пиранью");
+  assert.equal(n1.year, 2006);
+
+  const n2 = parse("След (2026) HDTVRip [H.264] (серии 3585-3635)");
+  assert.equal(n2.title, "След");
+  assert.equal(n2.year, 2026);
+
   // Локальная библиотека: «Русское (ГОД. English).mkv»
   for (const [file, ru, en, year] of [
     ["Солдат (1998. Soldier).mkv", "Солдат", "Soldier", 1998],
