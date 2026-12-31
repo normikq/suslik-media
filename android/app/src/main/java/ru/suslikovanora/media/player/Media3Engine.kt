@@ -48,6 +48,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import ru.suslikovanora.media.AppLog
@@ -103,6 +104,7 @@ class Media3Engine(private val context: Context) : PlayerEngine {
 
     private val handler = Handler(Looper.getMainLooper())
     private var exo: ExoPlayer? = null
+    private var sampleAllocator: Allocator? = null
     private var opened = 0
     override val hasPlayer: Boolean get() = exo != null
     override val generation: Int get() = opened
@@ -206,11 +208,11 @@ class Media3Engine(private val context: Context) : PlayerEngine {
             .setBackBuffer(if (reserve) 0 else BACK_BUFFER_MS, true)
             // ExoPlayer keeps its buffer on the Java heap: 4K pushed the app to ~207 of 256 MB (16.10 journal). Bytes cap
             // it before the seconds do on heavy files.
-            .setTargetBufferBytes(TARGET_BUFFER_BYTES)
+            .setTargetBufferBytes(if (reserve) RESERVE_TARGET_BYTES else TARGET_BUFFER_BYTES)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val p = ExoPlayer.Builder(context, renderers)
-            .setLoadControl(ReserveLoadControl(direct))
+            .setLoadControl(ReserveLoadControl(direct, reserve))
             // Audio focus, «becoming noisy» and the media buttons stay with PlayerAudioSession (the same for both engines).
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
             .setHandleAudioBecomingNoisy(false)
@@ -223,6 +225,7 @@ class Media3Engine(private val context: Context) : PlayerEngine {
             .build()
         p.addListener(events)
         p.addAnalyticsListener(analytics)
+        sampleAllocator = direct.allocator
         logFfmpegOnce()
         builtViaReserve = reserve
         builtPassthrough = passthrough
@@ -272,12 +275,12 @@ class Media3Engine(private val context: Context) : PlayerEngine {
 
     /**
      * Through the reserve the downloading is BurstProxy's: it fetches in bursts sized to how much faster the network is
-     * than the film, and keeps up to its limit on disk. ExoPlayer then only keeps [RESERVE_AHEAD_US] in memory and takes
-     * the next piece as soon as it plays one — steady reads, as VLC does: BurstProxy measures the film's bitrate by them,
+     * than the film, and keeps up to its limit on disk. ExoPlayer limits its buffer by bytes and [RESERVE_AHEAD_US]
+     * and takes the next piece as soon as it plays one — BurstProxy measures the film's bitrate by these steady reads,
      * and stops downloading for a reader that has not read for a minute (the direct burst-and-rest would look like that).
      * Less on the Java heap, too (4K pushed it to ~207 of 256 MB, 16.10 journal).
      */
-    private inner class ReserveLoadControl(private val d: DefaultLoadControl) : LoadControl {
+    private class ReserveLoadControl(private val d: DefaultLoadControl, private val reserve: Boolean) : LoadControl {
         override fun onPrepared(playerId: PlayerId) = d.onPrepared(playerId)
         override fun onTracksSelected(parameters: LoadControl.Parameters, trackGroups: TrackGroupArray, trackSelections: Array<ExoTrackSelection?>) =
             d.onTracksSelected(parameters, trackGroups, trackSelections)
@@ -288,11 +291,13 @@ class Media3Engine(private val context: Context) : PlayerEngine {
         override fun retainBackBufferFromKeyframe(playerId: PlayerId) = d.retainBackBufferFromKeyframe(playerId)
         override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
             val load = d.shouldContinueLoading(parameters) // always asked: it keeps its own state
-            // Nothing loaded ahead of one of the sources (a voice-over file or subtitles switched back on start again
-            // from the current moment) while the byte cap is reached by the film's own buffer: without this ExoPlayer
-            // waited at «Буферизация 0%» until a seek emptied the buffer.
-            if (!load && parameters.bufferedDurationUs < RESERVE_AHEAD_US) return true
-            return load && (!viaReserve || parameters.bufferedDurationUs < RESERVE_AHEAD_US)
+            val aheadUs = parameters.bufferedDurationUs
+            if (!reserve) return load || aheadUs < RESERVE_AHEAD_US
+            if (aheadUs >= RESERVE_AHEAD_US) return false
+            // A newly selected external track can start empty while the film already fills the byte target.
+            // Allow a small extra allocation while that track catches up.
+            return load || (aheadUs < RESERVE_STARVING_US &&
+                allocator.totalBytesAllocated < RESERVE_TARGET_BYTES + RESERVE_TRACK_HEADROOM_BYTES)
         }
         override fun shouldStartPlayback(parameters: LoadControl.Parameters) = d.shouldStartPlayback(parameters)
     }
@@ -353,6 +358,7 @@ class Media3Engine(private val context: Context) : PlayerEngine {
         handler.removeCallbacksAndMessages(null)
         val p = exo ?: return
         exo = null
+        sampleAllocator = null
         videoRenderer = null
         view.player = null
         media = null
@@ -689,8 +695,9 @@ class Media3Engine(private val context: Context) : PlayerEngine {
         val ahead = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L) / 1000.0
         // through the reserve ExoPlayer's estimate is the phone's own speed: the network is in the [proxy] line
         val source = if (viaReserve) "through the reserve" else "straight from the mirror, network estimate %.1f Mbit/s".format(bandwidth / 1e6)
-        return "[media3] buffered ahead %.1f s · %s · decoders video=%s audio=%s".format(
-            ahead, source, videoDecoder.ifEmpty { "-" }, audioDecoder.ifEmpty { "-" })
+        val sampleMiB = (sampleAllocator?.totalBytesAllocated ?: 0) / (1 shl 20).toDouble()
+        return "[media3] buffered ahead %.1f s · samples %.1f MiB · %s · decoders video=%s audio=%s".format(
+            ahead, sampleMiB, source, videoDecoder.ifEmpty { "-" }, audioDecoder.ifEmpty { "-" })
     }
 
     private fun trackName(f: Format, n: Int): String {
@@ -736,8 +743,10 @@ class Media3Engine(private val context: Context) : PlayerEngine {
         private const val VIDEO_OFF_MS = 250L   // restartVideo without a seek: long enough for the playback thread
         private const val TICK_MS = 250L
         private const val TARGET_BUFFER_BYTES = 80 shl 20
+        private const val RESERVE_TARGET_BYTES = 64 shl 20
+        private const val RESERVE_TRACK_HEADROOM_BYTES = 8 shl 20
         private const val RESERVE_AHEAD_US = 15_000_000L
-        private const val STARVING_US = 15_000_000L
+        private const val RESERVE_STARVING_US = 2_000_000L
         private const val LOCAL_HOST = "127.0.0.1"
 
         /**
