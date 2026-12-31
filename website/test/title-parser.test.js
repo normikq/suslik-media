@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parseMediaName, parseEdition, stripEdition, decimalVersionFallback } = require("../src/services/title-parser");
+const { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber } = require("../src/services/title-parser");
 
 const parse = (name, opts) => parseMediaName(name, { currentYear: 2026, ...opts });
 
@@ -267,4 +267,43 @@ test("части сборников сохраняют подзаголовки 
     assert.deepEqual(parsed.queries, [title], file);
     assert.equal(parsed.episode, null, file);
   }
+});
+
+test("части сборников разбирают двуязычные скобки, русские теги после года и родительскую папку", () => {
+  const p1 = parse("01. Джуманджи (Jumanji) (1995).mkv", { collectionPart: true });
+  assert.equal(p1.title, "Джуманджи");
+  assert.equal(p1.enTitle, "Jumanji");
+  assert.equal(p1.year, 1995);
+  assert.equal(p1.partNumber, 1);
+
+  const p2 = parse("02. Джуманджи - Зов джунглей (Jumanji - Welcome to the Jungle) (2017).mkv", { collectionPart: true });
+  assert.equal(p2.title, "Джуманджи - Зов джунглей");
+  assert.equal(p2.enTitle, "Jumanji - Welcome to the Jungle");
+  assert.equal(p2.year, 2017);
+
+  const p3 = parse("1) Джуманджи (1995) Лицензия.mkv", { collectionPart: true });
+  assert.equal(p3.title, "Джуманджи");
+  assert.equal(p3.year, 1995);
+  assert.equal(p3.partNumber, 1);
+
+  const p4 = parse("Джуманджи.1995.iTunes.mkv", { collectionPart: true });
+  assert.equal(p4.title, "Джуманджи");
+  assert.equal(p4.year, 1995);
+
+  const p5 = parse("Лицензия на убийство (1989).mkv", { collectionPart: true });
+  assert.equal(p5.title, "Лицензия на убийство");
+  assert.equal(p5.year, 1989);
+
+  const p6 = parse("Jumanji (1995)/Jumanji.mkv", { collectionPart: true });
+  assert.equal(p6.title, "Jumanji");
+  assert.equal(p6.year, 1995);
+
+  const p7 = parse("Jumanji - Welcome to the Jungle (2017)/01.mkv", { collectionPart: true });
+  assert.equal(p7.title, "Jumanji - Welcome to the Jungle");
+  assert.equal(p7.year, 2017);
+
+  assert.deepEqual(collectionBaseTitles("Джуманджи: Кинотрилогия / Jumanji: Trilogy (1995-2019) BDRip"), ["Jumanji", "Джуманджи"]);
+  assert.equal(stripMidPartNumber("Джуманджи 2: Зов джунглей"), "Джуманджи Зов джунглей");
+  assert.equal(stripMidPartNumber("Spider-Man 2"), null);
+  assert.equal(stripMidPartNumber("12 Monkeys"), null);
 });

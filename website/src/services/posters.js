@@ -5,7 +5,7 @@ const path = require("path");
 const axios = require("axios");
 const config = require("../config");
 const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
-const { parseMediaName, stripEdition, decimalVersionFallback, withQueryYear, latinToCyrillic } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -407,14 +407,38 @@ function rawDecimalFallback(raw, year, stripPartPrefix = false) {
   return fb ? fb.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim() : null;
 }
 
-function collectionQueries(query, parsed = parseMediaName(query, { collectionPart: true })) {
-  const base = parsed.queries.map(name => withQueryYear(name, parsed.year));
-  if (!parsed.year) return base;
-  const fallbacks = [
-    ...parsed.queries.map(name => decimalVersionFallback(name)),
-    rawDecimalFallback(query, parsed.year, parsed.partNumber !== null)
-  ].filter(Boolean).map(name => withQueryYear(name, parsed.year));
-  return [...new Set([...base, ...fallbacks])];
+function collectionQueries(query, parsed = parseMediaName(query, { collectionPart: true }), { releaseName = null, filePath = null } = {}) {
+  const effectiveParsed = filePath && filePath !== query && (!parsed.year || !/\p{L}/u.test(parsed.title))
+    ? parseMediaName(filePath, { collectionPart: true })
+    : parsed;
+  const year = effectiveParsed.year || parsed.year;
+  const rawNames = [...new Set([...parsed.queries, ...effectiveParsed.queries].filter(Boolean))];
+  const base = rawNames.map(name => withQueryYear(name, year));
+  const midNumberFallbacks = rawNames
+    .map(name => stripMidPartNumber(name))
+    .filter(Boolean)
+    .map(name => withQueryYear(name, year));
+  const franchiseBases = collectionBaseTitles(releaseName);
+  const prefixedFallbacks = [];
+  if (franchiseBases.length) {
+    const cyr = /\p{Script=Cyrillic}/u;
+    const lat = /\p{Script=Latin}/u;
+    for (const name of rawNames) {
+      const lower = name.toLowerCase();
+      for (const prefix of franchiseBases) {
+        if (lower.includes(prefix.toLowerCase())) continue;
+        // Match script: Cyrillic franchise prefix with Cyrillic subtitle, Latin with Latin.
+        if (cyr.test(name) && !cyr.test(prefix)) continue;
+        if (!cyr.test(name) && lat.test(name) && !lat.test(prefix)) continue;
+        prefixedFallbacks.push(withQueryYear(`${prefix}: ${name}`, year));
+      }
+    }
+  }
+  const decimalFallbacks = year ? [
+    ...rawNames.map(name => decimalVersionFallback(name)),
+    rawDecimalFallback(query, year, parsed.partNumber !== null)
+  ].filter(Boolean).map(name => withQueryYear(name, year)) : [];
+  return [...new Set([...base, ...midNumberFallbacks, ...prefixedFallbacks, ...decimalFallbacks])];
 }
 
 function lookupKey(query, type, part) {
@@ -478,8 +502,8 @@ function cachedPoster(queries, type = null) {
   return null;
 }
 
-function cachedCollectionPart(query, parsed, extraQueries = []) {
-  const partQueries = collectionQueries(query, parsed);
+function cachedCollectionPart(query, parsed, extraQueries = [], context = {}) {
+  const partQueries = collectionQueries(query, parsed, context);
   const extras = (extraQueries || []).filter(Boolean);
   if (!extras.length) return cachedCollectionQueries(partQueries)?.body ?? null;
   const combined = [...new Set([...extras, ...partQueries])];
@@ -522,7 +546,10 @@ function collectionPosterBody(body, details) {
 
 async function searchCollectionPart(query, { hero, magnetId }) {
   const partContext = magnetId ? posterIdentity(query, { magnetId }) : null;
-  const queries = collectionQueries(query);
+  const queries = collectionQueries(query, undefined, {
+    releaseName: partContext?.releaseName || null,
+    filePath: partContext?.filePath || null
+  });
   const resultKey = collectionResultKey(queries);
   const previous = cachedCollectionQueries(queries, resultKey)?.body;
   for (const name of queries) {
@@ -658,14 +685,36 @@ async function searchBase(rawQuery, type, part = false) {
     const year = parsed.year;
     const title = (year || (parsed.ruTitle && parsed.enTitle)) ? parsed.queries[0] || query : query;
     const normalize = value => String(value || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const meaningfulTokens = value => value.split(/\s+/).filter(w => (/\d/.test(w) || w.length > 1) && !/^(?:и|в|на|с|к|о|по|от|из|the|a|an|of|and|in|to|part|часть|фильм)$/u.test(w));
+    const matchesCollectionTitle = (candidate, name) => {
+      if (!candidate || !name) return false;
+      if (candidate === name) return true;
+      if (!year) return false;
+      if (name.length >= 8 && candidate.endsWith(" " + name)) return true;
+      if (name.length >= 5 && candidate.endsWith(" " + name) && /\p{L}/u.test(candidate.slice(0, -name.length - 1))) return true;
+      if (name.length >= 4 && candidate.startsWith(name + " ")) return true;
+      const stripped = stripMidPartNumber(name);
+      if (stripped && (candidate === stripped || candidate.endsWith(" " + stripped))) return true;
+      const nameTokens = meaningfulTokens(stripped || name);
+      if (nameTokens.length >= 2) {
+        const candTokens = meaningfulTokens(candidate);
+        if (candTokens.length >= 2 && nameTokens.join(" ") === candTokens.join(" ")) return true;
+      }
+      return false;
+    };
     const pick = (results, query, defaultType) => {
       if (!part) return pickTmdb(results, { query, year, defaultType, needPoster: true });
       const name = normalize(query);
-      return tmdbCandidates(results, { query, year, defaultType }).find(match =>
-        [match.title, match.original_title].some(value => {
-          const candidate = normalize(value);
-          return candidate === name || (year && name.length >= 8 && candidate.endsWith(" " + name));
-        }));
+      const candidates = tmdbCandidates(results, { query, year, defaultType });
+      const direct = candidates.find(match =>
+        [match.title, match.original_title].some(value => matchesCollectionTitle(normalize(value), name)));
+      if (direct) return direct;
+      if (year && /\p{Script=Latin}/u.test(query) && !/\p{Script=Cyrillic}/u.test(query)) {
+        return candidates.find(match => yearOfTmdb(match) === year
+          && match.original_language && match.original_language !== "en"
+          && match.original_title && !/\p{Script=Latin}/u.test(match.original_title));
+      }
+      return undefined;
     };
     const language = part ? { language: "ru-RU" } : {};
 

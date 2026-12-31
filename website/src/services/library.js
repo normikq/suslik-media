@@ -229,7 +229,7 @@ function withResolvedTitles(data) {
     const filmTitles = new Map((ai?.filmsPending ? [] : ai?.films || []).map(film => [film.path, film]));
     m.files = m.files.map(file => {
       if (parts.has(file)) {
-        const part = resolvePart(file.path, filmTitles.get(file.path));
+        const part = resolvePart(file.path, filmTitles.get(file.path), name || m.name);
         return part ? { ...file, meta: part } : file;
       }
       if (!file.meta) return file;

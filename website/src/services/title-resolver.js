@@ -84,7 +84,7 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
   };
 }
 
-function resolvePart(path, ai) {
+function resolvePart(path, ai, releaseName = null) {
   const parsed = parseMediaName(path, { collectionPart: true });
   const partYear = ai?.year || parsed.year;
   const posterQueries = buildPosterQueries({
@@ -92,7 +92,7 @@ function resolvePart(path, ai) {
     parsedQueries: ai ? [] : parsed.queries,
     year: partYear
   });
-  const cached = cachedCollectionPart(path, parsed, posterQueries);
+  const cached = cachedCollectionPart(path, parsed, posterQueries, { releaseName, filePath: path });
   const tmdbRu = cached?.title_ru || (hasCyrillic(cached?.title) ? cached.title : null);
   const tmdbTitle = tmdbRu || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? cached?.title : null);
   const title = tmdbTitle || ai?.base || (parsed.ruTitle ? parsed.title : null) || cached?.title || parsed.title;

@@ -1114,3 +1114,88 @@ test("legacy AI cache (Spider-Man 2.1, Apocalypse Now Redux) matches TMDB, keeps
   assert.equal(ruPart.title, "Инди-фильм");
   assert.equal(ruPart.source, "parser");
 });
+
+test("parser resolves collection parts without AI (sequel numbers, franchise+year, franchise prefix, non-English in English)", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const library = require("../src/services/library");
+
+  const magnet = {
+    id: 301,
+    name: "Джуманджи: Кинотрилогия / Jumanji: Trilogy (1995-2019) BDRip",
+    files: [
+      { name: "01. Джуманджи (Jumanji) (1995).mkv", path: "01. Джуманджи (Jumanji) (1995).mkv", type: "file", size: 2_000_000_000 },
+      { name: "02. Зов джунглей.mkv", path: "02. Зов джунглей.mkv", type: "file", size: 2_000_000_000 },
+      { name: "Jumanji.2017.BDRip.1080p.mkv", path: "Jumanji.2017.BDRip.1080p.mkv", type: "file", size: 2_000_000_000 },
+      { name: "Джуманджи 3 - Новый уровень (2019).mkv", path: "Джуманджи 3 - Новый уровень (2019).mkv", type: "file", size: 2_000_000_000 }
+    ]
+  };
+  t.mock.method(library, "watchMagnet", id => Number(id) === magnet.id ? magnet : null);
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (params.query === "Jumanji" && !params.primary_release_year) {
+        return {
+          data: {
+            results: [
+              { id: 8844, media_type: "movie", title: "Jumanji", original_title: "Jumanji", release_date: "1995-12-15", poster_path: "/j1995.jpg", vote_count: 1000 },
+              { id: 353486, media_type: "movie", title: "Jumanji: Welcome to the Jungle", original_title: "Jumanji: Welcome to the Jungle", release_date: "2017-12-09", poster_path: "/j2017.jpg", vote_count: 2000 }
+            ]
+          }
+        };
+      }
+      if (params.query === "Джуманджи: Зов джунглей" || params.query === "Джуманджи Зов джунглей") {
+        return {
+          data: {
+            results: [{ id: 353486, media_type: "movie", title: "Джуманджи: Зов джунглей", original_title: "Jumanji: Welcome to the Jungle", release_date: "2017-12-09", poster_path: "/j2017.jpg", vote_count: 2000 }]
+          }
+        };
+      }
+      if (params.query === "Джуманджи Новый уровень" || params.query === "Джуманджи 3 - Новый уровень") {
+        return {
+          data: {
+            results: [{ id: 512200, media_type: "movie", title: "Джуманджи: Новый уровень", original_title: "Jumanji: The Next Level", release_date: "2019-12-04", poster_path: "/j2019.jpg", vote_count: 1800 }]
+          }
+        };
+      }
+      if (params.query === "Oldboy") {
+        assert.equal(params.language, "ru-RU");
+        return {
+          data: {
+            results: [{ id: 670, media_type: "movie", title: "Олдбой", original_title: "올드보이", original_language: "ko", release_date: "2003-11-21", poster_path: "/oldboy.jpg", vote_count: 3000 }]
+          }
+        };
+      }
+      return { data: { results: [] } };
+    }
+    if (url.endsWith("/8844/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Джуманджи" } }] } };
+    if (url.endsWith("/353486/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Джуманджи: Зов джунглей" } }] } };
+    if (url.endsWith("/512200/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Джуманджи: Новый уровень" } }] } };
+    if (url.endsWith("/670/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Олдбой" } }] } };
+    if (/\/movie\/(?:8844|353486|512200|670)$/.test(url)) return { data: { runtime: 110 } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    return { data: {} };
+  });
+
+  const p1 = await searchPoster("01. Джуманджи (Jumanji) (1995).mkv", { collectionPart: true, magnetId: 301 });
+  assert.equal(p1.title, "Джуманджи");
+  assert.equal(p1.poster, "/api/poster/img/w500/j1995.jpg");
+
+  const p2 = await searchPoster("02. Зов джунглей.mkv", { collectionPart: true, magnetId: 301 });
+  assert.equal(p2.title, "Джуманджи: Зов джунглей");
+  assert.equal(p2.poster, "/api/poster/img/w500/j2017.jpg");
+  const resolved2 = resolvePart("02. Зов джунглей.mkv", null, magnet.name);
+  assert.equal(resolved2.title, "Джуманджи: Зов джунглей");
+  assert.equal(resolved2.source, "tmdb");
+
+  const p3 = await searchPoster("Jumanji.2017.BDRip.1080p.mkv", { collectionPart: true, magnetId: 301 });
+  assert.equal(p3.title, "Джуманджи: Зов джунглей");
+  assert.equal(p3.poster, "/api/poster/img/w500/j2017.jpg");
+
+  const p4 = await searchPoster("Джуманджи 3 - Новый уровень (2019).mkv", { collectionPart: true, magnetId: 301 });
+  assert.equal(p4.title, "Джуманджи: Новый уровень");
+  assert.equal(p4.poster, "/api/poster/img/w500/j2019.jpg");
+
+  const oldboy = await searchPoster("Oldboy (2003).mkv", { collectionPart: true });
+  assert.equal(oldboy.title, "Олдбой");
+  assert.equal(oldboy.poster, "/api/poster/img/w500/oldboy.jpg");
+});

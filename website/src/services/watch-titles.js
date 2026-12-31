@@ -7,7 +7,7 @@ const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/
 const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailers?|bonus|extras?|featurettes?|behind[ ._-]?the[ ._-]?scenes)(?:$|[\/\\._ -])|(?:^|[/\\])(?:доп[^/\\]*|бонус[^/\\]*|допы)(?:[/\\]|$)/iu;
 const BLURAY_DIR = /(?:^|[/\\])(?:BDMV|STREAM|VIDEO_TS)(?:[/\\]|$)/i;
 const SERIES_HINT = /(?<![\p{L}\p{N}])(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?|эпизод\p{L}*|s\d{1,2}|ova|ona)(?![\p{L}\p{N}])/iu;
-const COLLECTION_STRONG = /(?<![\p{L}\p{N}])(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))(?![\p{L}\p{N}])/iu;
+const COLLECTION_STRONG = /(?<![\p{L}\p{N}])(?:(?:кино)?(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|саг[аеиы])|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))(?![\p{L}\p{N}])/iu;
 const COLLECTION_WEAK = /(?<![\p{L}\p{N}])(?:коллекци[яи]|сборник|антологи[яи]|саг[аеиы]|boxset|box[- ]set|collection|anthology|saga)(?![\p{L}\p{N}])/iu;
 const YEAR_IN_NAME = /(?<!\d)(?:19|20)\d{2}(?!\d)/;
 const NUM_NOISE = /(?:2160|1080|720|480|576)[pi]|[xh][ .]?26[45]|\d+(?:[.,]\d+)?\s?(?:fps|kbps|mbps|bit|gb|mb)|(?<!\d)(?:19|20)\d{2}(?!\d)|(?<!\d)[1-9]\.[01](?!\d)/gi;
@@ -124,6 +124,7 @@ function collectionVideos(magnet, ai) {
   const films = featureVideos(videos);
   if (films.length < 2) return [];
   if (namedCollection(magnet, films)) return films;
+  if (!SERIES_HINT.test(String(magnet?.name || "")) && filmsByYear(films)) return films;
   return films.every(file => !episodeOf(file.path))
     && new Set(films.map(file => rawTid(basename(file.path), true))).size > 1 ? films : [];
 }
@@ -290,16 +291,19 @@ function posterIdentity(query, opts) {
   }
   const { year: queryYear, queries, rawKey } = collectionPartTitle(query);
   const queryKeys = new Set(queries.map(name => rawTid(name, true)));
-  const matches = files.map(file => collectionPart(file.path))
-    .filter(part => part.queries.some(name => queryKeys.has(rawTid(name, true))));
-  const exact = matches.find(part => part.rawKey === rawKey);
-  const sameYear = queryYear && matches.filter(part => part.year === queryYear);
-  const nearYear = queryYear && matches.filter(part => part.year && Math.abs(part.year - queryYear) <= 1);
-  const part = exact || (sameYear?.length === 1 ? sameYear[0] : null)
+  const entries = files.map(file => ({ file, part: collectionPart(file.path) }));
+  const matches = entries.filter(({ part }) => part.queries.some(name => queryKeys.has(rawTid(name, true))));
+  const exact = matches.find(({ part }) => part.rawKey === rawKey);
+  const sameYear = queryYear && matches.filter(({ part }) => part.year === queryYear);
+  const nearYear = queryYear && matches.filter(({ part }) => part.year && Math.abs(part.year - queryYear) <= 1);
+  const byFile = entries.find(({ file }) => file.path === query || file.name === query || basename(file.path) === query);
+  const matched = exact || (sameYear?.length === 1 ? sameYear[0] : null)
     || (nearYear?.length === 1 ? nearYear[0] : null)
-    || (!queryYear && matches.length === 1 ? matches[0] : null);
-  if (!part) return { skipRaw: true };
-  return { fileName: part.keyName, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie" };
+    || (!queryYear && matches.length === 1 ? matches[0] : null)
+    || byFile;
+  if (!matched) return { skipRaw: true, releaseName: magnet.name };
+  const { file, part } = matched;
+  return { fileName: part.keyName, filePath: file.path, releaseName: magnet.name, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie" };
 }
 
 let locationCache;
