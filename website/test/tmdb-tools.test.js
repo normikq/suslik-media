@@ -225,6 +225,25 @@ test("search_person_credits matches original_name and keys cache by UTC date", a
   assert.equal(calls, 4);
 });
 
+test("search_person_credits prefers an exact localized name over an earlier original-name match", async t => {
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    const pathname = new URL(url).pathname.replace(/^\/3/, "");
+    paths.push(pathname);
+    const data = pathname === "/search/person" ? {
+      results: [
+        { id: 1, name: "Другой актёр", original_name: "Имя Актёра" },
+        { id: 2, name: "Имя Актёра", original_name: "Different Name" }
+      ]
+    } : { cast: [], crew: [] };
+    return { ok: true, status: 200, json: async () => data };
+  });
+
+  const result = await tools.executeTool("search_person_credits", { name: "Имя Актёра", role: "actor" }, { now: NOW });
+  assert.equal(result.person, "Имя Актёра");
+  assert.deepEqual(paths, ["/search/person", "/person/2/combined_credits"]);
+});
+
 test("find_similar_tmdb falls back to /similar when /recommendations fails", async t => {
   t.mock.method(globalThis, "fetch", async url => {
     const u = new URL(url);

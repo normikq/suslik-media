@@ -617,6 +617,17 @@ test("tool-calling: сбой TMDB-инструмента не валит под�
   assert.equal(out.items[0].original, "The Thing");
 });
 
+test("раунд с tools принимает JSON-массив без повторного вызова Gemini", async () => {
+  const first = gemini([THING]);
+  first.body.candidates[0].content.parts[0].text = JSON.stringify([THING]);
+  replies.push(first, { status: 503 });
+
+  const out = await ai.discover("атмосферный ужас", OWNER, NOW, { lookup });
+  assert.ok(calls[0].body.tools);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(out.items.map(item => item.original), ["The Thing"]);
+});
+
 test("раунд 0 возвращает свободный текст вместо JSON -> fallback withSchema возвращает подборку", async () => {
   assert.match(ai.PROMPT, /\{"items":\[\{"title":/);
   replies.push(
@@ -749,6 +760,37 @@ test("ответ инструмента-массива нормализуетс�
   });
   assert.deepEqual(localLooked, ["It (2020)"], "короткое русское название с другим original не склеено");
   assert.equal(out.items[0].tid, "tmdb:movie:55502");
+});
+
+test("совпадение прокатного названия и года связывает английское название с корейским оригиналом", async () => {
+  const candidate = {
+    tid: "tmdb:movie:44402",
+    title: "Новая история",
+    original: "새로운 이야기",
+    year: 2026,
+    kind: "movie",
+    lang: "ko",
+    poster: "/api/poster/img/w342/story.jpg"
+  };
+  const recommendation = { ...THING, title: candidate.title, original: "A New Story", year: candidate.year };
+  for (const ambiguous of [false, true]) {
+    const first = gemini([]);
+    first.body.candidates[0].content.parts = [{ functionCall: { name: "discover_tmdb", args: { kind: "movie" } } }];
+    replies.push(first, gemini([recommendation]));
+    const candidates = ambiguous
+      ? [candidate, { ...candidate, tid: "tmdb:movie:44403", original: "또 다른 이야기" }]
+      : [candidate];
+    const posterQueries = [];
+
+    const out = await ai.discover("новые корейские фильмы", OWNER, NOW + (ambiguous ? 6000 : 0), {
+      fresh: true,
+      lookup: async query => { posterQueries.push(query); return null; },
+      executeTool: async () => ({ candidates })
+    });
+
+    assert.deepEqual(out.items.map(item => item.tid), ambiguous ? [] : [candidate.tid]);
+    assert.deepEqual(posterQueries, ambiguous ? ["A New Story (2026)"] : []);
+  }
 });
 
 test("isTimeSensitiveQuery ловит расширенные формулировки актуальности", () => {

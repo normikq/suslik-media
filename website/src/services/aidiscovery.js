@@ -387,9 +387,9 @@ async function callModel(query, fresh, taste, exclude, now = Date.now(), opts = 
     if (!allCalls.length) {
       const { text: raw, reason } = readCandidate(body);
       const parsed = parseJsonText(raw);
-      const hasValidItemsArray = Boolean(parsed && typeof parsed === "object" && Array.isArray(parsed.items));
-      const isExplicitEmpty = hasValidItemsArray && parsed.items.length === 0;
-      const hasValidItems = hasValidItemsArray && parseItems(parsed, now).length > 0;
+      const list = Array.isArray(parsed) ? parsed : parsed?.items;
+      const isExplicitEmpty = Array.isArray(list) && list.length === 0;
+      const hasValidItems = parseItems(parsed, now).length > 0;
       if (reason || isExplicitEmpty || hasValidItems) {
         return finish(parsed, reason);
       }
@@ -466,6 +466,15 @@ function findToolCandidate(it, candidateByTid, candidateByKey) {
       const exactOrig = norm(exact?.original);
       if (exact && (!origKey || !exactOrig || exactOrig === origKey || origKey === titleKey)) {
         return exact;
+      }
+      // Gemini может вернуть английское название вместо оригинала на нелатинском письме.
+      // В этом случае используем только однозначное совпадение прокатного названия, года и типа.
+      const latin = /\p{Script=Latin}/u;
+      if (exact && latin.test(origKey) && /\p{L}/u.test(exactOrig) && !latin.test(exactOrig)) {
+        const matches = [...candidateByTid.values()].filter(cand =>
+          cand.year === it.year && cand.kind === it.kind && norm(cand.title) === titleKey
+        );
+        if (matches.length === 1 && matches[0].tid === exact.tid) return exact;
       }
     }
   }

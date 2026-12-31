@@ -297,7 +297,10 @@ async function runSearchPersonCredits(args = {}, opts = {}) {
     return empty;
   }
   const targetNorm = norm(name);
-  const person = people.slice(0, 3).find(p => [p.name, p.original_name].some(n => norm(n) === targetNorm)) || people[0];
+  const topPeople = people.slice(0, 3);
+  const person = topPeople.find(p => norm(p.name) === targetNorm)
+    || topPeople.find(p => norm(p.original_name) === targetNorm)
+    || people[0];
 
   const credits = await fetchTmdb(`/person/${person.id}/combined_credits`, { language: "ru-RU" }, opts);
   const cast = Array.isArray(credits?.cast) ? credits.cast : [];

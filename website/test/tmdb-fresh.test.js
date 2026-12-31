@@ -185,6 +185,36 @@ test("without TMDB_API_KEY does nothing and returns empty list; total failure ke
   assert.equal(await tmdbFresh.refreshIfNeeded({ force: true, now: NOW + 2000 }), false);
 });
 
+test("all endpoints succeeding can replace a full cache with fewer unique results", async t => {
+  let count = 20;
+  let firstId = 1000;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    requests++;
+    const u = new URL(url);
+    const results = u.pathname === "/3/discover/movie" && u.searchParams.get("page") === "1"
+      ? Array.from({ length: count }, (_, i) => ({
+        id: firstId + i,
+        title: `Film ${firstId + i}`,
+        release_date: "2026-04-01"
+      }))
+      : [];
+    return { ok: true, status: 200, json: async () => ({ results }) };
+  });
+  assert.equal(await tmdbFresh.refreshIfNeeded({ force: true, now: NOW }), true);
+  assert.equal(tmdbFresh.getSnapshot().length, 20);
+
+  count = 9;
+  firstId = 2000;
+  requests = 0;
+  const next = NOW + 24 * 3600 * 1000;
+  assert.equal(await tmdbFresh.refreshIfNeeded({ now: next }), true);
+  assert.equal(requests, 12);
+  assert.equal(tmdbFresh.status(next).updatedAt, next);
+  assert.deepEqual(tmdbFresh.getSnapshot().map(item => item.tid),
+    Array.from({ length: count }, (_, i) => `tmdb:movie:${firstId + i}`));
+});
+
 test("partial failure of most endpoints does not overwrite a full cache", async t => {
   t.mock.method(globalThis, "fetch", async url => {
     const u = new URL(url);

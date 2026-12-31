@@ -220,9 +220,9 @@ async function performRefresh(now) {
       const req = requests[idx++];
       try {
         const data = await fetchTmdbJson(req.path, req.params);
+        if (!Array.isArray(data?.results)) continue;
         okCount++;
-        const list = Array.isArray(data?.results) ? data.results : [];
-        for (const raw of list) {
+        for (const raw of data.results) {
           const cand = toCandidate(raw, req.defaultType, [req.bucket]);
           if (!cand) continue;
           const score = {
@@ -245,10 +245,10 @@ async function performRefresh(now) {
     return false;
   }
 
-  // Защита от затирания полноценного кэша частичным срезом при сбое большинства эндпоинтов.
+  // При частичном сбое не затираем полный кэш слишком маленькой выборкой.
   const hadSubstantialCache = state.items.length >= 20;
   const tooFewRequestsOk = okCount < Math.ceil(requests.length / 2);
-  const tooFewItems = byTid.size < Math.min(20, Math.floor(state.items.length / 2));
+  const tooFewItems = okCount < requests.length && byTid.size < Math.min(20, Math.floor(state.items.length / 2));
   if (hadSubstantialCache && (tooFewRequestsOk || tooFewItems)) {
     lastErrorAt = now;
     return false;
