@@ -44,9 +44,18 @@ function checkFormats(paths) {
 }
 
 // ---- Разбор имени озвучки (раздел 3) ----------------------------------------------------------------------------
-const TECH = new RegExp(
-  "(?<![a-z0-9])(?:\\d{3,4}[pi]|[hx]\\.?26[45]|hevc|avc|web-?dl|web-?rip|blu-?ray|bdrip|brrip|hdtv|dvdrip|remux|e-?ac-?3|ac-?3|ddp(?:\\s*[2578]\\.[01])?|dd(?:\\+|(?:\\s*[2578]\\.[01]))?|atmos|dts(?:-?hd)?(?:-?ma)?|true-?hd|aac|flac|mp3|opus|\\d{2,4}\\s?kbps|[2578]\\.[01]|[2578]ch|stereo|hdr10?|(?:8|10|12)[ ._-]?bit|\\d{2,3}[ ._-]?fps)(?![a-z0-9])",
-  "gi"
+const makeTechRe = bitrate => new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:\\d{3,4}[pi]|[248]k|uhd|[hx]\\.?26[45]|hevc|avc|av1|xvid|web[ ._-]?dlrip|web-?dl|web-?rip|blu-?ray|bdremux|bdrip|brrip|hdtvrip|hdtv|dvdrip|remux|e-?ac-?3|ac-?3|ddp(?:\\s*[2578]\\.[01])?|dd(?:\\+|(?:\\s*[2578]\\.[01]))?|atmos|dts(?:-?hd)?(?:-?ma)?|true-?hd|aac|flac|mp3|opus|${bitrate}|[2578]\\.[01]|[2578]ch|stereo|hdr10\\+|hdr10?|dovi|dv|(?:8|10|12)[ ._-]?bit|\\d{2,3}[ ._-]?fps)(?![\\p{L}\\p{N}])`,
+  "giu"
+);
+const TECH = makeTechRe("\\d{1,4}(?:[.,]\\d{1,3})?(?:\\s+|[._-])?[km]bps");
+// В именах видео:
+// 1) сначала вырезаем битрейт (включая дробный) сразу после известного видеотега (4K_AV1_12.5Mbps, AV1_10_Mbps);
+// 2) затем не склеиваем подтверждённый номер серии (после S01./Season 1./2_) с отдельным тегом битрейта (12.128kbps, 2_10.kbps).
+const VIDEO_BITRATE_AFTER_TAG_RE = /(?<![\p{L}\p{N}])(?:[248]k|uhd|[hx]\.?26[45]|hevc|avc|av1|xvid|hdr10\+|hdr10?|dovi|dv)[ ._-]+(?:[1-9]\d{0,3}(?:[.,]\d{1,3})?|0[.,]\d{1,3})(?:\s+|[._-])?[km]bps(?![\p{L}\p{N}])/giu;
+const VIDEO_EP_PROTECT = "(?<![-_]\\s*|(?<![\\p{L}\\p{N}])(?:season|сезон|[sс])[ ._-]*\\d{1,2}[ ._-]+)";
+const VIDEO_TECH = makeTechRe(
+  `(?:${VIDEO_EP_PROTECT}(?:[1-9]\\d{0,3}\\.\\d{1,3}|\\d{1,4},\\d{1,3})(?:\\s+|[._-])?|\\d{1,4}\\s*|${VIDEO_EP_PROTECT}\\d{1,4}[._-])[km]bps`
 );
 
 function cleanText(s) {
@@ -272,10 +281,10 @@ function videoEpisode(path) {
   const name = stem(path);
   let m = SERIES_RE.exec(name) || /(?<![0-9])(\d{1,2})x(\d{2,3})(?![0-9])/i.exec(name);
   if (m) return { season: Number(m[1]), episode: Number(m[2]) };
-  // Без годов и технических меток: H.264, 10.bit, 60.fps — не номера серий
-  const bare = name.replace(YEAR_RE, " ").replace(TECH, " ");
-  // «Show 2 - 01», «Show.2.-.01», «Show 2x01», «2 - 01»: сезон 2, серия 1
-  m = /(?<![0-9])([1-9]\d?)\s*[-_]\s*(\d{2,3})(?![0-9])/.exec(bare);
+  // Без годов и технических меток: H.264, 10.bit, 60.fps, AV1_12.5Mbps — не номера серий
+  const bare = name.replace(YEAR_RE, " ").replace(VIDEO_BITRATE_AFTER_TAG_RE, " ").replace(VIDEO_TECH, " ");
+  // «Show 2 - 01», «Show.2_01», «Show.2_01v2», «2 - 01»: сезон 2, серия 1
+  m = /(?<![\p{L}\p{N}])([1-9]\d?)\s*[-_]\s*(\d{2,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.exec(bare);
   if (m) return { season: Number(m[1]), episode: Number(m[2]) };
   // E01, «Серия 1», 01.1080p, 01 - Pilot, Show.01.1080p
   m = EP_ONLY_RE.exec(name) || /[ ._-](\d{2,3})(?=$|[ ._-]|v\d)/.exec(bare);

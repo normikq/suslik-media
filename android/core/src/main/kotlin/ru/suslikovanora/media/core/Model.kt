@@ -187,12 +187,30 @@ private val EP_WORD = Regex("""(?:^|[^a-z0-9а-я])(?:e|ep|episode|серия)[ 
 private val LEAD_NUM = Regex("""^\s*(\d{1,3})(?=[ ._-])""")
 // One season in the release's name: «Show.S02.1080p», «Сезон: 2», «2-й сезон», «Season 2»; ranges («S01-S03», «Сезон: 1-3»,
 // «1-3 сезон») say nothing. Without lookbehind and \p{L}: the website and the TV (Chromium 56) use the same patterns.
+private val UNICODE_SPACES = Regex("""[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]""")
+private val NAME_SEASON_EP_RANGE = Regex(
+    """(\d{1,2}[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон))\s*:\s*\d{1,3}\s*[-–]\s*\d{1,3}(?:\s*(?:сери\p{L}*|эпиз\p{L}*|ep(?:isodes?)?))?(?:\s+из\s+(?:\d{1,3}|xx|\?+))?""", IC
+)
 private val NAME_SEASON_RANGE = Regex(
     """(?:season|сезон)[a-zа-яё]*[ ._:]*\d{1,2}[ ._]*[-–][ ._]*\d|\d[ ._]*[-–][ ._]*\d{1,2}[ ._]*(?:-?[a-zа-яё]{1,2}[ ._]*)?(?:season|сезон)|(?:^|[^a-zа-яё0-9])s\d{1,2}[ ._]*[-–][ ._]*s?\d""", IC
 )
 private val NAME_SEASON = Regex(
     """(?:^|[^a-zа-яё0-9])s(\d{1,2})(?=e\d|[^a-zа-яё0-9]|$)|(?:season|сезон)[ ._:]*(\d{1,2})(?!\d)|(?:^|\D)(\d{1,2})[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон)(?![a-zа-яё0-9])""", IC
 )
+private val BARE_BRACKETS = Regex("""\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}""")
+private val BARE_NOT_SEASON_PASS1 = Regex(
+    """(?:2160|1080|720|480|576)[pi]|[xh][ ._-]?26[45]|(?<!\d)\d+(?:[.,]\d+)?[ -]?(?:fps|kbps|mbps|bit|gb|mb)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:[248]k|uhd|3d|av1|hevc|avc|xvid|hdr10?\+?|sdr|dv|dovi|remux|bdrip|bdremux|brrip|web[ ._-]?dl|web[ ._-]?rip|blu[ ._-]?ray|hdtv|dvdrip|aac|ac3|eac3|dts(?:-?hd)?|truehd|atmos|flac|mp3|opus)(?![\p{L}\p{N}])|(?<!\d)(?:19|20)\d{2}(?!\d)""", IC
+)
+private val BARE_NOT_SEASON_AUDIO = Regex("""(?:^|[^0-9])[1-9]\.[01](?!\d)""")
+private val BARE_BRACKET_RELEASE_WORDS = Regex(
+    """(?<![\p{L}\p{N}])(?:rus|eng|jap|jpn|ukr|ger|fra|spa|ita|kor|chi|sub|subs|multi(?:-\d+)?|dub|mvo|dvo|lvo|avo|raw|raws|proper|repack|limited|internal|hybrid|upscale|ai|web|dl|rip|bd|tv|hdr|dolby|vision|amzn|nf|dsnp|hmax|yts|rarbg|p\d+|v\d+|г\.?)(?![\p{L}\p{N}])""", IC
+)
+private val BARE_BRACKET_LEFTOVER = Regex("""[\p{L}\p{N}]""")
+private val BARE_DIGIT_DOT_DIGIT = Regex("""(\d)\.(\d)""")
+private val BARE_DOT_SENTINEL = Regex("""\u0001""")
+private val BARE_TRAILING_NUM = Regex("""^(.+?)[\s_-]+(\d{1,2})$""")
+private val BARE_PART_TAIL = Regex("""(?<![\p{L}\p{N}])(?:part|pt|часть|ч|cour|vol(?:ume)?|том|chapter|глава)\.?$""", IC)
+private val BARE_EDGE_PUNCT = Regex("""^[\s:;,|/–—-]+|[\s:;,|/–—-]+$""")
 private val DOTS = Regex("[._]+")
 private val BRACKETS = Regex("""[\[\](){}]""")
 private val SPACES = Regex("""\s+""")
@@ -234,10 +252,84 @@ private fun seasonOf(path: String): Int? {
  * season («Show.S02/Show.E01.mkv», «Сериал (2 сезон)/01 [1080p].mkv») take it instead of season 1, or a merged show
  * would call its second season «Сезон 1» on the banner and in the version picker.
  */
+private fun normalizeSpaces(s: String): String = UNICODE_SPACES.replace(s, " ")
+
 fun nameSeason(name: String): Int? {
-    if (NAME_SEASON_RANGE.containsMatchIn(name)) return null
-    val nums = NAME_SEASON.findAll(name).mapNotNull { m -> m.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.toInt() }.toSet()
+    val normalized = NAME_SEASON_EP_RANGE.replace(normalizeSpaces(name), "$1")
+    if (NAME_SEASON_RANGE.containsMatchIn(normalized)) return null
+    val nums = NAME_SEASON.findAll(normalized).mapNotNull { m -> m.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.toInt() }.toSet()
     return nums.singleOrNull()?.takeIf { it > 0 }
+}
+
+private fun hasExplicitFileSeason(path: String): Boolean {
+    val p = normalizeSpaces(path.replace('\\', '/'))
+    val name = p.substringAfterLast('/')
+    return seasonOf(p) != null ||
+        SXXEYY.containsMatchIn(name) || SXXEYY.containsMatchIn(p) ||
+        NXNN.containsMatchIn(name) ||
+        ANY_SEASON.containsMatchIn(p) || DIR_S.containsMatchIn(p)
+}
+
+private fun withSingleSeason(p: Playable, season: Int): Playable {
+    val one = (p as? Playable.Series)?.seasons?.singleOrNull() ?: return p
+    if (one.season == season) return p
+    return Playable.Series(listOf(Season(season, one.items.map { it.copy(season = season) })))
+}
+
+private fun tmdbTvIdOf(tid: String?): String? =
+    tid?.takeIf { it.startsWith("tmdb:tv:") && it.length > 8 }
+
+private fun hasDisallowedBracketText(normalizedName: String): Boolean {
+    for (m in BARE_BRACKETS.findAll(normalizedName)) {
+        if (normalizedName.substring(0, m.range.first).isBlank()) continue
+        var inner = m.groupValues[1].ifBlank { m.groupValues[2].ifBlank { m.groupValues[3] } }
+        inner = BARE_NOT_SEASON_PASS1.replace(inner, " ")
+        inner = BARE_NOT_SEASON_AUDIO.replace(inner, " ")
+        inner = BARE_BRACKET_RELEASE_WORDS.replace(inner, " ")
+        if (BARE_BRACKET_LEFTOVER.containsMatchIn(inner)) return true
+    }
+    return false
+}
+
+private data class BareRefInfo(
+    val eligible: Boolean,
+    val tmdbTvId: String? = null,
+    val peerKey: String = "",
+    val metaTitleKey: String = "",
+    val metaOrigKey: String = ""
+)
+
+private fun bareNameSeason(m: Magnet, p: Playable, ownAuthKeys: List<String>, refKeys: List<String>): Int? {
+    if (refKeys.isEmpty()) return null
+    val one = (p as? Playable.Series)?.seasons?.singleOrNull() ?: return null
+    if (one.season != 1 || isCollection(p, m)) return null
+    if (m.aiTitle?.takeIf { it.accepted }?.season != null) return null
+    val normName = normalizeSpaces(m.name)
+    val normalizedSeasonCheck = NAME_SEASON_EP_RANGE.replace(normName, "$1")
+    if (nameSeason(normName) != null || NAME_SEASON_RANGE.containsMatchIn(normalizedSeasonCheck)) return null
+    if (one.items.any { hasExplicitFileSeason(it.file.path) }) return null
+    if (hasDisallowedBracketText(normName)) return null
+
+    var s = normName.replace(BARE_BRACKETS, " ")
+    s = s.replace(BARE_NOT_SEASON_PASS1, " ")
+    s = s.replace(BARE_NOT_SEASON_AUDIO, " ")
+    s = s.replace(BARE_DIGIT_DOT_DIGIT, "$1\u0001$2")
+    s = s.replace(DOTS, " ")
+    s = s.replace(BARE_DOT_SENTINEL, ".")
+    s = s.replace(TAGS, "")
+    s = s.replace(SPACES, " ").trim().replace(BARE_EDGE_PUNCT, "").trim()
+    val tm = BARE_TRAILING_NUM.find(s) ?: return null
+    val prefix = tm.groupValues[1].replace(BARE_EDGE_PUNCT, "").trim()
+    if (prefix.isBlank() || BARE_PART_TAIL.containsMatchIn(prefix)) return null
+    val n = tm.groupValues[2].toIntOrNull() ?: return null
+    if (n !in 2..30) return null
+    val prefixKey = titleKey(prefix)
+    if (prefixKey.isBlank()) return null
+    if (ownAuthKeys.isNotEmpty()) {
+        val fullKey = titleKey("$prefix $n")
+        if (prefixKey !in ownAuthKeys && fullKey in ownAuthKeys) return null
+    }
+    return if (prefixKey in refKeys) n else null
 }
 
 fun episodePair(path: String, defaultSeason: Int = 1): Pair<Int, Int>? = parseEpisode(path, defaultSeason)
@@ -273,7 +365,18 @@ fun mainVideo(m: Magnet): MFile? {
 }
 
 /** What to play: from the files, then the kind and season the owner accepted from the AI ([applyAiTitle]). */
-fun buildPlayable(m: Magnet): Playable = applyAiTitle(playableByFiles(m), m)
+fun buildPlayable(m: Magnet): Playable {
+    var p = applyAiTitle(playableByFiles(m), m)
+    val meta = m.meta
+    if (meta != null && meta.authoritative) {
+        val ownKeys = listOfNotNull(
+            meta.title?.takeIf { it.isNotBlank() }?.let(::titleKey)?.takeIf { it.isNotBlank() },
+            meta.original?.takeIf { it.isNotBlank() }?.let(::titleKey)?.takeIf { it.isNotBlank() }
+        )
+        bareNameSeason(m, p, ownKeys, ownKeys)?.let { p = withSingleSeason(p, it) }
+    }
+    return p
+}
 
 // Word boundaries by letters and digits of any script. Java's \b (JDK 19+) treats Cyrillic as non-word, so
 // "\bтрилогия\b" never matched on the PC while Android (ICU) matched it: the same torrent was a show on one, a trilogy on the other.
@@ -771,7 +874,7 @@ fun seriesLine(p: Playable.Series): String {
 
 private val YEAR_IN_NAME = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
 private val YEAR_BRACKETED = Regex("""[(\[{](19\d{2}|20\d{2})[)\]}]""")
-private val YEAR_TOKEN = Regex("""(?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?![\p{L}\p{N}])""")
+private val YEAR_TOKEN = Regex("""(?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?:\s*г\.?)?(?![\p{L}\p{N}])""", IC)
 private val SEASON_RANGE_REGEX = Regex(
     """(?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*""",
     IC
@@ -1235,9 +1338,53 @@ fun groupVersions(
             byKey.putIfAbsent(k2, group)
         }
     }
+    val inferred = HashMap<Long, Playable>()
+    for (g in groups) {
+        if (g.size <= 1) continue
+        val info = g.map { item ->
+            val eligible = item.playable is Playable.Series && !isCollection(item.playable, item.m)
+            if (!eligible) BareRefInfo(false)
+            else {
+                val cleaned = cleanTitle(item.m.name)
+                val meta = item.m.meta?.takeIf { it.authoritative }
+                BareRefInfo(
+                    eligible = true,
+                    tmdbTvId = tmdbTvIdOf(item.m.tid),
+                    peerKey = if (cleaned.isNotBlank()) titleKey(cleaned) else "",
+                    metaTitleKey = meta?.title?.takeIf { it.isNotBlank() }?.let(::titleKey) ?: "",
+                    metaOrigKey = meta?.original?.takeIf { it.isNotBlank() }?.let(::titleKey) ?: ""
+                )
+            }
+        }
+        for (i in g.indices) {
+            val cur = info[i]
+            if (!cur.eligible) continue
+            val ownKeys = buildList {
+                if (cur.metaTitleKey.isNotEmpty()) add(cur.metaTitleKey)
+                if (cur.metaOrigKey.isNotEmpty()) add(cur.metaOrigKey)
+            }
+            val refKeys = ArrayList(ownKeys)
+            val myTvId = cur.tmdbTvId
+            for (j in g.indices) {
+                if (i == j) continue
+                val peer = info[j]
+                if (!peer.eligible) continue
+                if (myTvId != null && peer.tmdbTvId != null && myTvId != peer.tmdbTvId) continue
+                if (peer.peerKey.isNotEmpty()) refKeys += peer.peerKey
+                if (peer.metaTitleKey.isNotEmpty()) refKeys += peer.metaTitleKey
+                if (peer.metaOrigKey.isNotEmpty()) refKeys += peer.metaOrigKey
+            }
+            bareNameSeason(g[i].m, g[i].playable, ownKeys, refKeys)?.let { s ->
+                val updated = withSingleSeason(g[i].playable, s)
+                g[i] = g[i].copy(playable = updated)
+                inferred[g[i].m.id] = updated
+            }
+        }
+    }
+    val finalShown = if (inferred.isEmpty()) shown else shown.map { s -> inferred[s.m.id]?.let { s.copy(playable = it) } ?: s }
     val versions = HashMap<Long, List<LibraryItem>>()
     for (g in groups) if (g.size > 1) versions[g.first().m.id] = sortVersions(g)
-    return shown to versions
+    return finalShown to versions
 }
 
 /** Releases that contain a given season, in the order from the version list. */

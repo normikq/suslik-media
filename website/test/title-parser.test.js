@@ -363,6 +363,104 @@ test("диапазоны лет, год в середине, дефис-били
   assert.equal(t5.year, 1989);
 });
 
+test("форматы Кинозала, Rutor и год в начале двуязычной скобки", () => {
+  // Кинозал: сериалы с сезоном/сериями до оригинального названия и года
+  const k1 = parse("Голубая шкатулка (2 сезон: 1-12 серии из 12) / Ao no Hako (Blue Box) / 2026 / ДБ (Дубляжная, StudioBand), ЛМ (Dream Cast), СТ / HEVC / WEBRip (1080p)");
+  assert.equal(k1.title, "Голубая шкатулка");
+  assert.equal(k1.enTitle, "Ao no Hako Blue Box");
+  assert.equal(k1.year, 2026);
+  assert.equal(k1.season, 2);
+
+  const k2 = parse("Отец Тед (1-3 сезоны: 1-25 серии из 25) / Father Ted / 1995-1998 / СТ / WEB-DLRip (720p)");
+  assert.equal(k2.title, "Отец Тед");
+  assert.equal(k2.enTitle, "Father Ted");
+  assert.equal(k2.year, 1995);
+  assert.equal(k2.season, 1);
+
+  // Кинозал: предлог «О» не должен отрезаться как служебная метка, а DVD/SATRip/ТК — должны
+  const k3 = parse("О Саре / Om Sara / 2005 / ПМ / SATRip");
+  assert.equal(k3.title, "О Саре");
+  assert.equal(k3.enTitle, "Om Sara");
+  assert.equal(k3.year, 2005);
+
+  const k4 = parse("Седьмой игрок (1 сезон: 1-12 серии из 12) / 2026 / РУ, СТ / ТК / 4K, HEVC, SDR / WEB-DL (2160p)");
+  assert.equal(k4.title, "Седьмой игрок");
+  assert.equal(k4.year, 2026);
+  assert.equal(k4.season, 1);
+
+  const k5 = parse("Приключения Шерлока Холмса и доктора Ватсона (1-11 серии из 11) / 1979-1986 / РУ, СТ / 5 x DVD-9 + DVD-5");
+  assert.equal(k5.title, "Приключения Шерлока Холмса и доктора Ватсона");
+  assert.equal(k5.year, 1979);
+
+  // Rutor: пакеты серий в квадратных скобках (в т.ч. кириллическая «х») и диапазон лет после [S01-10]
+  const r1 = parse("Условный мент / Охта [07х01-24 из 120] (2026-2027) WEB-DL 1080p от Files-x");
+  assert.equal(r1.title, "Условный мент / Охта");
+  assert.equal(r1.year, 2026);
+  assert.equal(r1.season, 7);
+
+  const r2 = parse("Психопаспорт: Грешники системы / Psycho-Pass: Sinners of the System [01-03 из 03] (2019) WEBRip 1080p | D | СВ-Дубль");
+  assert.equal(r2.title, "Психопаспорт: Грешники системы");
+  assert.equal(r2.enTitle, "Psycho-Pass: Sinners of the System");
+  assert.equal(r2.year, 2019);
+
+  const r3 = parse("SpongeBob SquarePants - [S01-10] (1999-2017) HEVC");
+  assert.equal(r3.title, "SpongeBob SquarePants");
+  assert.equal(r3.year, 1999);
+  assert.equal(r3.season, 1);
+
+  // NNM-Club: HDTVRip не должен протекать в название
+  const n1 = parse("Охота на пиранью (2006) HDTVRip [AV1/1080p] [Телеверсия]");
+  assert.equal(n1.title, "Охота на пиранью");
+  assert.equal(n1.year, 2006);
+
+  const n2 = parse("След (2026) HDTVRip [H.264] (серии 3585-3635)");
+  assert.equal(n2.title, "След");
+  assert.equal(n2.year, 2026);
+
+  // Сборники Джуманджи и Форсаж: одно английское слово, цифра в конце, 10./11. в папке и «2 Fast 2 Furious»
+  const j1 = parse("Jumanji/Джуманджи.Jumanji.1995.4K.Remastered.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(j1.title, "Джуманджи");
+  assert.equal(j1.enTitle, "Jumanji");
+  assert.equal(j1.year, 1995);
+
+  const f2 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/02.Двойной форсаж.2.Fast.2.Furious.2003.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f2.title, "Двойной форсаж");
+  assert.equal(f2.enTitle, "2 Fast 2 Furious");
+  assert.equal(f2.partNumber, 2);
+  assert.equal(f2.year, 2003);
+
+  const f6 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/06.Форсаж.6.Furious.6.2013.Extended.Cut.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f6.title, "Форсаж 6");
+  assert.equal(f6.enTitle, "Furious 6");
+  assert.equal(f6.partNumber, 6);
+  assert.equal(f6.year, 2013);
+
+  const f9 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/10.Форсаж.9.F9.2021.Theatrical.Cut.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f9.title, "Форсаж 9");
+  assert.equal(f9.enTitle, "F9");
+  assert.equal(f9.partNumber, 10);
+  assert.equal(f9.year, 2021);
+
+  const f10 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/11.Форсаж.10.Fast.X.2023.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f10.title, "Форсаж 10");
+  assert.equal(f10.enTitle, "Fast X");
+  assert.equal(f10.partNumber, 11);
+  assert.equal(f10.year, 2023);
+
+  // Локальная библиотека: «Русское (ГОД. English).mkv»
+  for (const [file, ru, en, year] of [
+    ["Солдат (1998. Soldier).mkv", "Солдат", "Soldier", 1998],
+    ["Убить пересмешника (1962. To Kill a Mockingbird).mkv", "Убить пересмешника", "To Kill a Mockingbird", 1962],
+    ["Гражданин Кейн (1941. Citizen Kane).mkv", "Гражданин Кейн", "Citizen Kane", 1941]
+  ]) {
+    const p = parse(file);
+    assert.equal(p.title, ru, file);
+    assert.equal(p.ruTitle, ru, file);
+    assert.equal(p.enTitle, en, file);
+    assert.equal(p.year, year, file);
+  }
+});
+
 
 test("год, входящий в название части сборника, сохраняется в названии", () => {
   for (const [file, title] of [
@@ -377,4 +475,79 @@ test("год, входящий в название части сборника, 
   const dated = parse("Космическая одиссея 2001 года (1968).mkv", { collectionPart: true, currentYear: 2026 });
   assert.equal(dated.year, 1968);
   assert.equal(dated.title, "Космическая одиссея 2001 года");
+});
+
+
+test("сегменты Кинозала разделяются по позиции года", () => {
+  const film = parse("О / O / 2006 / ДБ / WEBRip");
+  assert.equal(film.title, "О");
+  assert.equal(film.enTitle, "O");
+  const titleLikeCredits = parse("СТ: История / Sub Rosa / 2020 / ДБ");
+  assert.equal(titleLikeCredits.title, "СТ: История");
+  assert.equal(titleLikeCredits.enTitle, "Sub Rosa");
+  const series = parse("Тайна (2 сезон) / Sub Rosa / 2020 / ДБ / SDR / Dolby Digital");
+  assert.deepEqual(series.queries, ["Sub Rosa", "Тайна"]);
+  assert.equal(series.year, 2020);
+  assert.equal(series.season, 2);
+  assert.deepEqual(parse("Тайна (2 сезон) / 2020 / ДБ / SDR").queries, ["Тайна"]);
+  assert.equal(parse("Тайна [S01] (2023-1917).mkv", { currentYear: 2026 }).year, null);
+  assert.equal(parse("Тайна [S01] / Dark / 2020-2090 / WEBRip", { currentYear: 2026 }).year, null);
+  assert.equal(parse("Тайна [S01] / Dark / 2020-2023 / WEBRip", { currentYear: 2026 }).year, 2020);
+  assert.equal(parse("Тайна (2020) [S01] / Original (2019) / 2020 / WEBRip").year, 2020);
+});
+
+test("одно латинское слово не отделяется без подтверждения названия", () => {
+  for (const file of ["Мир Minecraft (2025).mkv", "Папка/Мир.Minecraft.2025.mkv"]) {
+    const parsed = parse(file, { collectionPart: true });
+    assert.equal(parsed.title, "Мир Minecraft");
+    assert.equal(parsed.enTitle, null);
+  }
+  const cam = parse("Три богатыря и гуси-лебеди (2026) CamRip [H.264/1080p] [AD] [PR]");
+  assert.deepEqual(cam.queries, ["Три богатыря и гуси-лебеди"]);
+  const sequel = parse("Красный 2 Red 2 Again (2013).mkv");
+  assert.equal(sequel.title, "Красный 2");
+  assert.equal(sequel.enTitle, "Red 2 Again");
+});
+
+test("номер части с точкой требует подтверждения от родительской папки", () => {
+  for (const [file, title] of [
+    ["Папка/28.Дней.спустя.2002.mkv", "28 Дней спустя"],
+    ["Сборник/12.Разгневанных.мужчин.1957.mkv", "12 Разгневанных мужчин"]
+  ]) {
+    const parsed = parse(file, { collectionPart: true });
+    assert.equal(parsed.title, title);
+    assert.equal(parsed.partNumber, null);
+  }
+  const series = parse("Менталист 1 сезон/10.Красный кирпич и плющ (Red Brick and Ivy).mkv", { collectionPart: true });
+  assert.equal(series.title, "Красный кирпич и плющ");
+  assert.equal(series.partNumber, 10);
+});
+
+test("год в начале скобки извлекается по формату двуязычного имени", () => {
+  for (const [file, title, enTitle] of [
+    ["Хроники (1917 год).mkv", "Хроники 1917 год", null],
+    ["Пункт (1941 - Начало).mkv", "Пункт 1941 - Начало", null],
+    ["Космос (2012 Space Odyssey).mkv", "Космос", "2012 Space Odyssey"]
+  ]) {
+    const parsed = parse(file);
+    assert.equal(parsed.title, title);
+    assert.equal(parsed.enTitle, enTitle);
+    assert.equal(parsed.year, null);
+  }
+  assert.equal(parse("Солдат (1998. Soldier).mkv").year, 1998);
+  assert.equal(parse("Проект X. Дорвались (2012. Project X) [Extended Cut] 1080p.mkv").year, 2012);
+});
+
+test("пакет Rutor отличает одиночную серию от диапазона", () => {
+  assert.equal(parse("Чародеи (2 серии из 2) / 1982 / РУ / DVDRip").episode, null);
+  for (const separator of ["x", "х"]) {
+    const episode = parse("Тайна / Original [01" + separator + "03 из 12] (2020) WEBRip");
+    assert.equal(episode.enTitle, "Original");
+    assert.equal(episode.season, 1);
+    assert.equal(episode.episode, 3);
+    const pack = parse("Тайна / Original [01" + separator + "03-12 из 12] (2020) WEBRip");
+    assert.equal(pack.enTitle, "Original");
+    assert.equal(pack.season, 1);
+    assert.equal(pack.episode, null);
+  }
 });

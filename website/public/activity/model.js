@@ -47,6 +47,7 @@
         id: id, name: str(m.name).trim() ? str(m.name) : 'Magnet ' + id, status: str(m.status),
         statusCode: num(m.statusCode), size: num(m.size), downloaded: num(m.downloaded), files: files,
         canRemove: m.canRemove !== false, favorite: m.favorite === true, mine: m.mine === true,
+        tid: str(m.tid).trim() || null,
         meta: parseMeta(m.meta), aiTitle: parseAiTitle(m.aiTitle), canAiTitle: m.canAiTitle === true
       }));
     });
@@ -78,8 +79,20 @@
   var EP_WORD = /(?:^|[^a-z0-9а-я])(?:e|ep|episode|серия)[ ._-]?(\d{1,3})(?!\d)/i;
   var LEAD_NUM = /^\s*(\d{1,3})(?=[ ._-])/;
   // Один сезон в имени раздачи («Show.S02.1080p», «Сезон: 2», «2-й сезон»); диапазон («S01-S03», «1-3 сезон») — ничего
+  var UNICODE_SPACES = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g;
+  var NAME_SEASON_EP_RANGE = /(\d{1,2}[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон))\s*:\s*\d{1,3}\s*[-–]\s*\d{1,3}(?:\s*(?:сери[a-zа-яё]*|эпиз[a-zа-яё]*|ep(?:isodes?)?))?(?:\s+из\s+(?:\d{1,3}|xx|\?+))?/gi;
   var NAME_SEASON_RANGE = /(?:season|сезон)[a-zа-яё]*[ ._:]*\d{1,2}[ ._]*[-–][ ._]*\d|\d[ ._]*[-–][ ._]*\d{1,2}[ ._]*(?:-?[a-zа-яё]{1,2}[ ._]*)?(?:season|сезон)|(?:^|[^a-zа-яё0-9])s\d{1,2}[ ._]*[-–][ ._]*s?\d/i;
   var NAME_SEASON = /(?:^|[^a-zа-яё0-9])s(\d{1,2})(?=e\d|[^a-zа-яё0-9]|$)|(?:season|сезон)[ ._:]*(\d{1,2})(?!\d)|(?:^|\D)(\d{1,2})[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон)(?![a-zа-яё0-9])/gi;
+  var BARE_BRACKETS = /\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}/g;
+  var BARE_NOT_SEASON_PASS1 = /(?:2160|1080|720|480|576)[pi]|[xh][ ._-]?26[45]|(^|[^0-9])\d+(?:[.,]\d+)?[ -]?(?:fps|kbps|mbps|bit|gb|mb)(?![a-zа-яё0-9])|(^|[^a-zа-яё0-9])(?:[248]k|uhd|3d|av1|hevc|avc|xvid|hdr10?\+?|sdr|dv|dovi|remux|bdrip|bdremux|brrip|web[ ._-]?dl|web[ ._-]?rip|blu[ ._-]?ray|hdtv|dvdrip|aac|ac3|eac3|dts(?:-?hd)?|truehd|atmos|flac|mp3|opus)(?![a-zа-яё0-9])|(^|\D)(?:19|20)\d{2}(?!\d)/gi;
+  var BARE_NOT_SEASON_AUDIO = /(^|[^0-9])[1-9]\.[01](?!\d)/g;
+  var BARE_BRACKET_RELEASE_WORDS = /(^|[^a-zа-яё0-9])(?:rus|eng|jap|jpn|ukr|ger|fra|spa|ita|kor|chi|sub|subs|multi(?:-\d+)?|dub|mvo|dvo|lvo|avo|raw|raws|proper|repack|limited|internal|hybrid|upscale|ai|web|dl|rip|bd|tv|hdr|dolby|vision|amzn|nf|dsnp|hmax|yts|rarbg|p\d+|v\d+|г\.?)(?![a-zа-яё0-9])/gi;
+  var BARE_BRACKET_ALLOWED = /^[\s._+,:/|&;@–—-]*$/;
+  var BARE_DIGIT_DOT_DIGIT = /(\d)\.(\d)/g;
+  var BARE_DOT_SENTINEL = /\u0001/g;
+  var BARE_TRAILING_NUM = /^(.+?)[\s_-]+(\d{1,2})$/;
+  var BARE_PART_TAIL = /(?:^|[^a-zа-яё0-9])(?:part|pt|часть|ч|cour|vol(?:ume)?|том|chapter|глава)\.?$/i;
+  var BARE_EDGE_PUNCT = /^[\s:;,|\/–—-]+|[\s:;,|\/–—-]+$/g;
   var DOTS = /[._]+/g;
   var BRACKETS = /[\[\](){}]/g;
   var SPACES = /\s+/g;
@@ -114,16 +127,83 @@
     return m ? parseInt(m[1], 10) : null;
   }
 
+  function normalizeSpaces(s) { return str(s).replace(UNICODE_SPACES, ' '); }
+
   /** Сезон из имени раздачи, если он там один (nameSeason в Model.kt): серии без сезона в файлах берут его, а не 1. */
   function nameSeason(name) {
-    name = str(name);
-    if (NAME_SEASON_RANGE.test(name)) return null;
+    var normalized = normalizeSpaces(name).replace(NAME_SEASON_EP_RANGE, '$1');
+    if (NAME_SEASON_RANGE.test(normalized)) return null;
     var nums = {}, m;
     NAME_SEASON.lastIndex = 0;
-    while ((m = NAME_SEASON.exec(name))) nums[parseInt(m[1] || m[2] || m[3], 10)] = 1;
+    while ((m = NAME_SEASON.exec(normalized))) nums[parseInt(m[1] || m[2] || m[3], 10)] = 1;
     var keys = Object.keys(nums);
     var n = keys.length === 1 ? parseInt(keys[0], 10) : 0;
     return n > 0 ? n : null;
+  }
+
+  function hasExplicitFileSeason(path) {
+    var p = normalizeSpaces(norm(path)), name = basename(p);
+    return seasonOf(p) != null || SXXEYY.test(name) || SXXEYY.test(p) || NXNN.test(name) || ANY_SEASON.test(p) || DIR_S.test(p);
+  }
+
+  function withSingleSeason(p, season) {
+    if (!p || p.kind !== 'series' || p.seasons.length !== 1 || p.seasons[0].season === season) return p;
+    return { kind: 'series', seasons: [{ season: season, items: p.seasons[0].items.map(function (e) {
+      return { season: season, episode: e.episode, file: e.file, title: e.title };
+    }) }] };
+  }
+
+  function tmdbTvIdOf(tid) {
+    var s = str(tid).trim();
+    return s.indexOf('tmdb:tv:') === 0 && s.length > 8 ? s : '';
+  }
+
+  function keepPrefixSpace(_, a, b, c) { return (a || b || c || '') + ' '; }
+
+  function hasDisallowedBracketText(normName) {
+    var m;
+    BARE_BRACKETS.lastIndex = 0;
+    while ((m = BARE_BRACKETS.exec(normName))) {
+      if (!normName.slice(0, m.index).trim()) continue;
+      var inner = (m[1] || '').trim() ? m[1] : ((m[2] || '').trim() ? m[2] : (m[3] || ''));
+      inner = inner.replace(BARE_NOT_SEASON_PASS1, keepPrefixSpace)
+        .replace(BARE_NOT_SEASON_AUDIO, '$1 ')
+        .replace(BARE_BRACKET_RELEASE_WORDS, '$1 ');
+      if (!BARE_BRACKET_ALLOWED.test(inner)) return true;
+    }
+    return false;
+  }
+
+  function bareNameSeason(m, p, ownAuthKeys, refKeys) {
+    if (!refKeys || !refKeys.length || !p || p.kind !== 'series' || p.seasons.length !== 1 || p.seasons[0].season !== 1 || isCollection(p, m)) return null;
+    var ai = m.aiTitle;
+    if (ai && ai.status === 'accepted' && ai.base && ai.season != null) return null;
+    var normName = normalizeSpaces(m.name);
+    var normalized = normName.replace(NAME_SEASON_EP_RANGE, '$1');
+    if (nameSeason(normName) != null || NAME_SEASON_RANGE.test(normalized)) return null;
+    if (p.seasons[0].items.some(function (e) { return hasExplicitFileSeason(e.file.path); })) return null;
+    if (hasDisallowedBracketText(normName)) return null;
+    var s = normName.replace(BARE_BRACKETS, ' ')
+      .replace(BARE_NOT_SEASON_PASS1, keepPrefixSpace)
+      .replace(BARE_NOT_SEASON_AUDIO, '$1 ')
+      .replace(BARE_DIGIT_DOT_DIGIT, '$1\u0001$2')
+      .replace(DOTS, ' ')
+      .replace(BARE_DOT_SENTINEL, '.')
+      .replace(TAGS, '')
+      .replace(SPACES, ' ').trim().replace(BARE_EDGE_PUNCT, '').trim();
+    var tm = BARE_TRAILING_NUM.exec(s);
+    if (!tm) return null;
+    var prefix = tm[1].replace(BARE_EDGE_PUNCT, '').trim();
+    if (!prefix || BARE_PART_TAIL.test(prefix)) return null;
+    var n = parseInt(tm[2], 10);
+    if (!(n >= 2 && n <= 30)) return null;
+    var prefixKey = titleKey(prefix);
+    if (!prefixKey) return null;
+    if (ownAuthKeys && ownAuthKeys.length) {
+      var fullKey = titleKey(prefix + ' ' + n);
+      if (ownAuthKeys.indexOf(prefixKey) < 0 && ownAuthKeys.indexOf(fullKey) >= 0) return null;
+    }
+    return refKeys.indexOf(prefixKey) >= 0 ? n : null;
   }
 
   function parseEpisode(path, defaultSeason) {
@@ -151,7 +231,18 @@
 
   /** { kind: 'movie', file } | { kind: 'series', seasons: [{ season, items: [{ season, episode, file, title }] }] } | { kind: 'none' } */
   /** Что играть: по файлам, затем тип и сезон, принятые от ИИ (buildPlayable / applyAiTitle в Model.kt). */
-  function buildPlayable(m) { return applyAiTitle(playableByFiles(m), m); }
+  function buildPlayable(m) {
+    var p = applyAiTitle(playableByFiles(m), m);
+    if (isAuthoritativeMeta(m.meta)) {
+      var ownKeys = [];
+      if (m.meta.title && m.meta.title.trim()) ownKeys.push(titleKey(m.meta.title));
+      if (m.meta.original && m.meta.original.trim()) ownKeys.push(titleKey(m.meta.original));
+      ownKeys = ownKeys.filter(Boolean);
+      var s = bareNameSeason(m, p, ownKeys, ownKeys);
+      if (s != null) p = withSingleSeason(p, s);
+    }
+    return p;
+  }
 
   // Сборник фильмов (isCollection / collectionKind в Model.kt). Без \p{L} и lookbehind (Chromium 56): слово ограничено
   // началом или не-буквой слева и не-буквой справа. Сильные слова называют набор фильмов; слабые («сага», «коллекция»,
@@ -728,6 +819,49 @@
       for (var i = 0; i < keys.length && !group; i++) group = byKey[keys[i]] || null;
       if (!group) { group = [it]; groups.push(group); shown.push(it); keys.forEach(function (k) { byKey[k] = group; }); }
       else { group.push(it); keys.forEach(function (k) { if (!byKey[k]) byKey[k] = group; }); }
+    });
+    var inferred = {};
+    groups.forEach(function (g) {
+      if (g.length <= 1) return;
+      var info = g.map(function (item) {
+        var eligible = !!(item.playable && item.playable.kind === 'series' && !isCollection(item.playable, item.m));
+        if (!eligible) return { eligible: false };
+        var peerClean = cleanTitle(item.m.name);
+        var authMeta = isAuthoritativeMeta(item.m.meta) ? item.m.meta : null;
+        return {
+          eligible: true,
+          tmdbTvId: tmdbTvIdOf(item.m.tid),
+          peerKey: peerClean ? titleKey(peerClean) : '',
+          metaTitleKey: authMeta && authMeta.title ? titleKey(authMeta.title) : '',
+          metaOrigKey: authMeta && authMeta.original ? titleKey(authMeta.original) : ''
+        };
+      });
+      for (var i = 0; i < g.length; i++) {
+        var cur = info[i];
+        if (!cur.eligible) continue;
+        var ownKeys = [];
+        if (cur.metaTitleKey) ownKeys.push(cur.metaTitleKey);
+        if (cur.metaOrigKey) ownKeys.push(cur.metaOrigKey);
+        var refKeys = ownKeys.slice();
+        for (var j = 0; j < g.length; j++) {
+          if (i === j) continue;
+          var peer = info[j];
+          if (!peer.eligible) continue;
+          if (cur.tmdbTvId && peer.tmdbTvId && cur.tmdbTvId !== peer.tmdbTvId) continue;
+          if (peer.peerKey) refKeys.push(peer.peerKey);
+          if (peer.metaTitleKey) refKeys.push(peer.metaTitleKey);
+          if (peer.metaOrigKey) refKeys.push(peer.metaOrigKey);
+        }
+        var s = bareNameSeason(g[i].m, g[i].playable, ownKeys, refKeys);
+        if (s != null) {
+          var updated = withSingleSeason(g[i].playable, s);
+          g[i] = Object.assign({}, g[i], { playable: updated });
+          inferred[g[i].m.id] = updated;
+        }
+      }
+    });
+    shown = shown.map(function (s) {
+      return inferred[s.m.id] ? Object.assign({}, s, { playable: inferred[s.m.id] }) : s;
     });
     var versions = {};
     groups.forEach(function (g) { if (g.length > 1) versions[g[0].m.id] = sortVersions(g); });

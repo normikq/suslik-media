@@ -269,7 +269,7 @@ Sheet {
                                         spacing: 10
                                         Item {
                                             width: 34; height: 44
-                                            readonly property string p: fr.modelData.poster || m.poster
+                                            readonly property string p: fr.modelData.poster || ""
                                             Rectangle { anchors.fill: parent; radius: 6; color: "#181D2A" }
                                             RoundedImage { anchors.fill: parent; radius: 6; source: parent.p ? "image://suslik" + parent.p : ""; sourceSize: Qt.size(68, 88) }
                                         }

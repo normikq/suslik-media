@@ -732,6 +732,9 @@ class ModelTest {
         assertEquals("Гарри Поттер и философский камень", cleanCollectionFilmTitle("1. 1 Гарри Поттер и философский камень"))
         assertEquals("Гарри Поттер и Тайная комната", cleanCollectionFilmTitle("Фильм 2 - Гарри Поттер и Тайная комната"))
         assertEquals("300", cleanCollectionFilmTitle("300.mkv"))
+        val fastAndFurious = "2 Двойной форсаж 2003г.BDRip 1080p.mkv"
+        assertEquals("Двойной форсаж", cleanCollectionFilmTitle(fastAndFurious))
+        assertEquals(2003, extractYear(fastAndFurious))
     }
 
     @Test

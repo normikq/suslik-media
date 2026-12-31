@@ -470,6 +470,13 @@ private slots:
         QCOMPARE(item.posterQueries.first(), S("Blade Runner 2049 (2017)"));
     }
 
+    void abbreviatedCollectionYearIsShownSeparately() {
+        const QString file = S("2 Двойной форсаж 2003г.BDRip 1080p.mkv");
+        QCOMPARE(cleanCollectionFilmTitle(file), S("Двойной форсаж"));
+        QCOMPARE(extractYear(file).value_or(0), 2003);
+        QCOMPARE(extractYear(S("28 дней спустя 2002 г. BDRip.mkv")).value_or(0), 2002);
+    }
+
     void movieYearBetweenUnderscoresIsUsedForPostersAndGrouping() {
         const QString name = S("Zavod_2018_WEB-DL 1080p.mkv");
         const auto release = magnet(1, name, S("Ready"), 4, 0, 0, {aiFile(0, name, 4000)});

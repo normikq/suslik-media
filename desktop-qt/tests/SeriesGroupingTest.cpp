@@ -127,6 +127,230 @@ private slots:
         QCOMPARE(seasonsOf(own), (QList<int>{1}));
     }
 
+    void bareSeasonNumberSplitsSeasonsInsideSameGroupWithoutAi() {
+        auto bareFiles = [](const QString &prefix, qint64 sizeMb, int count = 10) {
+            QList<MFile> out;
+            for (int i = 1; i <= count; ++i) {
+                const QString fname = S("%1 - %2.mkv").arg(prefix).arg(i, 2, 10, QLatin1Char('0'));
+                out << MFile{i, fname, prefix + QLatin1Char('/') + fname, false, sizeMb * MB, std::nullopt};
+            }
+            return out;
+        };
+        const auto s2a = single(1, S("Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]"), 26200,
+                                bareFiles(S("Cyberpunk Edgerunners 2"), 2620));
+        const auto s2b = single(2, S("Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]"), 24800,
+                                bareFiles(S("Cyberpunk Edgerunners 2"), 2480));
+        const auto s2c = single(3, S("Cyberpunk Edgerunners 2 [WEB-DL 1080p]"), 12300,
+                                bareFiles(S("Cyberpunk Edgerunners 2"), 1230));
+        const auto s1a = single(4, S("Cyberpunk Edgerunners 4K HEVC AI"), 23000,
+                                bareFiles(S("Cyberpunk Edgerunners"), 2300));
+        const auto s1b = single(5, S("Cyberpunk - Edgerunners [2022] [WEB-DL] [Dolby Vision] [1080p] [RUS + JAP] [Multi-14]"), 26000,
+                                bareFiles(S("Cyberpunk - Edgerunners"), 2600));
+        const auto s1c = single(6, S("[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad"), 10500,
+                                seasonFiles(1, 1050));
+        const auto s1d = single(7, S("Cyberpunk.Edgerunners"), 8200,
+                                bareFiles(S("Cyberpunk.Edgerunners"), 820));
+
+        // Имитация общего TMDB-постера без принятого AI-ответа (как на скриншотах 1–2)
+        const auto posterOf = [](const LibraryItem &) -> std::optional<QString> { return S("/api/poster/img/w500/cp.jpg"); };
+        const auto [shown, versionsMap] = groupVersions({s2a, s2b, s2c, s1a, s1b, s1c, s1d}, posterOf);
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(seasonsOf(shown.first().playable), (QList<int>{2}));
+        QCOMPARE(shown.first().playable.seasons.first().items.first().episode, 1);
+        QCOMPARE(shown.first().playable.seasons.first().items.last().episode, 10);
+        QVERIFY(versionsMap.contains(shown.first().m.id));
+        const auto versions = versionsMap.value(shown.first().m.id);
+        QCOMPARE(versions.size(), 7);
+        for (const auto &v : versions) {
+            QVERIFY(v.playable.isSeries());
+            QCOMPARE(v.playable.seasons.size(), 1);
+            QCOMPARE(v.playable.seasons.first().items.size(), 10);
+            QCOMPARE(v.playable.seasons.first().items.first().episode, 1);
+            QCOMPARE(v.playable.seasons.first().items.last().episode, 10);
+        }
+        const auto all = seriesSeasons(versions);
+        QCOMPARE(all.size(), 2);
+        QCOMPARE(all[0].number, 1);
+        QCOMPARE(all[0].ids.size(), 4);
+        QCOMPARE(all[1].number, 2);
+        QCOMPARE(all[1].ids.size(), 3);
+        const auto sections = versionSections(versions);
+        QCOMPARE(sections.size(), 2);
+        QCOMPARE(sections[0].title.value(), S("Сезон 1"));
+        QCOMPARE(sections[0].items.size(), 4);
+        QCOMPARE(sections[1].title.value(), S("Сезон 2"));
+        QCOMPARE(sections[1].items.size(), 3);
+
+        // Одиночный релиз без авторитетной опоры остаётся в сезоне 1
+        Magnet standaloneNoMeta = magnet(98, S("Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]"), S("Ready"), 4, 26200 * MB, 0,
+                                         bareFiles(S("Cyberpunk Edgerunners 2"), 2620));
+        QCOMPARE(seasonsOf(buildPlayable(standaloneNoMeta)), (QList<int>{1}));
+
+        // Одиночный релиз с авторитетной meta.original (TMDB) также определяет сезон 2
+        Magnet standalone = standaloneNoMeta;
+        standalone.id = 99;
+        standalone.meta.title = S("Киберпанк: Бегущие по краю");
+        standalone.meta.original = S("Cyberpunk: Edgerunners");
+        standalone.meta.kind = S("series");
+        standalone.meta.source = S("tmdb");
+        QCOMPARE(seasonsOf(buildPlayable(standalone)), (QList<int>{2}));
+
+        // Файлы с явным сезоном S01/Season 1/1x01 не переопределяются голым числом в имени раздачи
+        Magnet explicitFiles = standalone;
+        explicitFiles.files = seasonFiles(1, 1000);
+        QCOMPARE(seasonsOf(buildPlayable(explicitFiles)), (QList<int>{1}));
+        Magnet nxFiles = standalone;
+        nxFiles.files.clear();
+        for (int i = 1; i <= 3; ++i)
+            nxFiles.files << MFile{i, S("Show 1x0%1.mkv").arg(i), S("Show/Show 1x0%1.mkv").arg(i), false, 800 * MB, std::nullopt};
+        QCOMPARE(seasonsOf(buildPlayable(nxFiles)), (QList<int>{1}));
+
+        // Принятый AI-ответ с season = 1 блокирует вывод сезона 2 по голой цифре
+        Magnet aiLocked = standalone;
+        aiLocked.aiTitle = ai(S("Cyberpunk: Edgerunners"), 1, S("series"));
+        QCOMPARE(seasonsOf(buildPlayable(aiLocked)), (QList<int>{1}));
+    }
+
+    void bareSeasonAndNameSeasonRejectFalsePositivesAndSupportKinozal() {
+        auto filesOf = [](int count = 5) {
+            QList<MFile> out;
+            for (int i = 1; i <= count; ++i)
+                out << MFile{i, S("ep - %1.mkv").arg(i, 2, 10, QLatin1Char('0')), S("ep - %1.mkv").arg(i, 2, 10, QLatin1Char('0')), false, 800 * MB, std::nullopt};
+            return out;
+        };
+        const auto sharedPoster = [](const LibraryItem &) -> std::optional<QString> { return S("/p"); };
+        auto seasonInGroup = [&](const QList<LibraryItem> &group, qint64 targetId) -> QList<int> {
+            const auto [shown, vmap] = groupVersions(group, sharedPoster);
+            Q_ASSERT(!shown.isEmpty());
+            const qint64 rootId = shown.first().m.id;
+            Q_ASSERT(vmap.contains(rootId));
+            for (const auto &v : vmap.value(rootId))
+                if (v.m.id == targetId) return seasonsOf(v.playable);
+            Q_ASSERT(false);
+            return {};
+        };
+
+        // 1. Таблица nameSeason: Kinozal, пробелы Unicode, одиночные сезоны и диапазоны
+        QCOMPARE(nameSeason(QStringLiteral("Show (2\u00a0сезон) [2024]")), std::optional<int>(2));
+        QCOMPARE(nameSeason(S("Show (4 сезон: 1-10 серии из 10)")), std::optional<int>(4));
+        QCOMPARE(nameSeason(S("Show (2 сезон: 5 серия)")), std::optional<int>(2));
+        QCOMPARE(nameSeason(S("Show (1-й сезон: 1-10)")), std::optional<int>(1));
+        QCOMPARE(nameSeason(QStringLiteral("Show (2 сезон\u00a0: 1-10)")), std::optional<int>(2));
+        QCOMPARE(nameSeason(S("Король Талсы (4 сезон: 1-10 серии из 10) / Tulsa King / 2026")), std::optional<int>(4));
+        QCOMPARE(nameSeason(S("Невеста (3 сезон: 1-226 серии из 226) / Gelin / 2025-2026")), std::optional<int>(3));
+        QVERIFY(!nameSeason(S("Show (1-2 сезоны: 1-10)")));
+        QVERIFY(!nameSeason(S("Show (Сезон: 1-2)")));
+        QVERIFY(!nameSeason(QStringLiteral("Show (Сезон\u00a0: 1-2)")));
+        QVERIFY(!nameSeason(S("Show / Сезон: 2-3 / Серии: 1-52")));
+        QVERIFY(!nameSeason(S("Невеста (1-2 сезоны: 1-319 серии из 319) / Gelin / 2024-2025")));
+        QVERIFY(!nameSeason(S("Стражи Вселенной / Сезон: 2-3 / Серии: 1-52 из 52")));
+        QVERIFY(!nameSeason(S("Праздники (0-4 сезоны: 1-76 серии из 76) / 2023-2026")));
+
+        // 2. Дробные техтеги, аудио, кодеки и пробелы Unicode (NBSP / EM SPACE)
+        const auto baseShow = single(10, S("Show [1080p]"), 4000, filesOf());
+        Magnet fracAuth = magnet(11, S("Show 12.5Mbps"), S("Ready"), 4, 4000 * MB, 0, filesOf());
+        fracAuth.meta.title = S("Show");
+        fracAuth.meta.source = S("tmdb");
+        QCOMPARE(seasonsOf(buildPlayable(fracAuth)), (QList<int>{1}));
+        QCOMPARE(seasonInGroup({baseShow, one(fracAuth)}, 11), (QList<int>{1}));
+
+        const QList<std::pair<QString, int>> bareCases{
+            {S("Show 12,5Mbps"), 1},
+            {S("Show 2 5.1"), 2},
+            {S("Show 2 7.1"), 2},
+            {S("Show 2 AV1 10Mbps"), 2},
+            {S("Show 2 12.5Mbps"), 2},
+            {S("Show.2.H.265.7.1.1080p"), 2},
+            {S("Cyberpunk.Edgerunners.2.1080p"), 2},
+            {S("Show 2 4K"), 2},
+            {S("Show 2 HEVC"), 2},
+            {S("Show 2 HDR10+"), 2},
+            {S("Show 2 DV"), 2},
+            {S("Show 2 REMUX"), 2},
+            {S("Show 2 10bit"), 2},
+            {S("Show 2 8-bit"), 2},
+            {S("Show 2 x264"), 2},
+            {S("Show 2 2024"), 2},
+            {S("Show 2 (2024)"), 2},
+            {S("Show 2 [1080p WEB-DL]"), 2},
+            {QStringLiteral("Show\u00a02"), 2},
+            {QStringLiteral("Show\u20032"), 2},
+            {S("Show 2 - Something"), 1},
+            {S("Show 2: Subtitle"), 1},
+            {S("Show 2 (Subtitle)"), 1},
+            {S("Show Part 2 [1080p]"), 1},
+            {S("Show Cour 2"), 1},
+            {S("Show Vol. 2"), 1},
+            {S("Show Часть 2"), 1},
+            {S("Show 4K 2K 8K 10bit H.265 x264 AV1 5.1 7.1 60fps 10Mbps HDR10+ 2022"), 1},
+            {S("Cyberpunk 2077"), 1},
+            {S("24"), 1},
+            {S("3 Body Problem"), 1},
+        };
+        const auto edgerunnersBase = single(12, S("Cyberpunk.Edgerunners"), 4000, filesOf());
+        for (int idx = 0; idx < bareCases.size(); ++idx) {
+            const auto &[name, expected] = bareCases[idx];
+            const qint64 id = 100 + idx;
+            const auto item = single(id, name, 4000, filesOf());
+            const auto &ref = name.startsWith(S("Cyberpunk.Edgerunners")) ? edgerunnersBase : baseShow;
+            QCOMPARE(seasonInGroup({ref, item}, id), (QList<int>{expected}));
+        }
+
+        // Final Season Part 2 рядом с Final Season сохраняет сезон 1
+        QCOMPARE(seasonInGroup({single(150, S("Final Season"), 4000, filesOf()),
+                                single(151, S("Final Season Part 2"), 4000, filesOf())}, 151), (QList<int>{1}));
+
+        // Babylon 5.2 рядом с Babylon 5 сохраняет сезон 1
+        const auto babylonBase = single(160, S("Babylon 5"), 4000, filesOf());
+        QCOMPARE(seasonInGroup({babylonBase, single(161, S("Babylon 5.2"), 4000, filesOf())}, 161), (QList<int>{1}));
+
+        // 3. Самостоятельные сериалы: разные tmdb:tv:* ID и авторитетные полные названия
+        Magnet show1 = magnet(201, S("Show (2019)"), S("Ready"), 4, 4000 * MB, 0, filesOf());
+        show1.tid = S("tmdb:tv:11");
+        show1.meta.title = S("Show");
+        show1.meta.original = S("Show");
+        show1.meta.source = S("tmdb");
+        Magnet show2 = magnet(202, S("Show 2 (2024)"), S("Ready"), 4, 4000 * MB, 0, filesOf());
+        show2.tid = S("tmdb:tv:22");
+        show2.meta.title = S("Show 2");
+        show2.meta.original = S("Show 2");
+        show2.meta.source = S("tmdb");
+        QCOMPARE(seasonInGroup({one(show1), one(show2)}, 202), (QList<int>{1}));
+
+        // Даже без tid авторитетное название Show 2 блокирует перенумерацию по соседу Show
+        Magnet show2NoTid = show2;
+        show2NoTid.id = 203;
+        show2NoTid.tid.clear();
+        QCOMPARE(seasonInGroup({baseShow, one(show2NoTid)}, 203), (QList<int>{1}));
+
+        // Локализованное название с цифрой, но авторитетный оригинал подтверждает базу Cyberpunk: Edgerunners
+        Magnet cp2Loc = magnet(204, S("Cyberpunk Edgerunners 2 [2160p]"), S("Ready"), 4, 4000 * MB, 0, filesOf());
+        cp2Loc.meta.title = S("Киберпанк: Бегущие по краю 2");
+        cp2Loc.meta.original = S("Cyberpunk: Edgerunners");
+        cp2Loc.meta.source = S("tmdb");
+        QCOMPARE(seasonInGroup({edgerunnersBase, one(cp2Loc)}, 204), (QList<int>{2}));
+
+        // Babylon 5 с авторитетным оригиналом Babylon 5 рядом с Babylon
+        Magnet babylon5 = magnet(205, S("Babylon 5 [1080p]"), S("Ready"), 4, 4000 * MB, 0, filesOf());
+        babylon5.meta.title = S("Вавилон 5");
+        babylon5.meta.original = S("Babylon 5");
+        babylon5.meta.source = S("tmdb");
+        QCOMPARE(seasonInGroup({single(206, S("Babylon"), 4000, filesOf()), one(babylon5)}, 205), (QList<int>{1}));
+
+        // Show 2 рядом только с Show 3, Show 1 или копией Show 2 сохраняет сезон 1
+        QCOMPARE(seasonInGroup({single(210, S("Show 3"), 4000, filesOf()), single(211, S("Show 2"), 4000, filesOf())}, 211), (QList<int>{1}));
+        QCOMPARE(seasonInGroup({single(212, S("Show 1"), 4000, filesOf()), single(213, S("Show 2"), 4000, filesOf())}, 213), (QList<int>{1}));
+        QCOMPARE(seasonInGroup({single(214, S("Show 2 [1080p]"), 4000, filesOf()), single(215, S("Show 2 [WEB-DL]"), 4000, filesOf())}, 215), (QList<int>{1}));
+
+        // Show 2 [1080p] рядом с Show S01 [1080p] получает сезон 2
+        QCOMPARE(seasonInGroup({single(220, S("Show S01 [1080p]"), 4000, filesOf()),
+                                single(221, S("Show 2 [1080p]"), 4000, filesOf())}, 221), (QList<int>{2}));
+
+        // Show 2 [1080p] рядом только с Show [Deadmau- RAWS] сохраняет сезон 1 (тег группы остаётся в cleanTitle)
+        QCOMPARE(seasonInGroup({single(222, S("Show [Deadmau- RAWS]"), 4000, filesOf()),
+                                single(223, S("Show 2 [1080p]"), 4000, filesOf())}, 223), (QList<int>{1}));
+    }
+
     void watchedSeasonIsTheOneHoldingTheFile() {
         QList<std::pair<QString, qint64>> files;
         for (int s = 1; s <= 2; ++s)

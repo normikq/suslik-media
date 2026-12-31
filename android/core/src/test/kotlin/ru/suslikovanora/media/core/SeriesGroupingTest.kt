@@ -315,4 +315,98 @@ class AiTitleSearchGroupingTest {
         assertEquals(sorted.map { it.m.id }, sortVersions(sorted.reversed()).map { it.m.id })
         assertEquals(1, itemPart(sorted.first()))
     }
+
+    @Test
+    fun bareSeasonNumberFractionalTagsSpacesAndIdentityGuards() {
+        fun bareFiles(prefix: String, sizeMb: Long, count: Int = 10) =
+            (1..count).map { i -> "$prefix/$prefix - ${i.toString().padStart(2, '0')}.mkv" to sizeMb * MB }
+
+        fun singleItem(id: Long, name: String, sizeMb: Long, files: List<Pair<String, Long>>, tid: String? = null, meta: MediaMeta? = null): LibraryItem =
+            prepareItems(listOf(magnet(name, *files.toTypedArray()).copy(id = id, size = sizeMb * MB, tid = tid, meta = meta))).single()
+
+        fun seasonInGroup(group: List<LibraryItem>, targetId: Long): List<Int> {
+            val (shown, vmap) = groupVersions(group) { "/p" }
+            assertTrue(shown.isNotEmpty())
+            val rootId = shown.first().m.id
+            val versions = assertNotNull(vmap[rootId])
+            val found = assertNotNull(versions.firstOrNull { it.m.id == targetId })
+            return assertIs<Playable.Series>(found.playable).seasons.map { it.season }
+        }
+
+        // 7 релизов Cyberpunk: Edgerunners без AI и с общим постером
+        val s1f = (1..10).map { i -> "Season 1/E$i.mkv" to 1050 * MB }
+        val cp = listOf(
+            singleItem(1, "Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]", 26200, bareFiles("Cyberpunk Edgerunners 2", 2620)),
+            singleItem(2, "Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]", 24800, bareFiles("Cyberpunk Edgerunners 2", 2480)),
+            singleItem(3, "Cyberpunk Edgerunners 2 [WEB-DL 1080p]", 12300, bareFiles("Cyberpunk Edgerunners 2", 1230)),
+            singleItem(4, "Cyberpunk Edgerunners 4K HEVC AI", 23000, bareFiles("Cyberpunk Edgerunners", 2300)),
+            singleItem(5, "Cyberpunk - Edgerunners [2022] [WEB-DL] [Dolby Vision] [1080p] [RUS + JAP] [Multi-14]", 26000, bareFiles("Cyberpunk - Edgerunners", 2600)),
+            singleItem(6, "[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad", 10500, s1f),
+            singleItem(7, "Cyberpunk.Edgerunners", 8200, bareFiles("Cyberpunk.Edgerunners", 820))
+        )
+        val (cpShown, cpMap) = groupVersions(cp) { "/cp.jpg" }
+        assertEquals(1, cpShown.size)
+        val shownSeries = assertIs<Playable.Series>(cpShown.first().playable)
+        assertEquals(listOf(2), shownSeries.seasons.map { it.season })
+        assertEquals(1, shownSeries.seasons.single().items.first().episode)
+        assertEquals(10, shownSeries.seasons.single().items.last().episode)
+        val cpVersions = assertNotNull(cpMap[cpShown.first().m.id])
+        assertEquals(7, cpVersions.size)
+        val cpSeasons = seriesSeasons(cpVersions)
+        assertEquals(listOf(1, 2), cpSeasons.map { it.number })
+        assertEquals(4, cpSeasons[0].sources.size)
+        assertEquals(3, cpSeasons[1].sources.size)
+
+        // nameSeason: пробелы, двоеточия, диапазоны
+        assertEquals(2, nameSeason("Show (2\u00a0сезон) [2024]"))
+        assertEquals(4, nameSeason("Show (4 сезон: 1-10 серии из 10)"))
+        assertEquals(2, nameSeason("Show (2 сезон: 5 серия)"))
+        assertEquals(1, nameSeason("Show (1-й сезон: 1-10)"))
+        assertEquals(2, nameSeason("Show (2 сезон\u00a0: 1-10)"))
+        assertEquals(null, nameSeason("Show (1-2 сезоны: 1-10)"))
+        assertEquals(null, nameSeason("Show (Сезон: 1-2)"))
+        assertEquals(null, nameSeason("Show (Сезон\u00a0: 1-2)"))
+        assertEquals(null, nameSeason("Show / Сезон: 2-3 / Серии: 1-52"))
+
+        // Техтеги, пробелы Unicode, подзаголовки, ложные срабатывания
+        val ep = (1..5).map { i -> "ep - 0$i.mkv" to 800 * MB }
+        val baseShow = singleItem(10, "Show [1080p]", 4000, ep)
+        val edgBase = singleItem(11, "Cyberpunk.Edgerunners", 4000, ep)
+        fun metaOf(title: String, original: String? = null, source: String = "tmdb") =
+            MediaMeta(title = title, original = original, year = null, kind = "series", edition = null, source = source, posterQueries = emptyList())
+        val fracMeta = metaOf(title = "Show")
+        assertEquals(listOf(1), assertIs<Playable.Series>(buildPlayable(magnet("Show 12.5Mbps", *ep.toTypedArray()).copy(meta = fracMeta))).seasons.map { it.season })
+
+        val cases = listOf(
+            "Show 12,5Mbps" to 1, "Show 2 5.1" to 2, "Show 2 7.1" to 2, "Show 2 AV1 10Mbps" to 2,
+            "Show 2 12.5Mbps" to 2, "Show.2.H.265.7.1.1080p" to 2, "Cyberpunk.Edgerunners.2.1080p" to 2,
+            "Show 2 4K" to 2, "Show 2 HEVC" to 2, "Show 2 HDR10+" to 2, "Show 2 DV" to 2,
+            "Show 2 REMUX" to 2, "Show 2 10bit" to 2, "Show 2 8-bit" to 2, "Show 2 x264" to 2,
+            "Show 2 2024" to 2, "Show 2 (2024)" to 2, "Show 2 [1080p WEB-DL]" to 2,
+            "Show\u00a02" to 2, "Show\u20032" to 2,
+            "Show 2 - Something" to 1, "Show 2: Subtitle" to 1, "Show 2 (Subtitle)" to 1,
+            "Show Part 2" to 1, "Show Cour 2" to 1, "Show Vol. 2" to 1, "Show Часть 2" to 1
+        )
+        cases.forEachIndexed { i, (name, exp) ->
+            val ref = if (name.startsWith("Cyberpunk.Edgerunners")) edgBase else baseShow
+            val id = 100L + i
+            assertEquals(listOf(exp), seasonInGroup(listOf(ref, singleItem(id, name, 4000, ep)), id), name)
+        }
+        assertEquals(listOf(1), seasonInGroup(listOf(singleItem(150, "Final Season", 4000, ep), singleItem(151, "Final Season Part 2", 4000, ep)), 151))
+        assertEquals(listOf(1), seasonInGroup(listOf(singleItem(160, "Babylon 5", 4000, ep), singleItem(161, "Babylon 5.2", 4000, ep)), 161))
+
+        // Защита самостоятельных сериалов (tmdb:tv:* и авторитетное название)
+        val t1 = singleItem(201, "Show (2019)", 4000, ep, tid = "tmdb:tv:11", meta = metaOf(title = "Show", original = "Show"))
+        val t2 = singleItem(202, "Show 2 (2024)", 4000, ep, tid = "tmdb:tv:22", meta = metaOf(title = "Show 2", original = "Show 2"))
+        assertEquals(listOf(1), seasonInGroup(listOf(t1, t2), 202))
+        val t2NoTid = singleItem(203, "Show 2 (2024)", 4000, ep, meta = metaOf(title = "Show 2", original = "Show 2"))
+        assertEquals(listOf(1), seasonInGroup(listOf(baseShow, t2NoTid), 203))
+        val cpLoc = singleItem(204, "Cyberpunk Edgerunners 2 [2160p]", 4000, ep, meta = metaOf(title = "Киберпанк: Бегущие по краю 2", original = "Cyberpunk: Edgerunners"))
+        assertEquals(listOf(2), seasonInGroup(listOf(edgBase, cpLoc), 204))
+        val bab5 = singleItem(205, "Babylon 5 [1080p]", 4000, ep, meta = metaOf(title = "Вавилон 5", original = "Babylon 5"))
+        assertEquals(listOf(1), seasonInGroup(listOf(singleItem(206, "Babylon", 4000, ep), bab5), 205))
+        assertEquals(listOf(2), seasonInGroup(listOf(singleItem(220, "Show S01 [1080p]", 4000, ep), singleItem(221, "Show 2 [1080p]", 4000, ep)), 221))
+        assertEquals(listOf(1), seasonInGroup(listOf(singleItem(222, "Show [Deadmau- RAWS]", 4000, ep), singleItem(223, "Show 2 [1080p]", 4000, ep)), 223))
+        assertEquals(listOf(1), seasonInGroup(listOf(singleItem(224, "Show 3", 4000, ep), singleItem(225, "Show 2", 4000, ep)), 225))
+    }
 }

@@ -229,11 +229,11 @@ function withResolvedTitles(data) {
       trustedYear: ai?.kind === "movie" ? Number(ai.year) : null,
       skipRaw: collection || Boolean(ai)
     }));
-    m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year });
+    m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year, magnetId: m.id });
     const filmTitles = new Map((ai?.filmsPending ? [] : ai?.films || []).map(film => [film.path, film]));
     m.files = m.files.map(file => {
       if (parts.has(file)) {
-        const part = resolvePart(file.path, filmTitles.get(file.path), name || m.name);
+        const part = resolvePart(file.path, filmTitles.get(file.path), name || m.name, m.id);
         return part ? { ...file, meta: part } : file;
       }
       if (!file.meta) return file;

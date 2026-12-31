@@ -40,7 +40,7 @@ function buildPosterQueries({ candidates = [], parsedQueries = [], year = null }
   return [...new Set(items.map(query => withQueryYear(query, year)).filter(Boolean))].slice(0, 6);
 }
 
-function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
+function resolveRelease({ name, tid, ai: result, collection, kind, year, magnetId = null }) {
   const ai = result?.status === "accepted" ? result : null;
   const parsed = parseMediaName(name);
   const target = resolveTid(tid);
@@ -59,7 +59,13 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
     parsedQueries: parsed.queries,
     year: queryYear
   });
-  const cached = posterQueries.length ? cachedPoster(posterQueries, type === "series" ? "tv" : type === "movie" ? "movie" : null) : null;
+  const cached = posterQueries.length
+    ? cachedPoster(
+      posterQueries,
+      type === "series" ? "tv" : type === "movie" ? "movie" : null,
+      { collectionMagnetId: collection ? magnetId : null }
+    )
+    : null;
   const poster = cachedPosterPath(tmdb, cached);
   const titleRu = tmdb?.title_ru || cached?.title_ru || null;
   const animation = typeof cached?.animation === "boolean"
@@ -85,7 +91,7 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
   };
 }
 
-function resolvePart(path, ai, releaseName = null) {
+function resolvePart(path, ai, releaseName = null, magnetId = null) {
   const parsed = parseMediaName(path, { collectionPart: true });
   const partYear = ai?.year || parsed.year;
   const posterQueries = buildPosterQueries({
@@ -93,7 +99,11 @@ function resolvePart(path, ai, releaseName = null) {
     parsedQueries: ai ? [] : parsed.queries,
     year: partYear
   });
-  const cached = cachedCollectionPart(path, parsed, posterQueries, { releaseName, filePath: path });
+  const cached = cachedCollectionPart(path, parsed, posterQueries, {
+    releaseName,
+    filePath: path,
+    collectionMagnetId: ai ? null : magnetId
+  });
   const tmdbRu = cached?.title_ru || (hasCyrillic(cached?.title) ? cached.title : null);
   const tmdbTitle = tmdbRu || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? cached?.title : null);
   const title = tmdbTitle || ai?.base || (parsed.ruTitle ? parsed.title : null) || cached?.title || parsed.title;
