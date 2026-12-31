@@ -1359,3 +1359,58 @@ test("audit regressions: !year ranking, collection base queries, Vol/Part guards
     assert.equal(model.tileTitle(ruCol, () => "Джуманджи: Зов джунглей"), "Джуманджи: Кинотрилогия", modPath);
   }
 });
+
+
+for (const { label, query, search, collectionPart, results, expected } of [
+  {
+    label: "collection part prefers the requested year over an exact name from an adjacent year",
+    query: "Year Priority (2020).mkv",
+    search: "Year Priority",
+    collectionPart: true,
+    results: [
+      { id: 9201, title: "Year Priority: A Special Story", release_date: "2020-05-01", vote_count: 70 },
+      { id: 9202, title: "Year Priority", release_date: "2021-05-01", vote_count: 10000 }
+    ],
+    expected: 9201
+  },
+  {
+    label: "TMDB search without a year preserves the upstream order among non-exact titles",
+    query: "Космическая одиссея",
+    search: "Космическая одиссея",
+    collectionPart: false,
+    results: [
+      { id: 9203, title: "Космическая одиссея: Полёт", release_date: "2020-05-01", vote_count: 80, original_language: "en" },
+      { id: 9204, title: "Открытый космос", release_date: "2021-05-01", vote_count: 10000, original_language: "ru" }
+    ],
+    expected: 9203
+  },
+  {
+    label: "collection part accepts an explicit first volume when TMDB adds it to the title",
+    query: "Kill Bill (2003).mkv",
+    search: "Kill Bill",
+    collectionPart: true,
+    results: [
+      { id: 9205, title: "Kill Bill: Vol. 2", release_date: "2004-04-16", vote_count: 10000 },
+      { id: 9206, title: "Kill Bill: Vol. 1", release_date: "2003-10-10", vote_count: 70 }
+    ],
+    expected: 9206
+  }
+]) {
+  test(label, async t => {
+    const { searchPoster } = require("../src/services/posters");
+    t.mock.method(axios, "get", async (url, { params }) => {
+      if (/\/search\/(?:multi|movie)$/.test(url)) {
+        return { data: { results: params.query === search ? results.map(movie => ({
+          ...movie,
+          media_type: "movie",
+          original_title: movie.title,
+          poster_path: "/" + movie.id + ".jpg"
+        })) : [] } };
+      }
+      return { data: {} };
+    });
+
+    const match = await searchPoster(query, { collectionPart });
+    assert.equal(match.poster, "/api/poster/img/w500/" + expected + ".jpg");
+  });
+}

@@ -107,12 +107,9 @@ function tmdbCandidates(results, { query = "", year = null, kind = null, default
     const normQuery = normalizeSearchTitle(query);
     const isExact = x => [x.title, x.name, x.original_title, x.original_name].some(v => v && normalizeSearchTitle(v) === normQuery);
     const exact = normQuery ? found.filter(isExact) : [];
-    const pool = exact.length ? exact : found;
-    if (pool.every(x => Number.isFinite(x.vote_count))) {
-      return exact.length ? [...rank(exact), ...rank(found.filter(x => !isExact(x)))] : rank(found);
-    }
-    if (exact.length) return [...exact, ...found.filter(x => !isExact(x))];
-    return found;
+    if (!exact.length) return found;
+    const rankedExact = exact.every(x => Number.isFinite(x.vote_count)) ? rank(exact) : exact;
+    return [...rankedExact, ...found.filter(x => !isExact(x))];
   }
   const exact = found.filter(x => yearOfTmdb(x) === year);
   const near = found.filter(x => yearOfTmdb(x) !== year && Math.abs(yearOfTmdb(x) - year) <= 1);
@@ -715,6 +712,7 @@ async function searchBase(rawQuery, type, part = false) {
     const normalize = normalizeSearchTitle;
     const meaningfulTokens = value => value.split(/\s+/).filter(w => (/\d/.test(w) || w.length > 1) && !/^(?:и|в|на|с|к|о|по|от|из|the|a|an|of|and|in|to|part|часть|фильм)$/u.test(w));
     const PART_SUFFIX_TOKEN = /^(?:vol|volume|part|pt|chapter|ч|часть|том|cour|episode|ep|\d+|[ivx]{1,4})(?:\s|$)/iu;
+    const FIRST_PART_SUFFIX = /^(?:(?:vol|volume|part|pt|chapter|ч|часть|том) )?(?:0?1|i|one|один|первая)$/iu;
     const matchesCollectionTitle = (candidate, name) => {
       if (!candidate || !name) return false;
       if (candidate === name) return true;
@@ -722,7 +720,7 @@ async function searchBase(rawQuery, type, part = false) {
       if (name.length >= 5 && candidate.endsWith(" " + name) && /\p{L}/u.test(candidate.slice(0, -name.length - 1))) return true;
       if (name.length >= 4 && candidate.startsWith(name + " ")) {
         const tail = candidate.slice(name.length + 1).trim();
-        if (tail && !PART_SUFFIX_TOKEN.test(tail)) return true;
+        if (FIRST_PART_SUFFIX.test(tail) || !PART_SUFFIX_TOKEN.test(tail)) return true;
       }
       const stripped = stripMidPartNumber(name);
       if (stripped && (candidate === stripped || (candidate.endsWith(" " + stripped) && /\p{L}/u.test(candidate.slice(0, -stripped.length - 1))))) return true;
@@ -737,11 +735,15 @@ async function searchBase(rawQuery, type, part = false) {
       if (!part) return pickTmdb(results, { query, year, defaultType, needPoster: true });
       const name = normalize(query);
       const candidates = tmdbCandidates(results, { query, year, defaultType });
-      const exact = candidates.find(match =>
-        [match.title, match.original_title].some(value => normalize(value) === name));
-      if (exact) return exact;
-      const direct = candidates.find(match =>
-        [match.title, match.original_title].some(value => matchesCollectionTitle(normalize(value), name)));
+      const pickTitle = group => group.find(match =>
+        [match.title, match.original_title].some(value => normalize(value) === name)
+      ) || group.find(match =>
+        [match.title, match.original_title].some(value => matchesCollectionTitle(normalize(value), name))
+      );
+      const direct = year
+        ? pickTitle(candidates.filter(match => yearOfTmdb(match) === year))
+          || pickTitle(candidates.filter(match => yearOfTmdb(match) !== year))
+        : pickTitle(candidates);
       if (direct) return direct;
       if (year && /\p{Script=Latin}/u.test(query) && !/\p{Script=Cyrillic}/u.test(query)) {
         return candidates.find(match => yearOfTmdb(match) === year

@@ -362,3 +362,19 @@ test("диапазоны лет, год в середине, дефис-били
   assert.equal(t5.title, "Лицензия на убийство");
   assert.equal(t5.year, 1989);
 });
+
+
+test("год, входящий в название части сборника, сохраняется в названии", () => {
+  for (const [file, title] of [
+    ["Космическая одиссея 2001 года.mkv", "Космическая одиссея 2001 года"],
+    ["Космическая.одиссея.2001.года.mkv", "Космическая одиссея 2001 года"],
+    ["The 2000 Year Old Man.mkv", "The 2000 Year Old Man"]
+  ]) {
+    const parsed = parse(file, { collectionPart: true, currentYear: 2026 });
+    assert.equal(parsed.year, null, file);
+    assert.deepEqual(parsed.queries, [title], file);
+  }
+  const dated = parse("Космическая одиссея 2001 года (1968).mkv", { collectionPart: true, currentYear: 2026 });
+  assert.equal(dated.year, 1968);
+  assert.equal(dated.title, "Космическая одиссея 2001 года");
+});

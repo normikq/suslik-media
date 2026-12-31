@@ -231,9 +231,16 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
       && /[\p{L}\p{N}]/u.test(name.slice(0, match.index)));
   const isTrailingYear = match => Boolean(match[1] || /^[\s._,;:[\](){}–—-]*(?:\/|$)/u.test(name.slice(match.index + match[0].length)));
   const isDashFlankedYear = match => /\s+[–—-]\s*$/u.test(name.slice(0, match.index)) && /^\s*[–—-]\s+/u.test(name.slice(match.index + match[0].length));
-  const isMidPartYear = match => collectionPart && /[._\s-]+$/u.test(name.slice(0, match.index)) && /^[._\s-]+[\p{L}]/u.test(name.slice(match.index + match[0].length));
+  // Inside a title, rely on filename separators or the explicit dash form above.
+  // Calendar phrases can be part of the title even in dot-separated filenames.
+  const isMidPartYear = match => {
+    const before = name.slice(0, match.index);
+    const after = name.slice(match.index + match[0].length);
+    return /[._]$/u.test(before) && /^[._]+\p{L}/u.test(after)
+      && !/^[._]+(?:years?|год(?:а|у|ом|е|ы|ов|ам|ами|ах)?)(?![\p{L}\p{N}])/iu.test(after);
+  };
   let years = allYearMatches.filter(match => isTrailingYear(match) || isDashFlankedYear(match));
-  if (!years.length && !metadataYear && !rangeYear && !trailingYear) {
+  if (collectionPart && !years.length && !metadataYear && !rangeYear && !trailingYear) {
     years = allYearMatches.filter(isMidPartYear);
   }
   const yearMatch = years.findLast(match => match[1]) || years.at(-1);
