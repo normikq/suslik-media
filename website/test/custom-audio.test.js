@@ -439,3 +439,115 @@ test("isSameMovieRelease: одинаковые фильмы разных кач�
   const s2 = { id: 50, name: "Fallout.S01.1080p.WEB-DL" };
   assert.equal(ca.isSameMovieRelease(s1, s2), true);
 });
+
+test("videoEpisode: техтеги 4K/AV1/Mbps/HDR10+/DV/H265_10bit и склеенные с буквами числа не определяются как серии", () => {
+  for (const name of [
+    "Форсаж (The Fast and the Furious)(2001)(4K_AV1_10Mbps)(AI by 5demid5).mkv",
+    "Movie (2022) (2K_AV1_12Mbps).mkv",
+    "Movie.2020.4K.AV1.8.5Mbps.mkv",
+    "Movie.2020.4K.AV1.12.5Mbps.mkv",
+    "Movie.2020.4K_AV1_12.5Mbps.mkv",
+    "Movie.2020.4K-AV1-12.5Mbps.mkv",
+    "Movie.2020.4K_AV1_12,5Mbps.mkv",
+    "Movie.2020.4K.AV1.1,5Mbps.mkv",
+    "Movie.2019.H265_10bit.mkv",
+    "Movie.2021.HDR10+.DV.mkv",
+    "Movie.2022.4K.120fps.mkv",
+    "Movie.2021.V2_10tag.mkv",
+    "Movie.2021.AV1_10Mbps.mkv",
+    "Movie.2021.AV2_10Mbps.mkv",
+    "Movie.2021.AV1_10_Mbps.mkv",
+    "Movie.2021.AV1_10.Mbps.mkv",
+    "Movie.2021.AV1_10-Mbps.mkv",
+    "Movie.2020.DD5_1.mkv",
+    "Movie.2020.8K.UHD.BDRemux.DoVi.XviD.HDTVRip.WEB-DLRip.mkv"
+  ]) {
+    assert.equal(ca.videoEpisode(name), null, name);
+  }
+
+  for (const [name, expected] of [
+    ["Show.S01.12.128kbps.mkv", { season: 1, episode: 12 }],
+    ["Show.S01.12.10Mbps.mkv", { season: 1, episode: 12 }],
+    ["Show.Season 1.12.128kbps.mkv", { season: 1, episode: 12 }],
+    ["Show.2020.2_10.kbps.mkv", { season: 2, episode: 10 }],
+    ["Show.2020.2_01.Mbps.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.2_01_Mbps.mkv", { season: 2, episode: 1 }],
+    ["Show.S01.12.kbps.mkv", { season: 1, episode: 12 }],
+    ["Show.2020.2_12,128kbps.mkv", { season: 2, episode: 12 }],
+    ["Show.2020.2 - 12,10Mbps.mkv", { season: 2, episode: 12 }],
+    ["Show.2020.AV1.01.10Mbps.mkv", { season: null, episode: 1 }],
+    ["Show.2020.2_01.10Mbps.AV1.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.2_01.128kbps.AV1.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.2_05.1Mbps.AV1.mkv", { season: 2, episode: 5 }],
+    ["Show.2020.S01_05.10Mbps.AV1.mkv", { season: 1, episode: 5 }],
+    ["Show.2020.2_01.AV1.10Mbps.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.S01E02.4K.AV1.10Mbps.mkv", { season: 1, episode: 2 }],
+    ["Show.2020.2_01.10_Mbps.AV1.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.2_01.10.Mbps.AV1.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.2_01.10-Mbps.AV1.mkv", { season: 2, episode: 1 }],
+    ["Show.2020.2 - 12.10Mbps.AV1.mkv", { season: 2, episode: 12 }],
+    ["Show.2020.01.10Mbps.AV1.mkv", { season: null, episode: 1 }],
+    ["Show.2_01v2.mkv", { season: 2, episode: 1 }],
+    ["Show.2_01V2.mkv", { season: 2, episode: 1 }],
+    ["Show.2_01v12.mkv", { season: 2, episode: 1 }],
+    ["Show.01v2.mkv", { season: null, episode: 1 }],
+    ["Show_01.mkv", { season: null, episode: 1 }],
+    ["Show.S01_05.mkv", { season: 1, episode: 5 }],
+    ["Show.2.-.01.mkv", { season: null, episode: 1 }],
+    ["Movie.2021.V2_10v2.mkv", { season: null, episode: 10 }],
+    ["Show2_01.mkv", { season: null, episode: 1 }],
+    ["Шоу2_01.mkv", { season: null, episode: 1 }],
+    ["Show.S01E02.4K.AV1.10Mbps.mkv", { season: 1, episode: 2 }],
+    ["Show 2 - 01 (1080p).mkv", { season: 2, episode: 1 }],
+    ["Show.2_01.1080p.mkv", { season: 2, episode: 1 }],
+    ["Show.01v2.1080p.mkv", { season: null, episode: 1 }],
+    ["1x05.Title.mkv", { season: 1, episode: 5 }]
+  ]) {
+    assert.deepEqual(ca.videoEpisode(name), expected, name);
+  }
+});
+
+test("parseAudioName: новые техтеги (dv, 4k, av1, mbps, hdr10+) вычищаются и не режут названия озвучек", () => {
+  const tech = ca.parseAudioName("Movie.2021.DV.DoVi.2K.4K.8K.UHD.AV1.HDR10+.BDRemux.HDTVRip.WEB-DLRip.XviD.Studio.mka");
+  assert.equal(tech.title, "Movie");
+  assert.equal(tech.year, 2021);
+  assert.equal(tech.voice, "Studio");
+  assert.equal(tech.voice.includes("+"), false);
+
+  const frac = ca.parseAudioName("Movie.2022.1.5Mbps.1,5Mbps.320kbps.128 kbps.RHS.mka");
+  assert.equal(frac.voice, "RHS");
+
+  for (const sep of ["AV1_10_Mbps", "AV1_10.Mbps", "AV1_10-Mbps"]) {
+    assert.equal(ca.parseAudioName(`Movie.2022.${sep}.Dub.mka`).voice, "Dub", sep);
+  }
+
+  // Кириллическая единица «Мбит» сейчас не входит в TECH (известное ограничение).
+  assert.equal(ca.parseAudioName("Movie.2022.10Мбит.Studio.mka").voice, "10Мбит Studio");
+
+  for (const voice of ["DVОзвучка", "ОзвучкаDV", "AV1Дубляж", "Дубляж4K", "DVStudio", "HDVoice", "ADV", "DVD Club", "TV4KMix"]) {
+    const parsed = ca.parseAudioName(`Movie.2021.${voice}.mka`);
+    assert.equal(parsed.voice, voice, voice);
+  }
+});
+
+test("movieTitleKeys и isSameMovieRelease: Unicode-границы и сезоны рядом с битрейтом", () => {
+  const mk = (id, name) => ({ id, name, files: [{ name, path: name, type: "file", size: 1e9 }] });
+
+  const mirAv1 = mk(101, "МирAV1.2021.mkv");
+  const mir = mk(102, "Мир.2021.mkv");
+  assert.deepEqual(ca.movieTitleKeys(mirAv1), ["movie:2021:мирav1"]);
+  assert.deepEqual(ca.movieTitleKeys(mir), ["movie:2021:мир"]);
+  assert.equal(ca.isSameMovieRelease(mirAv1, mir), false);
+
+  const dovod4k = mk(103, "Довод.2020.4K.AV1.9Mbps.mkv");
+  const dovodHd = mk(104, "Довод.2020.1080p.mkv");
+  assert.deepEqual(ca.movieTitleKeys(dovod4k), ["movie:2020:довод"]);
+  assert.deepEqual(ca.movieTitleKeys(dovodHd), ["movie:2020:довод"]);
+  assert.equal(ca.isSameMovieRelease(dovod4k, dovodHd), true);
+
+  const s2 = mk(105, "Show.2020.2_01.10Mbps.AV1.mkv");
+  const s3 = mk(106, "Show.2020.3_01.AV1.10Mbps.mkv");
+  assert.deepEqual(ca.movieTitleKeys(s2), []);
+  assert.deepEqual(ca.movieTitleKeys(s3), []);
+  assert.equal(ca.isSameMovieRelease(s2, s3), false);
+});

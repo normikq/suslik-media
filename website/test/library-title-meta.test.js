@@ -2045,3 +2045,144 @@ test("negative cases: explicit documentary, missing genre/year, franchise tie, d
   assert.equal(manualRes.tid, "tmdb:movie:5555");
   assert.equal(manualRes.poster, "/api/poster/img/w500/manual.jpg");
 });
+
+test("Show episodes near bitrate keep tv kind and series metadata without leaking release year into posterQueries", () => {
+  const { episodeOf, releaseKind } = require("../src/services/watch-titles");
+  const { resolveRelease } = require("../src/services/title-resolver");
+
+  const s2File = "Show.2020.2_01.10Mbps.AV1.mkv";
+  assert.deepEqual(episodeOf(s2File), { season: 2, episode: 1 });
+  assert.equal(releaseKind({ name: s2File, files: [{ name: s2File, path: s2File, type: "file", size: 1e9 }] }, null), "tv");
+
+  const s1File = "Show.2020.S01E02.4K.AV1.10Mbps.mkv";
+  const s1Kind = releaseKind({ name: s1File, files: [{ name: s1File, path: s1File, type: "file", size: 1e9 }] }, null);
+  assert.equal(s1Kind, "tv");
+  const meta = resolveRelease({ name: s1File, tid: "magnet:949988061", collection: false, kind: s1Kind });
+  assert.equal(meta.year, 2020);
+  assert.equal(meta.kind, "series");
+  assert.deepEqual(meta.posterQueries, ["Show"]);
+
+  // P1: Show.S01.12.128kbps.mkv сохраняет S01E12 и сопоставляется с озвучкой в matchToMovie().
+  const { matchToMovie } = require("../src/services/custom-audio");
+  const ep12File = "Show.S01.12.128kbps.mkv";
+  const ep12Match = matchToMovie(
+    [{ path: "Show.S01E12.Studio.mka", type: "file", size: 100_000_000 }],
+    { name: ep12File, files: [{ name: ep12File, path: ep12File, type: "file", size: 1_000_000_000 }] }
+  );
+  assert.equal(ep12Match.ok, true, JSON.stringify(ep12Match.errors));
+  assert.equal(ep12Match.pairs[0].videoPath, ep12File);
+
+  // P2: Show.2020.2_10.kbps.mkv (и варианты с запятой 2_12,128kbps / 2 - 12,10Mbps) остаются tv,
+  // а Movie.2020.4K_AV1_12.5Mbps.mkv (в т.ч. с двумя видео) — movie.
+  const { movieTitleKeys } = require("../src/services/custom-audio");
+  for (const tvName of [
+    "Show.2020.2_10.kbps.mkv",
+    "Show.2020.2_01.Mbps.mkv",
+    "Show.2020.2_01_Mbps.mkv",
+    "Show.2020.2_12,128kbps.mkv",
+    "Show.2020.2 - 12,10Mbps.mkv"
+  ]) {
+    const files = [{ name: tvName, path: tvName, type: "file", size: 1e9 }];
+    assert.equal(releaseKind({ name: tvName, files }, null), "tv", tvName);
+    assert.deepEqual(movieTitleKeys({ name: tvName, files }), [], tvName);
+  }
+  for (const movieName of ["Movie.2020.4K_AV1_12.5Mbps.mkv", "Movie.2020.4K-AV1-12.5Mbps.mkv", "Movie.2020.4K_AV1_12,5Mbps.mkv"]) {
+    const single = [{ name: movieName, path: movieName, type: "file", size: 1e9 }];
+    assert.equal(releaseKind({ name: movieName, files: single }, null), "movie", `${movieName} single`);
+    assert.equal(releaseKind({ name: movieName, files: [...single, { name: "Interview.mkv", path: "Interview.mkv", type: "file", size: 1e8 }] }, null), "movie", `${movieName} +Interview`);
+  }
+});
+
+test("fallback videoEpisode and releaseKind behavior for codec/version tokens with underscore", () => {
+  const { videoEpisode } = require("../src/services/custom-audio");
+  const { releaseKind } = require("../src/services/watch-titles");
+
+  for (const [name, expectedEp] of [
+    ["Movie.2021.V2_10.mkv", { season: null, episode: 10 }],
+    ["Movie.2021.AV1_10.mkv", { season: null, episode: 10 }],
+    ["Movie.2021.H264_01.mkv", { season: null, episode: 1 }],
+    ["Movie.2021.x265_10.mkv", { season: null, episode: 10 }]
+  ]) {
+    assert.deepEqual(videoEpisode(name), expectedEp, name);
+    const single = [{ name, path: name, type: "file", size: 1e9 }];
+    assert.equal(releaseKind({ name, files: single }, null), "movie", `${name} single`);
+    assert.equal(releaseKind({ name, files: [...single, { name: "Interview.mkv", path: "Interview.mkv", type: "file", size: 1e8 }] }, null), "tv", `${name} +Interview`);
+    assert.equal(releaseKind({ name, files: [...single, { name: "Bonus.mkv", path: "Bonus.mkv", type: "file", size: 1e8 }] }, null), "movie", `${name} +Bonus`);
+  }
+});
+
+test("Форсаж (2001) (4K_AV1_10Mbps) stays a movie with year in posterQueries and matches TMDB 9799", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { videoEpisode } = require("../src/services/custom-audio");
+  const { releaseKind, episodeOf, posterIdentity } = require("../src/services/watch-titles");
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const { resolveTid } = require("../src/services/titles");
+  const library = require("../src/services/library");
+
+  const id = 949988060;
+  const filename = "Форсаж (The Fast and the Furious)(2001)(4K_AV1_10Mbps)(AI by 5demid5).mkv";
+  const magnet = {
+    id,
+    name: filename,
+    files: [{ name: filename, path: filename, type: "file", size: 12_000_000_000 }]
+  };
+  treeCache.set(id, magnet.files);
+  t.after(() => treeCache.delete(id));
+  t.mock.method(library, "watchMagnet", queryId => Number(queryId) === id ? magnet : null);
+
+  assert.equal(videoEpisode(filename), null);
+  assert.equal(episodeOf(filename), null);
+  const kind = releaseKind(magnet, null);
+  assert.equal(kind, "movie");
+
+  const meta = resolveRelease({ name: magnet.name, tid: "magnet:" + id, collection: false, kind });
+  assert.equal(meta.kind, "movie");
+  assert.equal(meta.year, 2001);
+  assert.ok(meta.posterQueries.includes("The Fast and the Furious (2001)"), JSON.stringify(meta.posterQueries));
+  assert.ok(meta.posterQueries.includes("Форсаж (2001)"), JSON.stringify(meta.posterQueries));
+
+  const identity = posterIdentity(meta.posterQueries[0], { magnetId: id });
+  assert.equal(identity.expectedKind, "movie");
+  assert.equal(identity.expectedYear, 2001);
+
+  const spyRacers = {
+    id: 94192, media_type: "tv", name: "Форсаж: Шпионские гонки", original_name: "Fast & Furious Spy Racers",
+    original_language: "en", first_air_date: "2019-12-26", vote_count: 350, genre_ids: [16, 10759], poster_path: "/spy-racers.jpg"
+  };
+  const fastMovie = {
+    id: 9799, media_type: "movie", title: "Форсаж", original_title: "The Fast and the Furious",
+    original_language: "en", release_date: "2001-06-22", vote_count: 9500, genre_ids: [28, 80, 53], poster_path: "/fast-9799.jpg"
+  };
+  const calls = [];
+  t.mock.method(axios, "get", async (url, { params }) => {
+    calls.push({ url, params });
+    if (url.endsWith("/search/tv")) {
+      return { data: { results: [spyRacers] } };
+    }
+    if (url.endsWith("/search/movie")) {
+      return { data: { results: Number(params.primary_release_year) === 2001 ? [fastMovie] : [] } };
+    }
+    if (url.endsWith("/search/multi")) {
+      // Без контекста магнета/года /search/multi возвращает только мультсериал 94192.
+      return { data: { results: [spyRacers] } };
+    }
+    if (url.endsWith("/movie/9799/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Форсаж" } }] } };
+    }
+    if (url.endsWith("/tv/94192/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { name: "Форсаж: Шпионские гонки" } }] } };
+    }
+    return { data: {} };
+  });
+
+  const poster = await searchPoster(meta.posterQueries[0], { magnetId: id });
+  assert.equal(poster.tid, "tmdb:movie:9799");
+  assert.equal(poster.poster, "/api/poster/img/w500/fast-9799.jpg");
+  assert.equal(poster.animation, false);
+  assert.equal(resolveTid("magnet:" + id), "tmdb:movie:9799");
+  assert.ok(
+    calls.some(c => c.url.endsWith("/search/movie") && Number(c.params?.primary_release_year) === 2001),
+    JSON.stringify(calls)
+  );
+  assert.equal(calls.some(c => c.url.endsWith("/search/tv")), false);
+});
