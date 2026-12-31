@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("fs");
-const { parseEdition, parseMediaName } = require("./title-parser");
+const { parseEdition, parseMediaName, stripEdition } = require("./title-parser");
 const crypto = require("crypto");
 const config = require("../config");
 const { makeJsonWriter } = require("../utils/json-writer");
@@ -58,10 +58,11 @@ function canonicalIdOf(info) {
 // Версия ответа: 2 — с типом раздачи (kind), 3 — сезон без пометок в раздаче («Show 2 - 01», «Show - 01»),
 // 4 — сезон из числа после названия (seasonFromName), 5 — без пометок верим модели, «Part 2» — не сезон (прогон
 // scripts/aititle-eval.js 27.10), 6 — оригинальное название и год (original, year) для поиска постера в TMDB,
-// 7 — монтажная версия (edition) и канонический идентификатор (canonical_id), 8 — русские оригиналы в транслите.
+// 7 — монтажная версия (edition) и канонический идентификатор (canonical_id), 8 — русские оригиналы в транслите,
+// 9 — нормализация названий и монтажных версий (edition отдельно от base/original).
 // Ответ старой версии можно спросить заново (stale в медиатеке), кроме принятого или отклонённого: решение владельца
 // не теряется от смены версии (переспросить его — только force).
-const VERSION = 8;
+const VERSION = 9;
 const NONE_RETRY_MS = 3600 * 1000; // «нет ответа» можно спросить заново через час (остальные решения — только force)
 
 const PROMPT = [
@@ -76,6 +77,11 @@ const PROMPT = [
   "Оба названия: слова через пробел (не через точки и подчёркивания), без года, качества, кодеков, озвучки, студии,",
   "номера сезона и серии, без слов \"трилогия\", \"коллекция\", \"сборник\", \"полный сериал\" (у сборника — название",
   "франшизы: \"Матрица\", а не \"Матрица: Трилогия\"); цифры, которые входят в само название (\"Тачки 2\", \"1+1\"), оставь.",
+  "Для всех типов (movie, series, films[]) base и original — строго каталожное название как в TMDB/IMDb (включая номер",
+  "части сиквела, например \"Человек-паук 2\"), без монтажной версии. Любые обозначения монтажной версии",
+  "(Director's Cut, Final Cut, Extended, Special Edition, Redux, Unrated, 2.1 и т. п.) выноси только в edition.",
+  "Примеры: Spider-Man 2.1 → base: \"Человек-паук 2\", original: \"Spider-Man 2\", edition: \"extended\";",
+  "Apocalypse Now Redux → original: \"Apocalypse Now\", edition: \"directors_cut\".",
   "year — год выхода: у фильма — год фильма, у сериала — год первого сезона всего сериала (не этой раздачи), у сборника —",
   "год первого фильма; если не знаешь — null.",
   "edition — монтажная версия: \"theatrical\" (театральная), \"extended\" (расширенная), \"directors_cut\" (режиссёрская), \"unrated\" (без цензуры), \"remastered\" (ремастер) или \"default\" (обычная/не указано).",
@@ -88,8 +94,8 @@ const PROMPT = [
   "сериала, аниме или шоу (один или несколько сезонов), \"collection\" — несколько разных фильмов (франшиза, трилогия,",
   "подборка).",
   "films — обязательный массив: для kind=movie и kind=series возвращай []; для kind=collection обязательно перечисли каждый файл полнометражного фильма.",
-  "file — номер файла в этой раздаче (начиная с 1). base, original, year и edition относятся к этому фильму, включая номер части и версию.",
-  "В base и original указывай каталожное название фильма. Обозначение монтажной версии указывай отдельно в edition. Например, Spider-Man 2.1 — это Spider-Man 2, edition: extended.",
+  "file — номер файла в этой раздаче (начиная с 1). base, original, year и edition относятся к этому фильму.",
+  "В base и original указывай каталожное название фильма (включая номер части сиквела), без монтажной версии; монтажную версию указывай только в edition.",
   "Пропускай только дополнения (трейлеры, бонусы) и файлы, по которым фильм действительно невозможно определить."
 ].join(" ");
 
@@ -291,6 +297,8 @@ function validate(answer, name, files) {
   let base = typeof answer.base === "string" ? answer.base.trim() : "";
   if (!/\s/.test(base)) base = base.replace(/[._]+/g, " ");
   base = base.replace(/\s+/g, " ").trim();
+  const strippedBase = stripEdition(base);
+  base = strippedBase.title.replace(/\s+/g, " ").trim();
   if (!base || base.length > 200 || /[\u0000-\u001f\u007f]/.test(base)) return null;
   let season = answer.season;
   if (!Number.isInteger(season) || season < 0 || season > 99) season = null;
@@ -307,13 +315,17 @@ function validate(answer, name, files) {
   let original = typeof answer.original === "string" ? answer.original.trim() : "";
   if (!/\s/.test(original)) original = original.replace(/[._]+/g, " ");
   original = original.replace(/\s+/g, " ").trim();
+  const strippedOriginal = stripEdition(original);
+  original = strippedOriginal.title.replace(/\s+/g, " ").trim();
   if (original.length > 200 || /[\u0000-\u001f\u007f]/.test(original)) original = "";
   const year = Number.isInteger(answer.year) && answer.year >= 1880 && answer.year <= new Date().getFullYear() + 2 ? answer.year : null;
-  let edition = typeof answer.edition === "string" ? answer.edition.trim().toLowerCase() : "";
-  if (!EDITIONS.has(edition) || edition === "default") {
-    edition = parseEdition(name);
-  }
-  return { base, season, kind, original: original || null, year, edition: edition || "default" };
+  const answerEdition = typeof answer.edition === "string" ? answer.edition.trim().toLowerCase() : "";
+  const edition = (EDITIONS.has(answerEdition) && answerEdition !== "default" ? answerEdition : null)
+    || (strippedOriginal.edition !== "default" ? strippedOriginal.edition : null)
+    || (strippedBase.edition !== "default" ? strippedBase.edition : null)
+    || parseEdition(name)
+    || "default";
+  return { base, season, kind, original: original || null, year, edition };
 }
 
 function today(now) {
@@ -349,25 +361,44 @@ function isFresh(r, now) {
   return (r.v || 1) >= VERSION || r.status === "accepted" || r.status === "rejected";
 }
 
+function normalizeStoredTitle(item) {
+  if (!item || typeof item !== "object") return item;
+  // ответы до 27.10 могли прийти с точками вместо пробелов («Kak.priruchit.lisu»)
+  const rawBase = String(item.base || "");
+  const baseText = /\s/.test(rawBase) ? rawBase : rawBase.replace(/[._]+/g, " ").trim();
+  const strippedBase = stripEdition(baseText);
+  const rawOriginal = typeof item.original === "string" ? item.original.trim() : "";
+  const strippedOriginal = rawOriginal ? stripEdition(rawOriginal) : { title: null, edition: "default" };
+  const storedEdition = typeof item.edition === "string" && EDITIONS.has(item.edition) ? item.edition : "default";
+  const edition = (storedEdition !== "default" ? storedEdition : null)
+    || (strippedOriginal.edition !== "default" ? strippedOriginal.edition : null)
+    || (strippedBase.edition !== "default" ? strippedBase.edition : null)
+    || "default";
+  return {
+    ...item,
+    base: strippedBase.title,
+    original: strippedOriginal.title || null,
+    edition
+  };
+}
+
 function publicView(r) {
   if (!r) return null;
-  // ответы до 27.10 могли прийти с точками вместо пробелов («Kak.priruchit.lisu»)
-  const base = String(r.base || "");
-  const edition = r.edition || "default";
+  const normalized = normalizeStoredTitle(r);
   const res = {
-    base: /\s/.test(base) ? base : base.replace(/[._]+/g, " ").trim(),
+    base: normalized.base,
     season: r.season ?? null,
     kind: KINDS.has(r.kind) ? r.kind : null,
-    original: r.original || null,
+    original: normalized.original,
     year: r.year ?? null,
-    edition,
+    edition: normalized.edition,
     source: "ai",
     model: r.model,
     at: r.at,
     status: r.status,
     stale: needsFilms(r) || ((r.v || 1) < VERSION && r.status !== "accepted" && r.status !== "rejected")
   };
-  if (r.films?.length) res.films = r.films.map(normalizeCollectionFilm);
+  if (r.films?.length) res.films = r.films.map(normalizeStoredTitle);
   if (r.filmsPending) res.filmsPending = true;
   res.canonical_id = canonicalIdOf(res);
   return res;
@@ -463,23 +494,13 @@ async function callModel(list) {
   return { answers, filePaths, usage, raw: reason ? `Gemini: ${reason}` : raw };
 }
 
-function normalizeCollectionFilm(film) {
-  // Spider-Man 2.1 is the extended cut of Spider-Man 2. Match the film title
-  // explicitly so that decimal numbers in unrelated titles are preserved.
-  const alias = /^(Spider[- ]Man|Человек[-–— ]паук)[ .]+2\.1$/iu;
-  const base = typeof film?.base === "string" ? film.base.replace(alias, "$1 2") : film?.base;
-  const original = typeof film?.original === "string" ? film.original.replace(alias, "$1 2") : film?.original;
-  if (base === film?.base && original === film?.original) return film;
-  return { ...film, base, original, edition: "extended" };
-}
-
 function validateFilms(films, paths) {
   const byPath = new Map();
   for (const film of Array.isArray(films) ? films : []) {
     if (byPath.size >= paths.length) break;
     const path = Number.isInteger(film?.file) && paths[film.file - 1];
     if (!path || byPath.has(path)) continue;
-    const result = validate({ ...normalizeCollectionFilm(film), kind: "movie", season: null }, path, []);
+    const result = validate({ ...film, kind: "movie", season: null }, path, []);
     if (result) {
       const { base, original, year, edition } = result;
       byPath.set(path, { path, base, original, year, edition });
@@ -712,14 +733,15 @@ function decide(m, accept) {
     }
     if (next === "accepted") {
       const { identify, unlinkMagnet } = require("./titles");
+      const view = publicView(r);
       const copies = [...byId].filter(([, resultKey]) => resultKey === key).map(([magnetId]) => magnetId);
       if (!copies.includes(id)) copies.push(id);
-      for (const magnetId of copies) unlinkMagnet(magnetId, r);
+      for (const magnetId of copies) unlinkMagnet(magnetId, view);
       if (r.kind !== "collection") {
         const kind = r.kind === "series" ? "tv" : r.kind === "movie" ? "movie" : null;
         const trustedYear = r.kind === "movie" && Number.isInteger(r.year) ? r.year : null;
         for (const magnetId of copies) {
-          identify({ magnetId, cid: canonicalIdOf(r), name: r.base || r.original, kind, year: r.year, trustedYear, skipRaw: true });
+          identify({ magnetId, cid: view.canonical_id, name: view.base || view.original, kind, year: view.year, trustedYear, skipRaw: true });
         }
       }
     } else if (prev === "accepted" && r.kind !== "collection") {

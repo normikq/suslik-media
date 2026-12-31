@@ -4,7 +4,7 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const config = require("../config");
 const { makeJsonWriter, readJsonFile, readVersionedJsonFile } = require("../utils/json-writer");
-const { parseMediaName, latinToCyrillic } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, latinToCyrillic } = require("./title-parser");
 
 const DAY = 86_400_000;
 const MAX_TITLES = 250_000;
@@ -171,7 +171,12 @@ function tmdbConflictsWithAi(resolved, ai) {
   const item = titles.items[resolved];
   if (aiKind === "movie" && ai.year && item?.year && Math.abs(item.year - Number(ai.year)) > 1) return true;
   const existing = [item?.title, item?.title_ru, item?.origTitle].map(normTitle).filter(Boolean);
-  const wanted = [ai.base, ai.original].map(normTitle).filter(Boolean);
+  const wanted = [ai.base, ai.original].flatMap(value => {
+    if (typeof value !== "string" || !value.trim()) return [];
+    const stripped = stripEdition(value).title;
+    const fallback = ai.year ? (decimalVersionFallback(stripped) || decimalVersionFallback(value)) : null;
+    return [value, stripped, fallback];
+  }).map(normTitle).filter(Boolean);
   return existing.length > 0 && wanted.length > 0 && !wanted.some(name => existing.includes(name));
 }
 

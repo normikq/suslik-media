@@ -82,7 +82,14 @@ test("untyped cached posters only fall back to compatible media types", () => {
 test("collection fallback is restored from disk without the expired primary miss", async t => {
   const { resolvePart } = require("../src/services/title-resolver");
   const file = "01. 12.The.Matrix.1999.1080p.mkv";
-  assert.deepEqual(resolvePart(file), { title: "The Matrix", year: 1999, source: "tmdb" });
+  assert.deepEqual(resolvePart(file), {
+    title: "The Matrix",
+    original: "12 The Matrix",
+    year: 1999,
+    edition: "default",
+    source: "tmdb",
+    posterQueries: ["12 The Matrix (1999)", "The Matrix (1999)"]
+  });
   const outage = t.mock.method(axios, "get", async () => { throw new Error("TMDB unavailable"); });
   const result = await searchPoster(file, { collectionPart: true, hero: true });
   assert.equal(result.poster, "/api/poster/img/w500/matrix.jpg");

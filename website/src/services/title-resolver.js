@@ -1,10 +1,11 @@
 "use strict";
 
-const { parseMediaName, withQueryYear } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, withQueryYear } = require("./title-parser");
 const { titles, resolveTid } = require("./titles");
 const { cachedPoster, cachedCollectionPart } = require("./posters");
 
 const IMG_FILE = /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
+const hasCyrillic = s => /\p{Script=Cyrillic}/u.test(String(s || ""));
 
 function cachedPosterPath(tmdb, cached) {
   const fromTmdb = typeof tmdb?.posterPath === "string" ? tmdb.posterPath.trim() : "";
@@ -13,21 +14,50 @@ function cachedPosterPath(tmdb, cached) {
   return /^\/api\/poster\/img\/(?:w185|w342|w500|w1280)\/[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/.test(fromCache) ? fromCache : null;
 }
 
+function buildPosterQueries({ candidates = [], parsedQueries = [], year = null } = {}) {
+  const items = [];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const stripped = stripEdition(raw).title;
+    if (stripped && stripped !== raw) {
+      items.push(stripped, raw);
+    } else {
+      items.push(raw);
+    }
+  }
+  for (const query of parsedQueries || []) {
+    if (query) items.push(query);
+  }
+  // Decimal fallback ("2.1" -> "2") is appended only at the tail and only with a year.
+  if (year) {
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const stripped = stripEdition(raw).title;
+      const fallback = decimalVersionFallback(stripped) || decimalVersionFallback(raw);
+      if (fallback) items.push(fallback);
+    }
+  }
+  return [...new Set(items.map(query => withQueryYear(query, year)).filter(Boolean))].slice(0, 6);
+}
+
 function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
   const ai = result?.status === "accepted" ? result : null;
   const parsed = parseMediaName(name);
   const target = resolveTid(tid);
   const tmdb = target?.startsWith("tmdb:") && titles.items[target];
-  const localized = tmdb?.title_ru || (!parsed.ruTitle ? tmdb?.title : null);
-  const title = ai?.base || localized || parsed.title;
-  const original = ai?.original || tmdb?.origTitle || parsed.enTitle || parsed.title;
-  const releaseYear = ai?.year || tmdb?.year || year || parsed.year;
+  const tmdbTitle = tmdb?.title_ru || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? tmdb?.title : null);
+  const title = tmdbTitle || ai?.base || parsed.title || tmdb?.title;
+  const original = tmdb?.origTitle || ai?.original || parsed.enTitle || parsed.title;
+  const releaseYear = tmdb?.year || ai?.year || year || parsed.year;
   const catalogKind = tmdb?.kind || kind;
   const type = ai?.kind || (collection ? "collection" : catalogKind === "tv" ? "series" : catalogKind);
   // A season pack can be dated later than the series premiere used by TMDB.
-  const queryYear = type === "series" ? ai?.year || tmdb?.year : releaseYear;
-  const posterQueries = [...new Set([original, title, ...parsed.queries].filter(Boolean)
-    .map(query => withQueryYear(query, queryYear)))].slice(0, 5);
+  const queryYear = type === "series" ? (tmdb?.year || ai?.year) : releaseYear;
+  const posterQueries = buildPosterQueries({
+    candidates: [tmdb?.origTitle, tmdb?.title_ru, ai?.original, ai?.base],
+    parsedQueries: parsed.queries,
+    year: queryYear
+  });
   const cached = posterQueries.length ? cachedPoster(posterQueries, type === "series" ? "tv" : type === "movie" ? "movie" : null) : null;
   const poster = cachedPosterPath(tmdb, cached);
   const titleRu = tmdb?.title_ru || cached?.title_ru || null;
@@ -37,13 +67,15 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
       ? tmdb.genres.includes("мультфильм")
       : null;
   const lang = tmdb?.originalLanguage || cached?.lang || null;
+  const edition = (ai?.edition && ai.edition !== "default" ? ai.edition : null) || parsed.edition || "default";
+  const source = (tmdbTitle || (tmdb?.title && title === tmdb.title)) ? "tmdb" : ai?.base ? "ai" : "parser";
   return {
     ...(title ? { title } : {}),
     ...(original ? { original } : {}),
     ...(releaseYear ? { year: releaseYear } : {}),
     ...(type ? { kind: type } : {}),
-    edition: ai?.edition || parsed.edition,
-    source: ai?.base ? "ai" : localized ? "tmdb" : "parser",
+    edition,
+    source,
     ...(posterQueries.length ? { posterQueries } : {}),
     ...(poster ? { poster } : {}),
     ...(titleRu && titleRu !== title ? { title_ru: titleRu } : {}),
@@ -53,17 +85,29 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
 }
 
 function resolvePart(path, ai) {
-  if (ai) {
-    const { base: title, original, year, edition } = ai;
-    const posterQueries = [...new Set([original, title].filter(Boolean).map(name => withQueryYear(name, year)))];
-    return { title, ...(original ? { original } : {}), ...(year ? { year } : {}), edition, posterQueries, source: "ai" };
-  }
   const parsed = parseMediaName(path, { collectionPart: true });
-  const cached = cachedCollectionPart(path, parsed);
-  const localized = cached?.title_ru || cached?.title || cached?.original;
-  const title = localized || parsed.title;
-  const year = Number(cached?.year) || parsed.year;
-  return title ? { title, ...(year ? { year } : {}), source: localized ? "tmdb" : "parser" } : null;
+  const partYear = ai?.year || parsed.year;
+  const posterQueries = buildPosterQueries({
+    candidates: [ai?.original, ai?.base],
+    parsedQueries: ai ? [] : parsed.queries,
+    year: partYear
+  });
+  const cached = cachedCollectionPart(path, parsed, posterQueries);
+  const tmdbTitle = cached?.title_ru || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? cached?.title : null);
+  const title = tmdbTitle || ai?.base || cached?.title || parsed.title;
+  const original = cached?.original || ai?.original || (ai ? null : parsed.enTitle || parsed.title);
+  const year = Number(cached?.year) || ai?.year || parsed.year;
+  const edition = (ai?.edition && ai.edition !== "default" ? ai.edition : null) || parsed.edition || "default";
+  const source = (tmdbTitle || (cached?.title && title === cached.title)) ? "tmdb" : ai ? "ai" : "parser";
+  if (!title) return null;
+  return {
+    title,
+    ...(original ? { original } : {}),
+    ...(year ? { year } : {}),
+    edition,
+    source,
+    ...(posterQueries.length ? { posterQueries } : {})
+  };
 }
 
-module.exports = { resolveRelease, resolvePart };
+module.exports = { resolveRelease, resolvePart, buildPosterQueries };

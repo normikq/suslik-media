@@ -652,7 +652,7 @@
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
-    var aiQueries = entry.file.meta && entry.file.meta.source === 'ai' && entry.file.meta.posterQueries;
+    var aiQueries = entry.file.meta && entry.file.meta.source !== 'parser' && entry.file.meta.posterQueries;
     var hasAiQueries = aiQueries && aiQueries.length > 0;
     var queries = hasAiQueries ? aiQueries : [entry.file.name || model.basename(entry.file.path)];
     var magnetId = hasAiQueries ? null : it.m.id;

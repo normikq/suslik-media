@@ -2,7 +2,7 @@
 
 const { identify, rawTid, resolveTid, kindOf, releaseYear, aliasVersion, TID_RE, titles, releaseCanonicalId, releaseRawTid } = require("./titles");
 
-const { parseMediaName, withQueryYear } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, withQueryYear } = require("./title-parser");
 const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/i;
 const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailers?|bonus|extras?|featurettes?|behind[ ._-]?the[ ._-]?scenes)(?:$|[\/\\._ -])|(?:^|[/\\])(?:доп[^/\\]*|бонус[^/\\]*|допы)(?:[/\\]|$)/iu;
 const BLURAY_DIR = /(?:^|[/\\])(?:BDMV|STREAM|VIDEO_TS)(?:[/\\]|$)/i;
@@ -229,7 +229,15 @@ function posterIdentity(query, opts) {
       known?.title_ru, known?.title, known?.origTitle].filter(Boolean);
     const expectedYear = releaseYear(null, ai?.year) || known?.year || names.map(name => releaseYear(name)).find(Boolean);
     const queryYear = releaseYear(query);
-    const keys = name => parseMediaName(name).queries.map(title => rawTid(title, true));
+    const keys = name => {
+      const stripped = stripEdition(name).title;
+      const variants = [name, stripped];
+      if (expectedYear) {
+        const fb = decimalVersionFallback(stripped) || decimalVersionFallback(name);
+        if (fb) variants.push(fb);
+      }
+      return [...new Set(variants.filter(Boolean).flatMap(title => parseMediaName(title).queries.map(q => rawTid(q, true))).filter(Boolean))];
+    };
     const titleKeys = new Set(names.flatMap(keys).filter(Boolean));
     const queryMatches = keys(query).some(key => titleKeys.has(key));
     if ((!queryMatches && !names.some(name => rawTid(name, true) === precise))

@@ -5,7 +5,7 @@ const path = require("path");
 const axios = require("axios");
 const config = require("../config");
 const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
-const { parseMediaName, withQueryYear, latinToCyrillic } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, withQueryYear, latinToCyrillic } = require("./title-parser");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -346,7 +346,19 @@ async function searchPoster(rawQuery, opts = {}) {
   try {
     if (hasKnownId && opts.hero) return await knownPoster(opts.season);
     const year = expectedKind === "tv" ? accepted?.year : expectedYear;
-    const queries = [...new Set([...candidates.map(name => withQueryYear(name, year)), rawQuery])];
+    const expanded = [];
+    for (const name of candidates) {
+      const stripped = stripEdition(name).title;
+      if (stripped && stripped !== name) expanded.push(stripped, name);
+      else expanded.push(name);
+    }
+    const fallbacks = year
+      ? candidates.map(name => {
+        const stripped = stripEdition(name).title;
+        return decimalVersionFallback(stripped) || decimalVersionFallback(name);
+      }).filter(Boolean)
+      : [];
+    const queries = [...new Set([...expanded.map(name => withQueryYear(name, year)), rawQuery, ...fallbacks.map(name => withQueryYear(name, year))])];
     let unverified;
     for (const candidate of queries) {
       base = await searchBase(candidate, known?.kind || expectedKind || type);
@@ -382,8 +394,27 @@ async function searchPoster(rawQuery, opts = {}) {
   }));
 }
 
+function rawDecimalFallback(raw, year, stripPartPrefix = false) {
+  if (!year) return null;
+  let s = String(raw || "").normalize("NFKC")
+    .replace(/\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i, "")
+    .trim();
+  if (stripPartPrefix) {
+    s = s.replace(/^(?:(?:фильм|film|part|часть)[ ._-]+)?\d{1,2}(?:\s*[._–—-]\s*|\s+)/iu, "");
+  }
+  s = s.replace(/[\s._-]*[\[(]?(?:19|20)\d{2}[\])]?[\s._-]*$/, "").replace(/[._]+$/, "").trim();
+  const fb = decimalVersionFallback(s);
+  return fb ? fb.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim() : null;
+}
+
 function collectionQueries(query, parsed = parseMediaName(query, { collectionPart: true })) {
-  return parsed.queries.map(name => withQueryYear(name, parsed.year));
+  const base = parsed.queries.map(name => withQueryYear(name, parsed.year));
+  if (!parsed.year) return base;
+  const fallbacks = [
+    ...parsed.queries.map(name => decimalVersionFallback(name)),
+    rawDecimalFallback(query, parsed.year, parsed.partNumber !== null)
+  ].filter(Boolean).map(name => withQueryYear(name, parsed.year));
+  return [...new Set([...base, ...fallbacks])];
 }
 
 function lookupKey(query, type, part) {
@@ -447,8 +478,15 @@ function cachedPoster(queries, type = null) {
   return null;
 }
 
-function cachedCollectionPart(query, parsed) {
-  return cachedCollectionQueries(collectionQueries(query, parsed))?.body ?? null;
+function cachedCollectionPart(query, parsed, extraQueries = []) {
+  const partQueries = collectionQueries(query, parsed);
+  const extras = (extraQueries || []).filter(Boolean);
+  if (!extras.length) return cachedCollectionQueries(partQueries)?.body ?? null;
+  const combined = [...new Set([...extras, ...partQueries])];
+  return cachedCollectionQueries(combined)?.body
+    ?? cachedCollectionQueries(collectionQueries(extras[0]))?.body
+    ?? cachedCollectionQueries(partQueries)?.body
+    ?? null;
 }
 
 function cachedCollectionQueries(queries, resultKey = collectionResultKey(queries)) {

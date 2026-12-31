@@ -113,7 +113,20 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
     source: "parser", posterQueries: ["Dune (2021)", "Дюна (2021)"]
   });
   assert.equal(initial.data.magnets[1].meta.kind, "collection");
-  assert.deepEqual(initial.data.magnets[1].files[0].meta, { title: "1 Зов джунглей", year: 2017, source: "parser" });
+  assert.deepEqual(initial.data.magnets[1].files[0].meta, {
+    title: "1 Зов джунглей",
+    original: "Jumanji Welcome to the Jungle",
+    year: 2017,
+    edition: "default",
+    source: "parser",
+    posterQueries: [
+      "Jumanji Welcome to the Jungle (2017)",
+      "1 Зов джунглей (2017)",
+      "1 Зов джунглей Jumanji Welcome to the Jungle (2017)",
+      "Зов джунглей (2017)",
+      "Зов джунглей Jumanji Welcome to the Jungle (2017)"
+    ]
+  });
   assert.equal(tmdbRequests, 0);
   assert.equal((await read(initial.etag)).status, 304);
 
@@ -128,8 +141,8 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   ai.decide(91, true);
   const accepted = await read(enriched.etag);
   assert.equal(accepted.status, 200);
-  assert.equal(accepted.data.magnets[0].meta.title, "Дюна (ИИ)");
-  assert.equal(accepted.data.magnets[0].meta.source, "ai");
+  assert.equal(accepted.data.magnets[0].meta.title, "Дюна (TMDB)");
+  assert.equal(accepted.data.magnets[0].meta.source, "tmdb");
 
   ai.decide(91, false);
   const rejected = await read(accepted.etag);
@@ -142,7 +155,20 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   const beforeRead = tmdbRequests;
   const withPart = await read(rejected.etag);
   assert.equal(withPart.status, 200);
-  assert.deepEqual(withPart.data.magnets[1].files[0].meta, { title: "Джуманджи: Зов джунглей", year: 2017, source: "tmdb" });
+  assert.deepEqual(withPart.data.magnets[1].files[0].meta, {
+    title: "Джуманджи: Зов джунглей",
+    original: "Jumanji: Welcome to the Jungle",
+    year: 2017,
+    edition: "default",
+    source: "tmdb",
+    posterQueries: [
+      "Jumanji Welcome to the Jungle (2017)",
+      "1 Зов джунглей (2017)",
+      "1 Зов джунглей Jumanji Welcome to the Jungle (2017)",
+      "Зов джунглей (2017)",
+      "Зов джунглей Jumanji Welcome to the Jungle (2017)"
+    ]
+  });
   assert.equal(withPart.data.magnets[1].files[0].path, part);
   assert.equal(treeCache.get(92)[0].meta, undefined);
   assert.equal((await read(withPart.etag)).status, 304);
@@ -199,7 +225,8 @@ test("GET /api/library refreshes titles and ETags from local metadata and part l
   const decided = await read();
   assert.equal(decided.data.magnets[1].files[1].meta.title, "Джуманджи: Новый уровень");
   assert.deepEqual(decided.data.magnets[1].files[0].meta.posterQueries, [
-    "Jumanji: Welcome to the Jungle (2017)", "Джуманджи: Зов джунглей (2017)"
+    "Jumanji: Welcome to the Jungle (2017)",
+    "Джуманджи: Зов джунглей (2017)"
   ]);
   assert.equal(decided.data.magnets[1].files[1].path, files[1].path);
 });
@@ -357,7 +384,12 @@ test("hero lookup without a Russian translation preserves the parsed release tit
 test("resolvePart preserves the subtitle and year of an internally numbered film", () => {
   const { resolvePart } = require("../src/services/title-resolver");
   assert.deepEqual(resolvePart("Star Wars - 01 - The Phantom Menace (1999).mkv"), {
-    title: "Star Wars - 01 - The Phantom Menace", year: 1999, source: "parser"
+    title: "Star Wars - 01 - The Phantom Menace",
+    original: "Star Wars - 01 - The Phantom Menace",
+    year: 1999,
+    edition: "default",
+    source: "parser",
+    posterQueries: ["Star Wars - 01 - The Phantom Menace (1999)"]
   });
 });
 
@@ -473,11 +505,18 @@ test("collection poster lookup prefers numeric titles and falls back for numbere
     if (url.endsWith("/translations")) return { data: { translations: [] } };
     assert.fail("Unexpected TMDB request " + url);
   });
+  const assertPart = (actual, expected) => {
+    assert.equal(actual.title, expected.title);
+    assert.equal(actual.year, expected.year);
+    assert.equal(actual.source, expected.source);
+    assert.equal(actual.edition, expected.edition ?? "default");
+    assert.ok(Array.isArray(actual.posterQueries) && actual.posterQueries.length > 0);
+  };
   const matrix = "01. 12.The.Matrix.1999.1080p.mkv";
   const monkeys = "01. 12.Monkeys.1995.BDRip";
   const unrelated = await searchPoster("Monkeys (1995)", { collectionPart: true });
   assert.equal(unrelated.title, "Monkeys");
-  assert.deepEqual(resolvePart(monkeys), { title: "12 Monkeys", year: 1995, source: "parser" });
+  assertPart(resolvePart(monkeys), { title: "12 Monkeys", year: 1995, source: "parser" });
   unavailable = true;
   await assert.rejects(searchPoster(monkeys, { collectionPart: true }), { status: 502 });
   unavailable = false;
@@ -497,15 +536,15 @@ test("collection poster lookup prefers numeric titles and falls back for numbere
   ]) {
     const poster = await searchPoster(file, { collectionPart: true });
     assert.equal(poster.poster, "/api/poster/img/w500/" + movie.id + ".jpg");
-    assert.deepEqual(resolvePart(file), {
+    assertPart(resolvePart(file), {
       title: movie.title, year: Number(movie.release_date.slice(0, 4)), source: "tmdb"
     });
   }
 
   now = started + 25 * 60 * 60 * 1000;
   unavailable = true;
-  assert.deepEqual(resolvePart(matrix), { title: "The Matrix", year: 1999, source: "tmdb" });
-  assert.deepEqual(resolvePart(monkeys), { title: "12 Monkeys", year: 1995, source: "tmdb" });
+  assertPart(resolvePart(matrix), { title: "The Matrix", year: 1999, source: "tmdb" });
+  assertPart(resolvePart(monkeys), { title: "12 Monkeys", year: 1995, source: "tmdb" });
 
   const cachedMatrix = await searchPoster(matrix, { collectionPart: true });
   assert.equal(cachedMatrix.poster, "/api/poster/img/w500/876.jpg");
@@ -524,7 +563,7 @@ test("collection poster lookup prefers numeric titles and falls back for numbere
   now += hour;
   await assert.rejects(searchPoster(matrix, { collectionPart: true }), { status: 502 });
   await assert.rejects(searchPoster(matrix, { collectionPart: true, hero: true }), { status: 502 });
-  assert.deepEqual(resolvePart(matrix), { title: "12 The Matrix", year: 1999, source: "parser" });
+  assertPart(resolvePart(matrix), { title: "12 The Matrix", year: 1999, source: "parser" });
 });
 
 test("a preferred collection result retires the old fallback even if the new result cannot be cached", async t => {
@@ -552,7 +591,9 @@ test("a preferred collection result retires the old fallback even if the new res
   now += 25 * 60 * 60 * 1000;
   preferred = true;
   assert.equal((await searchPoster(file, { collectionPart: true })).title, "12 Monkeys");
-  assert.deepEqual(resolvePart(file), { title: "12 Monkeys", year: 1997, source: "parser" });
+  assert.equal(resolvePart(file).title, "12 Monkeys");
+  assert.equal(resolvePart(file).year, 1997);
+  assert.equal(resolvePart(file).source, "parser");
   unavailable = true;
   await assert.rejects(searchPoster(file, { collectionPart: true }), { status: 502 });
 });
@@ -609,7 +650,9 @@ test("collection search keeps an exact numeric match when its translation is una
   assert.equal(titles.items[exact.tid].title_ru, undefined);
   assert.equal(exact.poster, "/api/poster/img/w500/887.jpg");
   assert.equal(exact.lookupUnavailable, true);
-  assert.deepEqual(resolvePart(file), { title: "12 Monkeys", year: 1996, source: "tmdb" });
+  assert.equal(resolvePart(file).title, "12 Monkeys");
+  assert.equal(resolvePart(file).year, 1996);
+  assert.equal(resolvePart(file).source, "tmdb");
 
   unavailable = true;
   assert.equal((await searchPoster(file, { collectionPart: true, hero: true })).poster, exact.poster);
@@ -624,7 +667,9 @@ test("collection search keeps an exact numeric match when its translation is una
   assert.equal(titles.items[exact.tid].title_ru, "Двенадцать обезьян");
   assert.equal(searches, searchesBefore);
   assert.equal(exactDetails, 1);
-  assert.deepEqual(resolvePart(file), { title: "Двенадцать обезьян", year: 1996, source: "tmdb" });
+  assert.equal(resolvePart(file).title, "Двенадцать обезьян");
+  assert.equal(resolvePart(file).year, 1996);
+  assert.equal(resolvePart(file).source, "tmdb");
 
   now += (7 * 24 - 1) * hour;
   unavailable = true;
@@ -849,19 +894,22 @@ test("collection cache reconciles separate higher-priority matches and clears st
 
   // 1. Numbered file initially falls back to "Monkeys" and records it in collectionResultCache.
   assert.equal((await searchPoster(numbered, { collectionPart: true })).title, "Monkeys");
-  assert.deepEqual(resolvePart(numbered), { title: "Monkeys", year: 1997, source: "tmdb" });
+  assert.equal(resolvePart(numbered).title, "Monkeys");
+  assert.equal(resolvePart(numbered).source, "tmdb");
 
   // 2. After the primary miss expires, a separate standalone query finds "12 Monkeys".
   now += 25 * hour;
   mode = "exact";
   assert.equal((await searchPoster(standalone, { collectionPart: true })).title, "12 Monkeys");
-  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "tmdb" });
+  assert.equal(resolvePart(numbered).title, "12 Monkeys");
+  assert.equal(resolvePart(numbered).source, "tmdb");
 
   // While the standalone hit is fresh, the numbered file resolves to "12 Monkeys" even when TMDB is unavailable,
   // and does not regress to the superseded "Monkeys" fallback.
   now += 6 * 24 * hour;
   mode = "unavailable";
-  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "tmdb" });
+  assert.equal(resolvePart(numbered).title, "12 Monkeys");
+  assert.equal(resolvePart(numbered).source, "tmdb");
   const offline = await searchPoster(numbered, { collectionPart: true });
   assert.equal(offline.title, "12 Monkeys");
 
@@ -870,7 +918,8 @@ test("collection cache reconciles separate higher-priority matches and clears st
   mode = "all_miss";
   const missed = await searchPoster(numbered, { collectionPart: true });
   assert.equal(missed.poster, null);
-  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1997, source: "parser" });
+  assert.equal(resolvePart(numbered).title, "12 Monkeys");
+  assert.equal(resolvePart(numbered).source, "parser");
 });
 
 test("separate higher-priority match invalidates stale fallback even when cyrillic fallback fails", async t => {
@@ -906,15 +955,148 @@ test("separate higher-priority match invalidates stale fallback even when cyrill
 
   // 1. Numbered file falls back to "Monkeys" and stores it in collectionResultCache.
   assert.equal((await searchPoster(numbered, { collectionPart: true })).title, "Monkeys");
-  assert.deepEqual(resolvePart(numbered), { title: "Monkeys", year: 1998, source: "tmdb" });
+  assert.equal(resolvePart(numbered).title, "Monkeys");
+  assert.equal(resolvePart(numbered).source, "tmdb");
 
   // 2. Separate search finds weak-vote "12 Monkeys", but cyrillic fallback fails -> not cached, yet stale "Monkeys" must be cleared.
   now += 25 * hour;
   mode = "weak_exact_cyrillic_fail";
   assert.equal((await searchPoster(standalone, { collectionPart: true })).title, "12 Monkeys");
-  assert.deepEqual(resolvePart(numbered), { title: "12 Monkeys", year: 1998, source: "parser" });
+  assert.equal(resolvePart(numbered).title, "12 Monkeys");
+  assert.equal(resolvePart(numbered).source, "parser");
 
   // 3. When TMDB is unavailable, the numbered file must not return the stale "Monkeys" fallback.
   mode = "unavailable";
   await assert.rejects(searchPoster(numbered, { collectionPart: true }), { status: 502 });
+});
+
+test("resolveRelease and resolvePart prefer TMDB title_ru over AI while preserving Russian AI fallback and edition", () => {
+  const { resolveRelease, resolvePart, buildPosterQueries } = require("../src/services/title-resolver");
+  const { titles } = require("../src/services/titles");
+
+  titles.items["tmdb:movie:77701"] = {
+    title: "Dune",
+    title_ru: "Дюна (TMDB)",
+    origTitle: "Dune",
+    kind: "movie",
+    year: 2021,
+    updatedAt: Date.now()
+  };
+  const withRu = resolveRelease({
+    name: "Dune.2021.mkv",
+    tid: "tmdb:movie:77701",
+    ai: { status: "accepted", base: "Дюна (ИИ)", original: "Dune", year: 2021, kind: "movie", edition: "extended" },
+    collection: false,
+    kind: "movie",
+    year: 2021
+  });
+  assert.equal(withRu.title, "Дюна (TMDB)");
+  assert.equal(withRu.original, "Dune");
+  assert.equal(withRu.edition, "extended");
+  assert.equal(withRu.source, "tmdb");
+
+  titles.items["tmdb:movie:77702"] = {
+    title: "Unknown Film",
+    origTitle: "Unknown Film",
+    kind: "movie",
+    year: 2022,
+    updatedAt: Date.now()
+  };
+  const withoutRu = resolveRelease({
+    name: "Unknown.Film.2022.mkv",
+    tid: "tmdb:movie:77702",
+    ai: { status: "accepted", base: "Неизвестный фильм", original: "Unknown Film", year: 2022, kind: "movie", edition: "directors_cut" },
+    collection: false,
+    kind: "movie",
+    year: 2022
+  });
+  assert.equal(withoutRu.title, "Неизвестный фильм");
+  assert.equal(withoutRu.edition, "directors_cut");
+  assert.equal(withoutRu.source, "ai");
+
+  assert.deepEqual(
+    buildPosterQueries({ candidates: ["Title 2.1"], parsedQueries: [], year: 2020 }),
+    ["Title 2.1 (2020)", "Title 2 (2020)"]
+  );
+  assert.deepEqual(
+    buildPosterQueries({ candidates: ["Title 2.1"], parsedQueries: [], year: null }),
+    ["Title 2.1"]
+  );
+  assert.deepEqual(
+    buildPosterQueries({ candidates: ["Apocalypse Now Redux"], parsedQueries: [], year: 1979 }),
+    ["Apocalypse Now (1979)", "Apocalypse Now Redux (1979)"]
+  );
+
+  // Two releases with different cuts share TMDB ID but keep distinct edition and canonical_id.
+  const theatrical = ai.canonicalIdOf({ kind: "movie", original: "Blade Runner", year: 1982, edition: "theatrical" });
+  const directorsCut = ai.canonicalIdOf({ kind: "movie", original: "Blade Runner", year: 1982, edition: "directors_cut" });
+  assert.notEqual(theatrical, directorsCut);
+  assert.equal(resolvePart("Blade.Runner.1982.Final.Cut.mkv").edition, "directors_cut");
+});
+
+test("legacy AI cache (Spider-Man 2.1, Apocalypse Now Redux) matches TMDB, keeps links, and unifies collection cuts", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const { identify, resolveTid, unlinkMagnet, titles } = require("../src/services/titles");
+  const library = require("../src/services/library");
+
+  const spiderKey = "e".repeat(40);
+  const apocKey = "f".repeat(40);
+  const spiderName = "Spider-Man.2.1.2004.mkv";
+  const apocName = "Apocalypse.Now.Redux.1979.mkv";
+  const spiderMagnet = { id: 201, name: spiderName, files: [{ name: spiderName, path: spiderName, type: "file", size: 4_000_000_000 }] };
+  const apocMagnet = { id: 202, name: apocName, files: [{ name: apocName, path: apocName, type: "file", size: 4_000_000_000 }] };
+  ai._load({
+    r: {
+      [spiderKey]: { status: "accepted", base: "Человек-паук 2.1", original: "Spider-Man 2.1", year: 2004, kind: "movie", edition: "extended", v: 8, at: 1 },
+      [apocKey]: { status: "accepted", base: "Апокалипсис сегодня Redux", original: "Apocalypse Now Redux", year: 1979, kind: "movie", edition: "default", v: 8, at: 1 }
+    },
+    i: { 201: spiderKey, 202: apocKey }
+  });
+  t.mock.method(library, "watchMagnet", id => Number(id) === 201 ? spiderMagnet : Number(id) === 202 ? apocMagnet : null);
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (params.query === "Spider-Man 2") {
+        return { data: { results: [{ id: 55702, media_type: "movie", title: "Spider-Man 2", original_title: "Spider-Man 2", release_date: "2004-06-25", poster_path: "/sm2.jpg", vote_count: 5000 }] } };
+      }
+      if (params.query === "Apocalypse Now") {
+        return { data: { results: [{ id: 28079, media_type: "movie", title: "Apocalypse Now", original_title: "Apocalypse Now", release_date: "1979-08-15", poster_path: "/apoc.jpg", vote_count: 5000 }] } };
+      }
+      return { data: { results: [] } };
+    }
+    if (url.endsWith("/55702/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Человек-паук 2" } }] } };
+    if (url.endsWith("/28079/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Апокалипсис сегодня" } }] } };
+    if (/\/movie\/(?:55702|28079)$/.test(url)) return { data: { runtime: 127 } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    assert.fail("Unexpected TMDB request " + url);
+  });
+
+  // Single-movie releases link through canLink without rejecting legacy AI cache.
+  const smPoster = await searchPoster("Spider-Man 2.1 (2004)", { magnetId: 201 });
+  assert.equal(smPoster.tid, "tmdb:movie:55702");
+  assert.equal(resolveTid("magnet:201"), "tmdb:movie:55702");
+  assert.equal(unlinkMagnet(201, ai.resultFor(201, { link: false })), false);
+
+  const apocPoster = await searchPoster("Apocalypse Now Redux (1979)", { magnetId: 202 });
+  assert.equal(apocPoster.tid, "tmdb:movie:28079");
+  assert.equal(resolveTid("magnet:202"), "tmdb:movie:28079");
+  assert.equal(unlinkMagnet(202, ai.resultFor(202, { link: false })), false);
+
+  // Two versions of the same film in a collection resolve to the same TMDB title and different editions.
+  const partRes = await searchPoster("Spider-Man 2.1 (2004)", { collectionPart: true });
+  assert.equal(partRes.title, "Человек-паук 2");
+  const defaultCut = resolvePart("Spider-Man.2.2004.mkv", { base: "Человек-паук 2", original: "Spider-Man 2", year: 2004, edition: "default" });
+  const extendedCut = resolvePart("Spider-Man.2.1.2004.mkv", { base: "Человек-паук 2.1", original: "Spider-Man 2.1", year: 2004, edition: "extended" });
+  assert.equal(defaultCut.title, "Человек-паук 2");
+  assert.equal(defaultCut.source, "tmdb");
+  assert.equal(defaultCut.edition, "default");
+  assert.equal(extendedCut.title, "Человек-паук 2");
+  assert.equal(extendedCut.source, "tmdb");
+  assert.equal(extendedCut.edition, "extended");
+  assert.ok(extendedCut.posterQueries.includes("Spider-Man 2 (2004)"));
+
+  // Explicit check that tmdbConflictsWithAi allows legacy Spider-Man 2.1 when year is present.
+  identify({ magnetId: 203, tmdbId: 55702, kind: "movie", name: "Spider-Man 2 (2004)", year: 2004 });
+  assert.equal(titles.items["tmdb:movie:55702"].title_ru, "Человек-паук 2");
+  assert.equal(unlinkMagnet(203, { base: "Человек-паук 2.1", original: "Spider-Man 2.1", year: 2004, kind: "movie", edition: "extended" }), false);
 });

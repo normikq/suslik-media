@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parseMediaName, parseEdition } = require("../src/services/title-parser");
+const { parseMediaName, parseEdition, stripEdition, decimalVersionFallback } = require("../src/services/title-parser");
 
 const parse = (name, opts) => parseMediaName(name, { currentYear: 2026, ...opts });
 
@@ -183,9 +183,56 @@ for (const [name, expected, opts] of edgeCases) {
 
 test("монтажные версии разбираются по отдельным словам", () => {
   for (const [name, edition] of [
-    ["Film.Extended.Edition", "extended"], ["Film Theatrical Cut", "theatrical"],
-    ["Film Unrated", "unrated"], ["Film Remastered", "remastered"], ["Unratedness", "default"]
-  ]) assert.equal(parseEdition(name), edition);
+    ["Film.Extended.Edition", "extended"],
+    ["Film Theatrical Cut", "theatrical"],
+    ["Film Unrated", "unrated"],
+    ["Film Remastered", "remastered"],
+    ["Unratedness", "default"],
+    ["Blade Runner Final Cut", "directors_cut"],
+    ["Apocalypse Now Redux", "directors_cut"],
+    ["Alien 3 Assembly Cut", "directors_cut"],
+    ["Batman v Superman Ultimate Cut", "directors_cut"],
+    ["Фильм Авторская версия", "directors_cut"],
+    ["Film Special Edition", "extended"],
+    ["Film Collector's Edition", "extended"],
+    ["Film Collector’s Cut", "extended"],
+    ["Фильм Полная версия", "extended"],
+    ["Film Uncut", "unrated"],
+    ["Фильм Без цензуры", "unrated"]
+  ]) assert.equal(parseEdition(name), edition, name);
+});
+
+test("stripEdition удаляет только явные токены монтажной версии и не ломает числа", () => {
+  for (const [raw, title, edition] of [
+    ["Apocalypse Now Redux", "Apocalypse Now", "directors_cut"],
+    ["Blade Runner (Final Cut)", "Blade Runner", "directors_cut"],
+    ["Alien: Director's Cut", "Alien", "directors_cut"],
+    ["Дюна (Режиссёрская версия)", "Дюна", "directors_cut"],
+    ["Фильм — Авторская версия", "Фильм", "directors_cut"],
+    ["Film [Special Edition]", "Film", "extended"],
+    ["Film - Collector's Cut", "Film", "extended"],
+    ["Film, Unrated", "Film", "unrated"],
+    ["Final Cut", "Final Cut", "directors_cut"],
+    ["Title 2.1", "Title 2.1", "default"],
+    ["Evangelion: 2.22", "Evangelion: 2.22", "default"],
+    ["1+1", "1+1", "default"],
+    ["Cars 2", "Cars 2", "default"],
+    ["3.10 to Yuma", "3.10 to Yuma", "default"]
+  ]) {
+    assert.deepEqual(stripEdition(raw), { title, edition }, raw);
+  }
+});
+
+test("decimalVersionFallback возвращает целый номер только для буквенных названий с десятичной версией", () => {
+  assert.equal(decimalVersionFallback("Spider-Man 2.1"), "Spider-Man 2");
+  assert.equal(decimalVersionFallback("Человек-паук 2.1"), "Человек-паук 2");
+  assert.equal(decimalVersionFallback("Title 2.1"), "Title 2");
+  assert.equal(decimalVersionFallback("Evangelion: 2.22"), "Evangelion: 2");
+  assert.equal(decimalVersionFallback("8.5"), null);
+  assert.equal(decimalVersionFallback("2.1"), null);
+  assert.equal(decimalVersionFallback("1999 2.1"), null);
+  assert.equal(decimalVersionFallback("3.10 to Yuma"), null);
+  assert.equal(decimalVersionFallback("Cars 2"), null);
 });
 
 test("части сборников сохраняют подзаголовки после года и отбрасывают теги раздачи", () => {

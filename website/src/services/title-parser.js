@@ -13,16 +13,39 @@ const COLLECTION_PREFIX = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)
 const LEADING_BIT_TITLE = /^\d+[ ._-]?bit(?![\p{L}\p{N}])/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
 const EDITIONS = [
-  ["directors_cut", /director(?:['’]?s)?[ ._-]+cut|режисс[её]рская[ ._-]+версия/iu],
-  ["extended", /extended(?:[ ._-]+(?:cut|edition))?|расширенная[ ._-]+версия/iu],
+  ["directors_cut", /director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|redux|assembly[ ._-]+cut|ultimate[ ._-]+cut|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия/iu],
+  ["extended", /extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition)|расширенная[ ._-]+версия|полная[ ._-]+версия/iu],
   ["theatrical", /theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия/iu],
-  ["unrated", /unrated/iu],
+  ["unrated", /unrated|uncut|без[ ._-]+цензуры/iu],
   ["remastered", /remaster(?:ed)?/iu]
 ].map(([key, token]) => [key, new RegExp(`(?<![\\p{L}\\p{N}])(?:${token.source})(?![\\p{L}\\p{N}])`, "giu")]);
 
 function parseEdition(name) {
   const text = String(name || "").normalize("NFKC");
   return EDITIONS.find(([, pattern]) => text.search(pattern) >= 0)?.[0] || "default";
+}
+
+function stripEdition(rawTitle) {
+  const input = String(rawTitle ?? "");
+  const edition = parseEdition(input);
+  if (edition === "default") return { title: input, edition: "default" };
+  let cleaned = input.normalize("NFKC");
+  for (const [, pattern] of EDITIONS) cleaned = cleaned.replace(pattern, " ");
+  // Remove empty brackets/parens left behind after stripping edition tokens.
+  cleaned = cleaned.replace(/\(\s*[:–—,-]*\s*\)|\[\s*[:–—,-]*\s*\]/g, " ");
+  cleaned = cleaned.replace(/\s+/g, " ")
+    .replace(/^[\s:–—,-]+|[\s:–—,-]+$/g, "")
+    .replace(/\s+([:,])/g, "$1")
+    .trim();
+  return { title: cleaned || input, edition };
+}
+
+function decimalVersionFallback(title) {
+  const input = String(title || "").trim();
+  // Require a letter before the trailing decimal version ("Spider-Man 2.1", not "8.5").
+  const match = /^(.+?[\s._-]+)(\d+)\.\d+$/u.exec(input);
+  if (!match || !/\p{L}/u.test(match[1])) return null;
+  return `${match[1]}${match[2]}`.replace(/\s+/g, " ").trim();
 }
 
 function splitPathSegments(raw) {
@@ -211,4 +234,4 @@ function withQueryYear(title, year) {
   return year ? `${title} (${year})` : title;
 }
 
-module.exports = { parseMediaName, parseEdition, withQueryYear, latinToCyrillic };
+module.exports = { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, withQueryYear, latinToCyrillic };
