@@ -59,9 +59,31 @@ class PlayerWatchProgress(
     companion object {
         internal fun watchKeyForQueue(start: String?, keys: List<String>, index: Int): String? =
             if (index >= 0) keys.getOrNull(index) else start ?: keys.singleOrNull()
-        internal fun resumePosition(entry: WatchEntry?, stored: Long?, mirrored: Long?): Long {
-            if (entry != null && (entry.pos < 5_000L || entry.len > 0 && entry.pos > entry.len - 15_000L)) return 0L
-            return stored?.takeIf { it > 0 } ?: mirrored?.takeIf { it > 0 } ?: entry?.pos ?: 0L
+        internal fun resumePosition(entry: WatchEntry?, stored: Long?, variantStored: Long?, variant: WatchEntry? = null): Long {
+            val useVariant = variant != null && variant.at >= (entry?.at ?: 0L)
+            val progress = if (useVariant) variant else entry
+            if (progress != null && (progress.pos < 5_000L || progress.len > 0 && progress.pos > progress.len - 15_000L)) return 0L
+            if (useVariant) return variantStored?.takeIf { it > 0 } ?: progress?.pos ?: 0L
+            return stored?.takeIf { it > 0 } ?: variantStored?.takeIf { it > 0 } ?: progress?.pos ?: 0L
+        }
+
+        internal fun watchEntries(
+            key: String, playingVariant: String?, time: Long, length: Long, isEnded: Boolean,
+            at: Long, cid: String?, savedLength: Long?
+        ): List<WatchEntry> {
+            val len = length.coerceAtLeast(0L)
+            val actual = if (len > 0L) time.coerceIn(0L, len) else time.coerceAtLeast(0L)
+            val done = len > 0L && (isEnded || actual > len - 15_000L)
+            val playing = WatchEntry(playingVariant ?: key, if (done) len else actual, len, at, cid, playbackPos = actual)
+            if (playingVariant == null) return listOf(playing)
+
+            val mirrorLen = savedLength?.takeIf { it > 0L } ?: len
+            val mirrorPos = when {
+                mirrorLen <= 0L -> actual
+                done || isEnded -> mirrorLen
+                else -> actual.coerceAtMost(mirrorLen)
+            }
+            return listOf(playing, WatchEntry(key, mirrorPos, mirrorLen, at, cid, mirrored = true))
         }
     }
 
@@ -90,9 +112,10 @@ class PlayerWatchProgress(
         if (current == null && urlKey != null && positions.getLong("at:$urlKey", 0L) > (entry?.at ?: 0L))
             return positions.getLong(urlKey, 0L)
         val stored = (key?.let { "w:$it" } ?: urlKey)?.let { positions.getLong(it, 0L) }
-        val mirrored = key?.let { mirroredWatchKey(it, callback.getActiveVariantKey(), cid) }
-            ?.let { positions.getLong("w:$it", 0L) }
-        return resumePosition(entry, stored, mirrored)
+        val variantKey = key?.let { mirroredWatchKey(it, callback.getActiveVariantKey(), cid) }
+        val variant = variantKey?.let { CloudSync.watchFor(context, it) }
+        val variantStored = variantKey?.let { positions.getLong("w:$it", 0L) }
+        return resumePosition(entry, stored, variantStored, variant)
     }
 
     /** Where a film opened from library starts: remembered place, or 0 when «С начала» was chosen. */
@@ -112,15 +135,11 @@ class PlayerWatchProgress(
 
     fun noteAnchor(time: Long, length: Long, seek: Boolean = false) {
         val key = currentWatchKey() ?: return
-        if (!seek && key == anchoredKey) return
-        anchoredKey = key
         val cid = callback.getCanonicalId()
-        val pos = time.coerceAtLeast(0L)
-        val len = length.coerceAtLeast(0L)
-        CloudSync.noteWatchAnchor(key, pos, len, cid)
-        mirroredWatchKey(key, callback.getActiveVariantKey(), cid)?.let {
-            CloudSync.noteWatchAnchor(it, pos, len, cid)
-        }
+        val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
+        if (!seek && playingKey == anchoredKey) return
+        anchoredKey = playingKey
+        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid)
     }
 
     fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {
@@ -147,26 +166,12 @@ class PlayerWatchProgress(
         // Progress for library tiles ("продолжить с …", watched bar). Watched to the end = pos == len.
         currentWatchKey()?.let { wk ->
             if (time < 5_000L && !nearEnd) return@let
-            val pos = if (nearEnd || (isEnded && length > 0L)) length else time
-            val len = length.coerceAtLeast(0L)
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
-            val suffix = if (cid != null) "|$cid" else ""
-            val existingMirrorLen = mirroredKey?.let {
-                watchPrefs.getString(it, null)
-                    ?.split('|')
-                    ?.getOrNull(1)
-                    ?.toLongOrNull()
-                    ?.takeIf { d -> d > 0L }
-            }
-            val mirrorLen = existingMirrorLen ?: len
-            val mirrorPos = if (nearEnd || (isEnded && mirrorLen > 0L)) mirrorLen
-                else if (mirrorLen > 0L) time.coerceAtMost(mirrorLen) else time
+            val savedLength = mirroredKey?.let { watchPrefs.getString(wk, null)?.split('|')?.getOrNull(1)?.toLongOrNull() }
+            val entries = watchEntries(wk, mirroredKey, time, length, isEnded, at, cid, savedLength)
             watchPrefs.edit().apply {
-                putString(wk, "$pos|$len|$at$suffix")
-                if (mirroredKey != null) {
-                    putString(mirroredKey, "$mirrorPos|$mirrorLen|$at$suffix")
-                }
+                for (entry in entries) putString(entry.key, CloudSync.encodeWatch(entry))
             }.apply()
             if (mirroredKey != null) {
                 val activeMag = mirroredKey.substringBefore('|')
@@ -175,10 +180,7 @@ class PlayerWatchProgress(
                     CloudSync.prefs(context, "last_episode").edit().putString(activeMag, activePath).apply()
                 }
             }
-            CloudSync.noteWatch(wk, pos, len, at, cid)
-            if (mirroredKey != null) {
-                CloudSync.noteWatch(mirroredKey, mirrorPos, mirrorLen, at, cid)
-            }
+            CloudSync.noteWatch(entries)
         }
     }
 

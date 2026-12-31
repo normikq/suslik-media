@@ -168,6 +168,12 @@ function apply(owner, body, now = Date.now(), meta) {
     if (old && (old.a > at || ((old.reset || anchor) && old.a === at))) continue;
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
+    if (typeof it.playbackPos === "number") {
+      const playbackPos = num(it.playbackPos);
+      if (playbackPos !== null && playbackPos <= pos) next.playbackPos = playbackPos;
+    }
+    if (it.mirrored === true) next.mirrored = true;
+    if (meta?.dev) next.dev = meta.dev;
     const identity = watchIdentity(key, next.cid);
     if (anchor) next.anchor = true;
     else {
@@ -175,7 +181,7 @@ function apply(owner, body, now = Date.now(), meta) {
       d.w.set(key, next);
       d.ci = null;
     }
-    history.onWatchProgress(owner, key, old, next, identity);
+    if (!next.mirrored) history.onWatchProgress(owner, key, old, next, identity);
     if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid, s: identity.s, e: identity.e });
     if (anchor) continue;
     touch(d, "m" + m[1], now);

@@ -246,6 +246,35 @@ private slots:
         QCOMPARE(f.player.heading(), localized + QStringLiteral(" • S01E01  ·  1/3"));
     }
 
+    void activeVariantUsesActualLengthAfterSwitch() {
+        Fixture f;
+        f.sync.setUserId(QStringLiteral("u_9"));
+        auto &player = f.player;
+        const QString longer = QStringLiteral("80|Film.mkv");
+        const QString shorter = QStringLiteral("81|Film.4K.mkv");
+        player.m_req.watchKeys = {longer};
+        player.m_activeVariantKey = shorter;
+        player.savePos(100'000, 2'400'000);
+        player.m_req.watchKeys = {shorter};
+        player.m_activeVariantKey = longer;
+        player.savePos(2'400'000, 2'700'000);
+
+        const auto info = f.library.watchInfo(longer);
+        QVERIFY(info.has_value());
+        QCOMPARE(info->len, 2'700'000);
+        QCOMPARE(info->pos, 2'400'000);
+        QVERIFY(!info->watched());
+        const auto mirrored = f.library.watchInfo(shorter);
+        QVERIFY(mirrored.has_value());
+        QCOMPARE(mirrored->len, 2'400'000);
+        QVERIFY(mirrored->watched());
+        player.m_index = 0;
+        QCOMPARE(player.savedPos(0), 2'400'000);
+
+        f.library.noteWatch(shorter, 0, mirrored->len, std::nullopt, mirrored->at + 1);
+        QCOMPARE(player.savedPos(0), 0);
+    }
+
     void ratingPromptAfterPlayback_data() {
         QTest::addColumn<qint64>("position");
         QTest::addColumn<int>("playedSeconds");

@@ -66,6 +66,19 @@ class WatchSyncTest {
     }
 
     @Test
+    fun sendsMeasuredPositionsAndMarksMirroredProgress() {
+        val store = MemStore()
+        store.putWatch(WatchEntry("1|a.mkv", 100_000, 100_000, 50, playbackPos = 90_000))
+        store.putWatch(WatchEntry("2|b.mkv", 80_000, 80_000, 50, mirrored = true))
+        val watch = WatchSync(store).request("u_1").body.getJSONArray("watch")
+        assertEquals(100_000L, watch.getJSONObject(0).getLong("pos"))
+        assertEquals(90_000L, watch.getJSONObject(0).getLong("playbackPos"))
+        assertFalse(watch.getJSONObject(0).has("mirrored"))
+        assertTrue(watch.getJSONObject(1).getBoolean("mirrored"))
+        assertFalse(watch.getJSONObject(1).has("playbackPos"))
+    }
+
+    @Test
     fun aServerResetWinsAtTheSameTimestamp() {
         val store = MemStore()
         val key = "1|a.mkv"

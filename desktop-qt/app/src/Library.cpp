@@ -1794,7 +1794,8 @@ void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QStr
     if (changed) bump();
 }
 
-void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid, qint64 atMs) {
+void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid, qint64 atMs,
+                        std::optional<qint64> playbackPos, bool mirrored) {
     const qint64 at = atMs > 0 ? atMs : QDateTime::currentMSecsSinceEpoch();
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
     if (!effCid) {
@@ -1805,12 +1806,7 @@ void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::o
             }
         }
     }
-    const qint64 safeLen = std::max<qint64>(len, 0);
-    const QString val = (effCid && !effCid->isEmpty())
-                            ? QStringLiteral("%1|%2|%3|%4").arg(pos).arg(safeLen).arg(at).arg(*effCid)
-                            : QStringLiteral("%1|%2|%3").arg(pos).arg(safeLen).arg(at);
-    m_sync.accountStore(S("watch")).put(key, val);
-    m_sync.noteWatch(key, pos, safeLen, at, effCid);
+    m_sync.noteWatch(key, pos, std::max<qint64>(len, 0), at, effCid, playbackPos, mirrored);
 }
 
 std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m) const {

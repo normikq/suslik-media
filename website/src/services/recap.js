@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -100,7 +100,7 @@ function completion(events, kind) {
     const endReached = duration < 300 ? maxPos >= duration * 0.9
       : kind === "tv" ? maxPos >= duration * 0.85 || duration - maxPos <= 120
         : maxPos >= duration * 0.88 || duration - maxPos <= 300;
-    if (duration > 0 && endReached && sum(mergeIntervals(cluster), e => e.watchedSec) >= Math.min(duration * 0.35, 3600)) {
+    if (duration > 0 && endReached && sum(dedupeUnitIntervals(cluster), e => e.watchedSec) >= Math.min(duration * 0.35, 3600)) {
       completedClusters++;
     }
   }
@@ -164,29 +164,52 @@ function dedupeUnitWatches(watches) {
     if (!groups.has(unit)) groups.set(unit, []);
     groups.get(unit).push(event);
   }
+  return [...groups.values()].flatMap(dedupeUnitIntervals);
+}
+
+function dedupeUnitIntervals(group) {
   const result = [];
-  for (const group of groups.values()) {
-    let cursor = -Infinity;
-    const ordered = [...group].sort((a, b) => a.ts - b.ts || b.endTs - a.endTs
-      || b.watchedSec - a.watchedSec || String(a.fileKey).localeCompare(String(b.fileKey)));
-    for (const event of ordered) {
-      const end = Math.max(event.ts, event.endTs);
-      const length = end - event.ts;
-      if (length <= 0) {
-        if (event.ts >= cursor) result.push(event);
-        continue;
-      }
-      const from = Math.max(event.ts, cursor);
-      if (end <= from) continue;
-      const ratio = (end - from) / length;
-      result.push(ratio === 1 ? event : { ...event, ts: from, endTs: end, watchedSec: event.watchedSec * ratio });
-      cursor = end;
+  const boundaries = [];
+  const points = new Map();
+  for (const event of group) {
+    const length = event.endTs - event.ts;
+    if (length <= 0) {
+      const previous = points.get(event.ts);
+      if (!previous || event.watchedSec > previous.watchedSec) points.set(event.ts, event);
+      continue;
     }
+    const sample = { event, rate: event.watchedSec / length };
+    boundaries.push({ ts: event.ts, sample, start: true }, { ts: event.endTs, sample, start: false });
   }
+  for (const ts of points.keys()) boundaries.push({ ts });
+  boundaries.sort((a, b) => a.ts - b.ts);
+
+  // Attribute each overlap to the sample with the most playback per second.
+  const active = new Set();
+  let previousTs;
+  for (const { ts, sample, start } of boundaries) {
+    if (ts > previousTs) {
+      let best;
+      for (const current of active) {
+        if (!best || current.rate > best.rate || (current.rate === best.rate
+          && String(current.event.fileKey).localeCompare(String(best.event.fileKey)) < 0)) best = current;
+      }
+      if (best) {
+        const { event, rate } = best;
+        result.push(previousTs === event.ts && ts === event.endTs ? event
+          : { ...event, ts: previousTs, endTs: ts, watchedSec: rate * (ts - previousTs) });
+        points.delete(previousTs);
+      }
+    }
+    if (start) active.add(sample);
+    else if (sample) active.delete(sample);
+    previousTs = ts;
+  }
+  result.push(...points.values());
   return result;
 }
 
-function contentStats(watches, favorites) {
+function contentStats(watches, favorites, watchedByUnit) {
   const titles = new Map();
   for (const event of sorted(watches)) {
     const { tid, metadata, kind, unit } = unitKeyFor(event);
@@ -199,7 +222,7 @@ function contentStats(watches, favorites) {
 
   return [...titles].map(([tid, { metadata, kind, events, units }]) => {
     const entries = [...units].map(([key, group]) => ({
-      key, watchedSec: sum(mergeIntervals(group), e => e.watchedSec), ...completion(group, kind)
+      key, watchedSec: watchedByUnit.get(key) || 0, ...completion(group, kind)
     }));
     const watchedSec = sum(entries, e => e.watchedSec);
     const completedUnits = entries.filter(e => e.completed).length;
@@ -265,8 +288,11 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     }
   }
 
-  const titles = contentStats(watches, favorites);
-  const merged = mergeIntervals(watches, true);
+  const dedupedWatches = dedupeUnitWatches(watches);
+  const watchedByUnit = new Map();
+  for (const event of dedupedWatches) add(watchedByUnit, unitKeyFor(event).unit, event.watchedSec);
+  const titles = contentStats(watches, favorites, watchedByUnit);
+  const merged = mergeIntervals(dedupedWatches, true);
   const totalWatchedSec = sum(merged, e => e.watchedSec);
   const months = Array(12).fill(0);
   const hours = Array(24).fill(0);
@@ -283,7 +309,6 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   const audio = new Map();
   const quality = new Map();
   let subtitleSec = 0;
-  const dedupedWatches = dedupeUnitWatches(watches);
   const watchSec = sum(dedupedWatches, e => e.watchedSec);
   for (const event of dedupedWatches) {
     const sec = event.watchedSec;

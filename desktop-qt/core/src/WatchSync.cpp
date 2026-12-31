@@ -97,6 +97,8 @@ WatchSync::Sent WatchSync::request(const QString &user) {
     for (const auto &e : s.watch) {
         QJsonObject o{{QStringLiteral("key"), e.key}, {QStringLiteral("pos"), e.pos}, {QStringLiteral("len"), e.len}, {QStringLiteral("at"), e.at}};
         if (e.cid && !e.cid->isEmpty()) o.insert(QStringLiteral("cid"), *e.cid);
+        if (e.playbackPos) o.insert(QStringLiteral("playbackPos"), *e.playbackPos);
+        if (e.mirrored) o.insert(QStringLiteral("mirrored"), true);
         wa.append(o);
     }
     for (const auto &e : s.tracks) {
@@ -125,6 +127,8 @@ bool WatchSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
     if (entry->pos == 0) return false;
     entry->pos = 0;
     entry->at = requestedAt;
+    entry->playbackPos.reset();
+    entry->mirrored = false;
     m_store.putWatch(*entry);
     return true;
 }

@@ -8,7 +8,7 @@ const { pipeline } = require("node:stream/promises");
 const config = require("../config");
 const { pendingWriters } = require("../utils/json-writer");
 const { getUser, setRecapOptOut } = require("./users");
-const { rawTid, resolveTid, identify, linkAlias, upsertTitleFromTmdb, titles } = require("./titles");
+const { rawTid, resolveTid, identify, linkAlias, upsertTitleFromTmdb, kindOf, titles } = require("./titles");
 
 const OWNER_RE = /^u_\d{1,25}$/;
 const CURRENT_VERSION = 1;
@@ -20,10 +20,9 @@ const DEVICES = new Set(["desktop-qt", "android", "android-tv", "tizen", "web", 
 const ACTIONS = new Set(["add_magnet", "favorite", "custom_audio", "ai_discovery", "recap_share"]);
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
 const VARIANT_TIMESTAMP_TOLERANCE_MS = 500;
-const MIRROR_RECEIVED_WINDOW_MS = 5_000;
 const WATCH_MAX_RATE = 2.1;
 const WATCH_DRIFT_SEC = 2;
-const YEAR_TOKEN_RE = /(?<!\d)(?:19|20)\d{2}(?!\d)/g;
+const COMPLETION_SNAP_SEC = 15;
 const ACTION_DEDUP_MS = 60_000;
 const ACTION_DEDUP_LIMIT = 2000;
 const GMT_OFFSET_RE = /^(?:GMT|UTC)([+-])(\d{1,2})(?::?00)?$/i;
@@ -196,26 +195,20 @@ function sameEpisode(a, b) {
   return a.e === b.e && (a.s ?? 1) === (b.s ?? 1);
 }
 
-function unitKeyFor(titleId, episode) {
-  return episode.e !== null && episode.e !== undefined
-    ? `${titleId}#S${episode.s ?? 1}E${episode.e}`
-    : titleId;
+function unitKeyFor(titleId, episode, fileKey) {
+  if (episode.e != null) return titleId + "#S" + (episode.s ?? 1) + "E" + episode.e;
+  return kindOf(titleId) === "tv" ? titleId + "#file:" + fileKey : titleId;
 }
 
-function hasConflictingYear(nameA, nameB) {
-  const years = name => [...name.replace(/\d{3,4}\s*[x×]\s*\d{3,4}/gi, " ").matchAll(YEAR_TOKEN_RE)].map(m => m[0]);
-  const a = years(nameA);
-  const b = years(nameB);
-  if (!a.length || !b.length) return false;
-  return !a.some(y => b.includes(y));
+function deviceKey(uid, dev, key) {
+  return uid + "|" + (dev ?? "") + "|" + key;
 }
 
-function recordUnitProgress(uid, unitKey, fileKey, prevAtMs, maxPosSec, receivedAt) {
-  const mapKey = uid + "|" + unitKey;
+function recordUnitProgress(uid, dev, unitKey, prevAtMs, maxPosSec, receivedAt) {
+  const mapKey = deviceKey(uid, dev, unitKey);
   const existing = lastUnitProgress.get(mapKey);
   if (!existing || prevAtMs >= existing.prevAtMs) {
     lastUnitProgress.set(mapKey, {
-      fileKey,
       prevAtMs,
       maxPosSec: existing && prevAtMs === existing.prevAtMs ? Math.max(existing.maxPosSec, maxPosSec) : maxPosSec,
       receivedAt
@@ -224,16 +217,16 @@ function recordUnitProgress(uid, unitKey, fileKey, prevAtMs, maxPosSec, received
 }
 
 function closeOtherUnitSessions(uid, fileKey, titleId, episode, nextAtMs, dev, existingSession) {
-  const unitKey = unitKeyFor(titleId, episode);
+  const unitKey = unitKeyFor(titleId, episode, fileKey);
   let closedNewer = false;
   for (const [otherKey, other] of sessions) {
     if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev) continue;
-    if (resolveTid(other.tid) !== titleId || !sameEpisode(other, episode)) continue;
+    if (unitKeyFor(resolveTid(other.tid), other, other.fileKey) !== unitKey) continue;
     // Close another release only when switching forward, not when two distinct positions
     // are stamped at the exact same timestamp.
     if (nextAtMs <= other.prevAtMs) continue;
     if (existingSession && other.prevAtMs > existingSession.prevAtMs) closedNewer = true;
-    recordUnitProgress(uid, unitKey, other.fileKey, other.prevAtMs, other.maxPosSec, other.receivedAt);
+    recordUnitProgress(uid, dev, unitKey, other.prevAtMs, other.maxPosSec, other.receivedAt);
     saveSession(other);
     sessions.delete(otherKey);
   }
@@ -247,13 +240,12 @@ function saveSession(session) {
 
 function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
   const titleId = resolveTid(tid);
-  const knownMovie = episode.e === null && /^(?:tmdb:movie:|cid:m:)/.test(titleId);
-  const knownEpisode = episode.e !== null;
+  const knownMovie = episode.e == null && kindOf(titleId) === "movie";
+  const knownEpisode = episode.e != null;
   const unlinkedTitle = titleId.startsWith("magnet:");
 
   // Android reuses the timestamp. Desktop can stamp the two copies separately.
   const tolerance = dev === "desktop-qt" ? VARIANT_TIMESTAMP_TOLERANCE_MS : 0;
-  let releaseName;
   let releaseNameId;
   for (const other of sessions.values()) {
     if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev
@@ -273,20 +265,11 @@ function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
     if (otherTitle === titleId && (knownMovie || knownEpisode)) return true;
     if (otherTitle === titleId || (!unlinkedTitle && !otherTitle.startsWith("magnet:"))) continue;
 
-    releaseName ??= path.win32.basename(watchFilePath(fileKey));
-    releaseNameId ??= rawTid(releaseName, true);
+    releaseNameId ??= rawTid(path.win32.basename(watchFilePath(fileKey)), true);
     const otherReleaseName = path.win32.basename(watchFilePath(other.fileKey));
     // Keep the year so releases of different films with the same title stay distinct.
     if (releaseNameId && releaseNameId === rawTid(otherReleaseName, true)
       && (next.l > 0 && other.lastProgress.l === next.l || next.p > 0 || knownEpisode)) return true;
-
-    // Unlinked magnet:* releases with different filenames (e.g. RU vs EN, different release groups)
-    // arriving in the same batch/window with identical (uid, dev, sameEpisode, p, at).
-    if (Math.abs(other.receivedAt - receivedAt) <= MIRROR_RECEIVED_WINDOW_MS
-      && ((next.p > 0 && (next.l > 0 || knownEpisode)) || knownEpisode)
-      && !hasConflictingYear(releaseName, otherReleaseName)) {
-      return true;
-    }
   }
   return false;
 }
@@ -299,16 +282,25 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const titleId = resolveTid(tid);
   const hasEpisode = Object.hasOwn(meta, "s") || Object.hasOwn(meta, "e");
   const episode = hasEpisode ? { s: meta.s ?? null, e: meta.e ?? null } : episodeOf(fileKey);
-  const unitKey = unitKeyFor(titleId, episode);
+  const unitKey = unitKeyFor(titleId, episode, fileKey);
   const dev = DEVICES.has(meta.dev) ? meta.dev : null;
   const receivedAt = next.c ?? Date.now();
-  const posSec = Math.floor(next.p / 1000);
+  const posSec = Math.floor((next.playbackPos ?? next.p) / 1000);
   const durSec = next.l > 0 ? Math.floor(next.l / 1000) : null;
-  const key = uid + ":" + fileKey;
+  const key = deviceKey(uid, dev, fileKey);
   let session = sessions.get(key);
   if (session && next.a < session.prevAtMs) return;
+  const mirrored = next.mirrored || (next.playbackPos == null
+    && isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev));
+  if (mirrored) {
+    if (session && next.a > session.prevAtMs) {
+      saveSession(session);
+      sessions.delete(key);
+    }
+    return;
+  }
   if (next.anchor) {
-    if (session || isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) return;
+    if (session) return;
     closeOtherUnitSessions(uid, fileKey, titleId, episode, next.a, dev, null);
     sessions.set(key, {
       type: "watch", uid, fileKey, tid, ...episode,
@@ -317,21 +309,12 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
       watchedSec: 0, maxPosSec: posSec, durSec,
       ...trackMeta(tracks, fileKey, magnetId), dev, tz: normalizeTz(meta.tz)
     });
-    recordUnitProgress(uid, unitKey, fileKey, next.a, posSec, receivedAt);
-    return;
-  }
-  if (isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev)) {
-    // Close the old interval so the next update can use the mirrored sync entry as its anchor.
-    if (session && next.a > session.prevAtMs) {
-      recordUnitProgress(uid, unitKey, fileKey, session.prevAtMs, session.maxPosSec, session.receivedAt);
-      saveSession(session);
-      sessions.delete(key);
-    }
+    recordUnitProgress(uid, dev, unitKey, next.a, posSec, receivedAt);
     return;
   }
   if (session && (next.a - session.prevAtMs > 1800_000 || resolveTid(session.tid) !== titleId
     || receivedAt - session.receivedAt >= 900_000)) {
-    recordUnitProgress(uid, unitKeyFor(resolveTid(session.tid), session), fileKey, session.prevAtMs, session.maxPosSec, session.receivedAt);
+    recordUnitProgress(uid, dev, unitKeyFor(resolveTid(session.tid), session, fileKey), session.prevAtMs, session.maxPosSec, session.receivedAt);
     saveSession(session);
     session = null;
   }
@@ -341,27 +324,31 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     session = null;
   }
   if (!session) {
-    const unitState = lastUnitProgress.get(uid + "|" + unitKey);
-    const validOld = old && old.a > cutoff
+    const unitState = lastUnitProgress.get(deviceKey(uid, dev, unitKey));
+    const validOld = old && !old.mirrored && (!old.dev || old.dev === dev) && old.a > cutoff
       && next.a > old.a && next.a - old.a <= 1800_000 ? old : null;
     const validUnit = unitState && unitState.prevAtMs > cutoff
-      && next.a > unitState.prevAtMs && next.a - unitState.prevAtMs <= 1800_000
+      && receivedAt - unitState.receivedAt < 900_000 && next.a > unitState.prevAtMs && next.a - unitState.prevAtMs <= 1800_000
       ? { a: unitState.prevAtMs, p: unitState.maxPosSec * 1000 } : null;
     const anchor = validUnit && (!validOld || validUnit.a > validOld.a) ? validUnit : (validOld || next);
     session = {
       type: "watch", uid, fileKey, tid, ...episode,
       ts: anchor.a, endTs: anchor.a, prevAtMs: anchor.a,
-      watchedSec: 0, maxPosSec: Math.floor(anchor.p / 1000), durSec: null
+      watchedSec: 0, maxPosSec: Math.floor((anchor.playbackPos ?? anchor.p) / 1000), durSec: null
     };
     sessions.set(key, session);
   }
   const delta = posSec - session.maxPosSec;
   const wallDeltaSec = (next.a - session.prevAtMs) / 1000;
   if (delta > 0) {
-    if (wallDeltaSec > 0 && delta <= wallDeltaSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC) {
+    const maxDelta = Math.floor(wallDeltaSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC);
+    // Older players mark completion up to 15 seconds before the actual end.
+    const snappedEnd = next.playbackPos == null && next.l > 0 && next.p === next.l
+      && delta - COMPLETION_SNAP_SEC <= maxDelta;
+    if (wallDeltaSec > 0 && (delta <= maxDelta || snappedEnd)) {
       const totalWallSec = Math.max(0, (next.a - session.ts) / 1000);
       const maxTotalWatched = Math.floor(totalWallSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC);
-      session.watchedSec = Math.min(session.watchedSec + delta, maxTotalWatched);
+      session.watchedSec = Math.min(session.watchedSec + Math.min(delta, maxDelta), maxTotalWatched);
     }
     session.maxPosSec = posSec;
   }
@@ -371,7 +358,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     durSec: durSec ?? session.durSec, dev,
     tz: normalizeTz(meta.tz)
   });
-  recordUnitProgress(uid, unitKey, fileKey, next.a, session.maxPosSec, receivedAt);
+  recordUnitProgress(uid, dev, unitKey, next.a, session.maxPosSec, receivedAt);
 }
 
 function onPartySegment(event) {

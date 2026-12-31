@@ -168,7 +168,7 @@ public:
     std::optional<WatchInfo> watchInfoWithFallback(const QString &key, const std::optional<QString> &cid = std::nullopt) const;
     /// Плеер: место в файле (в медиатеку и в облако).
     void noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid = std::nullopt,
-                   qint64 atMs = 0);
+                   qint64 atMs = 0, std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false);
     CloudSync &sync() const { return m_sync; }
     std::optional<std::pair<MFile, WatchInfo>> lastWatched(const Magnet &m) const;
     /// Раздачи, у которых что-то смотрели не раньше since (мс): один проход по прогрессу вместо обхода всех файлов

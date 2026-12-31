@@ -267,8 +267,10 @@ test("2.1-2.4 параллельный просмотр с двух устрой
 
   const evs = readYearEvents(year).filter(e => e.uid === uid);
   const agg = recap.aggregate(evs, uid, year, "Europe/Moscow");
-  // Первые 10 мин (600s) с двух устройств НЕ удвоились (ограничены настенным временем 600s), и скачки позиций на одном файле не накрутили время
-  assert.equal(agg.totalWatchedSec, 600);
+  const sameFile = evs.filter(e => e.fileKey === same);
+  assert.deepEqual(sameFile.map(e => [e.dev, e.watchedSec]), [["desktop-qt", 60], ["android", 60]]);
+  // The parallel sessions cover 600 seconds for the first file and 70 seconds for the second.
+  assert.equal(agg.totalWatchedSec, 670);
 });
 
 test("2.5 сборник / трилогия в одной раздаче даёт независимые tid без схлопывания", t => {

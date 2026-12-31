@@ -27,7 +27,10 @@ std::optional<WatchEntry> parseWatch(const QString &key, const std::optional<QSt
     const qint64 pos = p[0].toLongLong(&ok);
     if (!ok) return std::nullopt;
     const std::optional<QString> cid = (p.size() >= 4 && !p[3].isEmpty()) ? std::optional<QString>(p[3]) : std::nullopt;
-    return WatchEntry{key, pos, p[1].toLongLong(), p[2].toLongLong(), cid};
+    const QString playback = p.value(4);
+    const qint64 playbackPos = playback.toLongLong(&ok);
+    return WatchEntry{key, pos, p[1].toLongLong(), p[2].toLongLong(), cid,
+                      ok ? std::optional<qint64>(playbackPos) : std::nullopt, playback == QLatin1String("mirror")};
 }
 } // namespace
 
@@ -50,9 +53,12 @@ Store &DesktopSyncStore::accountStore(const QString &name) const {
 std::optional<WatchEntry> DesktopSyncStore::watch(const QString &key) { return parseWatch(key, accountStore(QStringLiteral("watch")).get(key)); }
 
 void DesktopSyncStore::putWatch(const WatchEntry &e) {
-    const QString val = (e.cid && !e.cid->isEmpty()) ? QStringLiteral("%1|%2|%3|%4").arg(e.pos).arg(e.len).arg(e.at).arg(*e.cid)
-                                                     : QStringLiteral("%1|%2|%3").arg(e.pos).arg(e.len).arg(e.at);
-    accountStore(QStringLiteral("watch")).put(e.key, val);
+    QString value = QStringLiteral("%1|%2|%3").arg(e.pos).arg(e.len).arg(e.at);
+    // Keep the first four fields compatible with existing readers.
+    if (e.cid || e.playbackPos || e.mirrored) value += QLatin1Char('|') + e.cid.value_or(QString());
+    if (e.mirrored) value += QStringLiteral("|mirror");
+    else if (e.playbackPos) value += QLatin1Char('|') + QString::number(*e.playbackPos);
+    accountStore(QStringLiteral("watch")).put(e.key, value);
 }
 
 qint64 DesktopSyncStore::trackAt(const QString &key) { return accountStore(QStringLiteral("player_ui")).get(QStringLiteral("trackAt:") + key).value_or(QString()).toLongLong(); }
@@ -132,8 +138,11 @@ void CloudSync::setUserId(const std::optional<QString> &id) {
     kick();
 }
 
-void CloudSync::noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid) {
-    if (WatchSync::eligible(m_user)) m_sync->noteWatch({key, pos, len, at, cid});
+void CloudSync::noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid,
+                          std::optional<qint64> playbackPos, bool mirrored) {
+    const WatchEntry entry{key, pos, len, at, cid, playbackPos, mirrored};
+    m_store.putWatch(entry);
+    if (WatchSync::eligible(m_user)) m_sync->noteWatch(entry);
 }
 
 bool CloudSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
@@ -148,6 +157,7 @@ void CloudSync::noteWatchAnchor(const WatchEntry &entry) {
     QJsonObject anchor{{QStringLiteral("key"), entry.key}, {QStringLiteral("pos"), entry.pos},
                        {QStringLiteral("len"), entry.len}, {QStringLiteral("at"), entry.at}};
     if (entry.cid) anchor.insert(QStringLiteral("cid"), *entry.cid);
+    if (entry.playbackPos) anchor.insert(QStringLiteral("playbackPos"), *entry.playbackPos);
     m_watchAnchors.insert(entry.key, anchor);
     kick();
 }

@@ -1229,7 +1229,7 @@ test("unlinkMagnet отвязывает устаревший cid без TMDB п�
   assert.equal(stats.resolveTid("magnet:9207"), "cid:m:fresh_film_9207_2025:default");
 });
 
-test("зеркалирование s:null vs s:1, несвязанных magnet:*, допуска desktop-qt 80 мс и разного durSec", () => {
+test("зеркалирование s:null vs s:1, явных копий без общего magnet, допуска desktop-qt 80 мс и разного durSec", () => {
   const year = 2048;
   const start = Date.UTC(year, 1, 1, 12);
 
@@ -1257,7 +1257,7 @@ test("зеркалирование s:null vs s:1, несвязанных magnet:
       const at = start + elapsed;
       const pos = 30_000 + elapsed;
       sync.apply(uid, { watch: [{ key: a, pos, len, at }] }, at, { dev: "desktop-qt" });
-      sync.apply(uid, { watch: [{ key: b, pos, len, at: at + 80 }] }, at + 80, { dev: "desktop-qt" });
+      sync.apply(uid, { watch: [{ key: b, pos, len, at: at + 80, mirrored: true }] }, at + 80, { dev: "desktop-qt" });
     }
   }
 
@@ -1298,6 +1298,7 @@ test("зеркалирование s:null vs s:1, несвязанных magnet:
 
   assert.equal(byUid("u_932").length, 1);
   assert.equal(byUid("u_932")[0].watchedSec, 60);
+  assert.deepEqual(sync.changesSince("u_932").watch.map(e => e.key), [hgA, hgB]);
 
   assert.equal(byUid("u_933").length, 2);
   assert.deepEqual(byUid("u_933").map(e => e.fileKey), [prevA, prevB]);
@@ -1460,4 +1461,101 @@ test("возврат на старую раздачу после переклю�
   const totalWatched = evs.reduce((sum, e) => sum + e.watchedSec, 0);
   assert.ok(totalWatched <= 360, `expected <= 360, got ${totalWatched}`);
   assert.equal(totalWatched, 355);
+});
+
+test("несвязанные фильмы одного года с одинаковыми позициями записываются отдельно", () => {
+  const year = 2051;
+  const start = Date.UTC(year, 1, 1);
+  const uid = "u_951";
+  const first = "95101|Different.Movie.Alpha.2025.1080p.mkv";
+  const second = "95102|Unrelated.Movie.Beta.2025.2160p.mkv";
+  for (const sec of [0, 60]) {
+    const at = start + sec * 1000;
+    sync.apply(uid, { watch: [
+      { key: first, pos: (10 + sec) * 1000, len: 5_400_000, at },
+      { key: second, pos: (10 + sec) * 1000, len: 7_200_000, at: at + 250 }
+    ] }, at + 250, { dev: "desktop-qt" });
+  }
+  stats.flushStatsSync();
+  assert.deepEqual(events(year).filter(e => e.uid === uid).map(e => [e.fileKey, e.watchedSec]),
+    [[first, 60], [second, 60]]);
+});
+
+test("разные файлы сериала без номеров серий сохраняют независимые сессии", () => {
+  const year = 2051;
+  const start = Date.UTC(year, 2, 1);
+  const uid = "u_952";
+  const cid = "s:unknown_episode_regression:default";
+  const pilot = "95201|Pilot.mkv";
+  const next = "95201|The Return.mkv";
+  for (const sec of [0, 60, 120]) {
+    tick(uid, pilot, start + sec * 1000, sec * 1000, { cid });
+    tick(uid, next, start + (sec + 10) * 1000, (300 + sec) * 1000, { cid });
+  }
+  stats.flushStatsSync();
+  assert.deepEqual(events(year).filter(e => e.uid === uid).map(e => [e.fileKey, e.e, e.watchedSec]),
+    [[pilot, null, 120], [next, null, 120]]);
+});
+
+test("смена устройства не использует последний прогресс другого устройства", () => {
+  const year = 2051;
+  const start = Date.UTC(year, 3, 1);
+  const cid = "s:device_switch_regression:default";
+  const first = "95301|Show.S01E02.1080p.mkv";
+  const second = "95302|Show.S01E02.2160p.mkv";
+  for (const [uid, nextKey] of [["u_953", second], ["u_954", first]]) {
+    for (const [seconds, key, dev] of [[0, first, "android"], [60, first, "android"],
+      [90, nextKey, "desktop-qt"], [120, nextKey, "desktop-qt"]]) {
+      const at = start + seconds * 1000;
+      sync.apply(uid, { watch: [{ key, pos: seconds * 1000, len: 2_400_000, at, cid }] }, at, { dev });
+    }
+  }
+  stats.flushStatsSync();
+  for (const uid of ["u_953", "u_954"]) {
+    assert.deepEqual(events(year).filter(e => e.uid === uid).map(e => [e.dev, e.watchedSec]),
+      [["android", 60], ["desktop-qt", 30]]);
+  }
+});
+
+test("завершение сохраняет фактический просмотр на 2× и прежнюю позицию для синхронизации", () => {
+  const year = 2051;
+  const start = Date.UTC(year, 4, 1);
+  const key = "95501|Film.2025.mkv";
+  const len = 1_802_000;
+  for (const [uid, modern] of [["u_955", true], ["u_956", false]]) {
+    for (const [seconds, actual] of [[0, 1750], [10, 1770], [20, 1790], [26, 1802]]) {
+      const at = start + seconds * 1000;
+      const pos = seconds >= 20 ? len : actual * 1000;
+      sync.apply(uid, { watch: [{ key, pos, len, at, ...(modern ? { playbackPos: actual * 1000 } : {}) }] },
+        at, { dev: "desktop-qt" });
+      assert.equal(sync.changesSince(uid).watch[0].pos, pos);
+    }
+  }
+  stats.flushStatsSync();
+  const watches = events(year);
+  assert.equal(watches.find(e => e.uid === "u_955").watchedSec, 52);
+  assert.equal(watches.find(e => e.uid === "u_956").watchedSec, 43);
+});
+
+test("год в имени файла не скрывает номер эпизода известного сериала", () => {
+  const { watchIdentity } = require("../src/services/watch-titles");
+  const file = "01.Pilot.2025.1080p.mkv";
+  const id = watchIdentity("95701|" + file, "s:dated_episode_regression:default");
+  assert.deepEqual([id.kind, id.s, id.e], ["tv", null, 1]);
+  assert.equal(watchIdentity("95702|" + file, "m:dated_movie_regression:default").e, null);
+});
+
+test("отчёт сохраняет плотный просмотр внутри длинной сессии с паузами", () => {
+  const tid = "tmdb:movie:95801";
+  const long = watch(tid, T, 30, { endTs: T + 600_000, fileKey: "95801|Film.mkv",
+    dev: "android", audio: "dub", qual: "1080p", durSec: 1200, tz: "Europe/Moscow" });
+  const dense = watch(tid, T + 100_000, 400, { fileKey: "95802|Film.mkv",
+    dev: "desktop-qt", audio: "original", qual: "4k", sub: "ru", durSec: 1200, maxPosSec: 1190, tz: "Europe/Moscow" });
+  const result = recap.aggregate([long, dense], U, 2027);
+  assert.equal(result.totalWatchedSec, 410);
+  assert.equal(result.titles[0].watchedSec, 410);
+  assert.equal(result.titles[0].completedUnits, 0);
+  assert.deepEqual(result.devices.map(e => [e.key, e.watchedSec]), [["desktop-qt", 400], ["android", 10]]);
+  assert.deepEqual(result.audio.map(e => [e.key, e.watchedSec]), [["original", 400], ["dub", 10]]);
+  assert.equal(result.subtitleShare, 400 / 410);
 });

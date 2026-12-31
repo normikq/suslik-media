@@ -103,6 +103,25 @@ private slots:
         QCOMPARE(srv.requests.size(), 0);
     }
 
+    void playbackPositionAndMirrorSurviveFirstSend() {
+        const auto actualKey = S("71|film.mkv");
+        const auto mirroredKey = S("72|film.mkv");
+        FakeServer srv;
+        ApiClient api(srv.base());
+        CloudSync sync(api);
+        sync.noteWatch(actualKey, 100'000, 100'000, 200, std::nullopt, 90'000);
+        sync.noteWatch(mirroredKey, 80'000, 80'000, 190, std::nullopt, std::nullopt, true);
+        sync.setUserId(S("u_778"));
+        QTRY_COMPARE(srv.requests.size(), 1);
+        const auto watch = QJsonDocument::fromJson(srv.requests.first().body).object().value(S("watch")).toArray();
+        QCOMPARE(watch.size(), 2);
+        QCOMPARE(watch[0].toObject().value(S("key")).toString(), actualKey);
+        QCOMPARE(watch[0].toObject().value(S("pos")).toInteger(), 100'000);
+        QCOMPARE(watch[0].toObject().value(S("playbackPos")).toInteger(), 90'000);
+        QCOMPARE(watch[1].toObject().value(S("key")).toString(), mirroredKey);
+        QVERIFY(watch[1].toObject().value(S("mirrored")).toBool());
+    }
+
     void watchAnchorKicksAgainAfterAnActiveRequest() {
         FakeServer srv;
         srv.respond = [&srv](const FakeServer::Request &) {

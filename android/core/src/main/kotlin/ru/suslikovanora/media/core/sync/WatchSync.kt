@@ -10,7 +10,15 @@ import org.json.JSONObject
  */
 
 /** Прогресс файла: ключ "magnetId|path" ([ru.suslikovanora.media.core.watchKey]), как в "watch" приложений. */
-data class WatchEntry(val key: String, val pos: Long, val len: Long, val at: Long, val cid: String? = null)
+data class WatchEntry(
+    val key: String,
+    val pos: Long,
+    val len: Long,
+    val at: Long,
+    val cid: String? = null,
+    val playbackPos: Long? = null,
+    val mirrored: Boolean = false
+)
 
 /**
  * Выбор дорожек фильма или сериала: ключ [filmKey] ("m<magnetId>") или [ANY] (последний выбор вообще).
@@ -141,6 +149,8 @@ class WatchSync(private val store: SyncStore) {
                 w.forEach {
                     val obj = JSONObject().put("key", it.key).put("pos", it.pos).put("len", it.len).put("at", it.at)
                     if (it.cid != null) obj.put("cid", it.cid)
+                    if (it.playbackPos != null) obj.put("playbackPos", it.playbackPos)
+                    if (it.mirrored) obj.put("mirrored", true)
                     put(obj)
                 }
             })

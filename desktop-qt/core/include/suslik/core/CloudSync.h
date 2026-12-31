@@ -46,8 +46,9 @@ public:
     std::optional<QString> userId() const { return m_user; }
     Store &accountStore(const QString &name) const { return m_store.accountStore(name); }
 
-    /// Плеер сохранил прогресс (уже записан в "watch").
-    void noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid = std::nullopt);
+    /// Сохранить прогресс в "watch" и поставить в очередь синхронизации.
+    void noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid = std::nullopt,
+                   std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false);
     /// Начальная позиция для истории, без изменения сохранённого прогресса.
     bool resetLocalWatch(const QString &key, qint64 requestedAt);
     void noteWatchAnchor(const WatchEntry &entry);

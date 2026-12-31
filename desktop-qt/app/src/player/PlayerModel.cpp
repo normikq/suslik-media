@@ -2099,10 +2099,8 @@ void PlayerModel::syncWatchAnchor(qint64 t) {
     if (!m_lib || key.isEmpty()) return;
     const auto cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
     const qint64 len = m_lengthFresh ? m_length : 0;
-    const qint64 at = now();
-    m_lib->sync().noteWatchAnchor({key, t, len, at, cid});
-    if (canMirrorWatch(key))
-        m_lib->sync().noteWatchAnchor({m_activeVariantKey, t, len, at, cid});
+    const QString &playingKey = canMirrorWatch(key) ? m_activeVariantKey : key;
+    m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t});
 }
 
 void PlayerModel::observeRatePlayback(qint64 position, qint64 at, bool playing) {
@@ -2141,13 +2139,15 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     const bool done = len > 0 && t > len - 15000;
     const qint64 at = now();
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
-    m_lib->noteWatch(key, done ? len : t, len, cid, at);
+    const bool mirror = canMirrorWatch(key);
+    const QString &playingKey = mirror ? m_activeVariantKey : key;
+    m_lib->noteWatch(playingKey, done ? len : t, len, cid, at, done ? std::min(t, len) : t);
     if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != key) {
-        if (canMirrorWatch(key)) {
-            const auto existing = m_lib->watchInfo(m_activeVariantKey);
-            const qint64 mirrorLen = (existing && existing->len > 0) ? existing->len : len;
-            const qint64 mirrorPos = done ? (mirrorLen > 0 ? mirrorLen : len) : (mirrorLen > 0 ? std::min(t, mirrorLen) : t);
-            m_lib->noteWatch(m_activeVariantKey, mirrorPos, mirrorLen, cid, at);
+        if (mirror) {
+            const auto existing = m_lib->watchInfo(key);
+            const qint64 mirrorLen = existing && existing->len > 0 ? existing->len : len;
+            const qint64 mirrorPos = mirrorLen > 0 ? (done ? mirrorLen : std::min(t, mirrorLen)) : t;
+            m_lib->noteWatch(key, mirrorPos, mirrorLen, cid, at, std::nullopt, true);
         }
         if (m_queue.size() > 1) {
             const qint64 activeMag = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();
@@ -2161,15 +2161,13 @@ qint64 PlayerModel::savedPos(int i) const {
     if (!m_lib) return 0;
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
     const QString key = watchKey(i);
-    if (!key.isEmpty()) {
-        const auto w = m_lib->watchInfoWithFallback(key, cid);
-        if (w) return w->watched() ? 0 : w->pos;
-    }
+    auto progress = key.isEmpty() ? std::nullopt : m_lib->watchInfoWithFallback(key, cid);
     if (i == m_index && !m_activeVariantKey.isEmpty() && m_activeVariantKey != key) {
-        const auto w = m_lib->watchInfoWithFallback(m_activeVariantKey, cid);
-        if (w) return w->watched() ? 0 : w->pos;
+        const auto variant = m_lib->watchInfo(m_activeVariantKey);
+        if (variant && (!progress || (canMirrorWatch(key) && variant->at >= progress->at))) progress = variant;
+        if (!progress) progress = m_lib->watchInfoWithFallback(m_activeVariantKey, cid);
     }
-    return 0;
+    return progress && !progress->watched() ? progress->pos : 0;
 }
 
 QString PlayerModel::titleKey() const {

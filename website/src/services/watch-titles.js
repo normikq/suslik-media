@@ -76,10 +76,10 @@ function looksLikeNumberedMovie(filePath) {
   return LEADING_NUM_MOVIE_TITLE.test(base);
 }
 
-function episodeOf(path) {
+function episodeOf(path, knownSeries = false) {
   const parsed = parseMediaName(path);
   if (parsed.episode !== null && parsed.season !== null) return { season: parsed.season, episode: parsed.episode };
-  if (!looksLikeNumberedMovie(path)) {
+  if (knownSeries || !looksLikeNumberedMovie(path)) {
     const ep = require("./custom-audio").videoEpisode(path);
     if (ep) return ep;
   }
@@ -90,8 +90,8 @@ function episodeOf(path) {
   return { season: season ? Number(season[1]) : null, episode: Number(number[1]) };
 }
 
-function releaseEpisode(path, ai) {
-  const episode = episodeOf(path);
+function releaseEpisode(path, ai, knownSeries = ai?.status === "accepted" && ai.kind === "series") {
+  const episode = episodeOf(path, knownSeries);
   return episode && { ...episode, season: episode.season ?? (ai?.status === "accepted" ? ai.season : null) ?? null };
 }
 
@@ -174,11 +174,13 @@ function watchIdentity(fileKey, cid) {
   const magnet = watchMagnet(magnetId);
   const result = require("./aititle").resultFor(magnetId);
   const ai = result?.status === "accepted" ? result : null;
-  const episode = releaseEpisode(path, ai);
   const collection = collectionOf(magnet, ai);
   const releaseCid = releaseCanonicalId(magnetId, cid) || ai?.canonical_id;
+  const linkedKind = kindOf(resolveTid("magnet:" + magnetId))
+    || (releaseCid ? kindOf(resolveTid("cid:" + releaseCid)) : null);
+  const episode = releaseEpisode(path, ai, ai?.kind === "series" || linkedKind === "tv");
   const kind = collection || ai?.kind === "movie" ? "movie"
-    : ai?.kind === "series" || episode ? "tv" : kindOf(resolveTid("magnet:" + magnetId)) || "movie";
+    : ai?.kind === "series" || episode ? "tv" : linkedKind || "movie";
   const file = basename(path);
   const episodeName = episode ? file.replace(/[ ._-]+(?:S[0-9]+E[0-9]+|[0-9]+x[0-9]+|E[0-9]+)[ ._-].*$/i, "") : file;
   const name = collection ? file : magnet?.name || episodeName;

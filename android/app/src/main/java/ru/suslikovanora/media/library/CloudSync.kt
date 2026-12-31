@@ -70,7 +70,16 @@ object CloudSync {
         val p = (v as? String)?.split('|') ?: return null
         if (p.size < 3) return null
         val cid = p.getOrNull(3)?.ifEmpty { null }
-        return WatchEntry(key, p[0].toLongOrNull() ?: return null, p[1].toLongOrNull() ?: 0L, p[2].toLongOrNull() ?: 0L, cid)
+        val playback = p.getOrNull(4)
+        return WatchEntry(key, p[0].toLongOrNull() ?: return null, p[1].toLongOrNull() ?: 0L, p[2].toLongOrNull() ?: 0L,
+            cid, playback?.toLongOrNull(), mirrored = playback == "mirror")
+    }
+
+    internal fun encodeWatch(entry: WatchEntry): String = buildString {
+        append("${entry.pos}|${entry.len}|${entry.at}")
+        if (entry.cid != null || entry.playbackPos != null || entry.mirrored) append("|").append(entry.cid.orEmpty())
+        if (entry.mirrored) append("|mirror")
+        else entry.playbackPos?.let { append("|").append(it) }
     }
 
     private val filmKeyRe = Regex("""m\d+""")
@@ -79,8 +88,7 @@ object CloudSync {
         override fun watch(key: String) = parseWatch(key, watch.getString(key, null))
         override fun putWatch(e: WatchEntry) {
             val existingCid = e.cid ?: parseWatch(e.key, watch.getString(e.key, null))?.cid
-            val suffix = if (!existingCid.isNullOrEmpty()) "|$existingCid" else ""
-            watch.edit().putString(e.key, "${e.pos}|${e.len}|${e.at}$suffix").apply()
+            watch.edit().putString(e.key, encodeWatch(e.copy(cid = existingCid))).apply()
             // Плеер продолжает по "positions" (PlayerWatchProgress): досмотренное и первые секунды — с начала
             val done = e.len > 0 && e.pos > e.len - 15_000L
             val resume = positions
@@ -148,16 +156,16 @@ object CloudSync {
     }
 
     /** Плеер сохранил прогресс (уже записан в "watch"). */
-    fun noteWatch(key: String, pos: Long, len: Long, at: Long, cid: String? = null) {
+    internal fun noteWatch(entries: List<WatchEntry>) {
         synchronized(watchAnchors) {
-            if (started && WatchSync.eligible(userId)) sync.noteWatch(WatchEntry(key, pos, len, at, cid))
+            if (started && WatchSync.eligible(userId)) entries.forEach(sync::noteWatch)
         }
     }
 
     internal fun noteWatchAnchor(key: String, pos: Long, len: Long, cid: String?) {
         synchronized(watchAnchors) {
             if (!started || !WatchSync.eligible(userId)) return
-            watchAnchors[key] = WatchEntry(key, pos, len, System.currentTimeMillis(), cid)
+            watchAnchors[key] = WatchEntry(key, pos, len, System.currentTimeMillis(), cid, playbackPos = pos)
         }
         kick()
     }
@@ -231,7 +239,7 @@ object CloudSync {
                             sent.body.put("watchAnchors", JSONArray().apply {
                                 anchors.forEach { entry ->
                                     put(JSONObject().put("key", entry.key).put("pos", entry.pos).put("len", entry.len)
-                                        .put("at", entry.at).put("cid", entry.cid))
+                                        .put("at", entry.at).put("cid", entry.cid).put("playbackPos", entry.playbackPos))
                                 }
                             })
                         }

@@ -18,6 +18,9 @@ struct WatchEntry {
     qint64 len = 0;
     qint64 at = 0;
     std::optional<QString> cid = std::nullopt;
+    // Stats use the measured position, while pos may already mark completion.
+    std::optional<qint64> playbackPos = std::nullopt;
+    bool mirrored = false;
     bool operator==(const WatchEntry &) const = default;
 };
 
