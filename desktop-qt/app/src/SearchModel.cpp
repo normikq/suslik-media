@@ -112,7 +112,7 @@ QList<int> SearchModel::computePageRange(int current, int total) {
 QVariantList SearchModel::providers() const {
     QVariantList out;
     for (const auto &p : m_providers) {
-        QString text = p.ok ? S("✓ %1 · %2").arg(p.name).arg(p.count) : S("✕ ") + p.name;
+        QString text = p.ok ? S("%1 · %2").arg(p.name).arg(p.count) : p.name;
         if (!p.ok && !p.error.trimmed().isEmpty()) text += S(": ") + p.error.left(60);
         out << QVariantMap{{S("text"), text}, {S("ok"), p.ok}};
     }
