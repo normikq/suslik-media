@@ -114,6 +114,17 @@ function openSse(port, pathOrHeaders = "/api/library/events", headersArg = {}) {
   });
 }
 
+async function pollActivityRoom(port, path, headers) {
+  const res = await new Promise((resolve, reject) => {
+    http.get({ host: "127.0.0.1", port, path, headers }, resolve).on("error", reject);
+  });
+  let body = "";
+  res.setEncoding("utf8");
+  for await (const chunk of res) body += chunk;
+  assert.equal(res.statusCode, 200);
+  return JSON.parse(body);
+}
+
 describe("library change notifications", () => {
   it("notifies listeners with incremented revision on libraryChanged and noteMagnetReady", async () => {
     const seen = [];
@@ -232,9 +243,8 @@ describe("Activity SSE and polling library revision sync", () => {
     assert.equal(initEvent.library_rev, getLibraryRevision());
 
     // Polling endpoint returns matching library_rev (use a separate user so SSE watcher state is isolated)
-    const poll1 = await fetch(`http://127.0.0.1:${port}/api/activity/rooms/${room.id}?invite=1`, { headers: pollHeaders });
-    assert.equal(poll1.status, 200);
-    const poll1Json = await poll1.json();
+    const pollPath = `/api/activity/rooms/${room.id}?invite=1`;
+    const poll1Json = await pollActivityRoom(port, pollPath, pollHeaders);
     assert.equal(poll1Json.library_rev, initEvent.library_rev);
 
     // libraryChanged delivers event to Activity SSE and increments polling library_rev
@@ -245,9 +255,7 @@ describe("Activity SSE and polling library revision sync", () => {
     const libEvent = await sse.waitForEvent(e => e.event === "library_changed");
     assert.deepEqual(libEvent, { event: "library_changed", rev: expectedRev });
 
-    const poll2 = await fetch(`http://127.0.0.1:${port}/api/activity/rooms/${room.id}?invite=1`, { headers: pollHeaders });
-    assert.equal(poll2.status, 200);
-    const poll2Json = await poll2.json();
+    const poll2Json = await pollActivityRoom(port, pollPath, pollHeaders);
     assert.equal(poll2Json.library_rev, expectedRev);
 
     // Revoking access closes the stream on the next libraryChanged without sending data or leaking watcher

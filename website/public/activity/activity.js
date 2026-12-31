@@ -475,6 +475,7 @@
 
   // ---- медиатека ----
   var libraryInflight = 0, libraryRefreshQueued = false;
+  var libraryAppliedRev = 0, libraryRetryTimer = 0;
   function syncOpenSheet() {
     if (pendingSheet && pendingSheet.it && pendingSheet.it.m && !S.byId[pendingSheet.it.m.id]) {
       cancelSheetLoad();
@@ -525,24 +526,27 @@
       renderAfterLibraryRefresh(hadSheet);
     }, function () {});
   }
-  function noteLibraryRev(rev, shouldRefresh) {
+  function noteLibraryRev(rev, fromInit) {
     if (typeof rev !== 'number' || !Number.isFinite(rev) || rev <= 0) return;
-    if (!shouldRefresh) {
-      if (S.libraryRev === 0) {
-        S.libraryRev = rev;
-      } else if (rev !== S.libraryRev) {
-        S.libraryRev = rev;
-        refreshLibraryQueued();
-      }
-      return;
-    }
-    if (rev > S.libraryRev) {
-      S.libraryRev = rev;
-      refreshLibraryQueued();
-    }
+    if (!fromInit && rev < S.libraryRev) return;
+    if (rev === S.libraryRev && (rev === libraryAppliedRev || libraryInflight > 0)) return;
+    S.libraryRev = rev;
+    refreshLibraryQueued();
   }
   function loadLibrary() {
+    // Учитываем ревизию, известную до запроса. Изменения во время запроса требуют повторной загрузки.
+    var requestedRev = S.libraryRev;
+    clearTimeout(libraryRetryTimer); libraryRetryTimer = 0;
     libraryInflight++;
+    function finish() {
+      libraryInflight--;
+      flushQueuedLibraryRefresh();
+      if (libraryInflight > 0 || !S.room || !S.token || S.libraryRev === libraryAppliedRev) return;
+      libraryRetryTimer = setTimeout(function () {
+        libraryRetryTimer = 0;
+        refreshLibraryQueued();
+      }, 10000);
+    }
     return api('api/library').then(function (j) {
       var parsed = model.parseLibrary(j);
       var vo = {}, legacyDl = [];
@@ -573,14 +577,8 @@
       syncSearchNotes();
       classifyLibrary();
       downloads.onLibraryUpdated();
-    }).then(function () {
-      libraryInflight--;
-      flushQueuedLibraryRefresh();
-    }, function (err) {
-      libraryInflight--;
-      flushQueuedLibraryRefresh();
-      throw err;
-    });
+      if (!j.stale && requestedRev === S.libraryRev) libraryAppliedRev = requestedRev;
+    }).finally(finish);
   }
   function versionsById(groups) {
     var byId = {};
@@ -1261,7 +1259,7 @@
       if (S.room && S.room.id === id) {
         noteServerTime(r.server_time);
         setRoom(r.room);
-        noteLibraryRev(r.library_rev, true);
+        noteLibraryRev(r.library_rev, false);
       }
     }, function (e) {
       if (e.status === 404 && S.room && S.room.id === id) roomClosed();
@@ -1293,6 +1291,7 @@
     downloads.stop();
     S.room = null;
     S.libraryRev = 0;
+    libraryAppliedRev = 0;
     S.roomVoice = false;
     S.soundOpen = false;
     voice.clear();
@@ -1326,10 +1325,10 @@
       case 'init':
         noteServerTime(msg.server_time);
         setRoom(msg.room);
-        noteLibraryRev(msg.library_rev, false);
+        noteLibraryRev(msg.library_rev, true);
         break;
       case 'library_changed':
-        noteLibraryRev(msg.rev, true);
+        noteLibraryRev(msg.rev, false);
         break;
       case 'state_changed': if (msg.data) { noteServerTime(msg.data.state && msg.data.state.server_time); setRoom(msg.data); } break;
       case 'member_joined':
@@ -3451,6 +3450,7 @@
   function stopRoomTimers() {
     clearInterval(tickTimer); tickTimer = 0;
     clearInterval(libraryPollTimer); libraryPollTimer = 0;
+    clearTimeout(libraryRetryTimer); libraryRetryTimer = 0;
     clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
     clearTimeout(streamRetryTimer); streamRetryTimer = 0;
     clearTimeout(memberRefresh); memberRefresh = 0;
@@ -3462,6 +3462,7 @@
   function activateRoom(r, linked) {
     S.closed = false;
     S.linkedRoom = linked;
+    S.libraryRev = r.library_rev || 0;
     S.roomVoice = !!D.info.channelId && (!linked || D.info.channelId === r.channel_id);
     noteServerTime(r.server_time);
     if (r.me) S.me = r.me;

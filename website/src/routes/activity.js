@@ -221,7 +221,12 @@ router.post("/api/activity/room", requireLogin, roomLimiter, async (req, res) =>
   }
   const room = rooms.getOrCreateChannelRoom(channelId, req.user);
   if (!room) return res.status(400).json({ error: "Activity открыта не в голосовом канале." });
-  res.json({ ok: true, room: rooms.getRoomPublicData(room), me: { id: req.user.id, name: req.user.name, avatar: req.user.avatar } });
+  res.json({
+    ok: true,
+    room: rooms.getRoomPublicData(room),
+    library_rev: getLibraryRevision(),
+    me: { id: req.user.id, name: req.user.name, avatar: req.user.avatar }
+  });
 });
 
 // Карточка приглашает к пульту по коду комнаты. Обычный запуск проверяет голосовой канал.

@@ -586,7 +586,8 @@ test("сервер: страница Activity встраивается толь�
     const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
     const made = await fetch(`${base}/api/activity/room`, { method: "POST", headers: auth, body: JSON.stringify({ channel_id: "888888888888888888" }) });
     assert.equal(made.status, 200);
-    const { room } = await made.json();
+    const { room, library_rev } = await made.json();
+    assert.equal(library_rev, require("../src/services/library").getLibraryRevision());
     assert.match(room.id, /^\d{6}$/);
     assert.equal(room.host_id, bob.id);
 
@@ -1865,7 +1866,7 @@ test("Activity: вкладка «Мои загрузки» отображает 
   assert.equal(appEl.querySelectorAll(".dl-card").length, 1);
 });
 
-test("Activity: автообновление медиатеки через library_rev (склейка, переподключение, polling, фокус поиска, S.sheet)", async t => {
+async function setupActivityLibrary(t) {
   const timers = new Set();
   const intervals = new Set();
   let appRenders = 0;
@@ -2027,8 +2028,10 @@ test("Activity: автообновление медиатеки через libra
   let activeLibrary = 0;
   let maxConcurrentLibrary = 0;
   let holdLibrary = null;
+  let libraryError = false;
   let serverRev = 5;
   let pushSse = null;
+  let endSse = null;
 
   const fakeFetch = async url => {
     const u = String(url);
@@ -2047,7 +2050,11 @@ test("Activity: автообновление медиатеки через libra
             return {
               read() {
                 return new Promise(resolve => {
-                  pushSse = obj => resolve({ done: false, value: new TextEncoder().encode(`data:${JSON.stringify(obj)}\n\n`) });
+                  endSse = () => resolve({ done: true });
+                  pushSse = (...events) => resolve({
+                    done: false,
+                    value: new TextEncoder().encode(events.map(obj => `data:${JSON.stringify(obj)}\n\n`).join(""))
+                  });
                 });
               }
             };
@@ -2062,6 +2069,7 @@ test("Activity: автообновление медиатеки через libra
       maxConcurrentLibrary = Math.max(maxConcurrentLibrary, activeLibrary);
       if (holdLibrary) await holdLibrary();
       activeLibrary--;
+      if (libraryError) return { ok: false, status: 502, json: async () => ({}) };
       return { ok: true, status: 200, json: async () => ({ magnets }) };
     }
     if (u.startsWith("api/downloads")) return { ok: true, status: 200, json: async () => ({ downloads: [] }) };
@@ -2118,44 +2126,62 @@ test("Activity: автообновление медиатеки через libra
   assert.ok(pushSse, "SSE поток должен открыться");
   assert.equal(libraryCalls, 1, "первая загрузка медиатеки при запуске");
 
-  // 1. Первый init запоминает library_rev без лишнего GET /api/library
+  return {
+    appEl, doc, roomData,
+    pushSse: (...events) => pushSse(...events),
+    endSse: () => endSse(),
+    get appRenders() { return appRenders; },
+    get libraryCalls() { return libraryCalls; },
+    get maxConcurrentLibrary() { return maxConcurrentLibrary; },
+    get magnets() { return magnets; },
+    set magnets(next) { magnets = next; },
+    set holdLibrary(hold) { holdLibrary = hold; },
+    set serverRev(rev) { serverRev = rev; },
+    set libraryError(failed) { libraryError = failed; }
+  };
+}
+
+test("Activity: автообновление медиатеки через library_rev (склейка, переподключение, polling, фокус поиска, S.sheet)", async t => {
+  const activity = await setupActivityLibrary(t);
+  const { appEl, doc, roomData, pushSse } = activity;
+
+  // 1. Первый init с ревизией ответа открытия комнаты не повторяет GET /api/library
   pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 5 });
   await new Promise(r => setTimeout(r, 20));
-  assert.equal(libraryCalls, 1, "первый init не должен вызывать повторный GET /api/library");
+  assert.equal(activity.libraryCalls, 1, "первый init не должен вызывать повторный GET /api/library");
 
   // 2. Повторный init с той же library_rev не вызывает лишний GET /api/library
   pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 5 });
   await new Promise(r => setTimeout(r, 20));
-  assert.equal(libraryCalls, 1, "повторный init с той же ревизией не дёргает /api/library");
+  assert.equal(activity.libraryCalls, 1, "повторный init с той же ревизией не дёргает /api/library");
 
   // 3. Переподключение (init) с новой library_rev догоняет пропущенные изменения
-  magnets = [
-    ...magnets,
+  activity.magnets = [
+    ...activity.magnets,
     { id: 2, name: "Beta.2021.1080p.mkv", statusCode: 4, files: [{ path: "Beta.2021.mkv", size: 2_000_000_000 }] }
   ];
   pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 7 });
   await new Promise(r => setTimeout(r, 25));
-  assert.equal(libraryCalls, 2, "init с новой ревизией должен обновить медиатеку");
+  assert.equal(activity.libraryCalls, 2, "init с новой ревизией должен обновить медиатеку");
 
   // 4. Серия быстрых library_changed склеивается: без параллельных запросов, ровно 1 повтор после завершения текущего
   let releaseFirst;
-  holdLibrary = () => new Promise(resolve => { releaseFirst = () => { holdLibrary = null; resolve(); }; });
+  activity.holdLibrary = () => new Promise(resolve => { releaseFirst = () => { activity.holdLibrary = null; resolve(); }; });
   pushSse({ event: "library_changed", rev: 8 });
   await new Promise(r => setTimeout(r, 15));
-  assert.equal(libraryCalls, 3);
-  pushSse({ event: "library_changed", rev: 9 });
-  pushSse({ event: "library_changed", rev: 10 });
+  assert.equal(activity.libraryCalls, 3);
+  pushSse({ event: "library_changed", rev: 9 }, { event: "library_changed", rev: 10 });
   await new Promise(r => setTimeout(r, 15));
-  assert.equal(libraryCalls, 3, "параллельные GET /api/library не должны запускаться");
-  assert.equal(maxConcurrentLibrary, 1);
-  magnets = [
-    ...magnets,
+  assert.equal(activity.libraryCalls, 3, "параллельные GET /api/library не должны запускаться");
+  assert.equal(activity.maxConcurrentLibrary, 1);
+  activity.magnets = [
+    ...activity.magnets,
     { id: 3, name: "Gamma.2022.1080p.mkv", statusCode: 4, files: [{ path: "Gamma.2022.mkv", size: 2_000_000_000 }] }
   ];
   releaseFirst();
   await new Promise(r => setTimeout(r, 30));
-  assert.equal(libraryCalls, 4, "после завершения текущего должен выполниться ровно один повторный запрос");
-  assert.equal(maxConcurrentLibrary, 1);
+  assert.equal(activity.libraryCalls, 4, "после завершения текущего должен выполниться ровно один повторный запрос");
+  assert.equal(activity.maxConcurrentLibrary, 1);
 
   // 5. На вкладке Поиск обновление не сбрасывает DOM-элемент #q и фокус
   appEl.querySelector('[data-section="library"]').click();
@@ -2163,8 +2189,8 @@ test("Activity: автообновление медиатеки через libra
   assert.ok(qInput);
   qInput.focus();
   assert.equal(appEl.querySelectorAll(".tile").length, 3);
-  magnets = [
-    ...magnets,
+  activity.magnets = [
+    ...activity.magnets,
     { id: 4, name: "Delta.2023.1080p.mkv", statusCode: 4, files: [{ path: "Delta.2023.mkv", size: 2_000_000_000 }] }
   ];
   pushSse({ event: "library_changed", rev: 11 });
@@ -2176,11 +2202,11 @@ test("Activity: автообновление медиатеки через libra
   // 6. На вкладке «Мои загрузки» refreshLibraryQueued не вызывает лишний render()
   appEl.querySelector('[data-section="downloads"]').click();
   await new Promise(r => setTimeout(r, 20)); // дать завершиться первичному api/downloads
-  const rendersBeforeDlRefresh = appRenders;
+  const rendersBeforeDlRefresh = activity.appRenders;
   pushSse({ event: "library_changed", rev: 12 });
   await new Promise(r => setTimeout(r, 25));
-  assert.equal(libraryCalls, 6);
-  assert.equal(appRenders, rendersBeforeDlRefresh, "на вкладке Загрузки лишний render() не вызывается");
+  assert.equal(activity.libraryCalls, 6);
+  assert.equal(activity.appRenders, rendersBeforeDlRefresh, "на вкладке Загрузки лишний render() не вызывается");
 
   // 7. Открытая карточка фильма (S.sheet) обновляется при изменении и закрывается при удалении / очистке библиотеки
   appEl.querySelector('[data-section="library"]').click();
@@ -2189,29 +2215,68 @@ test("Activity: автообновление медиатеки через libra
   firstTileOpen.click();
   await new Promise(r => setTimeout(r, 25));
   assert.ok(appEl.querySelector(".sheet"), "карточка фильма должна открыться");
-  magnets = [
-    { ...magnets[0], aiTitle: { status: "accepted", base: "Alpha Updated", year: 2020 } },
-    ...magnets.slice(1)
+  activity.magnets = [
+    { ...activity.magnets[0], aiTitle: { status: "accepted", base: "Alpha Updated", year: 2020 } },
+    ...activity.magnets.slice(1)
   ];
   pushSse({ event: "library_changed", rev: 13 });
   await new Promise(r => setTimeout(r, 25));
   assert.ok(appEl.querySelector(".sheet"), "обновлённая раздача оставляет S.sheet открытой");
   assert.match(appEl.querySelector(".sheet").fullText(), /Alpha Updated/, "S.sheet подхватывает обновлённый объект из S.byId");
 
-  magnets = [];
+  activity.magnets = [];
   pushSse({ event: "library_changed", rev: 14 });
   await new Promise(r => setTimeout(r, 25));
   assert.equal(appEl.querySelector(".sheet"), null, "удалённая раздача должна закрыть S.sheet");
   assert.equal(appEl.querySelectorAll(".tile").length, 0, "пустой список отображается без ошибок");
 
   // 8. Polling fallback: рост library_rev в GET /api/activity/rooms/:id запускает обновление медиатеки
-  serverRev = 20;
-  magnets = [
+  activity.serverRev = 20;
+  activity.magnets = [
     { id: 10, name: "Restored.2024.1080p.mkv", statusCode: 4, files: [{ path: "Restored.2024.mkv", size: 2_000_000_000 }] }
   ];
-  const callsBeforePoll = libraryCalls;
+  const callsBeforePoll = activity.libraryCalls;
   pushSse({ event: "member_joined", data: {} });
   await new Promise(r => setTimeout(r, 360));
-  assert.equal(libraryCalls, callsBeforePoll + 1, "новая library_rev из GET /api/activity/rooms/:id должна обновить медиатеку");
+  assert.equal(activity.libraryCalls, callsBeforePoll + 1, "новая library_rev из GET /api/activity/rooms/:id должна обновить медиатеку");
   assert.equal(appEl.querySelectorAll(".tile").length, 1, "восстановленный фильм появился в каталоге");
+});
+
+test("Activity: первый SSE init обновляет снимок, если медиатека изменилась после загрузки", async t => {
+  const activity = await setupActivityLibrary(t);
+  activity.appEl.querySelector('[data-section="library"]').click();
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 1);
+
+  activity.serverRev = 6;
+  activity.magnets = [
+    ...activity.magnets,
+    { id: 2, name: "Beta.2021.1080p.mkv", statusCode: 4, files: [{ path: "Beta.2021.mkv", size: 2_000_000_000 }] }
+  ];
+  activity.pushSse({ event: "init", room: activity.roomData, library_rev: 6 });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(activity.libraryCalls, 2);
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 2);
+});
+
+test("Activity: опрос комнаты повторяет загрузку той же ревизии после HTTP 502", async t => {
+  const activity = await setupActivityLibrary(t);
+  activity.appEl.querySelector('[data-section="library"]').click();
+  activity.pushSse({ event: "init", room: activity.roomData, library_rev: 5 });
+  await new Promise(resolve => setImmediate(resolve));
+
+  activity.serverRev = 6;
+  activity.libraryError = true;
+  activity.magnets = [];
+  activity.pushSse({ event: "library_changed", rev: 6 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(activity.libraryCalls, 2);
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 1);
+
+  activity.libraryError = false;
+  activity.endSse();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(activity.libraryCalls, 3);
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 0);
 });
