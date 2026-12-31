@@ -1732,10 +1732,9 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     // 2. Поиск по canonicalId (cid), включая прогресс с других устройств
     if (effCid && !effCid->isEmpty()) {
         const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
-        const QString cidSuffix = QLatin1Char('|') + *effCid;
         const QHash<QString, QString> all = m_sync.accountStore(S("watch")).all();
         for (auto it = all.cbegin(); it != all.cend(); ++it) {
-            if (it.key() == key || !it.value().endsWith(cidSuffix)) continue;
+            if (it.key() == key) continue;
             // Соседний файл в раздаче — другая серия или часть сборника.
             if (!sameMagPrefix.isEmpty() && it.key().startsWith(sameMagPrefix)) continue;
             const QStringList p = it.value().split(QLatin1Char('|'));

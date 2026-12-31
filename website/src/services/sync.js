@@ -153,7 +153,8 @@ function apply(owner, body, now = Date.now(), meta) {
   const events = [
     ...watchAnchors.map(it => ({ it, anchor: true })),
     ...watch.map(it => ({ it, anchor: false }))
-  ].sort((a, b) => (num(a.it?.at) ?? 0) - (num(b.it?.at) ?? 0));
+  ].sort((a, b) => (num(a.it?.at) ?? 0) - (num(b.it?.at) ?? 0)
+    || Number(a.it?.mirrored === true) - Number(b.it?.mirrored === true));
   d.ci = null;
   for (const { it, anchor } of events) {
     const key = typeof it?.key === "string" ? it.key : "";
@@ -173,7 +174,8 @@ function apply(owner, body, now = Date.now(), meta) {
       if (playbackPos !== null && playbackPos <= pos) next.playbackPos = playbackPos;
     }
     if (it.mirrored === true) next.mirrored = true;
-    if (meta?.dev) next.dev = meta.dev;
+    const dev = stats.normalizeDevice(meta?.dev);
+    if (dev) next.dev = dev;
     const identity = watchIdentity(key, next.cid);
     if (anchor) next.anchor = true;
     else {
@@ -181,7 +183,7 @@ function apply(owner, body, now = Date.now(), meta) {
       d.w.set(key, next);
       d.ci = null;
     }
-    if (!next.mirrored) history.onWatchProgress(owner, key, old, next, identity);
+    history.onWatchProgress(owner, key, old, next, identity);
     if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid, s: identity.s, e: identity.e });
     if (anchor) continue;
     touch(d, "m" + m[1], now);
@@ -255,13 +257,13 @@ function getProgress(owner, fileKey, canonicalId = null) {
   const out = (k, e) => ({ key: k, pos: e.p, len: e.l, at: e.a, cid: e.cid || null });
   if (fileKey && d.w.has(fileKey)) return out(fileKey, d.w.get(fileKey));
   if (!canonicalId) return null;
-  const episode = fileKey ? roomFileEpisode(fileKey) : null;
+  const episode = fileKey ? roomFileEpisode(fileKey, canonicalId) : null;
   if (episode) {
     const season = episode.season ?? 1;
     let best;
     for (const [key, entry] of d.w) {
       if (entry.cid !== canonicalId || best?.at >= entry.a) continue;
-      const candidate = roomFileEpisode(key);
+      const candidate = roomFileEpisode(key, entry.cid);
       if (candidate?.episode === episode.episode && (candidate.season ?? 1) === season)
         best = out(key, entry);
     }
@@ -292,10 +294,13 @@ function resetWatch(owner, tid, fileKey, season, episode, at = Date.now(), cid =
     const sameFile = key === fileKey;
     if (!sameFile && roomFileTid({ key, canonical_id: value.cid }) !== tid) continue;
     if (!sameFile && episode != null) {
-      const unit = roomFileEpisode(key);
+      const unit = roomFileEpisode(key, value.cid, tid);
       if (unit?.episode !== episode || (unit.season ?? 1) !== (season ?? 1)) continue;
     }
     Object.assign(value, { p: 0, a: at, c: at, u: at, reset: true });
+    delete value.playbackPos;
+    delete value.mirrored;
+    delete value.dev;
     updated = true;
   }
   if (hasFile && !data.w.has(fileKey)) {

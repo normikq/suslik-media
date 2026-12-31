@@ -222,7 +222,7 @@ function watchActivity(room) {
   function movie(file) {
     if (!file) return null;
     const tid = roomFileTid(file);
-    const episode = roomFileEpisode(file.key);
+    const episode = roomFileEpisode(file.key, file.canonical_id);
     const viewers = [];
     if (tid) for (const user of visible) {
       const item = history.get(user.id, tid);
@@ -1414,8 +1414,8 @@ function sameSuggestion(a, b) {
   if (a.key === b.key) return true;
   if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
   if (a.ad_id === b.ad_id) return false;
-  const aEpisode = roomFileEpisode(a.key);
-  const bEpisode = roomFileEpisode(b.key);
+  const aEpisode = roomFileEpisode(a.key, a.canonical_id);
+  const bEpisode = roomFileEpisode(b.key, b.canonical_id);
   if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:") && roomFileTid(a) === roomFileTid(b);
   return !!aEpisode && !!bEpisode && (aEpisode.season ?? 1) === (bEpisode.season ?? 1) && aEpisode.episode === bEpisode.episode;
 }

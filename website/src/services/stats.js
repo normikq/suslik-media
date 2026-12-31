@@ -118,6 +118,10 @@ function deviceOf(req) {
   return null;
 }
 
+function normalizeDevice(dev) {
+  return DEVICES.has(dev) ? dev : null;
+}
+
 function requestMeta(req) {
   return { dev: deviceOf(req), tz: validateTz(req.get("X-Suslik-Tz")) };
 }
@@ -197,7 +201,8 @@ function sameEpisode(a, b) {
 
 function unitKeyFor(titleId, episode, fileKey) {
   if (episode.e != null) return titleId + "#S" + (episode.s ?? 1) + "E" + episode.e;
-  return kindOf(titleId) === "tv" ? titleId + "#file:" + fileKey : titleId;
+  // An unlinked torrent can contain several videos even when its inferred kind is movie.
+  return titleId.startsWith("magnet:") || kindOf(titleId) === "tv" ? titleId + "#file:" + fileKey : titleId;
 }
 
 function deviceKey(uid, dev, key) {
@@ -240,9 +245,9 @@ function saveSession(session) {
 
 function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
   const titleId = resolveTid(tid);
-  const knownMovie = episode.e == null && kindOf(titleId) === "movie";
-  const knownEpisode = episode.e != null;
   const unlinkedTitle = titleId.startsWith("magnet:");
+  const knownMovie = !unlinkedTitle && episode.e == null && kindOf(titleId) === "movie";
+  const knownEpisode = episode.e != null;
 
   // Android reuses the timestamp. Desktop can stamp the two copies separately.
   const tolerance = dev === "desktop-qt" ? VARIANT_TIMESTAMP_TOLERANCE_MS : 0;
@@ -250,6 +255,7 @@ function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
   for (const other of sessions.values()) {
     if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev
       || !sameEpisode(other, episode)
+      || (next.playbackPos != null && other.lastProgress.playbackPos != null)
       || Math.abs(other.prevAtMs - next.a) > tolerance
       || Math.abs(other.receivedAt - receivedAt) >= 900_000) continue;
 
@@ -283,15 +289,14 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const hasEpisode = Object.hasOwn(meta, "s") || Object.hasOwn(meta, "e");
   const episode = hasEpisode ? { s: meta.s ?? null, e: meta.e ?? null } : episodeOf(fileKey);
   const unitKey = unitKeyFor(titleId, episode, fileKey);
-  const dev = DEVICES.has(meta.dev) ? meta.dev : null;
+  const dev = normalizeDevice(meta.dev);
   const receivedAt = next.c ?? Date.now();
   const posSec = Math.floor((next.playbackPos ?? next.p) / 1000);
   const durSec = next.l > 0 ? Math.floor(next.l / 1000) : null;
   const key = deviceKey(uid, dev, fileKey);
   let session = sessions.get(key);
   if (session && next.a < session.prevAtMs) return;
-  const mirrored = next.mirrored || (next.playbackPos == null
-    && isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev));
+  const mirrored = next.mirrored || isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev);
   if (mirrored) {
     if (session && next.a > session.prevAtMs) {
       saveSession(session);
@@ -305,7 +310,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     sessions.set(key, {
       type: "watch", uid, fileKey, tid, ...episode,
       ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
-      lastProgress: { p: next.p, l: next.l },
+      lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
       watchedSec: 0, maxPosSec: posSec, durSec,
       ...trackMeta(tracks, fileKey, magnetId), dev, tz: normalizeTz(meta.tz)
     });
@@ -325,7 +330,8 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   }
   if (!session) {
     const unitState = lastUnitProgress.get(deviceKey(uid, dev, unitKey));
-    const validOld = old && !old.mirrored && (!old.dev || old.dev === dev) && old.a > cutoff
+    const oldDev = normalizeDevice(old?.dev);
+    const validOld = old && !old.mirrored && (oldDev === null || oldDev === dev) && old.a > cutoff
       && next.a > old.a && next.a - old.a <= 1800_000 ? old : null;
     const validUnit = unitState && unitState.prevAtMs > cutoff
       && receivedAt - unitState.receivedAt < 900_000 && next.a > unitState.prevAtMs && next.a - unitState.prevAtMs <= 1800_000
@@ -354,7 +360,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   }
   Object.assign(session, trackMeta(tracks, fileKey, magnetId), {
     prevAtMs: next.a, endTs: next.a, receivedAt,
-    lastProgress: { p: next.p, l: next.l },
+    lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
     durSec: durSec ?? session.durSec, dev,
     tz: normalizeTz(meta.tz)
   });
@@ -662,7 +668,7 @@ function health() {
 }
 
 module.exports = {
-  enabled, isOwner, canRecord, validateTz, requestMeta, rawTid, resolveTid, identify, linkAlias,
+  enabled, isOwner, canRecord, validateTz, requestMeta, normalizeDevice, rawTid, resolveTid, identify, linkAlias,
   upsertTitleFromTmdb, onWatchProgress, onAction, onPartySegment, onPartyPick, setRoomHooks,
   flushStatsSync, flushJournal, expireSessions, forgetUser, optOut, health, counters, titles,
   readEvents, eventFiles, eventTime, filesSignature, loadCutoffs, cutoffs,

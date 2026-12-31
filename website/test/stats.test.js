@@ -1559,3 +1559,103 @@ test("отчёт сохраняет плотный просмотр внутри
   assert.deepEqual(result.audio.map(e => [e.key, e.watchedSec]), [["original", 400], ["dub", 10]]);
   assert.equal(result.subtitleShare, 400 / 410);
 });
+
+test("несвязанный торрент с несколькими файлами без номеров сохраняет каждый просмотр", () => {
+  const year = 2052;
+  const start = Date.UTC(year, 1, 1);
+  const uid = "u_960";
+  const first = "96001|Pilot.mkv";
+  const second = "96001|The Return.mkv";
+  for (const sec of [0, 60, 120]) {
+    tick(uid, first, start + sec * 1000, sec * 1000);
+    tick(uid, second, start + (sec + 10) * 1000, (300 + sec) * 1000);
+  }
+  stats.flushStatsSync();
+  assert.deepEqual(events(year).filter(e => e.uid === uid).map(e => [e.fileKey, e.watchedSec]),
+    [[first, 120], [second, 120]]);
+});
+
+test("старая и новая записи одной серии дедуплицируются в обоих порядках", () => {
+  const year = 2052;
+  const start = Date.UTC(year, 2, 1);
+  const cid = "s:mixed_sync_regression:default";
+  for (const [uid, order] of [["u_961", [false, true]], ["u_962", [true, false]], ["u_963", [true, true]]]) {
+    for (const sec of [0, 60]) {
+      const at = start + sec * 1000;
+      const pos = (sec + 10) * 1000;
+      sync.apply(uid, { watch: order.map((modern, i) => ({
+        key: (96101 + i) + "|Show.S01E01.mkv", pos, len: 2_400_000, at, cid,
+        ...(modern ? { playbackPos: pos } : {})
+      })) }, at, { dev: "desktop-qt" });
+    }
+  }
+  stats.flushStatsSync();
+  const watches = events(year);
+  for (const uid of ["u_961", "u_962"]) assert.deepEqual(watches.filter(e => e.uid === uid).map(e => e.watchedSec), [60]);
+  assert.deepEqual(watches.filter(e => e.uid === "u_963").map(e => e.watchedSec), [60, 60]);
+});
+
+test("неизвестное устройство использует сохранённый прогресс после истечения сессии", () => {
+  const year = 2052;
+  const start = Date.UTC(year, 3, 1);
+  const uid = "u_964";
+  const key = "96401|Movie.mkv";
+  const meta = { dev: "custom-client" };
+  sync.apply(uid, { watch: [{ key, pos: 20_000, len: 2_400_000, at: start }] }, start, meta);
+  const receivedAt = start + 1_900_000;
+  stats.expireSessions(receivedAt);
+  sync.apply(uid, { watch: [{ key, pos: 80_000, len: 2_400_000, at: start + 60_000 }] }, receivedAt, meta);
+  stats.flushStatsSync();
+  assert.deepEqual(events(year).filter(e => e.uid === uid).map(e => [e.dev, e.watchedSec]), [[null, 60]]);
+});
+
+test("зеркало другой карточки обновляет историю без второго события статистики", () => {
+  const year = 2052;
+  const start = Date.UTC(year, 4, 1);
+  const uid = "u_965";
+  const history = require("../src/services/history");
+  const original = "96501|Original.Release.2025.mkv";
+  const variant = "96502|Some.Other.Release.2025.mkv";
+  for (const sec of [0, 60]) {
+    const at = start + sec * 1000;
+    const pos = (130 + sec) * 1000;
+    sync.apply(uid, { watch: [
+      { key: original, pos, len: 2_400_000, at, mirrored: true },
+      { key: variant, pos, len: 2_400_000, at, playbackPos: pos }
+    ] }, at, { dev: "desktop-qt" });
+  }
+  stats.flushStatsSync();
+  assert.equal(history.get(uid, "magnet:96501").posMs, 190_000);
+  assert.equal(history.get(uid, "magnet:96502").posMs, 190_000);
+  assert.deepEqual(events(year).filter(e => e.uid === uid).map(e => [e.fileKey, e.watchedSec]), [[variant, 60]]);
+});
+
+test("название серии с годом одинаково распознаётся в комнате, синхронизации, сбросе и медиатеке", async t => {
+  const library = require("../src/services/library");
+  const { roomFileEpisode, identifyRoomFile, libraryLocations } = require("../src/services/watch-titles");
+  const date = Date.UTC(2052, 5, 1);
+  const uid = "u_966";
+  const cid = "s:dated_room_regression:default";
+  const tid = "tmdb:tv:96601";
+  const path = "01.Pilot.2025.1080p.mkv";
+  const source = "96601|" + path;
+  const target = "96602|" + path;
+  const other = "96601|02.Followup.2025.1080p.mkv";
+  stats.linkAlias("cid:" + cid, tid, date);
+  stats.linkAlias("magnet:96601", tid, date);
+  stats.linkAlias("magnet:96602", tid, date);
+  t.mock.method(library, "getCachedLibrary", async () => ({ data: { magnets: [
+    { id: 96602, tid, name: "Dated Series", statusCode: 4, files: [{ path: "00.Intro.mkv" }, { path }] }
+  ] } }));
+  sync.apply(uid, { watch: [source, other].map(key => ({ key, pos: 400_000, len: 2_400_000, at: date, cid })) }, date);
+
+  assert.deepEqual(roomFileEpisode(source), { season: null, episode: 1 });
+  assert.deepEqual(roomFileEpisode("96603|" + path, cid), { season: null, episode: 1 });
+  assert.equal(stats.resolveTid(identifyRoomFile({ key: target, canonical_id: cid })), tid);
+  assert.equal(sync.lookup(uid, { key: "96603|" + path, cid }).progress.key, source);
+  assert.equal((await libraryLocations())(tid, source).targetPath, path);
+
+  sync.resetWatch(uid, tid, target, 1, 1, date + 1_000, cid);
+  assert.equal(sync.lookup(uid, { key: source, cid }).progress.pos, 0);
+  assert.equal(sync.lookup(uid, { key: other, cid }).progress.pos, 400_000);
+});

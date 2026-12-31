@@ -800,6 +800,28 @@ private slots:
         }
     }
 
+    void canonicalFallbackReadsPlaybackMetadataAfterCid() {
+        Fixture f;
+        const QString cid = QStringLiteral("s:watch_fallback:default");
+        const QString source = QStringLiteral("90|Show.S01E01.mkv");
+        const QString target = QStringLiteral("91|Show.S01E01.mkv");
+        auto &watch = f.sync.accountStore(QStringLiteral("watch"));
+        const QStringList values{
+            QStringLiteral("65000|2400000|100|") + cid,
+            QStringLiteral("65000|2400000|100|") + cid + QStringLiteral("|63000"),
+            QStringLiteral("65000|2400000|100|") + cid + QStringLiteral("|mirror")
+        };
+        watch.put(QStringLiteral("92|Show.S01E01.mkv"),
+                  QStringLiteral("95000|2400000|200|s:other:default|") + cid);
+        for (const QString &value : values) {
+            watch.put(source, value);
+            const auto fallback = f.library.watchInfoWithFallback(target, cid);
+            QVERIFY(fallback.has_value());
+            QCOMPARE(fallback->pos, 65'000);
+            QVERIFY(!f.library.watchInfoWithFallback(QStringLiteral("91|Show.S01E02.mkv"), cid));
+        }
+    }
+
     void unnumberedEpisodesDoNotShareProgress() {
         Fixture f;
         const QString cid = QStringLiteral("s:series");

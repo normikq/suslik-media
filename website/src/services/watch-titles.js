@@ -90,15 +90,25 @@ function episodeOf(path, knownSeries = false) {
   return { season: season ? Number(season[1]) : null, episode: Number(number[1]) };
 }
 
-function releaseEpisode(path, ai, knownSeries = ai?.status === "accepted" && ai.kind === "series") {
-  const episode = episodeOf(path, knownSeries);
-  return episode && { ...episode, season: episode.season ?? (ai?.status === "accepted" ? ai.season : null) ?? null };
+function releaseEpisode(path, result, linkedKind) {
+  const ai = result?.status === "accepted" ? result : null;
+  const episode = episodeOf(path, ai?.kind === "series" || linkedKind === "tv");
+  return episode && { ...episode, season: episode.season ?? ai?.season ?? null };
 }
 
-function roomFileEpisode(key) {
+function linkedReleaseKind(magnetId, cid) {
+  const release = magnetId ? resolveTid("magnet:" + magnetId) : null;
+  const canonical = cid ? resolveTid("cid:" + cid) : null;
+  if (release && !release.startsWith("magnet:")) return kindOf(release) || kindOf(canonical);
+  return kindOf(canonical) || kindOf(release);
+}
+
+function roomFileEpisode(key, cid, tid) {
   const split = key.indexOf("|");
-  const result = require("./aititle").resultFor(key.slice(0, split), { link: false });
-  return releaseEpisode(key.slice(split + 1), result);
+  const magnetId = key.slice(0, split);
+  const result = require("./aititle").resultFor(magnetId, { link: false });
+  const kind = kindOf(resolveTid(tid)) || linkedReleaseKind(magnetId, releaseCanonicalId(magnetId, cid));
+  return releaseEpisode(key.slice(split + 1), result, kind);
 }
 
 function collectionVideos(magnet, ai) {
@@ -176,9 +186,8 @@ function watchIdentity(fileKey, cid) {
   const ai = result?.status === "accepted" ? result : null;
   const collection = collectionOf(magnet, ai);
   const releaseCid = releaseCanonicalId(magnetId, cid) || ai?.canonical_id;
-  const linkedKind = kindOf(resolveTid("magnet:" + magnetId))
-    || (releaseCid ? kindOf(resolveTid("cid:" + releaseCid)) : null);
-  const episode = releaseEpisode(path, ai, ai?.kind === "series" || linkedKind === "tv");
+  const linkedKind = linkedReleaseKind(magnetId, releaseCid);
+  const episode = releaseEpisode(path, ai, linkedKind);
   const kind = collection || ai?.kind === "movie" ? "movie"
     : ai?.kind === "series" || episode ? "tv" : linkedKind || "movie";
   const file = basename(path);
@@ -213,9 +222,10 @@ function identifyRoomFile(file) {
   }
   const releaseCid = releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id;
   const path = split >= 0 ? key.slice(split + 1) : "";
-  const episode = path ? releaseEpisode(path, ai) : null;
+  const linkedKind = linkedReleaseKind(magnetId, releaseCid);
+  const episode = path ? releaseEpisode(path, ai, linkedKind) : null;
   const kind = ai?.kind === "movie" ? "movie"
-    : ai?.kind === "series" || episode ? "tv" : (magnetId ? kindOf(resolveTid("magnet:" + magnetId)) : null);
+    : ai?.kind === "series" || episode ? "tv" : linkedKind;
   return identify({ magnetId, cid: releaseCid, name: file.name || (path ? basename(path) : null), kind, skipRaw: Boolean(ai) });
 }
 
@@ -334,12 +344,13 @@ async function libraryLocations() {
       ? byTid.get(resolveTid(part.rawKey)) : null;
     const matches = datedPart || byTid.get(resolved) || (path === "" && exact ? [exact] : []);
     if (!matches.length) return { inLibrary: false, magnetId: null, targetPath: null };
-    const previous = path ? roomFileEpisode(fileKey) : null;
+    const previous = path ? roomFileEpisode(fileKey, null, resolved) : null;
     const e = episode ?? previous?.episode;
     const s = season ?? previous?.season ?? 1;
+    const kind = kindOf(resolved);
     if (e != null) for (const match of matches) {
       for (const candidate of match.paths) {
-        const parsed = releaseEpisode(candidate, match.ai);
+        const parsed = releaseEpisode(candidate, match.ai, kind);
         if (parsed?.episode === e && (parsed.season ?? 1) === s)
           return { ...match.location, targetPath: candidate };
       }
