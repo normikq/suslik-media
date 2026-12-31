@@ -1057,6 +1057,68 @@ private slots:
         f.player.m_activeVariantKey = QStringLiteral("206|Delta.2160p.mkv");
         QVERIFY(f.player.canMirrorWatch(QStringLiteral("205|Delta.1080p.mkv")));
     }
+
+    void closeBeforeNewLengthDoesNotMarkVariantWatchedWithStaleLength() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 80}, {"name", "Film Short"}, {"statusCode", 4}, {"tid", "tmdb:movie:80"},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.Short.mkv"}, {"name", "Film.Short.mkv"},
+                            {"size", 600000000}, {"sourceLink", link(1, 80)}}}}},
+                    QJsonObject{{"id", 81}, {"name", "Film Long"}, {"statusCode", 4}, {"tid", "tmdb:movie:80"},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.Long.mkv"}, {"name", "Film.Long.mkv"},
+                            {"size", 1200000000}, {"sourceLink", link(1, 81)}}}}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(80) && f.library.item(81));
+        f.sync.setUserId(QStringLiteral("u_9"));
+        auto &player = f.player;
+        const QString shorter = QStringLiteral("80|Film.Short.mkv");
+        const QString longer = QStringLiteral("81|Film.Long.mkv");
+        player.m_open = true;
+        player.m_closing = false;
+        player.m_req.magnetId = 80;
+        player.m_req.tid = QStringLiteral("tmdb:movie:80");
+        player.m_req.watchKeys = {shorter};
+        player.m_index = 0;
+        player.m_activeVariantKey = longer;
+        player.m_length = 2'400'000;
+        player.m_lengthFresh = true;
+
+        player.open(f.server.base() + QStringLiteral("/long.mkv"), 2'390'000, {});
+        QVERIFY(!player.m_lengthFresh);
+        QCOMPARE(player.length(), 2'400'000);
+        QCOMPARE(player.fileLength(), 0);
+        player.close();
+
+        const auto info = f.library.watchInfo(longer);
+        QVERIFY(info.has_value());
+        QCOMPARE(info->pos, 2'390'000);
+        QCOMPARE(info->len, 0);
+        QVERIFY(!info->watched());
+        const auto mirrored = f.library.watchInfo(shorter);
+        QVERIFY(mirrored.has_value());
+        QCOMPARE(mirrored->pos, 2'390'000);
+        QCOMPARE(mirrored->len, 0);
+        QVERIFY(!mirrored->watched());
+
+        // После прихода новой длительности savePos снова записывает актуальную длину.
+        player.m_length = 2'700'000;
+        player.m_lengthFresh = true;
+        player.savePos(2'400'000, player.fileLength());
+        const auto updated = f.library.watchInfo(longer);
+        QVERIFY(updated.has_value());
+        QCOMPARE(updated->len, 2'700'000);
+        QCOMPARE(updated->pos, 2'400'000);
+        QVERIFY(!updated->watched());
+        player.finishClose();
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerPlaylistTest)

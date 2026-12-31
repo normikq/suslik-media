@@ -105,8 +105,11 @@ function linkedReleaseKind(magnetId, cid) {
 
 function roomFileEpisode(key, cid, tid) {
   const split = key.indexOf("|");
-  const magnetId = key.slice(0, split);
-  const result = require("./aititle").resultFor(magnetId, { link: false });
+  const magnetId = split >= 0 ? key.slice(0, split) : "";
+  const magnet = magnetId ? require("./library").watchMagnet(magnetId) : null;
+  const result = magnetId ? require("./aititle").resultFor(magnetId, { link: false }) : null;
+  const ai = result?.status === "accepted" ? result : null;
+  if (collectionOf(magnet, ai)) return null;
   const kind = kindOf(resolveTid(tid)) || linkedReleaseKind(magnetId, releaseCanonicalId(magnetId, cid));
   return releaseEpisode(key.slice(split + 1), result, kind);
 }

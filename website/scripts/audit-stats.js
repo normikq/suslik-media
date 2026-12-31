@@ -15,8 +15,11 @@ const WATCH_DUP_DUR_TOLERANCE_SEC = 5;
 const WATCH_MAX_RATE = 2.1;
 const WATCH_DRIFT_SEC = 2;
 
-function isCanonicalTid(tid) {
-  return typeof tid === "string" && (tid.startsWith("tmdb:") || tid.startsWith("cid:"));
+function tidNamespace(tid) {
+  if (typeof tid !== "string") return null;
+  if (tid.startsWith("tmdb:")) return "tmdb";
+  if (tid.startsWith("cid:")) return "cid";
+  return null;
 }
 
 function expectedQualFromFileKey(fileKey) {
@@ -211,7 +214,9 @@ async function auditFile(filePath, options = {}) {
         const sameEpOverlap = a.tid && b.tid && a.tid === b.tid
           && a.e !== null && b.e !== null && a.e === b.e
           && (a.s ?? 1) === (b.s ?? 1);
-        const differentCanonicalTid = isCanonicalTid(a.tid) && isCanonicalTid(b.tid) && a.tid !== b.tid;
+        const nsA = tidNamespace(a.tid);
+        const nsB = tidNamespace(b.tid);
+        const differentCanonicalTid = Boolean(nsA && nsA === nsB && a.tid !== b.tid);
         if ((posClose && durClose && !differentCanonicalTid) || sameEpOverlap) {
           anomalies.mirrorCandidates.push({
             uid, lines: [a.line, b.line], files: [a.fileKey, b.fileKey],

@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 8;
+const CACHE_VERSION = 9;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -203,8 +203,10 @@ function unitKeyFor(event) {
   const tid = stats.resolveTid(event.tid);
   const metadata = stats.titles.items[tid];
   const kind = metadata?.kind ?? (/^(?:tmdb:tv:|cid:s:)/.test(tid) || event.e != null ? "tv" : "movie");
-  const unit = kind === "movie" ? tid : event.e != null
-    ? `${tid}#S${event.s ?? 1}E${event.e}` : `${tid}#file:${event.fileKey}`;
+  const unit = event.e == null && tid.startsWith("magnet:")
+    ? `${tid}#file:${event.fileKey}`
+    : kind === "movie" ? tid : event.e != null
+      ? `${tid}#S${event.s ?? 1}E${event.e}` : `${tid}#file:${event.fileKey}`;
   return { tid, metadata, kind, unit };
 }
 

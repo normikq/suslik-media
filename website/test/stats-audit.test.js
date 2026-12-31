@@ -827,3 +827,32 @@ test("audit-stats читает журнал, когда вспомогатель
   assert.equal(report.totalLines, 1);
   assert.equal(report.hasAnomalies, false);
 });
+
+test("audit-stats обнаруживает дубли cid:* и tmdb:* при битом titles.json, но различает разные tmdb:*", async t => {
+  const data = fs.mkdtempSync(path.join(config.DATA_DIR, "audit-corrupt-titles-"));
+  t.after(() => fs.rmSync(data, { force: true, recursive: true }));
+  const statsDir = path.join(data, "stats");
+  fs.mkdirSync(statsDir);
+  fs.writeFileSync(path.join(data, "titles.json"), "{not valid json!!!");
+  const start = Date.UTC(2048, 0, 15, 12);
+
+  const dupFile = path.join(statsDir, "events-2048.jsonl");
+  fs.writeFileSync(dupFile, [
+    makeWatch("u_97701", "cid:m:dup_film:default", start, 600, {
+      fileKey: "5011|Dup.1080p.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    }),
+    makeWatch("u_97701", "tmdb:movie:501", start + 1000, 600, {
+      fileKey: "5012|Dup.2160p.mkv", maxPosSec: 602, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    }),
+    makeWatch("u_97702", "tmdb:movie:6010", start, 600, {
+      fileKey: "6010|Other.A.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    }),
+    makeWatch("u_97702", "tmdb:movie:6011", start + 1000, 600, {
+      fileKey: "6011|Other.B.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    })
+  ].map(e => JSON.stringify(e)).join("\n") + "\n");
+
+  const report = await auditFile(dupFile);
+  assert.equal(report.hasAnomalies, true);
+  assert.deepEqual(report.mirrorCandidates.map(item => [item.uid, item.lines]), [["u_97701", [1, 2]]]);
+});

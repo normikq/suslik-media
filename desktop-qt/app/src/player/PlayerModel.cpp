@@ -307,7 +307,7 @@ PlayerModel::PlayerModel(QObject *parent)
 }
 
 PlayerModel::~PlayerModel() {
-    if (m_open && !m_closing) savePos(m_time, m_length);
+    if (m_open && !m_closing) savePos(m_time, fileLength());
     ui().put(S("volume"), num(m_volume));
 }
 
@@ -853,7 +853,7 @@ bool PlayerModel::selectEntry(int i) {
     const bool finishedHere = i == m_index + 1 && m_nextIn >= 0;
     m_seekTimer.stop();
     m_pendingSeek.reset();
-    if (finishedHere && m_length > 0) savePos(m_length, m_length); else savePos(m_time, m_length);
+    if (const qint64 len = fileLength(); finishedHere && len > 0) savePos(len, len); else savePos(m_time, fileLength());
     m_index = i;
     m_currentUrl = m_queue[i].url;
     m_variantSides = {};
@@ -1038,7 +1038,7 @@ void PlayerModel::close() {
     m_closing = true;
     m_seekTimer.stop();
     m_pendingSeek.reset();
-    savePos(m_time, m_length);
+    savePos(m_time, fileLength());
     if (m_lib) { m_lib->bumpWatch(); m_lib->sync().kick(); }
     m_nextIn = -1;
     m_supervisor.closed();
@@ -1194,7 +1194,7 @@ void PlayerModel::evTime(qint64 t) {
         m_engine->setPaused(true);
         evFinished();
     }
-    if (t / 10000 != (t - 300) / 10000) savePos(t, m_length);
+    if (t / 10000 != (t - 300) / 10000) savePos(t, fileLength());
     // На титрах — карточка следующей серии; отмотали до неё — отсчёт стоп.
     checkCredits();
     // Заставка: автопропуск через 1,5 с внутри неё.
@@ -1209,15 +1209,16 @@ void PlayerModel::evFinished() {
     m_supervisor.ended();
     m_playing = false;
     emit stateChanged();
-    const bool end = m_length > 0 && m_lastGood >= m_length - 5000;
+    const qint64 len = fileLength();
+    const bool end = len > 0 && m_lastGood >= len - 5000;
     if (end) {
-        savePos(m_length, m_length);
+        savePos(len, len);
         // гость комнаты: плеер ведущего перейдёт к следующей, комната — за ним (без отсчёта здесь)
         if (partyGuest()) {
         } else if (canOpenEntry(m_index + 1)) {
             if (m_nextIn < 0) {
                 m_nextIn = PlaybackSettings::nextCountdown();
-                m_nextFrom = std::max<qint64>(0, m_length - 5000);
+                m_nextFrom = std::max<qint64>(0, len - 5000);
                 emit nextChanged();
             }
         } else setStatus(tx(S("player.konec")));
@@ -1252,7 +1253,7 @@ void PlayerModel::togglePause() {
         m_pausedAt = now();
         m_supervisor.paused();
         m_engine->setPaused(true);
-        savePos(m_time, m_length);
+        savePos(m_time, fileLength());
     } else {
         const qint64 was = now() - m_pausedAt;
         const bool longPause = was > 8000 && !Reserve::proxy().isActive(m_currentUrl);
@@ -2127,7 +2128,7 @@ void PlayerModel::syncWatchAnchor(qint64 t, bool seek) {
     const QString key = watchKey();
     if (!m_lib || key.isEmpty()) return;
     const auto [playingKey, cid] = watchTarget(key, canMirrorWatch(key));
-    const qint64 len = m_lengthFresh ? m_length : 0;
+    const qint64 len = fileLength();
     m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t}, seek);
 }
 

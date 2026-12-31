@@ -307,7 +307,7 @@ test("досмотр требует реального просмотра и с�
 });
 
 test("смена раздачи сохраняет неперекрытые минуты, параллельные вкладки ограничены временем", () => {
-  const tid = "magnet:8";
+  const tid = "tmdb:movie:8";
   const first = watch(tid, T, 2400, { fileKey: "8|1080p.mkv" });
   const second = watch(tid, T + 2100_000, 2400, { fileKey: "9|4K.mkv" });
   const other = watch("magnet:10", T, 4500);
@@ -1911,4 +1911,49 @@ test("явная перемотка назад сохраняет maxPosSec и �
     [0, 60, 1800],
     [72_000, 120, 1920]
   ]);
+});
+
+test("recap разделяет непронумерованные файлы несвязанного magnet:* и не склеивает их в досмотренный фильм", () => {
+  const tid = "magnet:70002";
+  const pilotKey = "70002|Pilot.mkv";
+  const returnKey = "70002|The Return.mkv";
+  const first = watch(tid, T, 600, { fileKey: pilotKey, durSec: 2400, maxPosSec: 600, s: null, e: null });
+  const second = watch(tid, T, 600, { fileKey: returnKey, durSec: 2400, maxPosSec: 2300, s: null, e: null });
+  const result = recap.aggregate([first, second], U, 2027);
+  assert.equal(result.titles.length, 1);
+  const title = result.titles[0];
+  assert.equal(title.tid, tid);
+  assert.equal(title.units.length, 2);
+  assert.deepEqual(title.units.map(u => u.key).sort(), [
+    `${tid}#file:${pilotKey}`,
+    `${tid}#file:${returnKey}`
+  ]);
+  assert.equal(title.watchedSec, 1200);
+  assert.equal(result.totalWatchedSec, 600);
+  assert.equal(title.completed, false);
+  assert.equal(title.completedUnits, 0);
+  assert.equal(result.movies, 0);
+});
+
+test("roomFileEpisode возвращает null для пронумерованного файла внутри сборника", t => {
+  const { treeCache } = require("../src/services/alldebrid");
+  const library = require("../src/services/library");
+  const { roomFileEpisode, watchIdentity } = require("../src/services/watch-titles");
+  const files = [
+    { name: "1 - The Matrix (1999).mkv", path: "1 - The Matrix (1999).mkv", type: "file", size: 2_000_000_000 },
+    { name: "2 - The Matrix Reloaded (2003).mkv", path: "2 - The Matrix Reloaded (2003).mkv", type: "file", size: 2_000_000_000 }
+  ];
+  const origWatchMagnet = library.watchMagnet;
+  t.mock.method(library, "watchMagnet", id => Number(id) === 70001
+    ? { id: 70001, name: "The Matrix Collection", files }
+    : origWatchMagnet(id));
+  treeCache.set(70001, files);
+  t.after(() => treeCache.delete(70001));
+
+  const fileKey = "70001|1 - The Matrix (1999).mkv";
+  const identity = watchIdentity(fileKey);
+  assert.equal(identity.collection, true);
+  assert.equal(identity.s, null);
+  assert.equal(identity.e, null);
+  assert.equal(roomFileEpisode(fileKey), null);
 });
