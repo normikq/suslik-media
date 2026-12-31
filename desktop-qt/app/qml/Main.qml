@@ -87,7 +87,10 @@ Window {
                 onChooseCategory: (c) => { if (win.tab === 1) minePage.category = c; else libraryPage.category = c }
                 onSettings: settingsSheet.open = true
                 onRecapRequested: recapSheet.open = true
-                onLogout: lib.logout()
+                onLogout: {
+                    player.close()
+                    lib.logout()
+                }
             }
 
             Item {
@@ -300,6 +303,7 @@ Window {
     }
     function startPipClose() {
         if (win.pipClosing) return
+        windowMode.reset()
         presenceAnim.stop(); pipAnim.stop(); pipCloseAnim.stop()
         win.playerLeaving = false
         win.pipDragging = false

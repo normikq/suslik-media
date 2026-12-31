@@ -41,6 +41,7 @@ Item {
     function restoreFocus() { if (player.open && !pv.inAppPip) keys.forceActiveFocus() }
     function exitToPip() {
         if (windowMode.mini) setMini(false)
+        if (windowMode.fullscreen) toggleFullscreen()
         picker = ""
         if (player.infoOpen) player.toggleInfo()
         minimizeToPipRequested()
@@ -209,17 +210,24 @@ Item {
         MpvVideo {
             id: video
             readonly property bool freezeResize: videoMouse.resizing && videoMouse.resizeStartW > 0
-            readonly property bool freezeMorph: pv.pipMorphing && pv.morphStartW > 0 && pv.morphStartH > 0
+            readonly property bool freezeMorph: !freezeResize && pv.pipMorphing && pv.morphStartW > 0 && pv.morphStartH > 0
+            readonly property real videoAspect: {
+                const w = player.engine.videoWidth, h = player.engine.videoHeight
+                return w > 0 && h > 0 ? w / h : 16 / 9
+            }
+            // Сохраняем размер FBO на время анимации. Масштабируем область видео
+            // равномерно, учитывая поля mpv и обрезку кадра в режиме 21:9.
+            function contentWidth(w, h) {
+                return player.crop219 ? Math.max(w, h * videoAspect) : Math.min(w, h * videoAspect)
+            }
             width: freezeResize ? videoMouse.resizeStartW : freezeMorph ? pv.morphStartW : parent.width
             height: freezeResize ? videoMouse.resizeStartH : freezeMorph ? pv.morphStartH : parent.height
-            scale: freezeResize ? (parent.width / videoMouse.resizeStartW) : 1.0
+            scale: freezeResize ? parent.width / videoMouse.resizeStartW
+                                : freezeMorph ? contentWidth(parent.width, parent.height) / contentWidth(width, height)
+                                              : 1.0
+            x: freezeMorph ? (parent.width - width * scale) / 2 : 0
+            y: freezeMorph ? (parent.height - height * scale) / 2 : 0
             transformOrigin: Item.TopLeft
-            transform: Scale {
-                origin.x: 0
-                origin.y: 0
-                xScale: video.freezeMorph ? (video.parent.width / pv.morphStartW) : 1.0
-                yScale: video.freezeMorph ? (video.parent.height / pv.morphStartH) : 1.0
-            }
             engine: player.engine
             visible: player.open
         }
