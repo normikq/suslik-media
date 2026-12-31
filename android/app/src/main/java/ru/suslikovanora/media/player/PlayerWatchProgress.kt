@@ -152,10 +152,20 @@ class PlayerWatchProgress(
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
             val suffix = if (cid != null) "|$cid" else ""
+            val existingMirrorLen = mirroredKey?.let {
+                watchPrefs.getString(it, null)
+                    ?.split('|')
+                    ?.getOrNull(1)
+                    ?.toLongOrNull()
+                    ?.takeIf { d -> d > 0L }
+            }
+            val mirrorLen = existingMirrorLen ?: len
+            val mirrorPos = if (nearEnd || (isEnded && mirrorLen > 0L)) mirrorLen
+                else if (mirrorLen > 0L) time.coerceAtMost(mirrorLen) else time
             watchPrefs.edit().apply {
                 putString(wk, "$pos|$len|$at$suffix")
                 if (mirroredKey != null) {
-                    putString(mirroredKey, "$pos|$len|$at$suffix")
+                    putString(mirroredKey, "$mirrorPos|$mirrorLen|$at$suffix")
                 }
             }.apply()
             if (mirroredKey != null) {
@@ -167,7 +177,7 @@ class PlayerWatchProgress(
             }
             CloudSync.noteWatch(wk, pos, len, at, cid)
             if (mirroredKey != null) {
-                CloudSync.noteWatch(mirroredKey, pos, len, at, cid)
+                CloudSync.noteWatch(mirroredKey, mirrorPos, mirrorLen, at, cid)
             }
         }
     }

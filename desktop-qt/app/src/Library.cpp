@@ -1794,8 +1794,8 @@ void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QStr
     if (changed) bump();
 }
 
-void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid) {
-    const qint64 at = QDateTime::currentMSecsSinceEpoch();
+void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid, qint64 atMs) {
+    const qint64 at = atMs > 0 ? atMs : QDateTime::currentMSecsSinceEpoch();
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
     if (!effCid) {
         const qint64 magId = before(key, QLatin1Char('|')).toLongLong();

@@ -330,9 +330,10 @@ test("3.1-3.6 приоритет имени файла над папкой/ffpro
     const switchKey = "30103|CustomFilm.1080p.mkv";
     const folderConflict = "30104|1080p/Real.2160p.HDR10.mkv";
 
-    for (const key of [fake4k, noRes, folderConflict]) {
-      sync.apply(uid, { watch: [{ key, pos: 0, len: 3_600_000, at: t0 }] }, t0);
-      sync.apply(uid, { watch: [{ key, pos: 60_000, len: 3_600_000, at: t0 + 60_000 }] }, t0 + 60_000);
+    for (const [index, key] of [fake4k, noRes, folderConflict].entries()) {
+      const ts = t0 + index * 1_000;
+      sync.apply(uid, { watch: [{ key, pos: 0, len: 3_600_000, at: ts }] }, ts);
+      sync.apply(uid, { watch: [{ key, pos: 60_000, len: 3_600_000, at: ts + 60_000 }] }, ts + 60_000);
     }
 
     // 3.5 Смена дорожки/субтитров по ходу сессии: дубляж+рус -> оригинал+__off__
@@ -684,4 +685,73 @@ test("8. audit-stats.js обнаруживает все классы анома�
   assert.equal(dirtyReport.mirrorCandidates.length, 1);
   assert.ok(dirtyReport.tzNullByDev["android-tv"]);
   assert.equal(dirtyReport.partyAnomalies.length, 2); // coPlayingSec > segDur и асимметрия peersSec
+});
+
+test("9. ограничение watchedSec vs wallDeltaSec и новые проверки audit-stats.js", async () => {
+  const year = 2047;
+  const t0 = Date.UTC(year, 0, 15, 12, 0, 0);
+  const uid = "u_901";
+
+  // 1. Шаг с wallDeltaSec = 1.6s и delta = 7s не засчитывает 7s
+  const spikeKey = "90101|Spike.mkv";
+  sync.apply(uid, { watch: [{ key: spikeKey, pos: 10_000, len: 3_600_000, at: t0 }] }, t0);
+  sync.apply(uid, { watch: [{ key: spikeKey, pos: 17_000, len: 3_600_000, at: t0 + 1_600 }] }, t0 + 1_600);
+
+  // 2. Обычный просмотр на 1x и 2x продолжает корректно засчитываться
+  const x1Key = "90102|Speed1x.mkv";
+  sync.apply(uid, { watch: [{ key: x1Key, pos: 0, len: 3_600_000, at: t0 }] }, t0);
+  sync.apply(uid, { watch: [{ key: x1Key, pos: 60_000, len: 3_600_000, at: t0 + 60_000 }] }, t0 + 60_000);
+
+  const x2Key = "90103|Speed2x.mkv";
+  sync.apply(uid, { watch: [{ key: x2Key, pos: 0, len: 3_600_000, at: t0 }] }, t0);
+  sync.apply(uid, { watch: [{ key: x2Key, pos: 120_000, len: 3_600_000, at: t0 + 60_000 }] }, t0 + 60_000);
+
+  stats.expireSessions(t0 + 1_200_000);
+  stats.flushStatsSync();
+
+  const evs = readYearEvents(year).filter(e => e.uid === uid);
+  assert.deepEqual(evs.map(e => [e.fileKey, e.watchedSec]), [
+    [x1Key, 60],
+    [x2Key, 120]
+  ]);
+
+  // 3. audit-stats.js: валидный 1x/2x журнал без ложных срабатываний
+  const validFile = path.join(config.STATS_DIR, "audit-valid-rates.jsonl");
+  fs.writeFileSync(validFile, [
+    makeWatch("u_902", "magnet:902", t0, 60, { endTs: t0 + 60_000, dev: "desktop-qt", tz: "Europe/Moscow" }),
+    makeWatch("u_902", "magnet:903", t0 + 70_000, 120, { endTs: t0 + 130_000, dev: "desktop-qt", tz: "Europe/Moscow" })
+  ].map(e => JSON.stringify(e)).join("\n") + "\n");
+  assert.equal((await auditFile(validFile)).hasAnomalies, false);
+
+  // 4. audit-stats.js: детектирует утечку 7s за 1.6s, перекрытие s:null vs s:1 и расхождение durSec
+  const newChecksFile = path.join(config.STATS_DIR, "audit-new-checks.jsonl");
+  fs.writeFileSync(newChecksFile, [
+    makeWatch("u_904", "magnet:904", t0, 7, { endTs: t0 + 1_600, dev: "desktop-qt", tz: "Europe/Moscow" }),
+    makeWatch("u_905", "cid:s:ep_check:default", t0, 300, {
+      fileKey: "9051|Show - 01.mkv", s: null, e: 1, durSec: 1492, maxPosSec: 300, dev: "desktop-qt", tz: "Europe/Moscow"
+    }),
+    makeWatch("u_905", "cid:s:ep_check:default", t0 + 10_000, 300, {
+      fileKey: "9052|Show.S01E01.mkv", s: 1, e: 1, durSec: 1401, maxPosSec: 310, dev: "desktop-qt", tz: "Europe/Moscow"
+    }),
+    makeWatch("u_906", "magnet:906", t0 + 500_000, 300, {
+      fileKey: "906|SameFile.mkv", durSec: 1401, maxPosSec: 300, dev: "desktop-qt", tz: "Europe/Moscow"
+    })
+  ].map(e => JSON.stringify(e)).join("\n") + "\n");
+
+  const report = await auditFile(newChecksFile);
+  assert.equal(report.hasAnomalies, true);
+  assert.equal(report.watchBounds.length, 1);
+  assert.equal(report.mirrorCandidates.length, 1);
+  assert.equal(report.mirrorCandidates[0].episode, "S1E1");
+  assert.equal(report.durMismatches.length, 0);
+
+  const durFile = path.join(config.STATS_DIR, "audit-dur-mismatch.jsonl");
+  fs.writeFileSync(durFile, [
+    makeWatch("u_906", "magnet:906", t0, 300, { fileKey: "906|SameFile.mkv", durSec: 1492, dev: "desktop-qt", tz: "Europe/Moscow" }),
+    makeWatch("u_906", "magnet:906", t0 + 500_000, 300, { fileKey: "906|SameFile.mkv", durSec: 1401, dev: "desktop-qt", tz: "Europe/Moscow" })
+  ].map(e => JSON.stringify(e)).join("\n") + "\n");
+  const durReport = await auditFile(durFile);
+  assert.equal(durReport.hasAnomalies, true);
+  assert.equal(durReport.durMismatches.length, 1);
+  assert.deepEqual(durReport.durMismatches[0].durRange, [1401, 1492]);
 });

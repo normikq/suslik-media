@@ -11,6 +11,8 @@ const OWNER_RE = /^u_\d{1,25}$/;
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
 const WATCH_DUP_POS_TOLERANCE_SEC = 10;
 const WATCH_DUP_DUR_TOLERANCE_SEC = 5;
+const WATCH_MAX_RATE = 2.1;
+const WATCH_DRIFT_SEC = 2;
 
 function expectedQualFromFileKey(fileKey) {
   if (typeof fileKey !== "string") return null;
@@ -59,12 +61,14 @@ async function auditFile(filePath, options = {}) {
     invalidJson: [],
     watchBounds: [],
     mirrorCandidates: [],
+    durMismatches: [],
     qualMismatches: [],
     tzNullByDev: {},
     partyAnomalies: []
   };
 
   const watchesByUid = new Map();
+  const durByFileKey = new Map();
   const devTotals = new Map();
   const devNullTz = new Map();
 
@@ -96,7 +100,7 @@ async function auditFile(filePath, options = {}) {
 
     if (event.type === "watch") {
       const wallSec = (event.endTs - event.ts) / 1000;
-      const maxAllowed = wallSec * 2.2 + 20;
+      const maxAllowed = Math.floor(Math.max(0, wallSec) * WATCH_MAX_RATE + WATCH_DRIFT_SEC);
       if (event.endTs < event.ts) {
         anomalies.watchBounds.push({ line: lineNo, uid: event.uid, reason: `endTs < ts (${event.endTs} < ${event.ts})` });
       } else if (event.watchedSec <= 0) {
@@ -104,8 +108,20 @@ async function auditFile(filePath, options = {}) {
       } else if (event.watchedSec > maxAllowed) {
         anomalies.watchBounds.push({
           line: lineNo, uid: event.uid,
-          reason: `watchedSec ${event.watchedSec} > max ${maxAllowed.toFixed(1)} (wall=${wallSec.toFixed(1)}s)`
+          reason: `watchedSec ${event.watchedSec} > max ${maxAllowed} (wall=${wallSec.toFixed(1)}s)`
         });
+      }
+
+      if (Number.isFinite(event.durSec) && event.durSec > 0) {
+        let info = durByFileKey.get(event.fileKey);
+        if (!info) {
+          info = { min: event.durSec, max: event.durSec, lines: [lineNo] };
+          durByFileKey.set(event.fileKey, info);
+        } else {
+          info.min = Math.min(info.min, event.durSec);
+          info.max = Math.max(info.max, event.durSec);
+          info.lines.push(lineNo);
+        }
       }
 
       const expectedQual = expectedQualFromFileKey(event.fileKey);
@@ -122,6 +138,7 @@ async function auditFile(filePath, options = {}) {
       if (!watchesByUid.has(event.uid)) watchesByUid.set(event.uid, []);
       watchesByUid.get(event.uid).push({
         line: lineNo, ts: event.ts, endTs: event.endTs, fileKey: event.fileKey,
+        tid: event.tid ?? null, s: event.s ?? null, e: event.e ?? null,
         maxPosSec: event.maxPosSec ?? null, durSec: event.durSec ?? null, watchedSec: event.watchedSec
       });
     } else if (event.type === "party_segment") {
@@ -153,7 +170,8 @@ async function auditFile(filePath, options = {}) {
     }
   }
 
-  // Detect overlapping watch records for same uid with close maxPosSec / durSec (mirror duplicate candidates).
+  // Detect overlapping watch records for same uid with close maxPosSec / durSec
+  // or same tid and normalized episode (treating s: null as season 1).
   for (const [uid, list] of watchesByUid) {
     list.sort((a, b) => a.ts - b.ts || a.endTs - b.endTs);
     for (let i = 0; i < list.length; i++) {
@@ -166,13 +184,25 @@ async function auditFile(filePath, options = {}) {
           && Math.abs(a.maxPosSec - b.maxPosSec) <= WATCH_DUP_POS_TOLERANCE_SEC;
         const durClose = a.durSec !== null && b.durSec !== null
           && Math.abs(a.durSec - b.durSec) <= WATCH_DUP_DUR_TOLERANCE_SEC;
-        if (posClose && durClose) {
+        const sameEpOverlap = a.tid && b.tid && a.tid === b.tid
+          && a.e !== null && b.e !== null && a.e === b.e
+          && (a.s ?? 1) === (b.s ?? 1);
+        if ((posClose && durClose) || sameEpOverlap) {
           anomalies.mirrorCandidates.push({
             uid, lines: [a.line, b.line], files: [a.fileKey, b.fileKey],
-            maxPosSec: [a.maxPosSec, b.maxPosSec], durSec: [a.durSec, b.durSec]
+            maxPosSec: [a.maxPosSec, b.maxPosSec], durSec: [a.durSec, b.durSec],
+            ...(sameEpOverlap ? { episode: `S${a.s ?? 1}E${a.e}`, seasons: [a.s, b.s] } : {})
           });
         }
       }
+    }
+  }
+
+  for (const [fileKey, info] of durByFileKey) {
+    if (info.max - info.min > WATCH_DUP_DUR_TOLERANCE_SEC) {
+      anomalies.durMismatches.push({
+        fileKey, durRange: [info.min, info.max], lines: info.lines
+      });
     }
   }
 
@@ -189,6 +219,7 @@ async function auditFile(filePath, options = {}) {
     anomalies.invalidJson.length ||
     anomalies.watchBounds.length ||
     anomalies.mirrorCandidates.length ||
+    anomalies.durMismatches.length ||
     anomalies.qualMismatches.length ||
     Object.keys(anomalies.tzNullByDev).length ||
     anomalies.partyAnomalies.length
@@ -223,7 +254,14 @@ function formatReport(report) {
   if (report.mirrorCandidates.length) {
     out.push(`  [mirror_dup_candidates] ${report.mirrorCandidates.length}:`);
     for (const item of report.mirrorCandidates.slice(0, 20)) {
-      out.push(`    lines ${item.lines.join(",")} (${item.uid}): ${item.files[0]} <-> ${item.files[1]} (pos=${item.maxPosSec.join("/")}, dur=${item.durSec.join("/")})`);
+      const ep = item.episode ? `, ep=${item.episode} (s=${item.seasons.join("/")})` : "";
+      out.push(`    lines ${item.lines.join(",")} (${item.uid}): ${item.files[0]} <-> ${item.files[1]} (pos=${item.maxPosSec.join("/")}, dur=${item.durSec.join("/")}${ep})`);
+    }
+  }
+  if (report.durMismatches.length) {
+    out.push(`  [dur_mismatch] ${report.durMismatches.length}:`);
+    for (const item of report.durMismatches.slice(0, 20)) {
+      out.push(`    ${item.fileKey}: durSec ${item.durRange[0]}..${item.durRange[1]} (lines ${item.lines.slice(0, 10).join(",")})`);
     }
   }
   if (report.qualMismatches.length) {

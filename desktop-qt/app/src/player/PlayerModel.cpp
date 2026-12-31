@@ -2139,10 +2139,16 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
         m_rateTitle.clear();
     }
     const bool done = len > 0 && t > len - 15000;
+    const qint64 at = now();
     const std::optional<QString> cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
-    m_lib->noteWatch(key, done ? len : t, len, cid);
+    m_lib->noteWatch(key, done ? len : t, len, cid, at);
     if (!m_activeVariantKey.isEmpty() && m_activeVariantKey != key) {
-        if (canMirrorWatch(key)) m_lib->noteWatch(m_activeVariantKey, done ? len : t, len, cid);
+        if (canMirrorWatch(key)) {
+            const auto existing = m_lib->watchInfo(m_activeVariantKey);
+            const qint64 mirrorLen = (existing && existing->len > 0) ? existing->len : len;
+            const qint64 mirrorPos = done ? (mirrorLen > 0 ? mirrorLen : len) : (mirrorLen > 0 ? std::min(t, mirrorLen) : t);
+            m_lib->noteWatch(m_activeVariantKey, mirrorPos, mirrorLen, cid, at);
+        }
         if (m_queue.size() > 1) {
             const qint64 activeMag = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();
             const QString activePath = m_activeVariantKey.section(QLatin1Char('|'), 1);

@@ -150,10 +150,11 @@ test("качество текущего файла важнее сохранён
     ["36822|Quality.Hill.mkv", "2160p HDR10", "4k-hdr"],
     ["36823|Quality.Island.2160p.HDR10.mkv", "2160p SDR", "4k"]
   ];
-  for (const [fileKey, quality] of cases) {
+  for (const [index, [fileKey, quality]] of cases.entries()) {
     const magnetId = fileKey.split("|")[0];
-    tick(uid, fileKey, start, 10_000, { tracks: [{ key: "m" + magnetId, at: start, quality }] });
-    tick(uid, fileKey, start + 60_000, 70_000);
+    const ts = start + index * 1_000;
+    tick(uid, fileKey, ts, 10_000, { tracks: [{ key: "m" + magnetId, at: ts, quality }] });
+    tick(uid, fileKey, ts + 60_000, 70_000);
   }
 
   stats.expireSessions(start + 960_000);
@@ -794,9 +795,10 @@ test("разрешение файла не превращается в сезо�
   const { store } = require("../src/services/mediatags");
   store.set("835", { t: ["Dolby Vision"], meta: { w: 3840, h: 2160 }, at: T });
   try {
-    for (const [key] of files) {
-      tick("u_830", key, T, 60_000);
-      tick("u_830", key, T + 10_000, 70_000);
+    for (const [index, [key]] of files.entries()) {
+      const ts = T + index * 1_000;
+      tick("u_830", key, ts, 60_000);
+      tick("u_830", key, ts + 10_000, 70_000);
     }
     stats.flushStatsSync();
   } finally {
@@ -1225,4 +1227,183 @@ test("unlinkMagnet отвязывает устаревший cid без TMDB п�
   const decided = aititle.decide({ id: 9207, name: "Fresh Release 9207", files: [{ path: "film.mkv" }] }, true);
   assert.equal(decided.status, "accepted");
   assert.equal(stats.resolveTid("magnet:9207"), "cid:m:fresh_film_9207_2025:default");
+});
+
+test("зеркалирование s:null vs s:1, несвязанных magnet:*, допуска desktop-qt 80 мс и разного durSec", () => {
+  const year = 2048;
+  const start = Date.UTC(year, 1, 1, 12);
+
+  // 1. s: null, e: 1 vs s: 1, e: 1 (один и тот же cid)
+  const cidCp = "s:cyberpunk_edgerunners:default";
+  const cpNull = "812857748|Cyberpunk - Edgerunners - 01.mkv";
+  const cpS1 = "803583176|Cyberpunk.Edgerunners.S01E01.mkv";
+  for (const elapsed of [0, 60_000, 120_000]) {
+    const at = start + elapsed;
+    const pos = 10_000 + elapsed;
+    sync.apply("u_930", { watch: [{ key: cpNull, pos, len: 1_492_000, at, cid: cidCp }] }, at, { dev: "desktop-qt" });
+    sync.apply("u_930", { watch: [{ key: cpS1, pos, len: 1_492_000, at: at + 80, cid: cidCp }] }, at + 80, { dev: "desktop-qt" });
+  }
+
+  // 2. Несвязанные magnet:* с разными именами файлов (RU vs EN / разные релиз-группы)
+  const brA = "937201643|Blade.Runner.2099.S01E02.1080p.WEB-DL.mkv";
+  const brB = "937201751|Бегущий.по.лезвию.2099.S01E02.2160p.HDR.mkv";
+  const hgA = "943634057|Голодные игры. Рассвет Жатвы.2026.1080p.mkv";
+  const hgB = "943634072|The.Hunger.Games.Sunrise.on.the.Reaping.2026.2160p.mkv";
+  for (const [uid, a, b, len] of [
+    ["u_931", brA, brB, 3_600_000],
+    ["u_932", hgA, hgB, 7_200_000]
+  ]) {
+    for (const elapsed of [0, 60_000]) {
+      const at = start + elapsed;
+      const pos = 30_000 + elapsed;
+      sync.apply(uid, { watch: [{ key: a, pos, len, at }] }, at, { dev: "desktop-qt" });
+      sync.apply(uid, { watch: [{ key: b, pos, len, at: at + 80 }] }, at + 80, { dev: "desktop-qt" });
+    }
+  }
+
+  // Быстрое превью разных фильмов с разным pos или p === 0 не подавляется
+  const prevA = "937300001|First.Preview.Film.2024.1080p.mkv";
+  const prevB = "937300002|Second.Preview.Film.2025.2160p.mkv";
+  for (const elapsed of [0, 60_000]) {
+    const at = start + elapsed;
+    sync.apply("u_933", { watch: [{ key: prevA, pos: elapsed, len: 5_000_000, at }] }, at, { dev: "desktop-qt" });
+    sync.apply("u_933", { watch: [{ key: prevB, pos: elapsed === 0 ? 0 : 120_000, len: 6_200_000, at }] }, at, { dev: "desktop-qt" });
+  }
+
+  // 3. Зеркальный апдейт с другим durSec (1401 с вместо 1492 с) в середине и в конце файла
+  const durCid = "s:dur_mirror_s1:default";
+  const durA = "937400001|DurMirror.S01E01.1080p.mkv";
+  const durB = "937400002|DurMirror.S01E01.2160p.mkv";
+  for (const [elapsed, posA, posB] of [
+    [0, 60_000, 60_000],
+    [60_000, 120_000, 120_000],
+    [120_000, 1_492_000, 1_401_000]
+  ]) {
+    const at = start + elapsed;
+    sync.apply("u_934", { watch: [{ key: durA, pos: posA, len: 1_492_000, at, cid: durCid }] }, at, { dev: "desktop-qt" });
+    sync.apply("u_934", { watch: [{ key: durB, pos: posB, len: 1_401_000, at: at + 80, cid: durCid }] }, at + 80, { dev: "desktop-qt" });
+  }
+
+  stats.expireSessions(start + 1_200_000);
+  stats.flushStatsSync();
+  const written = events(year);
+  const byUid = uid => written.filter(e => e.uid === uid);
+
+  assert.equal(byUid("u_930").length, 1);
+  assert.equal(byUid("u_930")[0].fileKey, cpNull);
+  assert.equal(byUid("u_930")[0].watchedSec, 120);
+
+  assert.equal(byUid("u_931").length, 1);
+  assert.equal(byUid("u_931")[0].watchedSec, 60);
+
+  assert.equal(byUid("u_932").length, 1);
+  assert.equal(byUid("u_932")[0].watchedSec, 60);
+
+  assert.equal(byUid("u_933").length, 2);
+  assert.deepEqual(byUid("u_933").map(e => e.fileKey), [prevA, prevB]);
+
+  assert.equal(byUid("u_934").length, 1);
+  assert.equal(byUid("u_934")[0].fileKey, durA);
+  assert.equal(byUid("u_934")[0].durSec, 1492);
+});
+
+test("переключение между 4 раздачами одной серии за 14 минут не раздувает watchedSec", () => {
+  const year = 2048;
+  const start = Date.UTC(year, 2, 1, 18);
+  const uid = "u_940";
+  const cid = "s:switch_four_s1:default";
+  const releases = [
+    "94001|SwitchShow.S01E01.720p.mkv",
+    "94002|SwitchShow.S01E01.1080p.mkv",
+    "94003|SwitchShow.S01E01.1080p.Remux.mkv",
+    "94004|SwitchShow.S01E01.2160p.HDR.mkv"
+  ];
+  // 14 минут = 840 с: R1 (0..180) -> R2 (180..360) -> R3 (360..540) -> R4 (540..720) -> возврат на R1 (720..840)
+  const segments = [
+    [0, 0, 180],
+    [1, 180, 360],
+    [2, 360, 540],
+    [3, 540, 720],
+    [0, 720, 840]
+  ];
+  for (const [idx, fromSec, toSec] of segments) {
+    const key = releases[idx];
+    for (let sec = fromSec; sec <= toSec; sec += 60) {
+      const at = start + sec * 1000;
+      sync.apply(uid, { watch: [{ key, pos: sec * 1000, len: 2_400_000, at, cid }] }, at, { dev: "desktop-qt" });
+    }
+  }
+
+  stats.expireSessions(start + 2_000_000);
+  stats.flushStatsSync();
+  const evs = events(year).filter(e => e.uid === uid);
+  const totalWatched = evs.reduce((sum, e) => sum + e.watchedSec, 0);
+  assert.ok(totalWatched <= 840, `expected <= 840, got ${totalWatched}`);
+  assert.equal(totalWatched, 840);
+});
+
+test("парсинг s/e: фильмы с числом в начале не становятся сериями, сериалы сохраняются", t => {
+  const { episodeOf, watchIdentity } = require("../src/services/watch-titles");
+  const aititle = require("../src/services/aititle");
+
+  for (const movie of [
+    "12.Angry.Men.(1957).BDRip.1080p.[envy].mkv",
+    "28.Days.Later.2002.1080p.mkv",
+    "21.Grams.(2003).mkv",
+    "300.2006.1080p.mkv"
+  ]) {
+    assert.equal(episodeOf(movie), null, movie);
+    const id = watchIdentity(`95001|${movie}`);
+    assert.equal(id.kind, "movie", movie);
+    assert.equal(id.s, null, movie);
+    assert.equal(id.e, null, movie);
+  }
+
+  assert.deepEqual(episodeOf("01 - Pilot.mkv"), { season: null, episode: 1 });
+  assert.deepEqual(episodeOf("05.mkv"), { season: null, episode: 5 });
+  assert.deepEqual(episodeOf("Cyberpunk - Edgerunners - 05.mkv"), { season: null, episode: 5 });
+  assert.deepEqual(episodeOf("Show.S01E05.mkv"), { season: 1, episode: 5 });
+
+  // Если AI принял раздачу как movie, watchIdentity принудительно обнуляет s и e
+  const aiKey = aititle.keyOf("Weird Numbered Film 95002", [{ path: "01.Weird.Film.mkv" }]);
+  aititle._load({
+    r: { [aiKey]: { base: "Странный фильм", original: "Weird Numbered Film 95002", kind: "movie", year: 2020, edition: "default", status: "accepted", at: T, v: 8 } },
+    i: { "95002": aiKey }
+  });
+  t.after(() => aititle.dropMagnet(95002));
+  const forced = watchIdentity("95002|01.Weird.Film.mkv");
+  assert.equal(forced.kind, "movie");
+  assert.equal(forced.s, null);
+  assert.equal(forced.e, null);
+});
+
+test("recap объединяет s:null и s:1 в один эпизод и не дублирует доли по перекрытиям", () => {
+  const tid = "tmdb:tv:96001";
+  stats.titles.items[tid] = { tid, kind: "tv", title: "Edge Test", genres: ["фантастика", "драма"] };
+  const start = Date.UTC(2027, 4, 1, 18);
+  const evs = [
+    watch(tid, start, 1200, {
+      fileKey: "812857748|Cyberpunk - Edgerunners - 01.mkv",
+      s: null, e: 1, durSec: 1492, maxPosSec: 1450,
+      dev: "desktop-qt", audio: "dub", qual: "1080p", sub: "ru", tz: "Europe/Moscow"
+    }),
+    watch(tid, start, 1200, {
+      fileKey: "803583176|Cyberpunk.Edgerunners.S01E01.mkv",
+      s: 1, e: 1, durSec: 1492, maxPosSec: 1450,
+      dev: "desktop-qt", audio: "dub", qual: "1080p", sub: "ru", tz: "Europe/Moscow"
+    })
+  ];
+  const agg = recap.aggregate(evs, U, 2027, "Europe/Moscow");
+  assert.equal(agg.totalWatchedSec, 1200);
+  assert.equal(agg.episodes, 1);
+  assert.equal(agg.titles.length, 1);
+  assert.equal(agg.titles[0].completedUnits, 1);
+  assert.equal(agg.titles[0].watchedSec, 1200);
+  assert.equal(agg.titles[0].units.length, 1);
+  assert.equal(agg.titles[0].units[0].key, `${tid}#S1E1`);
+  assert.equal(agg.devices[0].watchedSec, 1200);
+  assert.equal(agg.audio[0].watchedSec, 1200);
+  assert.equal(agg.quality[0].watchedSec, 1200);
+  assert.equal(agg.genres.reduce((s, g) => s + g.watchedSec, 0), 1200);
+  assert.equal(agg.subtitleShare, 1);
 });

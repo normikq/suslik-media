@@ -64,11 +64,25 @@ function featureVideos(videos) {
   return videos.filter(file => Number(file.size || 0) >= MIN_FILM_BYTES && Number(file.size || 0) >= largest / 4);
 }
 
+const EXPLICIT_EPISODE = /(?<![a-z0-9])s\d{1,2}[ ._-]?e\d{1,3}(?![0-9])|(?<![0-9])\d{1,2}x\d{2,3}(?![0-9])|(?:^|[ ._\-\[(])(?:ep?|серия|episode|эпизод)[ ._-]*\d{1,3}(?![0-9])|\s[-–—]\s*\d{1,3}(?=$|[ ._\-\[(])/iu;
+const SEASON_DIR_PATH = /(?:^|[/\\])(?:season|сезон|s)[ ._-]*\d{1,2}(?:[/\\]|$)/iu;
+const LEADING_NUM_MOVIE_TITLE = /^\d{1,3}(?:[ ._]+[\p{L}]|[ ._]+(?:\(\s*)?(?:19|20)\d{2}(?:\s*\))?(?:$|[ ._\-\[(]))/u;
+
+function looksLikeNumberedMovie(filePath) {
+  if (SEASON_DIR_PATH.test(filePath)) return false;
+  const base = basename(filePath).replace(VIDEO, "");
+  if (EXPLICIT_EPISODE.test(base)) return false;
+  if (!YEAR_IN_NAME.test(base)) return false;
+  return LEADING_NUM_MOVIE_TITLE.test(base);
+}
+
 function episodeOf(path) {
   const parsed = parseMediaName(path);
   if (parsed.episode !== null && parsed.season !== null) return { season: parsed.season, episode: parsed.episode };
-  const ep = require("./custom-audio").videoEpisode(path);
-  if (ep) return ep;
+  if (!looksLikeNumberedMovie(path)) {
+    const ep = require("./custom-audio").videoEpisode(path);
+    if (ep) return ep;
+  }
   if (parsed.episode !== null) return { season: parsed.season, episode: parsed.episode };
   const number = /^(\d{1,3})(?:v\d)?\.[a-z0-9]+$/i.exec(basename(path));
   if (!number) return null;
@@ -171,7 +185,15 @@ function watchIdentity(fileKey, cid) {
   const tid = collection
     ? identifyCollectionPart(path)
     : identify({ magnetId, cid: releaseCid, name, kind, skipRaw: Boolean(ai) });
-  return { tid, collection, kind: kindOf(resolveTid(tid)) || kind || "movie", s: collection ? null : episode?.season ?? ai?.season ?? null, e: collection ? null : episode?.episode ?? null };
+  const finalKind = kindOf(resolveTid(tid)) || kind || "movie";
+  const isMovie = collection || finalKind === "movie";
+  return {
+    tid,
+    collection,
+    kind: finalKind,
+    s: isMovie ? null : episode?.season ?? ai?.season ?? null,
+    e: isMovie ? null : episode?.episode ?? null
+  };
 }
 
 function identifyRoomFile(file) {

@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -148,17 +148,51 @@ function dayBadge(hours) {
     .sort((a, b) => b.secs - a.secs)[0].label;
 }
 
+function unitKeyFor(event) {
+  const tid = stats.resolveTid(event.tid);
+  const metadata = stats.titles.items[tid];
+  const kind = metadata?.kind ?? (/^(?:tmdb:tv:|cid:s:)/.test(tid) || event.e != null ? "tv" : "movie");
+  const unit = kind === "movie" ? tid : event.e != null
+    ? `${tid}#S${event.s ?? 1}E${event.e}` : `${tid}#file:${event.fileKey}`;
+  return { tid, metadata, kind, unit };
+}
+
+function dedupeUnitWatches(watches) {
+  const groups = new Map();
+  for (const event of watches) {
+    const { unit } = unitKeyFor(event);
+    if (!groups.has(unit)) groups.set(unit, []);
+    groups.get(unit).push(event);
+  }
+  const result = [];
+  for (const group of groups.values()) {
+    let cursor = -Infinity;
+    const ordered = [...group].sort((a, b) => a.ts - b.ts || b.endTs - a.endTs
+      || b.watchedSec - a.watchedSec || String(a.fileKey).localeCompare(String(b.fileKey)));
+    for (const event of ordered) {
+      const end = Math.max(event.ts, event.endTs);
+      const length = end - event.ts;
+      if (length <= 0) {
+        if (event.ts >= cursor) result.push(event);
+        continue;
+      }
+      const from = Math.max(event.ts, cursor);
+      if (end <= from) continue;
+      const ratio = (end - from) / length;
+      result.push(ratio === 1 ? event : { ...event, ts: from, endTs: end, watchedSec: event.watchedSec * ratio });
+      cursor = end;
+    }
+  }
+  return result;
+}
+
 function contentStats(watches, favorites) {
   const titles = new Map();
   for (const event of sorted(watches)) {
-    const tid = stats.resolveTid(event.tid);
-    const metadata = stats.titles.items[tid];
-    const kind = metadata?.kind ?? (/^(?:tmdb:tv:|cid:s:)/.test(tid) || event.e != null ? "tv" : "movie");
+    const { tid, metadata, kind, unit } = unitKeyFor(event);
     if (!titles.has(tid)) titles.set(tid, { metadata, kind, events: [], units: new Map() });
     const title = titles.get(tid);
     title.events.push(event);
-    const unit = title.kind === "movie" ? tid : event.s != null && event.e != null
-      ? `${tid}#S${event.s}E${event.e}` : `${tid}#file:${event.fileKey}`;
     if (!title.units.has(unit)) title.units.set(unit, []);
     title.units.get(unit).push(event);
   }
@@ -249,8 +283,9 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   const audio = new Map();
   const quality = new Map();
   let subtitleSec = 0;
-  const watchSec = sum(watches, e => e.watchedSec);
-  for (const event of watches) {
+  const dedupedWatches = dedupeUnitWatches(watches);
+  const watchSec = sum(dedupedWatches, e => e.watchedSec);
+  for (const event of dedupedWatches) {
     const sec = event.watchedSec;
     const tags = stats.titles.items[stats.resolveTid(event.tid)]?.genres || [];
     for (const genre of tags) add(genres, genre, sec / tags.length);
