@@ -1407,3 +1407,57 @@ test("recap объединяет s:null и s:1 в один эпизод и не 
   assert.equal(agg.genres.reduce((s, g) => s + g.watchedSec, 0), 1200);
   assert.equal(agg.subtitleShare, 1);
 });
+
+test("зеркальный прогресс с обрезанием mirrorPos по короткой длительности варианта не создаёт дубль", () => {
+  const year = 2049;
+  const start = Date.UTC(year, 2, 1, 18);
+  const uid = "u_941";
+  const cid = "s:clamp_mirror_s1:default";
+  const longKey = "94101|Cyberpunk - Edgerunners - 05.mkv";
+  const shortKey = "94102|Cyberpunk.Edgerunners.S01E05.mkv";
+  // Длинный вариант 1492 с, короткий 1401 с: при переходе через 1401 с клиент зажимает mirrorPos до 1401 с
+  sync.apply(uid, {
+    watch: [
+      { key: longKey, pos: 1_350_000, len: 1_492_000, at: start, cid },
+      { key: shortKey, pos: 1_350_000, len: 1_401_000, at: start, cid }
+    ]
+  }, start, { dev: "desktop-qt" });
+  sync.apply(uid, {
+    watch: [
+      { key: longKey, pos: 1_420_000, len: 1_492_000, at: start + 70_000, cid },
+      { key: shortKey, pos: 1_401_000, len: 1_401_000, at: start + 70_000, cid }
+    ]
+  }, start + 70_000, { dev: "desktop-qt" });
+
+  stats.expireSessions(start + 2_000_000);
+  stats.flushStatsSync();
+  const evs = events(year).filter(e => e.uid === uid);
+  assert.equal(evs.length, 1);
+  assert.equal(evs[0].fileKey, longKey);
+  assert.equal(evs[0].watchedSec, 70);
+  assert.equal(evs[0].durSec, 1492);
+});
+
+test("возврат на старую раздачу после переключения в ту же мс не дублирует время", () => {
+  const year = 2050;
+  const start = Date.UTC(year, 2, 1, 18);
+  const uid = "u_942";
+  const cid = "s:same_ms_switch_s1:default";
+  const keyA = "94201|SwitchShow.S01E02.720p.mkv";
+  const keyB = "94202|SwitchShow.S01E02.1080p.mkv";
+
+  sync.apply(uid, { watch: [{ key: keyA, pos: 0, len: 2_400_000, at: start, cid }] }, start, { dev: "desktop-qt" });
+  sync.apply(uid, { watch: [{ key: keyA, pos: 120_000, len: 2_400_000, at: start + 120_000, cid }] }, start + 120_000, { dev: "desktop-qt" });
+  // Переключение на B в ту же миллисекунду с немного другой позицией, затем просмотр B до 300 с
+  sync.apply(uid, { watch: [{ key: keyB, pos: 125_000, len: 2_400_000, at: start + 120_000, cid }] }, start + 120_000, { dev: "desktop-qt" });
+  sync.apply(uid, { watch: [{ key: keyB, pos: 300_000, len: 2_400_000, at: start + 300_000, cid }] }, start + 300_000, { dev: "desktop-qt" });
+  // Возврат на A на 360 с
+  sync.apply(uid, { watch: [{ key: keyA, pos: 360_000, len: 2_400_000, at: start + 360_000, cid }] }, start + 360_000, { dev: "desktop-qt" });
+
+  stats.expireSessions(start + 2_000_000);
+  stats.flushStatsSync();
+  const evs = events(year).filter(e => e.uid === uid);
+  const totalWatched = evs.reduce((sum, e) => sum + e.watchedSec, 0);
+  assert.ok(totalWatched <= 360, `expected <= 360, got ${totalWatched}`);
+  assert.equal(totalWatched, 355);
+});

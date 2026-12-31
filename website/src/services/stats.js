@@ -225,19 +225,19 @@ function recordUnitProgress(uid, unitKey, fileKey, prevAtMs, maxPosSec, received
 
 function closeOtherUnitSessions(uid, fileKey, titleId, episode, nextAtMs, dev, existingSession) {
   const unitKey = unitKeyFor(titleId, episode);
+  let closedNewer = false;
   for (const [otherKey, other] of sessions) {
     if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev) continue;
     if (resolveTid(other.tid) !== titleId || !sameEpisode(other, episode)) continue;
     // Close another release only when switching forward, not when two distinct positions
     // are stamped at the exact same timestamp.
-    const switched = !existingSession
-      ? nextAtMs > other.prevAtMs
-      : other.prevAtMs > existingSession.prevAtMs;
-    if (!switched) continue;
+    if (nextAtMs <= other.prevAtMs) continue;
+    if (existingSession && other.prevAtMs > existingSession.prevAtMs) closedNewer = true;
     recordUnitProgress(uid, unitKey, other.fileKey, other.prevAtMs, other.maxPosSec, other.receivedAt);
     saveSession(other);
     sessions.delete(otherKey);
   }
+  return closedNewer;
 }
 
 function saveSession(session) {
@@ -261,7 +261,10 @@ function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
       || Math.abs(other.prevAtMs - next.a) > tolerance
       || Math.abs(other.receivedAt - receivedAt) >= 900_000) continue;
 
+    const clampedMirror = (next.l > 0 && next.p >= next.l && other.lastProgress.p >= next.l)
+      || (other.lastProgress.l > 0 && other.lastProgress.p >= other.lastProgress.l && next.p >= other.lastProgress.l);
     const samePos = other.lastProgress.p === next.p
+      || clampedMirror
       || (next.l > 0 && other.lastProgress.l > 0
         && next.p >= next.l && other.lastProgress.p >= other.lastProgress.l);
     if (!samePos) continue;
@@ -332,7 +335,11 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     saveSession(session);
     session = null;
   }
-  closeOtherUnitSessions(uid, fileKey, titleId, episode, next.a, dev, session);
+  if (closeOtherUnitSessions(uid, fileKey, titleId, episode, next.a, dev, session) && session) {
+    saveSession(session);
+    sessions.delete(key);
+    session = null;
+  }
   if (!session) {
     const unitState = lastUnitProgress.get(uid + "|" + unitKey);
     const validOld = old && old.a > cutoff
