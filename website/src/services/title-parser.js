@@ -434,11 +434,4 @@ function withQueryYear(title, year) {
   return year ? `${title} (${year})` : title;
 }
 
-const FAST_COLLECTION_OPENING = { tid: "tmdb:movie:9799", original: "The Fast and the Furious" };
-
-function fastCollectionOpening(releaseName, title, year) {
-  return year === 2001 && /^форсаж\s+коллекция$/iu.test(releaseName || "")
-    && /^(?:Форсаж|The Fast and the Furious)$/iu.test(title || "") ? FAST_COLLECTION_OPENING : null;
-}
-
-module.exports = { fastCollectionOpening, parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic };
+module.exports = { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic };

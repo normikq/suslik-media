@@ -820,7 +820,7 @@ class LibraryStore(context: Context) {
     private data class CachedHero(val at: Long, val info: HeroInfo)
     private val heroes = java.util.concurrent.ConcurrentHashMap<String, CachedHero>()
     private val heroRefreshAfter = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val heroCacheSchema = 2
+    private val heroCacheSchema = 1
 
     private fun parseHero(json: JSONObject): HeroInfo? {
         fun image(key: String) = (json.opt(key) as? String)?.takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it }

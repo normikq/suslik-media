@@ -1212,22 +1212,22 @@ test("numbered Форсаж files with abbreviated years get distinct posters", 
   const [magnet] = (await library.buildLibrary()).magnets;
   t.mock.method(library, "watchMagnet", queryId => Number(queryId) === id ? magnet : null);
   assert.equal(magnet.meta.year, 2001);
-  assert.equal(magnet.meta.posterQueries[0], "The Fast and the Furious (2001)");
+  assert.equal(magnet.meta.posterQueries[0], "Форсаж (2001)");
   assert.deepEqual(magnet.files.map(({ meta }) => [meta.title, meta.year]), [["Форсаж", 2001], ["Двойной форсаж", 2003]]);
 
   const documentary = { id: 88001, media_type: "movie", title: "Форсаж", original_title: "Форсаж",
-    original_language: "ru", release_date: "2001-01-01", poster_path: "/documentary.jpg" };
+    original_language: "ru", poster_path: "/documentary.jpg" };
   const fast = { id: 9799, media_type: "movie", title: "Форсаж", original_title: "The Fast and the Furious",
     original_language: "en", release_date: "2001-06-22", poster_path: "/fast1.jpg" };
   const sequel = { id: 584, media_type: "movie", title: "Двойной форсаж", original_title: "2 Fast 2 Furious",
     original_language: "en", release_date: "2003-06-06", poster_path: "/fast2.jpg" };
+  let includeFeature = false;
   t.mock.method(axios, "get", async (url, { params }) => {
     if (/\/search\/(?:multi|movie)$/.test(url)) {
-      if (params.query === "Форсаж") return { data: { results: [documentary, fast] } };
+      if (params.query === "Форсаж") return { data: { results: includeFeature ? [documentary, fast] : [documentary] } };
       if (params.query === "Двойной форсаж") return { data: { results: [sequel] } };
       return { data: { results: [] } };
     }
-    if (url.endsWith("/movie/9799")) return { data: { ...fast, runtime: 106 } };
     if (url.endsWith("/translations")) {
       const title = url.endsWith("/584/translations") ? sequel.title : fast.title;
       return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title } }] } };
@@ -1236,10 +1236,11 @@ test("numbered Форсаж files with abbreviated years get distinct posters", 
   });
 
   assert.equal((await searchPoster("Форсаж")).poster, "/api/poster/img/w500/documentary.jpg");
-  const opening = await searchPoster("Форсаж", { magnetId: id });
-  assert.equal(opening.tid, "tmdb:movie:9799");
-  assert.equal(opening.poster, "/api/poster/img/w500/fast1.jpg");
-  assert.equal(opening.runtime, 106);
+  assert.equal((await searchPoster("Форсаж", { magnetId: id })).poster, null);
+  includeFeature = true;
+  const afterMissExpires = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  t.mock.method(Date, "now", () => afterMissExpires);
+  assert.equal((await searchPoster(magnet.meta.posterQueries[0], { magnetId: id })).poster, "/api/poster/img/w500/fast1.jpg");
   const posters = [];
   for (const file of filenames) posters.push((await searchPoster(file, { collectionPart: true, magnetId: id })).poster);
   assert.deepEqual(posters, ["/api/poster/img/w500/fast1.jpg", "/api/poster/img/w500/fast2.jpg"]);
