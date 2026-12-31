@@ -89,8 +89,6 @@ Item {
 
             Panel {
                 width: parent.width
-                color: s.aiMode ? Theme.booth : "#12151D"
-                border.color: s.aiMode ? Theme.line : "transparent"
                 Item {
                     width: parent.width
                     height: Math.max(pageTitle.implicitHeight, modeSwitch.height)
@@ -196,34 +194,18 @@ Item {
                     Field {
                         id: queryField
                         width: searchRow.width - findBtn.width - trackersBtn.width - 2 * searchRow.spacing
-                        radius: 10
-                        color: "#171A25"
-                        border.color: input.activeFocus ? Theme.accent : "#30364B"
                         placeholder: Ui.tx("search.nazvanie_filma_ili_seriala")
                         onAccepted: s.run(text)
                     }
-                    Btn {
+                    LampButton {
                         id: findBtn
                         height: 44
-                        width: findLabel.implicitWidth + 32
                         hoverUp: 1
+                        text: s.busy ? Ui.tx("search.ischem") : Ui.tx("search.nayti")
                         enabled_: !s.busy
-                        opacity: enabled_ ? 1 : 0.6
                         Accessible.role: Accessible.Button
-                        Accessible.name: findLabel.text
+                        Accessible.name: text
                         Accessible.onPressAction: if (enabled_) clicked()
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 10
-                            color: findBtn.hovered && findBtn.enabled_ ? "#705DF0" : "#604BE3"
-                        }
-                        Text {
-                            id: findLabel
-                            anchors.centerIn: parent
-                            text: s.busy ? Ui.tx("search.ischem") : Ui.tx("search.nayti")
-                            color: "white"
-                            font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
-                        }
                         onClicked: s.run(queryField.text)
                     }
                     Btn {
@@ -233,21 +215,21 @@ Item {
                         width: trRow.width + 24
                         Rectangle {
                             anchors.fill: parent
-                            radius: 10
+                            radius: 12
                             color: trackersBtn.hovered ? "#282E3C" : "#1B1F2A"
-                            border.color: trackersBtn.hovered ? Theme.line2 : "#30364B"
+                            border.color: s.localActive ? Theme.accentEdge : trackersBtn.hovered ? Theme.line2 : Theme.line
                             Behavior on color { ColorAnimation { duration: 200 } }
                         }
                         Row {
                             id: trRow
                             anchors.centerIn: parent
                             spacing: 6
-                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "gear"; size: 15; color: Theme.accent }
+                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "gear"; size: 15; color: s.localActive ? Theme.accent : Theme.text }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: Ui.tx("search.trackers_button") + (s.localActive ? Ui.tx("search.trackers_pc_badge") : "")
-                                color: Theme.text
-                                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 14
+                                color: s.localActive ? Theme.accent : Theme.text
+                                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
                             }
                         }
                         onClicked: trackers.show()
@@ -273,7 +255,7 @@ Item {
                             text: modelData.text
                             icon: modelData.ok ? "check" : "close"
                             fg: modelData.ok ? Theme.ok : Theme.bad
-                            bg: modelData.ok ? "#122820" : "#241211"
+                            bg: modelData.ok ? "#0F1F19" : "#241211"
                             edge: modelData.ok ? "#27533F" : "#6A3330"
                         }
                     }
@@ -292,9 +274,6 @@ Item {
                 visible: !s.aiMode && (s.status !== "" || s.hitCount > 0)
                 width: parent.width
                 spacing: 10
-                radius: 16
-                color: "#1A1F2C"
-                border.color: "#293145"
 
                 Column {
                     width: parent.width
@@ -326,8 +305,6 @@ Item {
                     width: parent.width
                     height: 38
                     radius: 8
-                    color: "#171A25"
-                    border.color: input.activeFocus ? Theme.accent : "#30364B"
                     icon: "search"
                     placeholder: Ui.tx("search.utochnit_p_p_rus")
                     input.font.pixelSize: 14
@@ -585,13 +562,13 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: 6
-            color: chip.on ? "#302A50" : chip.hovered ? "#252B3A" : "#191E2A"
-            border.color: chip.on ? "#494073" : "#30394D"
+            color: chip.on ? Theme.accentSoft : chip.hovered ? Theme.glassFillHover : Theme.film
+            border.color: chip.on ? Theme.accentEdge : chip.hovered ? Theme.line2 : Theme.line
         }
         Text {
             id: caption
             anchors.centerIn: parent
-            color: Theme.text
+            color: chip.on ? Theme.accentHover : Theme.text
             font.family: Theme.onest; font.pixelSize: 12
         }
     }
