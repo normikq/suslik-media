@@ -46,7 +46,7 @@ test("Activity keeps collection film details when a fallback query finds the pos
     return responses[requests.length - 1];
   });
 
-  assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&q=" + encodeURIComponent(q)));
+  assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&v=2&q=" + encodeURIComponent(q)));
   assert.deepEqual(result, {
     tid: "tmdb:movie:841", type: "movie", title: "Дюна (1984)", title_ru: "Дюна", original: "Dune",
     year: "1984", runtime: 137, poster: "/api/poster/img/w500/dune.jpg"
@@ -61,6 +61,23 @@ test("Activity does not merge metadata from different or unidentified fallback f
     const responses = [first, fallback];
     assert.deepEqual(await fetchCollectionPart(part, async () => responses.shift()), fallback);
   }
+});
+
+test("Activity tries the scoped file when accepted collection queries have no poster", async () => {
+  const file = "04. Marvel Cinematic Universe - Тор Thor (2011).mkv";
+  const part = { queries: ["Thor (2011)", "Тор (2011)"], magnetId: null, fileQuery: { query: file, magnetId: 42 } };
+  const requests = [];
+  const found = { title: "Тор", poster: "/api/poster/img/w500/thor.jpg" };
+  const result = await fetchCollectionPart(part, async request => {
+    requests.push(request);
+    return request.endsWith("&magnetId=42") ? found : { title: null, poster: null };
+  });
+  assert.equal(result, found);
+  assert.deepEqual(requests, [
+    "api/poster?part=1&v=2&q=Thor%20(2011)",
+    "api/poster?part=1&v=2&q=" + encodeURIComponent("Тор (2011)"),
+    "api/poster?part=1&v=2&q=" + encodeURIComponent(file) + "&magnetId=42"
+  ]);
 });
 
 test("Activity: монтажи фильма считаются одной карточкой, одноимённый ремейк и сериал отдельно", () => {

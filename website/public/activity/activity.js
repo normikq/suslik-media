@@ -621,10 +621,12 @@
   var collectionParts = new Map(), partQueue = [], partRequests = 0, partRender = 0;
   async function fetchCollectionPart(part, request) {
     var match = null, error = null;
-    for (var query of part.queries) {
+    var queries = part.queries.map(function (query) { return { query: query, magnetId: part.magnetId }; });
+    if (part.fileQuery) queries.push(part.fileQuery);
+    for (var entry of queries) {
       try {
-        var data = await request('api/poster?part=1&q=' + encodeURIComponent(query)
-          + (part.magnetId ? '&magnetId=' + part.magnetId : ''));
+        var data = await request('api/poster?part=1&v=2&q=' + encodeURIComponent(entry.query)
+          + (entry.magnetId ? '&magnetId=' + entry.magnetId : ''));
         if (data.poster) {
           if (!match || !data.tid || data.tid !== match.tid) return data;
           var fields = Object.entries(data).filter(function (entry) {
@@ -684,12 +686,14 @@
     var isAi = meta && meta.source === 'ai' && meta.posterQueries && meta.posterQueries.length > 0;
     var baseName = entry.file.name || model.basename(entry.file.path);
     var hasLetter = /[a-zа-яё]/i.test(baseName);
-    var queries = isAi ? meta.posterQueries : [hasLetter || !entry.file.path ? baseName : entry.file.path];
+    var fileName = hasLetter || !entry.file.path ? baseName : entry.file.path;
+    var queries = isAi ? meta.posterQueries : [fileName];
     var magnetId = isAi ? null : it.m.id;
-    var key = JSON.stringify([it.m.id, magnetId, isAi ? 'ai' : 'raw', queries.map(function (query) { return query.toLowerCase(); })]);
+    var fileQuery = isAi ? { query: fileName, magnetId: it.m.id } : null;
+    var key = JSON.stringify([it.m.id, magnetId, fileQuery, queries.map(function (query) { return query.toLowerCase(); })]);
     var existing = collectionParts.get(key);
     if (!existing) {
-      var part = { key: key, queries: queries, magnetId: magnetId, data: null, provisional: false, retryAt: 0, loading: false };
+      var part = { key: key, queries: queries, magnetId: magnetId, fileQuery: fileQuery, data: null, provisional: false, retryAt: 0, loading: false };
       collectionParts.set(key, part);
       partQueue.push(part);
       loadCollectionParts();

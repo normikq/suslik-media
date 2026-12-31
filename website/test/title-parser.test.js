@@ -551,3 +551,56 @@ test("пакет Rutor отличает одиночную серию от ди�
     assert.equal(pack.episode, null);
   }
 });
+
+test("неизвестные релиз-теги после года удаляются по формату", () => {
+  for (const [name, title, year, queries = [title]] of [
+    ["Million Dollar Baby 2004 IVC", "Million Dollar Baby", 2004],
+    ["Million.Dollar.Baby.2004.IVC.1080p.BDRemux", "Million Dollar Baby", 2004],
+    ["Movie 2012 ARROW", "Movie", 2012],
+    ["Movie.2018.CRITERION.1080p.BluRay", "Movie", 2018],
+    ["Movie 2009 BFI", "Movie", 2009],
+    ["Movie 2020 XYZ", "Movie", 2020],
+    ["Film 2015 SomeGroup", "Film", 2015],
+    ["Film.2015-GROUP", "Film", 2015],
+    ["Три богатыря и гуси-лебеди (2026) CamRip [H.264/1080p]", "Три богатыря и гуси-лебеди", 2026],
+    ["Уничтожь их / Bring Them Down (2024) TS 1080p | L", "Уничтожь их", 2024, ["Bring Them Down", "Уничтожь их"]],
+    ["Матрица: Трилогия / The Matrix: Trilogy (1999-2003) HD-DVDRip-HEVC", "Матрица: Трилогия", 1999, ["The Matrix: Trilogy", "Матрица: Трилогия"]]
+  ]) {
+    for (const collectionPart of [false, true]) {
+      const p = parse(name, { collectionPart });
+      assert.equal(p.title, title, name);
+      assert.equal(p.year, year, name);
+      assert.deepEqual(p.queries, queries, name);
+    }
+  }
+});
+
+test("слова и числа в названиях не принимаются за хвост релиза", () => {
+  for (const [name, title, year, opts, markers = {}] of [
+    ["2001: A Space Odyssey", "2001: A Space Odyssey", null],
+    ["2001.mkv", "2001", null],
+    ["Blade Runner 2049", "Blade Runner 2049", null],
+    ["Blade Runner 2049 (2017)", "Blade Runner 2049", 2017],
+    ["Blade.Runner.2049.2017.2160p.mkv", "Blade Runner 2049", 2017],
+    ["1917 (2019).mkv", "1917", 2019],
+    ["Wonder Woman 1984 (2020)", "Wonder Woman 1984", 2020],
+    ["Class of 1999 II", "Class of 1999 II", null],
+    ["Space 1999: UFO", "Space 1999: UFO", null],
+    ["Future: 2024 XYZ", "Future: 2024 XYZ", null],
+    ["Film (2019) Space 1999 UFO", "Film Space 1999 UFO", 2019],
+    ["Jumanji - 2017 - Welcome to the Jungle.mkv", "Jumanji - Welcome to the Jungle", 2017, { collectionPart: true }],
+    ["Dune.2021.FRENCH.1080p.WEB-DL.mkv", "Dune", 2021],
+    ["Dune.2021.MULTi.1080p.mkv", "Dune", 2021],
+    ["Show 2024 Part 2", "Show 2024 Part 2", null],
+    ["Show 2024 Episode 1", "Show", 2024, {}, { episode: 1 }],
+    ["Show 2024 Special", "Show", 2024, {}, { season: 0 }],
+    ["Show 2024 SPECIAL 1080p", "Show", 2024, {}, { season: 0 }],
+    ["Film 2035 XYZ", "Film 2035 XYZ", null]
+  ]) {
+    const parsed = parse(name, opts);
+    assert.equal(parsed.title, title, name);
+    assert.equal(parsed.year, year, name);
+    assert.deepEqual(parsed.queries, [title], name);
+    for (const [key, value] of Object.entries(markers)) assert.equal(parsed[key], value, name);
+  }
+});

@@ -5,7 +5,7 @@ const path = require("path");
 const axios = require("axios");
 const config = require("../config");
 const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
-const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -479,7 +479,7 @@ function collectionQueries(query, parsed = parseMediaName(query, { collectionPar
   const orderedRaw = preferEffective
     ? [...effectiveParsed.queries, ...parsed.queries]
     : [...parsed.queries, ...effectiveParsed.queries];
-  const dedupedRaw = [...new Set(orderedRaw.filter(Boolean))];
+  const dedupedRaw = [...new Set(collectionMemberQueries(orderedRaw.filter(Boolean)))];
   const rawNames = dedupedRaw.some(n => /\p{L}/u.test(n)) && preferEffective
     ? dedupedRaw.filter(n => /\p{L}/u.test(n))
     : dedupedRaw;
@@ -500,7 +500,8 @@ function collectionQueries(query, parsed = parseMediaName(query, { collectionPar
         // Match script: Cyrillic franchise prefix with Cyrillic subtitle, Latin with Latin.
         if (cyr.test(name) && !cyr.test(prefix)) continue;
         if (!cyr.test(name) && lat.test(name) && !lat.test(prefix)) continue;
-        prefixedFallbacks.push(withQueryYear(`${prefix}: ${name}`, year));
+        const prefixed = `${prefix}: ${name}`;
+        if (!collectionMemberTitles(prefixed)) prefixedFallbacks.push(withQueryYear(prefixed, year));
       }
     }
   }

@@ -4,6 +4,8 @@ const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2
 const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv(?:rip)?|rip)|camrip|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
 const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$/iu;
 const YEAR_RELEASE_GROUP = /((?<=[ ._])(?:19|20)\d{2}|\((?:19|20)\d{2}\))-[a-z][a-z\d._-]*$/i;
+const POST_YEAR_TAG = /^(.+?)([\[(](?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?[\])]|(?<=[\s._])(?:19|20)\d{2})([\s._]+|-)([a-zA-Z]+)([\s._\[(-]*)$/u;
+const ROMAN_NUMERAL = /^(?=[IVXLCDM])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$/;
 const POST_YEAR_LANGUAGES = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
 const EPISODE_PAIR = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu;
 const SEASON_MARK = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезоны?|season)(?!\p{L})/iu;
@@ -97,6 +99,28 @@ function cleanTitle(text) {
     .replace(/\s+/g, " ").trim();
 }
 
+function stripPostYearTag(segment, hasTech, currentYear) {
+  const match = POST_YEAR_TAG.exec(segment);
+  if (!match) return segment;
+  const [, prefix, yearToken, separator, tag, tail] = match;
+  const bracketed = /^[\[(]/.test(yearToken);
+  const years = yearToken.match(/\d{4}/g).map(Number);
+  if (!/[\p{L}\p{N}]/u.test(prefix) || years.some(year => year > currentYear + 2)
+    || (years.length === 2 && years[1] < years[0])) return segment;
+  if (!bracketed && /:\s*$|[\[(]\s*(?:19|20)\d{2}\s*[\])]/u.test(prefix)) return segment;
+  // A compact group suffix can follow a scene-style filename. Spaced
+  // subtitle dashes and punctuation inside the title are separate cases.
+  if (separator === "-" && !bracketed && !/[._]$/.test(prefix)) return segment;
+  if (!hasTech && (bracketed || /[^\s._]/.test(tail))) return segment;
+  if (ROMAN_NUMERAL.test(tag) || SPECIAL_MARK.test(tag) || COLLECTION.test(tag)
+    || /^(?:part|vol|volume|book|chapter|episode|season|final|live)$/i.test(tag)) return segment;
+  // Longer uppercase words need a following technical tag. Mixed case
+  // needs an internal capital, so an ordinary subtitle word is kept.
+  const code = /^[A-Z]{2,5}$/.test(tag) || (hasTech && /^[A-Z]{2,12}$/.test(tag));
+  const group = /^(?=.{4,20}$)[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(tag);
+  return code || group ? prefix + yearToken : segment;
+}
+
 function bilingualTitles(title, { sceneName, parent, numberedCollection }) {
   const cyrillic = /\p{Script=Cyrillic}/u;
   const latin = /\p{Script=Latin}/u;
@@ -153,6 +177,21 @@ function bilingualTitles(title, { sceneName, parent, numberedCollection }) {
     }
   }
   return { title, ruTitle: cyrillic.test(title) ? title : null, enTitle: !cyrillic.test(title) && latin.test(title) ? title : null };
+}
+
+function collectionMemberTitles(name) {
+  // Some releases label every file with the shared universe before its title.
+  const subtitle = /^(?:[^:]+\bCinematic[ ._]+Universe|Киновселенная[ ._]+[^:]+?)(?:[ ._]+Collection)?(?:\s*:\s*|\s+[–—-]\s+)(.+)$/iu.exec(name)?.[1];
+  if (!subtitle || !/\p{L}/u.test(subtitle) || /^(?:collection|коллекция|phase\s+\w+)$/iu.test(subtitle)) return null;
+  const singleWord = /^([^\p{Script=Latin}]*\p{Script=Cyrillic}[\p{P}\p{N}]*)\s+(\p{Script=Latin}[\p{Script=Latin}\p{P}\p{N}]*)$/u.exec(subtitle);
+  return bilingualTitles(singleWord ? `${singleWord[1]} / ${singleWord[2]}` : subtitle, {});
+}
+
+function collectionMemberQueries(names) {
+  return names.flatMap(name => {
+    const member = collectionMemberTitles(name);
+    return member ? [member.enTitle, member.ruTitle, member.title].filter(Boolean) : [name];
+  });
 }
 
 function parseMediaName(raw, { collectionPart = false, currentYear = new Date().getUTCFullYear() } = {}) {
@@ -221,8 +260,9 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     const start = LEADING_BIT_TITLE.exec(segment)?.[0].length || 0;
     const tag = segment.slice(start).search(TECH);
     const tech = tag === -1 ? -1 : start + tag;
-    const trimmed = tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech)) ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
-    return trimmed.trimEnd();
+    const hasTech = tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech));
+    const trimmed = hasTech ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
+    return stripPostYearTag(trimmed.trimEnd(), hasTech, currentYear);
   }).join(" / ");
   // Episode markers are read before removing them from the display name.
   const epPack = RUTOR_EP_PACK.exec(name);
@@ -434,4 +474,4 @@ function withQueryYear(title, year) {
   return year ? `${title} (${year})` : title;
 }
 
-module.exports = { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic };
+module.exports = { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, stripMidPartNumber, withQueryYear, latinToCyrillic };

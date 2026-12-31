@@ -1,6 +1,6 @@
 "use strict";
 
-const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, withQueryYear } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, withQueryYear } = require("./title-parser");
 const { titles, resolveTid } = require("./titles");
 const { cachedPoster, cachedCollectionPart } = require("./posters");
 
@@ -93,10 +93,15 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year, magnetI
 
 function resolvePart(path, ai, releaseName = null, magnetId = null) {
   const parsed = parseMediaName(path, { collectionPart: true });
+  const member = collectionMemberTitles(parsed.title) || parsed;
+  const aiBase = collectionMemberTitles(ai?.base);
+  const aiOriginal = collectionMemberTitles(ai?.original);
+  const base = aiBase?.title || ai?.base;
+  const originalTitle = aiOriginal?.enTitle || aiOriginal?.title || ai?.original;
   const partYear = ai?.year || parsed.year;
   const posterQueries = buildPosterQueries({
-    candidates: [ai?.original, ai?.base],
-    parsedQueries: ai ? [] : parsed.queries,
+    candidates: [originalTitle, base, aiBase?.enTitle, aiOriginal?.ruTitle],
+    parsedQueries: ai ? [] : collectionMemberQueries(parsed.queries),
     year: partYear
   });
   const cached = cachedCollectionPart(path, parsed, posterQueries, {
@@ -105,9 +110,9 @@ function resolvePart(path, ai, releaseName = null, magnetId = null) {
     collectionMagnetId: ai ? null : magnetId
   });
   const tmdbRu = cached?.title_ru || (hasCyrillic(cached?.title) ? cached.title : null);
-  const tmdbTitle = tmdbRu || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? cached?.title : null);
-  const title = tmdbTitle || ai?.base || (parsed.ruTitle ? parsed.title : null) || cached?.title || parsed.title;
-  const original = cached?.original || ai?.original || (ai ? null : parsed.enTitle || parsed.title);
+  const tmdbTitle = tmdbRu || (!hasCyrillic(base) && !member.ruTitle ? cached?.title : null);
+  const title = tmdbTitle || base || (member.ruTitle ? member.title : null) || cached?.title || member.title;
+  const original = cached?.original || originalTitle || aiBase?.enTitle || (ai ? null : member.enTitle || member.title);
   const year = Number(cached?.year) || ai?.year || parsed.year;
   const edition = (ai?.edition && ai.edition !== "default" ? ai.edition : null) || parsed.edition || "default";
   const source = (tmdbTitle || (cached?.title && title === cached.title)) ? "tmdb" : ai ? "ai" : "parser";

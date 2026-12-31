@@ -50,6 +50,31 @@ test("raw:* identifiers from history and collection cache keys remain stable", (
   }
 });
 
+test("release tags yield a clean first poster query with the release year", async t => {
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const { tmdbRef } = require("../src/services/posters");
+  const name = "Million Dollar Baby 2004 IVC";
+  const meta = resolveRelease({ name, kind: "movie" });
+  assert.equal(meta.title, "Million Dollar Baby");
+  assert.equal(meta.year, 2004);
+  assert.deepEqual(meta.posterQueries, ["Million Dollar Baby (2004)"]);
+
+  const mock = t.mock.method(axios, "get", async (url, { params }) => {
+    if (url.endsWith("/2004/translations")) return { data: { translations: [] } };
+    assert.ok(url.endsWith("/search/multi"), url);
+    assert.equal(params.query, "Million Dollar Baby");
+    const film = { media_type: "movie", title: params.query, original_title: params.query, poster_path: "/film.jpg" };
+    return { data: { results: [
+      { ...film, id: 2001, release_date: "2001-01-01", vote_count: 1000 },
+      { ...film, id: 2004, release_date: "2004-01-01", vote_count: 100 }
+    ] } };
+  });
+  for (const query of [meta.posterQueries[0], name]) {
+    assert.equal((await tmdbRef(query, "movie"))?.id, 2004);
+  }
+  assert.equal(mock.mock.callCount(), 4);
+});
+
 test("GET /api/library refreshes titles and ETags from local metadata and part lookups", async t => {
   const film = "Дюна / Dune (2021) WEB-DL 2160p";
   const part = "1.Зов джунглей Jumanji Welcome to the Jungle (2017).mkv";
@@ -1113,6 +1138,50 @@ test("legacy AI cache (Spider-Man 2.1, Apocalypse Now Redux) matches TMDB, keeps
   const ruPart = resolvePart("Инди-фильм / Indie Film (2023).mkv");
   assert.equal(ruPart.title, "Инди-фильм");
   assert.equal(ruPart.source, "parser");
+});
+
+test("collection posters use individual titles from branded files and accepted AI", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const release = "Киновселенная Марвел: Коллекция / Marvel Cinematic Universe: Collection (2008-2025)";
+  const films = [
+    { number: 4, title: "Тор", original: "Thor", year: 2011 },
+    { number: 12, title: "Человек-муравей", original: "Ant-Man", year: 2015 },
+    { number: 36, title: "Громовержцы*", original: "Thunderbolts*", year: 2025 }
+  ];
+  t.mock.method(axios, "get", async (url, { params } = {}) => {
+    if (url.endsWith("/search/multi")) {
+      const film = films.find(item => item.original === params.query);
+      return { data: { results: film ? [{
+        id: 9200 + film.number, media_type: "movie", title: film.title, original_title: film.original,
+        release_date: `${film.year}-01-01`, poster_path: `/marvel-${film.number}.jpg`
+      }] : [] } };
+    }
+    if (url.endsWith("/translations")) {
+      const film = films.find(item => url.endsWith(`/${9200 + item.number}/translations`));
+      return { data: { translations: [{ iso_639_1: "ru", data: { title: film.title } }] } };
+    }
+    return { data: {} };
+  });
+  for (const { number, title, original, year } of films) {
+    const branded = `Marvel Cinematic Universe: ${title} ${original}`;
+    const path = `${String(number).padStart(2, "0")}. ${branded} (${year}).mkv`;
+    const raw = resolvePart(path, null, release);
+    assert.equal(raw.title, title);
+    assert.deepEqual(raw.posterQueries, [`${original} (${year})`, `${title} (${year})`]);
+
+    const ai = resolvePart(path, { base: branded, original: `Marvel Cinematic Universe: ${original}`, year }, release);
+    assert.equal(ai.title, title);
+    assert.deepEqual(ai.posterQueries, raw.posterQueries);
+    const fromFile = await searchPoster(path, { collectionPart: true });
+    const fromAi = await searchPoster(ai.posterQueries[0], { collectionPart: true });
+    assert.equal(fromFile.poster, `/api/poster/img/w500/marvel-${number}.jpg`);
+    assert.equal(fromAi.poster, fromFile.poster);
+    assert.equal(fromFile.year, String(year));
+    assert.equal(resolvePart(path, null, release).source, "tmdb");
+  }
+  const sequel = resolvePart("07. Captain America: The Winter Soldier (2014).mkv", null, release);
+  assert.deepEqual(sequel.posterQueries, ["Captain America: The Winter Soldier (2014)"]);
 });
 
 test("parser resolves collection parts without AI (sequel numbers, franchise+year, franchise prefix, non-English in English)", async t => {
