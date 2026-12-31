@@ -18,10 +18,18 @@ class PartySync : public QObject, private core::SyncPlayer {
     Q_PROPERTY(bool canNudge READ canNudge NOTIFY shiftChanged)
     /// Сдвиг своей раздачи от раздачи ведущего, мс.
     Q_PROPERTY(qint64 shift READ shiftMs NOTIFY shiftChanged)
+    /// Разница длин между своей раздачей и раздачей ведущего, мс (для выбора «Вперёд» / «Назад»).
+    Q_PROPERTY(qint64 suggestedShift READ suggestedShiftMs NOTIFY shiftChanged)
+    /// Показать запрос выбора сдвига (разная длина раздач, пользователь ещё не выбрал).
+    Q_PROPERTY(bool shiftPromptVisible READ shiftPromptVisible NOTIFY shiftChanged)
 public:
     PartySync(PlayerModel &player, Party &party, QObject *parent = nullptr);
 
     bool canNudge() const;
+    qint64 suggestedShiftMs() const;
+    bool shiftPromptVisible() const;
+    /// Задать точный сдвиг своей раздачи относительно ведущего (сохраняется для пары раздач).
+    Q_INVOKABLE void setShift(qint64 offsetMs);
     /// Сдвинуть свою раздачу относительно ведущего: + — у меня та же сцена позже (перемотаться вперёд).
     Q_INVOKABLE void nudge(qint64 deltaMs);
 
@@ -30,6 +38,7 @@ signals:
 
 private:
     QString myVariantKey() const;
+    bool matchesRoomFile() const;
     // core::SyncPlayer
     qint64 timeMs() const override;
     bool busy() const override;
@@ -41,6 +50,7 @@ private:
     void applyPaused(bool paused) override;
     void seekTo(qint64 ms) override;
     void setRate(float rate) override;
+    qint64 minRoomMs() const override;
 
 public:
     /// Своя раздача сдвинута от раздачи ведущего на столько мс (гостю; ведущему — 0): см. core::roomShiftMs.
@@ -62,6 +72,8 @@ private:
     bool m_showedRoomFilm = false;
     qint64 m_loggedShift = 0;   ///< сдвиг, о котором уже написали в журнал
     bool m_shownCanNudge = false;
+    qint64 m_shownSuggested = 0;
+    bool m_shownPrompt = false;
 };
 
 } // namespace suslik::app

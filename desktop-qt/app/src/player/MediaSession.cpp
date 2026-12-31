@@ -128,7 +128,7 @@ void MediaSession::preparePoster() {
     m_posterUrl.clear();
     const QStringList queries = m_player.posterQueries();
     if (queries.isEmpty()) return;
-    const QString path = m_lib.posterPath(queries);
+    const QString path = m_lib.posterPath(queries, m_player.magnetId());
     if (path.isEmpty()) return;
     m_posterUrl = publicPoster(path);
     const int gen = ++m_posterGen;

@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import ru.suslikovanora.media.core.clockText
+import ru.suslikovanora.media.core.roomTimeText
 import ru.suslikovanora.media.party.Party
 import ru.suslikovanora.media.tr
 import ru.suslikovanora.media.ui.Avatar
@@ -89,6 +89,10 @@ fun TogetherScreen(store: LibraryStore, list: LazyListState, onLibrary: () -> Un
         } else {
             item(key = "room") { RoomPanel() }
             item(key = "film") { FilmPanel(store, onLibrary, onOpen) }
+            val activity = Party.activity
+            if (activity.suggestions.isNotEmpty() || activity.poll != null || activity.spin != null) {
+                item(key = "suggestions") { SuggestionsPanel(activity) }
+            }
             item(key = "members") { MembersPanel() }
             item(key = "hint") {
                 Text(tr("party.podskazka_sinhron"), color = Sm.muted, fontFamily = Onest, fontSize = 12.5.sp, lineHeight = 17.sp)
@@ -99,8 +103,34 @@ fun TogetherScreen(store: LibraryStore, list: LazyListState, onLibrary: () -> Un
 }
 
 @Composable
+private fun SuggestionsPanel(activity: ru.suslikovanora.media.core.party.RoomActivity) {
+    Panel {
+        Text(tr("party.suggestions"), fontFamily = Unbounded, fontSize = 17.sp, color = Sm.text)
+        if (activity.poll != null) Text(tr("party.voting_active"), color = Amber, fontFamily = Onest)
+        if (activity.spin != null) Text(tr("party.spin_active"), color = Amber, fontFamily = Onest)
+        for (candidate in activity.suggestions) {
+            val author = candidate.author?.let { " · $it" }.orEmpty()
+            Text(candidate.name + author, fontFamily = Onest, color = Sm.text, modifier = Modifier.padding(top = 8.dp))
+            WatchViewers(candidate)
+        }
+    }
+}
+
+@Composable
+private fun WatchViewers(title: ru.suslikovanora.media.core.party.RoomSuggestion?) {
+    title?.viewers.orEmpty().forEach { viewer ->
+        val details = listOfNotNull(
+            tr("party.already_watched").takeIf { viewer.watched },
+            viewer.score?.let { "★ $it/10" }
+        )
+        Text(viewer.name + " · " + details.joinToString(" · "), fontFamily = Onest, color = Sm.muted, fontSize = 13.sp)
+    }
+}
+
+@Composable
 private fun RoomPanel() {
     val id = Party.roomId ?: return
+    val host = Party.hostName.trim()
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
@@ -110,7 +140,7 @@ private fun RoomPanel() {
             modifier = Modifier.padding(top = 2.dp))
         Text(
             (if (Party.connected) tr("party.na_svyazi") else tr("party.podklyuchaemsya")) +
-                (if (Party.hostName.isNotBlank()) tr("party.sozdal", "name" to Party.hostName) else "") +
+                (if (host.isNotEmpty()) tr("party.sozdal", "name" to host) else "") +
                 (if (Party.hostOnly) tr("party.upravlyaet_sozdatel") else ""),
             color = if (Party.connected) Sm.muted else Amber, fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
         )
@@ -136,17 +166,18 @@ private fun RoomPanel() {
 private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayTarget) -> Unit) {
     // The room's clock moves while it plays: the shown time is refreshed every second
     var tick by remember { mutableIntStateOf(0) }
-    val running = Party.file != null && Party.state.playing // no film or a pause: the time stands, nothing to redraw
+    val running = Party.file != null && Party.state.playing && !Party.state.waiting
     LaunchedEffect(running) { while (running) { delay(1000); tick++ } }
     Panel {
         Text(tr("party.film"), fontFamily = Unbounded, fontWeight = FontWeight.Medium, fontSize = 17.sp, color = Sm.text)
         val f = Party.file
         if (f == null) {
-            Text(if (Party.isHost) tr("party.ne_vybran_host") else tr("party.ne_vybran_gost", "who" to Party.hostName.ifBlank { tr("party.sozdatel_komnaty_mal") }),
+            Text(if (Party.isHost) tr("party.ne_vybran_host") else tr("party.ne_vybran_gost", "who" to Party.hostName.trim().ifEmpty { tr("party.sozdatel_komnaty_mal") }),
                 color = Sm.muted, fontFamily = Onest, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
             if (Party.isHost) LampButton(tr("party.k_mediateke")) { onLibrary() }
             return@Panel
         }
+        WatchViewers(Party.activity.current?.takeIf { it.key == f.key })
         val s = Party.state
         Text(f.title.ifBlank { f.key.substringAfterLast('/') }, color = Sm.text, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
@@ -156,19 +187,9 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
             s.waiting -> tr("party.zhdyom") + (if (loadingNames.isNotBlank()) tr("party.u_kogo", "names" to loadingNames) else "")
             else -> tr("party.idyot")
         }
-        Text(stateText + " · " + clockText(tick.let { Party.targetMs() }), color = if (s.playing && s.waiting) Amber else Sm.muted,
+        Text(stateText + " · " + roomTimeText(tick.let { Party.targetMs() }, Party.hostDurationMs), color = if (s.playing && s.waiting) Amber else Sm.muted,
             fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
-        val target = remember(store.items, f.key, f.variants) {
-            targetForKey(store.items, f.key) ?: store.items.firstNotNullOfOrNull { item ->
-                val canMatch = (f.canonicalId != null && item.m.aiTitle?.canonicalId == f.canonicalId) ||
-                        f.variants.any { v -> v.key.substringBefore('|') == item.m.id.toString() }
-                if (canMatch) {
-                    val file = item.m.files.firstOrNull { file -> f.matches(ru.suslikovanora.media.core.watchKey(item.m.id, file)) }
-                        ?: item.m.files.firstOrNull { !it.isFolder }
-                    file?.let { targetForKey(store.items, ru.suslikovanora.media.core.watchKey(item.m.id, it)) }
-                } else null
-            }
-        }
+        val target = remember(store.items, f) { roomPlayTarget(store.items, f) }
         val scope = rememberCoroutineScope()
         // «Обновить» начинает проверки заново
         var pollRound by remember(f.key) { mutableIntStateOf(0) }
@@ -181,11 +202,7 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
             LaunchedEffect(f.key, pollRound) {
                 repeat(15) {
                     delay(4000)
-                    val found = targetForKey(store.items, f.key) != null || store.items.any { item ->
-                        (f.canonicalId != null && item.m.aiTitle?.canonicalId == f.canonicalId) ||
-                                f.variants.any { v -> v.key.substringBefore('|') == item.m.id.toString() }
-                    }
-                    if (found) return@LaunchedEffect
+                    if (roomPlayTarget(store.items, f) != null) return@LaunchedEffect
                     store.refresh()
                 }
             }
@@ -193,8 +210,7 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
         }
         // «Другой фильм» — also when this film is missing: otherwise the creator would have to make a new room
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // A guest picks nothing: the host's file opens by itself (MainActivity), the button only opens it again
-            if (target != null) LampButton(tr("party.smotret_vmeste")) { if (Party.isHost) onOpen(target) else Party.followed = null }
+            if (target != null) LampButton(tr("party.smotret_vmeste")) { onOpen(target) }
             if (target == null) OutlineButton(tr("library.obnovit")) { pollRound++; scope.launch { store.refresh() } }
             if (Party.isHost) OutlineButton(tr("party.drugoy_film")) { onLibrary() }
         }

@@ -1,10 +1,10 @@
 "use strict";
 
 const config = require("../config");
-const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
+const { makeJsonWriter, readVersionedJsonFile } = require("../utils/json-writer");
 const { getUser } = require("./users");
 const { TID_RE, resolveTid, onAliasLinked } = require("./titles");
-const { OWNER_RE, get: watchedItem, prompted } = require("./history");
+const { OWNER_RE, get: watchedItem, prompted, reconcileCollectionHistory, reconcileCollectionHistories } = require("./history");
 
 const MAX_USERS = 2000;
 const MAX_RATINGS_PER_USER = 5000;
@@ -51,8 +51,9 @@ function boundUsers() {
   return evicted;
 }
 
-const loaded = readJsonFile(config.RATINGS_FILE);
-if (loaded?.v === 1) {
+const VERSION = 1;
+const loaded = readVersionedJsonFile(config.RATINGS_FILE, VERSION);
+if (loaded?.v === VERSION) {
   for (const [source, voters] of Object.entries(loaded.items || {})) {
     if (!TID_RE.test(source)) continue;
     const tid = resolveTid(source);
@@ -65,7 +66,7 @@ if (loaded?.v === 1) {
 }
 
 const save = makeJsonWriter(config.RATINGS_FILE, () => ({
-  v: 1,
+  v: VERSION,
   items: Object.fromEntries([...byTid].map(([tid, voters]) => [tid, Object.fromEntries(voters)]))
 }));
 
@@ -93,17 +94,18 @@ function changed(tid, uid) {
 }
 
 function get(uid, tid) {
-  return byUser.get(uid)?.get(resolveTid(tid)) || null;
+  return byUser.get(uid)?.get(reconcileCollectionHistory(uid, resolveTid(tid))) || null;
 }
 
 function all(uid) {
+  reconcileCollectionHistory(uid);
   return new Map(byUser.get(uid));
 }
 
 function set(uid, tid, score, now = Date.now()) {
   if (!OWNER_RE.test(uid) || !TID_RE.test(tid) || !validScore(score)) return null;
-  tid = resolveTid(tid);
-  const old = get(uid, tid);
+  tid = reconcileCollectionHistory(uid, resolveTid(tid));
+  const old = byUser.get(uid)?.get(tid);
   index(tid, uid, { s: score, ca: old?.ca ?? now, ua: now });
   const personal = byUser.get(uid);
   byUser.delete(uid);
@@ -119,8 +121,8 @@ function set(uid, tid, score, now = Date.now()) {
 
 function remove(uid, tid) {
   if (!OWNER_RE.test(uid) || !TID_RE.test(tid)) return;
-  tid = resolveTid(tid);
-  if (!get(uid, tid)) return;
+  tid = reconcileCollectionHistory(uid, resolveTid(tid));
+  if (!byUser.get(uid)?.has(tid)) return;
   index(tid, uid, null);
   save();
   changed(tid, uid);
@@ -129,24 +131,37 @@ function remove(uid, tid) {
 onAliasLinked((alias, target) => {
   const sources = [...byTid.get(alias) || []];
   for (const [uid, rating] of sources) {
-    const current = get(uid, target);
+    const current = byUser.get(uid)?.get(target);
     if (!current || rating.ua > current.ua) index(target, uid, rating);
     index(alias, uid, null);
   }
   if (sources.length) {
     save();
+    changed(alias, null);
     changed(target, null);
   }
 });
 
-function serverRating(tid, details = false) {
+function moveCollectionRating(uid, source, target) {
+  const rating = byUser.get(uid)?.get(source);
+  if (!rating) return;
+  const current = byUser.get(uid)?.get(target);
+  if (!current || rating.ua > current.ua) index(target, uid, rating);
+  index(source, uid, null);
+  save();
+  changed(source, uid);
+  changed(target, uid);
+}
+
+function serverRating(tid, details = false, excludeUid = null) {
+  reconcileCollectionHistories();
   let total = 0;
   let count = 0;
   let hiddenCount = 0;
   const voters = [];
   for (const [uid, rating] of byTid.get(resolveTid(tid)) || []) {
     const user = getUser(uid);
-    if (user?.role === "denied") continue;
+    if (uid === excludeUid || user?.role === "denied") continue;
     total += rating.s;
     count++;
     if (!user || user.ratings_private) hiddenCount++;
@@ -162,21 +177,29 @@ function serverRating(tid, details = false) {
 }
 
 function summary(uid) {
+  reconcileCollectionHistories();
+  const personal = all(uid);
   const server = {};
   for (const tid of byTid.keys()) {
     const rating = serverRating(tid);
     if (rating.count) server[tid] = rating;
   }
   return {
-    my: Object.fromEntries([...all(uid)].map(([tid, rating]) => [tid, rating.s])),
+    my: Object.fromEntries([...personal].map(([tid, rating]) => [tid, rating.s])),
     server,
     prompted: prompted(uid)
   };
 }
 
 function detail(uid, tid) {
-  tid = resolveTid(tid);
-  return { tid, myRating: get(uid, tid)?.s ?? null, watched: watchedItem(uid, tid), serverRating: serverRating(tid, true) };
+  tid = reconcileCollectionHistory(uid, resolveTid(tid));
+  return {
+    tid,
+    myRating: get(uid, tid)?.s ?? null,
+    watched: watchedItem(uid, tid),
+    serverRating: serverRating(tid, true),
+    friendsRating: serverRating(tid, false, uid)
+  };
 }
 
-module.exports = { validScore, get, all, set, remove, serverRating, summary, detail, onChange, changed };
+module.exports = { validScore, get, all, set, remove, serverRating, summary, detail, moveCollectionRating, onChange, changed };

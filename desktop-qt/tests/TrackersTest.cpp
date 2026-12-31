@@ -119,6 +119,10 @@ private slots:
             QJsonObject{{S("domain"), S("rutracker.org")}, {S("name"), S("cf_clearance")}, {S("value"), S("cf")}}};
         QCOMPARE(RuTracker::formatTrackerCookies(arr, S("https://rutracker.org")).value_or(QString()), S("bb_session=s1; cf_clearance=cf; bb_ssl=1"));
         QVERIFY(!RuTracker::formatTrackerCookies(QJsonArray{arr[1]}, S("https://rutracker.org")));
+        // При наличии кук от двух зеркал выбираем точный домен из baseUrl
+        QJsonArray both = arr;
+        both.append(QJsonObject{{S("domain"), S(".rutracker.net")}, {S("name"), S("bb_session")}, {S("value"), S("s_net")}});
+        QCOMPARE(RuTracker::formatTrackerCookies(both, S("https://rutracker.net")).value_or(QString()), S("bb_session=s_net; bb_ssl=1"));
     }
 
     void firefoxCookies() {
@@ -130,6 +134,14 @@ private slots:
         QVERIFY(err.contains(S("rutracker")));
         QVERIFY(!RuTracker::extractFirefoxCookies("rutracker.org only", S("rutracker"), &err));
         QVERIFY(err.contains(S("bb_session")));
+
+        // Host-only куки без ведущей точки (rutracker.net/) и выбор свежего зеркала при наличии старого rutracker.org
+        QByteArray moz("SQLite format 3\0\0", 17);
+        moz += "bb_session0-11111111-OldSessionOrg000.rutracker.org/";
+        moz += "bb_session0-22222222-NewSessionNet000rutracker.net/";
+        moz += "bb_guidGUIDNET123rutracker.net/";
+        QCOMPARE(RuTracker::extractFirefoxCookies(moz, S("rutracker.net"), &err).value_or(QString()),
+                 S("bb_session=0-22222222-NewSessionNet000; bb_guid=GUIDNET123; bb_ssl=1"));
     }
 
     void cp1251() {
@@ -158,6 +170,11 @@ private slots:
         const auto map = Kinozal::parseCookieMap(S("uid=12; pass=abc; uid=34"));
         QCOMPARE(RuTracker::cookieHeader(map), S("uid=34; pass=abc"));
         QVERIFY(!Kinozal::isReady());
+        QVERIFY(Kinozal::partyAllowed()); // по умолчанию доступ для комнаты включён
+        Kinozal::setPartyAllowed(false);
+        QVERIFY(!Kinozal::partyAllowed());
+        Kinozal::setPartyAllowed(true);
+        QVERIFY(Kinozal::partyAllowed());
         Kinozal::setEnabled(true);
         Kinozal::setCookie(S("uid=1; pass=xyz"));
         QVERIFY(Kinozal::isReady());

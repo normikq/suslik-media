@@ -95,6 +95,7 @@ function createApp() {
   });
 
   // Body parsers
+  app.use("/api/file/mirror-urls", express.json({ limit: "512kb" }));
   app.use("/api/playlist", express.json({ limit: "200kb" }));
   app.use("/api/app/changelog", express.json({ limit: "200kb" }));
   app.use("/api/sync", express.json({ limit: "512kb" })); // первая выгрузка прогресса — до 500 записей

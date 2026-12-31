@@ -2,6 +2,7 @@
 #include <QAbstractNativeEventFilter>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPoint>
 #include <QPointer>
 #include <QRect>
 #include <QSize>
@@ -35,6 +36,8 @@ class WindowMode : public QObject, public QAbstractNativeEventFilter {
     Q_PROPERTY(bool maxPressed READ maxPressed NOTIFY maxButtonChanged)
 
 public:
+    static constexpr quintptr kSizeMoveTimerId = 0x534D;
+
     explicit WindowMode(QObject *parent = nullptr);
     ~WindowMode() override;
     /// Окно приложения: системная полоса заголовка убирается (её место — TitleBar.qml), тёмная тема рамки.
@@ -59,6 +62,7 @@ public:
     void setCaptionButtons(bool on) { if (on != m_captionButtons) { m_captionButtons = on; emit captionButtonsChanged(); } }
     bool maxHovered() const { return m_maxHover; }
     bool maxPressed() const { return m_maxPress; }
+    bool inSizeMove() const { return m_inSizeMove; }
 
     Q_INVOKABLE void setFullscreen(bool on);
     Q_INVOKABLE void toggleFullscreen() { if (m_mini) setMini(false); else setFullscreen(!m_full); }
@@ -90,6 +94,7 @@ signals:
     void changed();
     void captionButtonsChanged(); // отдельно от changed: TitleBar.visible зависит от mini/fullscreen, а сам пишет captionButtons — общий сигнал давал Binding loop
     void maxButtonChanged();
+    void frameRefreshRequested();
 
 private:
     void frameless(bool on);
@@ -99,6 +104,10 @@ private:
     void fly(const QRect &to);
     void roundCorners(bool on);
     void applyResize();
+    void setNativeWindow(quintptr hwnd);
+    struct SizeMoveHook;
+    void stopSizeMoveTimer();
+    void pumpSizeMove();
     /// Windows: смена рамки окна на время перерисовки прячется (DWM cloak), иначе на миг видна белая
     /// «классическая» рамка. change — сразу, after — когда окно снова видно (кадр без рамки уже нарисован).
     void cloakWhile(const std::function<void()> &change, const std::function<void()> &after = {});
@@ -109,6 +118,10 @@ private:
     bool m_full = false, m_mini = false, m_onTop = false, m_topBeforeMini = false;
     bool m_maximized = false;
     bool m_captionButtons = true, m_maxHover = false, m_maxPress = false;
+    bool m_inSizeMove = false;
+    bool m_pumpingSizeMove = false;
+    QElapsedTimer m_sizeMovePumpClock;
+    qint64 m_lastSizeMovePumpMs = -1000;
     QTimer *m_stateTimer = nullptr;
     qreal m_topInset = 0;
     QRect m_before;

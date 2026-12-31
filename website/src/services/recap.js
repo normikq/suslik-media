@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 9;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -60,7 +60,58 @@ function distribute(event, fallbackTz, visit, year) {
   }
 }
 
+function dateKey(parts) {
+  return parts.year * 10000 + parts.month * 100 + parts.day;
+}
+
+function clipToRecap(event, fallbackTz, year) {
+  const zone = event.tz || fallbackTz || "UTC";
+  const startTs = event.ts;
+  const endTs = Math.max(event.ts, event.endTs);
+  const length = endTs - startTs;
+  if (length <= 0) return inRecap(localParts(startTs, zone), year) ? event : null;
+
+  const startKey = dateKey(localParts(startTs, zone));
+  const endKey = dateKey(localParts(endTs - 1, zone));
+  const winStart = year * 10000 + 101;
+  const winEnd = year * 10000 + 1216;
+  if (endKey < winStart || startKey >= winEnd) return null;
+  if (startKey >= winStart && endKey < winEnd) return event;
+
+  let clipStart = null;
+  let clipEnd = null;
+  for (let ts = startTs; ts < endTs;) {
+    const parts = localParts(ts, zone);
+    const offset = localOffset(ts, parts);
+    const nextHour = Math.floor((ts + offset) / HOUR) * HOUR + HOUR - offset;
+    let end = Math.min(nextHour, endTs);
+    if (localOffset(end, localParts(end, zone)) !== offset) {
+      let lo = Math.floor(ts / 1000), hi = Math.ceil(end / 1000);
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (localOffset(mid * 1000, localParts(mid * 1000, zone)) === offset) lo = mid;
+        else hi = mid;
+      }
+      end = Math.min(end, hi * 1000);
+    }
+    if (inRecap(parts, year)) {
+      if (clipStart === null) clipStart = ts;
+      clipEnd = end;
+    }
+    ts = end;
+  }
+  if (clipStart === null || clipEnd <= clipStart) return null;
+  if (clipStart === startTs && clipEnd === endTs) return event;
+  return {
+    ...event,
+    ts: clipStart,
+    endTs: clipEnd,
+    watchedSec: event.watchedSec * (clipEnd - clipStart) / length
+  };
+}
+
 function mergeIntervals(events, global = false) {
+  if (global) return dedupeUnitIntervals(events);
   const merged = [];
   let group;
   for (const event of sorted(events)) {
@@ -78,7 +129,7 @@ function mergeIntervals(events, global = false) {
   }
   return merged.flatMap(group => {
     const wall = (group.endTs - group.ts) / 1000;
-    const watched = Math.min(group.sum, global && wall > 0 ? wall : Math.max(group.max, wall));
+    const watched = Math.min(group.sum, Math.max(group.max, wall));
     return group.slices.map(slice => ({
       ...slice, watchedSec: wall > 0 ? watched * (slice.endTs - slice.ts) / (wall * 1000) : watched
     }));
@@ -100,7 +151,7 @@ function completion(events, kind) {
     const endReached = duration < 300 ? maxPos >= duration * 0.9
       : kind === "tv" ? maxPos >= duration * 0.85 || duration - maxPos <= 120
         : maxPos >= duration * 0.88 || duration - maxPos <= 300;
-    if (duration > 0 && endReached && sum(mergeIntervals(cluster), e => e.watchedSec) >= Math.min(duration * 0.35, 3600)) {
+    if (duration > 0 && endReached && sum(dedupeUnitIntervals(cluster), e => e.watchedSec) >= Math.min(duration * 0.35, 3600)) {
       completedClusters++;
     }
   }
@@ -148,24 +199,89 @@ function dayBadge(hours) {
     .sort((a, b) => b.secs - a.secs)[0].label;
 }
 
-function contentStats(watches, favorites) {
+function unitKeyFor(event) {
+  const tid = stats.resolveTid(event.tid);
+  const metadata = stats.titles.items[tid];
+  const kind = metadata?.kind ?? (/^(?:tmdb:tv:|cid:s:)/.test(tid) || event.e != null ? "tv" : "movie");
+  const unit = event.e == null && tid.startsWith("magnet:")
+    ? `${tid}#file:${event.fileKey}`
+    : kind === "movie" ? tid : event.e != null
+      ? `${tid}#S${event.s ?? 1}E${event.e}` : `${tid}#file:${event.fileKey}`;
+  return { tid, metadata, kind, unit };
+}
+
+function dedupeUnitWatches(watches) {
+  const groups = new Map();
+  for (const event of watches) {
+    const { unit } = unitKeyFor(event);
+    if (!groups.has(unit)) groups.set(unit, []);
+    groups.get(unit).push(event);
+  }
+  return [...groups.values()].flatMap(dedupeUnitIntervals);
+}
+
+function dedupeUnitIntervals(group) {
+  const result = [];
+  const boundaries = [];
+  const points = new Map();
+  for (const event of group) {
+    const length = event.endTs - event.ts;
+    if (length <= 0) {
+      const previous = points.get(event.ts);
+      if (!previous || event.watchedSec > previous.watchedSec) points.set(event.ts, event);
+      continue;
+    }
+    const sample = { event, rate: event.watchedSec / length };
+    boundaries.push({ ts: event.ts, sample, start: true }, { ts: event.endTs, sample, start: false });
+  }
+  for (const ts of points.keys()) boundaries.push({ ts });
+  boundaries.sort((a, b) => a.ts - b.ts);
+
+  // Attribute each overlap to the sample with the most playback per second.
+  const prefer = (sample, best) => !best || sample.rate > best.rate || (sample.rate === best.rate
+    && String(sample.event.fileKey).localeCompare(String(best.event.fileKey)) < 0);
+  const active = new Set();
+  let previousTs;
+  for (const { ts, sample, start } of boundaries) {
+    if (ts > previousTs) {
+      let best;
+      let withZone;
+      for (const current of active) {
+        if (prefer(current, best)) best = current;
+        if (current.event.tz && prefer(current, withZone)) withZone = current;
+      }
+      if (best) {
+        const { event, rate } = best;
+        const tz = !event.tz && withZone ? withZone.event.tz : event.tz;
+        const whole = previousTs === event.ts && ts === event.endTs;
+        result.push(whole && tz === event.tz ? event : {
+          ...event, tz, ts: previousTs, endTs: ts, watchedSec: whole ? event.watchedSec : rate * (ts - previousTs)
+        });
+        points.delete(previousTs);
+      }
+    }
+    if (start) active.add(sample);
+    else if (sample) active.delete(sample);
+    previousTs = ts;
+  }
+  result.push(...points.values());
+  return result;
+}
+
+function contentStats(watches, favorites, watchedByUnit) {
   const titles = new Map();
   for (const event of sorted(watches)) {
-    const tid = stats.resolveTid(event.tid);
-    const metadata = stats.titles.items[tid];
-    const kind = metadata?.kind ?? (/^(?:tmdb:tv:|cid:s:)/.test(tid) || event.e != null ? "tv" : "movie");
+    const { tid, metadata, kind, unit } = unitKeyFor(event);
     if (!titles.has(tid)) titles.set(tid, { metadata, kind, events: [], units: new Map() });
     const title = titles.get(tid);
     title.events.push(event);
-    const unit = title.kind === "movie" ? tid : event.s != null && event.e != null
-      ? `${tid}#S${event.s}E${event.e}` : `${tid}#file:${event.fileKey}`;
     if (!title.units.has(unit)) title.units.set(unit, []);
     title.units.get(unit).push(event);
   }
 
   return [...titles].map(([tid, { metadata, kind, events, units }]) => {
     const entries = [...units].map(([key, group]) => ({
-      key, watchedSec: sum(mergeIntervals(group), e => e.watchedSec), ...completion(group, kind)
+      key, watchedSec: watchedByUnit.get(key) || 0, ...completion(group, kind)
     }));
     const watchedSec = sum(entries, e => e.watchedSec);
     const completedUnits = entries.filter(e => e.completed).length;
@@ -203,7 +319,16 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
 
   for (const event of events) {
     const ts = stats.eventTime(event);
-    if (event.type === "forget_user" || !inRecap(localParts(ts, event.tz || fallbackTz || "UTC"), year)) continue;
+    if (event.type === "forget_user") continue;
+    if (event.type === "watch") {
+      if (ts > cutoff && event.uid === uid && event.tid && event.watchedSec > 0) {
+        const watch = !event.tz && fallbackTz ? { ...event, tz: fallbackTz } : event;
+        const clipped = clipToRecap(watch, fallbackTz, year);
+        if (clipped) watches.push(clipped);
+      }
+      continue;
+    }
+    if (!inRecap(localParts(ts, event.tz || fallbackTz || "UTC"), year)) continue;
     if (event.type === "party_segment") {
       const member = event.members?.find(m => m.uid === uid);
       if (!member) continue;
@@ -216,7 +341,6 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
       for (const [peer, value] of Object.entries(member.peersSec || {})) add(peers, peer, value * ratio);
       if (member.host) hosted.add(event.roomId);
     } else if (ts > cutoff) {
-      if (event.type === "watch" && event.uid === uid && event.tid && event.watchedSec > 0) watches.push(event);
       if (event.type === "action" && event.uid === uid) {
         if (event.act === "favorite") favorites.add(stats.resolveTid(event.tid));
         if (["add_magnet", "favorite", "custom_audio", "ai_discovery", "recap_share"].includes(event.act)) {
@@ -231,8 +355,11 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     }
   }
 
-  const titles = contentStats(watches, favorites);
-  const merged = mergeIntervals(watches, true);
+  const dedupedWatches = dedupeUnitWatches(watches);
+  const watchedByUnit = new Map();
+  for (const event of dedupedWatches) add(watchedByUnit, unitKeyFor(event).unit, event.watchedSec);
+  const titles = contentStats(watches, favorites, watchedByUnit);
+  const merged = mergeIntervals(dedupedWatches, true);
   const totalWatchedSec = sum(merged, e => e.watchedSec);
   const months = Array(12).fill(0);
   const hours = Array(24).fill(0);
@@ -240,7 +367,10 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   for (const e of merged) {
     distribute(e, fallbackTz, (slot, sec, knownZone) => {
       months[slot.month - 1] += sec;
-      if (knownZone) add(days, Date.UTC(slot.year, slot.month - 1, slot.day), sec);
+      if (knownZone) {
+        add(days, Date.UTC(slot.year, slot.month - 1, slot.day), sec);
+        hours[slot.hour] += sec;
+      }
     }, year);
   }
 
@@ -249,8 +379,8 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   const audio = new Map();
   const quality = new Map();
   let subtitleSec = 0;
-  const watchSec = sum(watches, e => e.watchedSec);
-  for (const event of watches) {
+  const watchSec = sum(dedupedWatches, e => e.watchedSec);
+  for (const event of dedupedWatches) {
     const sec = event.watchedSec;
     const tags = stats.titles.items[stats.resolveTid(event.tid)]?.genres || [];
     for (const genre of tags) add(genres, genre, sec / tags.length);
@@ -258,9 +388,6 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     if (event.audio) add(audio, event.audio, sec);
     if (event.qual) add(quality, event.qual, sec);
     if (event.sub) subtitleSec += sec;
-    distribute(event, fallbackTz, (slot, amount, knownZone) => {
-      if (knownZone) hours[slot.hour] += amount;
-    }, year);
   }
 
   return {
@@ -340,7 +467,8 @@ async function build(uid, year, tz, scans = new Map(), attempt = 1) {
   for (const [name, fileSignature] of Object.entries(signature)) {
     for (const event of await readUserEvents(uid, name, fileSignature, scans)) {
       const ts = stats.eventTime(event);
-      if (ts >= start && ts <= end) events.push(event);
+      const eventEnd = event.type === "watch" && Number.isFinite(event.endTs) ? Math.max(ts, event.endTs) : ts;
+      if (eventEnd >= start && ts <= end) events.push(event);
     }
   }
   // An append, alias update or history deletion during streaming invalidates this snapshot.
@@ -371,7 +499,7 @@ function cachedRecap(uid, year, tz, scans) {
 async function getRecap(uid, year, tz = null) {
   const recap = await cachedRecap(uid, year, tz);
   const scores = [...ratingsOf(uid).values()].filter(rating =>
-    Number.isFinite(rating.ua) && localParts(rating.ua, tz || "UTC").year === year
+    Number.isFinite(rating.ua) && inRecap(localParts(rating.ua, tz || "UTC"), year)
   );
   return {
     ...recap,

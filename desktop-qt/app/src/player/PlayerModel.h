@@ -14,7 +14,9 @@
 #include <QVariantList>
 #include <functional>
 #include <memory>
+#include <utility>
 
+class PlayerPlaylistTest;
 class QNetworkAccessManager;
 class QVariantAnimation;
 
@@ -33,11 +35,12 @@ class PlayerModel : public QObject, private core::PlaybackSupervisor::Actions {
     Q_PROPERTY(bool open READ isOpen NOTIFY openChanged)
     Q_PROPERTY(bool closing READ closing NOTIFY openChanged)
     Q_PROPERTY(QString title READ title NOTIFY entryChanged)
-    Q_PROPERTY(QString heading READ heading NOTIFY entryChanged)
+    Q_PROPERTY(QString heading READ heading NOTIFY headingChanged)
     Q_PROPERTY(QString poster READ poster NOTIFY entryChanged)
     Q_PROPERTY(int index READ index NOTIFY entryChanged)
     Q_PROPERTY(qint64 magnetId READ magnetId NOTIFY entryChanged)
     Q_PROPERTY(int queueSize READ queueSize NOTIFY entryChanged)
+    Q_PROPERTY(QueueState queueState READ queueState NOTIFY queueStateChanged)
     Q_PROPERTY(QString prevTitle READ prevTitle NOTIFY entryChanged)
     Q_PROPERTY(QString nextEntryTitle READ nextEntryTitle NOTIFY entryChanged)
     /// «Следующая серия: S01E02» для карточки на титрах.
@@ -87,6 +90,9 @@ class PlayerModel : public QObject, private core::PlaybackSupervisor::Actions {
     Q_PROPERTY(QString suggestedDowngradeLabel READ suggestedDowngradeLabel NOTIFY suggestedDowngradeChanged)
 
 public:
+    enum class QueueState { Idle, Loading, Ready, Failed };
+    Q_ENUM(QueueState)
+    QueueState queueState() const { return m_queueState; }
     explicit PlayerModel(QObject *parent = nullptr);
     ~PlayerModel() override;
 
@@ -96,7 +102,7 @@ public:
     bool isOpen() const { return m_open; }
     bool closing() const { return m_closing; }
     QString title() const { return m_title; }
-    QString heading() const;
+    QString heading() const { return m_heading; }
     QString poster() const { return m_poster; }
     int index() const { return m_index; }
     qint64 magnetId() const;
@@ -204,7 +210,8 @@ public:
     std::optional<QString> edition() const;
     int findEpisodeIndex(const core::PartyFileRef &f) const;
     /// Открыт ли этот файл в очереди плеера (гость комнаты: ведущий перешёл к серии, которая уже в ней).
-    Q_INVOKABLE bool hasWatchKey(const QString &key) const { return m_open && !m_closing && m_req.watchKeys.contains(key); }
+    Q_INVOKABLE bool hasWatchKey(const QString &key) const;
+    Q_INVOKABLE bool followsRoomFile() const;
     QStringList watchKeys() const { return m_req.watchKeys; }
     /// Как фильм зовётся в комнате: подпись из медиатеки или название.
     QString entryLabel() const;
@@ -216,7 +223,7 @@ public:
     bool running() const;
     void roomSetPaused(bool paused);
     void roomSeekTo(qint64 t);
-    void roomPlayEntry(int i);
+    bool roomPlayEntry(int i);
     /// Скорость самого движка (подстройка дрейфа); своя скорость плеера — rate().
     void engineRate(double r);
     void showNotice(const QString &text) { flash(text); }
@@ -227,8 +234,12 @@ public:
     QStringList posterQueries() const { return m_req.posterQueries; }
 
 signals:
+    void queueStateChanged();
     void openChanged();
+    /// Запущен новый сеанс воспроизведения (даже если плеер уже открыт, например в внутриоконном PiP).
+    void sessionStarted();
     void entryChanged();
+    void headingChanged();
     void stateChanged();
     void statusChanged();
     void timeChanged();
@@ -254,6 +265,7 @@ signals:
     void seeked();
 
 private:
+    friend class ::PlayerPlaylistTest;
     struct Entry {
         QString title, url;
     };
@@ -271,15 +283,22 @@ private:
 
     void begin();
     void loadPlaylist();
+    void setQueueState(QueueState state);
+    bool canOpenEntry(int i) const;
+    bool selectEntry(int i);
+    void openQueueEntry(int i, qint64 startAt);
+    void requestVariant(const QString &variantKey, qint64 position);
     void sidecars(int i, std::function<void(const Sides &)> done);
     void open(const QString &url, qint64 startAt, const Sides &sides);
     void reopenAt(qint64 t);
     void openWithCustom(quint64 gen, const QString &url, qint64 startAt, const Sides &sides, const QList<core::CustomTrack> &custom);
     void fetchSubtitles(quint64 gen, const QStringList &urls, const QString &videoUrl);
     void doSeek(qint64 t);
+    void observeRatePlayback(qint64 position, qint64 at, bool playing);
     void savePos(qint64 t, qint64 len, int i = -1);
-    void syncWatchAnchor(qint64 t);
+    void syncWatchAnchor(qint64 t, bool seek = false);
     bool canMirrorWatch(const QString &key) const;
+    std::pair<QString, std::optional<QString>> watchTarget(const QString &key, bool mirror) const;
     qint64 savedPos(int i) const;
     QString watchKey(int i = -1) const;
     QString titleKey() const;
@@ -316,9 +335,9 @@ private:
     void rebuildVariantsForEntry(int i);
     /// Медиатека изменилась (добавили раздачу): список качества открытого фильма пересобирается.
     void refreshVariants();
+    void refreshHeading();
 
     QPointer<Library> m_lib;
-    QMetaObject::Connection m_libConn;
     /// Вариант ведущего, который сейчас показан в списке качества: метка [Хост] обновляется, когда он меняется.
     QString m_shownHostKey;
     MpvEngine *m_engine;
@@ -329,17 +348,21 @@ private:
     std::optional<core::CustomTrack> m_preview;
     QList<core::CustomTrack> m_variantCustom;
     QString m_poster;
-    QString m_rateKey, m_rateTitle;
+    QString m_rateKey, m_rateTitle, m_rateSampleKey;
+    qint64 m_rateSampleAt = 0, m_rateSamplePosition = 0, m_ratePlayedMs = 0;
     QList<Entry> m_queue;
+    QueueState m_queueState = QueueState::Idle;
+    Sides m_variantSides;
     QHash<int, Sides> m_sidecars;
     QHash<int, QList<std::function<void(const Sides &)>>> m_sidecarWaiters;
     QHash<QString, QString> m_sidePaths;
     QHash<QString, std::pair<QString, QString>> m_sideTitles;
     int m_index = 0;
     void updateVariantTitle();
-    QString m_title, m_currentUrl;
+    QString m_title, m_heading, m_currentUrl;
     QString m_seriesTitle;
     quint64 m_gen = 0;
+    quint64 m_sessionGen = 0;
 
     bool m_open = false, m_closing = false, m_started = false, m_playing = false, m_switching = false;
     qint64 m_pausedAt = 0;

@@ -6,6 +6,7 @@ const { requireLogin, resolveAuth } = require("../middleware/auth");
 const { roomLimiter, roomLookupLimiter } = require("../middleware/rate-limit");
 const { sseSender } = require("../utils/helpers");
 const { getVoiceDuck } = require("../services/voice-duck");
+const { registerKinozal } = require("../services/pc-search");
 const {
   createRoom,
   getRoom,
@@ -137,6 +138,8 @@ router.get("/api/rooms/:id/events", requireLogin, (req, res) => {
   res.flushHeaders?.();
 
   registerMemberStream(room.id, joined.member.client_id, res);
+  const supportsKinozal = /^pc/i.test(joined.member.client_id) && req.get("X-Suslik-PC-Kinozal") === "1";
+  const unregisterKinozal = supportsKinozal ? registerKinozal(joined.member) : null;
 
   // Отправляем текущее состояние сразу при подключении
   // Себе — и свой client_id, остальные видят только отпечаток (key)
@@ -148,7 +151,11 @@ router.get("/api/rooms/:id/events", requireLogin, (req, res) => {
   res.on("error", () => {});
   const send = sseSender(res);
 
-  const removeListener = addListener(room.id, msg => send(`data: ${msg}\n\n`));
+  const removeListener = addListener(room.id, (msg, event) => {
+    if (req.user.role === "denied") return res.end();
+    if (!supportsKinozal && event === "kinozal_request") return;
+    send(`data: ${msg}\n\n`);
+  });
 
   const pingTimer = setInterval(() => {
     // Вход отозван (бот снял роль, вышли, пароль отключён): поток закрывается, а не слушает комнату дальше.
@@ -168,6 +175,7 @@ router.get("/api/rooms/:id/events", requireLogin, (req, res) => {
     clearInterval(pingTimer);
     removeListener();
     unregisterMemberStream(room.id, joined.member.client_id, res);
+    unregisterKinozal?.();
     // Только своё место: устройство могло уже перейти в другую комнату и вернуться сюда новым участником (moveDevice)
     if (joined && joined.member && room.members.get(joined.member.client_id) === joined.member) {
       leaveRoom(room.id, joined.member.client_id);

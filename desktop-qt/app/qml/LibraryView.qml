@@ -15,8 +15,7 @@ Item {
     readonly property alias model: lp
     signal versionsRequested(string title, var ids)
 
-    // меню фильма по правой кнопке — одно на страницу: плитка или строка подставляет свой фильм перед показом
-    signal togetherRequested()
+    signal togetherRequested(var magnetId, string path)
     function focusSearch() {
         if (mine && mineTab === 1) { historySection.focusSearch(); return }
         if (mine && mineTab === 2) { ratingsSection.focusSearch(); return }
@@ -346,7 +345,7 @@ Item {
                 page: lp
                 visible: !v.mine && lp.query.trim() === "" && lp.category === 0 && shown
                 compact: v.height < 870
-                onTogetherRequested: v.togetherRequested()
+                onTogetherRequested: (id, path) => v.togetherRequested(id, path)
             }
 
             // вид, сортировка, «только готовые» — одним меню справа
@@ -364,12 +363,14 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: v.mine ? Ui.tx("library.moi_filmy") : Ui.tx("library.moya_biblioteka_alldebrid")
                         color: Theme.text
-                        font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 24
+                        font.family: lp.viewMode === 1 ? Theme.onest : Theme.unbounded
+                        font.weight: lp.viewMode === 1 ? Font.DemiBold : Font.Medium
+                        font.pixelSize: lp.viewMode === 1 ? 28 : 24
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: lp.total
-                        color: Theme.accent
+                        color: lp.viewMode === 1 ? Theme.muted : Theme.accent
                         font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
                     }
                 }
@@ -414,7 +415,6 @@ Item {
                             required property string modelData
                             text: Ui.tx(modelData)
                             active: lp.category === index
-                            enabled_: !party.guest
                             onClicked: lp.category = index
                         }
                     }

@@ -192,7 +192,7 @@ Item {
             spacing: 6
             CornerButton {
                 on: !!tile.t.mine; tileHovered: tile.hovered
-                Icon { anchors.centerIn: parent; name: "bookmark"; filled: !!tile.t.mine; size: 15; color: tile.t.mine ? "#7FB2FF" : "white" }
+                Icon { anchors.centerIn: parent; name: "bookmark"; filled: !!tile.t.mine; size: 15; color: tile.t.mine ? Theme.accent : "white" }
                 onClicked: tile.toggleMine()
             }
             CornerButton {
@@ -205,11 +205,11 @@ Item {
             anchors { right: parent.right; top: parent.top; margins: 8 }
             spacing: 4
             Rectangle {
-                visible: !!tile.t.versions
+                visible: !!tile.t.releaseBadge
                 anchors.right: parent.right
                 width: vt.implicitWidth + 16; height: vt.implicitHeight + 8
                 radius: 10; color: "#99000000"; border.color: "#33FFFFFF"
-                Text { id: vt; anchors.centerIn: parent; text: tile.t.versions || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11 }
+                Text { id: vt; anchors.centerIn: parent; text: tile.t.releaseBadge || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11 }
             }
             Repeater {
                 model: tile.t.tags || []

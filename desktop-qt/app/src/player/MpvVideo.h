@@ -3,6 +3,7 @@
 
 #include <QPointer>
 #include <QQuickFramebufferObject>
+#include <atomic>
 
 namespace suslik::app {
 
@@ -17,14 +18,21 @@ public:
 
     MpvEngine *engine() const { return m_engine; }
     void setEngine(MpvEngine *e);
+    Q_INVOKABLE void requestFrame();
+    bool takeForceUpdate() { return m_forceUpdate.exchange(false, std::memory_order_acq_rel); }
 
     Renderer *createRenderer() const override;
+
+protected:
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
 
 signals:
     void engineChanged();
 
 private:
     QPointer<MpvEngine> m_engine;
+    std::atomic<bool> m_forceUpdate{false};
+    QMetaObject::Connection m_screenConn;
 };
 
 } // namespace suslik::app

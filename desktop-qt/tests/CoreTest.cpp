@@ -66,6 +66,11 @@ private slots:
         QCOMPARE(clockText(3903000), S("1:05:03"));
         QCOMPARE(clockText(-5), S("00:00"));
         QCOMPARE(clockText(303999), S("05:03"));
+        QCOMPARE(roomTimeText(90000, 1492000), S("01:30 / 24:52"));
+        QCOMPARE(roomTimeText(1601000, 1492000), S("24:52 / 24:52"));
+        QCOMPARE(roomTimeText(90000, 6720000), S("0:01:30 / 1:52:00"));
+        QCOMPARE(roomTimeText(3735000, 6720000), S("1:02:15 / 1:52:00"));
+        QCOMPARE(roomTimeText(90000, 0), S("01:30"));
     }
 
     void presetsClampAndValues() {

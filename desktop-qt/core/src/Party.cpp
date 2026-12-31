@@ -78,6 +78,7 @@ bool PartyFileRef::matches(const QString &fileKey, const QString &otherCanonical
         const auto ep1 = key.contains(QLatin1Char('|')) ? episodePair(key.section(QLatin1Char('|'), 1)) : std::nullopt;
         const auto ep2 = fileKey.contains(QLatin1Char('|')) ? episodePair(fileKey.section(QLatin1Char('|'), 1)) : std::nullopt;
         if (ep1 != ep2) return false;
+        if (!ep1 && canonicalId->startsWith(QLatin1String("s:"))) return false;
         return true;
     }
     return false;
@@ -144,6 +145,21 @@ PartyRoom PartyRoom::clearFile() const {
     return r;
 }
 
+static void fillCandidateAuthors(QList<PartyWatchTitle> &titles, const QList<PartyWatchTitle> &source) {
+    for (auto &title : titles) {
+        if (!title.addedBy.isEmpty() && !title.authorId.isEmpty()) continue;
+        for (const auto &candidate : source) {
+            if (candidate.key != title.key) continue;
+            if (title.addedBy.isEmpty()) title.addedBy = candidate.addedBy;
+            if (title.authorId.isEmpty()) {
+                title.authorId = candidate.authorId;
+                title.authorKey = candidate.authorKey;
+            }
+            break;
+        }
+    }
+}
+
 PartyRoom PartyRoom::merge(const RoomUpdate &u) const {
     PartyRoom r = *this;
     if (pendingFileKey && (u.file ? u.file->key : NO_FILE) != *pendingFileKey) {
@@ -161,6 +177,8 @@ PartyRoom PartyRoom::merge(const RoomUpdate &u) const {
     if (u.members) r.members = *u.members;
     if (u.variantOffsets) r.variantOffsets = *u.variantOffsets;
     if (u.watchActivity) r.watchActivity = *u.watchActivity;
+    if (u.pollActive) r.pollActive = *u.pollActive;
+    if (u.spinActive) r.spinActive = *u.spinActive;
     r.pendingFileKey.reset();
     return r;
 }
@@ -175,9 +193,21 @@ PartyRoom PartyRoom::reduce(const PartyEvent &e) const {
         r.members.append(e.member);
         return r;
     }
+    case PartyEvent::Kind::ActivityChanged: {
+        PartyRoom r = *this;
+        if (e.room) {
+            if (e.room->watchActivity) r.watchActivity.candidates = e.room->watchActivity->candidates;
+            if (e.room->pollActive) r.pollActive = *e.room->pollActive;
+            if (e.room->spinActive) r.spinActive = *e.room->spinActive;
+        }
+        return r;
+    }
     case PartyEvent::Kind::WatchActivity: {
         PartyRoom r = *this;
-        if (e.room && e.room->watchActivity) r.watchActivity = *e.room->watchActivity;
+        if (e.room && e.room->watchActivity) {
+            r.watchActivity = *e.room->watchActivity;
+            fillCandidateAuthors(r.watchActivity.candidates, watchActivity.candidates);
+        }
         return r;
     }
     case PartyEvent::Kind::RefreshLibrary: return *this;   // комнату не меняет: только «перечитай медиатеку»
@@ -337,14 +367,15 @@ std::optional<QString> PartyProtocol::memberIdOf(const QJsonObject &res) {
 
 namespace {
 PartyWatchTitle readWatchTitle(const QJsonObject &obj) {
-    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {}};
+    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {},
+                          json::str(obj, S("by_name")), json::str(obj, S("by")), json::str(obj, S("by_key"))};
     for (const auto &value : obj.value(S("viewers")).toArray()) {
         const auto viewer = value.toObject();
         const QString name = json::str(viewer, S("name"));
         const bool watched = json::optBool(viewer, S("watched"));
         const int score = viewer.value(S("score")).toInt();
         const int rating = score >= 1 && score <= 10 ? score : 0;
-        if (!name.isEmpty() && (watched || rating > 0)) title.viewers << PartyViewer{name, watched, rating};
+        if (!name.isEmpty() && (watched || rating > 0)) title.viewers << PartyViewer{name, watched, rating, json::str(viewer, S("id"))};
     }
     return title;
 }
@@ -367,7 +398,16 @@ RoomUpdate PartyProtocol::parseRoom(const QJsonObject &room) {
     u.hostKey = nonBlank(json::str(room, S("host_key")));
     u.hostName = json::str(room, S("host_name"));
     u.hostOnly = json::str(room, S("controls")) == S("host");
+    if (room.contains(S("poll"))) u.pollActive = room.value(S("poll")).isObject();
+    if (room.contains(S("spin"))) u.spinActive = room.value(S("spin")).isObject();
     if (room.value(S("watch_activity")).isObject()) u.watchActivity = readWatchActivity(room.value(S("watch_activity")).toObject());
+    // Older Activity servers only put the author in the room's candidate list.
+    if (room.value(S("candidates")).isArray()) {
+        if (!u.watchActivity) u.watchActivity.emplace();
+        const auto candidates = readWatchActivity(room).candidates;
+        if (u.watchActivity->candidates.isEmpty()) u.watchActivity->candidates = candidates;
+        else fillCandidateAuthors(u.watchActivity->candidates, candidates);
+    }
     const QJsonValue fv = room.value(S("file"));
     if (fv.isObject()) {
         u.file = parseFileRef(fv.toObject());
@@ -423,10 +463,16 @@ std::optional<PartyEvent> PartyProtocol::parseEventLine(const QString &line) {
 std::optional<RemoteTrackerRequest> PartyProtocol::remoteRequestOf(const QString &line) {
     if (!line.startsWith(S("data:"))) return std::nullopt;
     const auto doc = QJsonDocument::fromJson(line.mid(5).trimmed().toUtf8());
-    if (!doc.isObject() || json::str(doc.object(), S("event")) != S("rutracker_request")) return std::nullopt;
+    if (!doc.isObject()) return std::nullopt;
+    const QString ev = json::str(doc.object(), S("event"));
+    QString tracker;
+    if (ev == S("rutracker_request")) tracker = S("rutracker");
+    else if (ev == S("kinozal_request")) tracker = S("kinozal");
+    else return std::nullopt;
     const QJsonObject d = doc.object().value(S("data")).toObject();
     RemoteTrackerRequest r{json::str(d, S("request_id")), json::str(d, S("kind")), json::str(d, S("query")).trimmed(),
-                           json::str(d, S("topic_id")), json::str(d, S("title")), json::str(d, S("target")), json::str(d, S("by"))};
+                           json::str(d, S("topic_id")), json::str(d, S("title")), json::str(d, S("target")), json::str(d, S("by")),
+                           tracker, d.value(S("confirm_upload")).toBool()};
     if (r.id.isEmpty()) return std::nullopt;
     if (r.kind == S("search") && !r.query.isEmpty()) return r;
     if (r.kind == S("add") && !r.topicId.isEmpty() && !r.target.isEmpty()) return r;
@@ -557,6 +603,18 @@ std::optional<PartyEvent> PartyProtocol::parseEvent(const QString &text) {
         e.room = parseRoom(data);
         return e;
     }
+    if (event == S("activity_changed") && msg.value(S("data")).isObject()) {
+        e.kind = PartyEvent::Kind::ActivityChanged;
+        e.room = parseRoom(data);
+        return e;
+    }
+    if (event == S("poll_result") || event == S("spin_cancelled")) {
+        e.kind = PartyEvent::Kind::ActivityChanged;
+        e.room.emplace();
+        if (event == S("spin_cancelled") || data.value(S("roulette")).toBool()) e.room->spinActive = false;
+        else e.room->pollActive = false;
+        return e;
+    }
     if (event == S("watch_activity") && msg.value(S("data")).isObject()) {
         e.kind = PartyEvent::Kind::WatchActivity;
         e.room.emplace();
@@ -597,7 +655,7 @@ void PartySyncEngine::idle(SyncPlayer &player) {
     if (m_engineRate && *m_engineRate != player.userRate()) player.setRate(player.userRate());
     m_engineRate.reset();
     m_lastSeq = -1; m_pendingAt = 0; m_stalledSince = 0; m_lastEngineMs = std::numeric_limits<qint64>::min();
-    m_applied.reset(); m_waitSince = 0; m_waitNoticed = false;
+    m_applied.reset(); m_waitSince = 0; m_waitNoticed = false; m_beforeStart = false;
     m_link.reportBuffering(false);
 }
 
@@ -651,8 +709,13 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
         m_stalledSince = m_stalledSince > 0 ? m_stalledSince : (frozen ? m_engineMovedAt : now);
     else
         m_stalledSince = 0;
+    const PartyState s = m_link.state();
+    const qint64 target = m_link.targetMs();
+    const qint64 minRoom = player.minRoomMs();
+    const bool beforeStart = minRoom > 0 && target < minRoom;
+    const qint64 effectiveTarget = beforeStart ? minRoom : target;
     const bool loading = m_pendingAt > 0 || (m_stalledSince > 0 && now - m_stalledSince > 1000);
-    m_link.reportBuffering(loading && m_link.state().playing);
+    m_link.reportBuffering(loading && s.playing && !beforeStart);
 
     // 1. Я только что поставил этот фильм в комнату: комната стартует с моего места
     if (m_link.takeStartedByMe(key)) {
@@ -681,10 +744,10 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
     }
 
     // 3. Следуем за комнатой
-    const PartyState s = m_link.state();
-    const qint64 target = m_link.targetMs();
     const bool othersLoading = m_link.othersBuffering();
-    const bool wantPaused = !s.playing || (s.waiting && !loading && othersLoading) || m_localHold;
+    const bool wantPaused = !s.playing || (s.waiting && !loading && othersLoading) || m_localHold || beforeStart;
+    const bool startBoundaryChanged = beforeStart != m_beforeStart;
+    m_beforeStart = beforeStart;
     qint64 nt = t;
     bool np = p;
     if (s.playing && s.waiting && othersLoading) {
@@ -696,29 +759,29 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
     } else {
         m_waitSince = 0; m_waitNoticed = false;
     }
-    if (m_lastSeq < 0 || s.seq > m_lastSeq) {
-        const std::optional<PartyState> before = m_lastSeq >= 0 ? m_applied : std::nullopt;
+    if (m_lastSeq < 0 || s.seq > m_lastSeq || startBoundaryChanged) {
+        const std::optional<PartyState> before = (m_lastSeq >= 0 && s.seq > m_lastSeq) ? m_applied : std::nullopt;
         m_applied = s;
         if (before && !m_link.canControl())
             if (auto n = noticeOf(*before, s); n && m_notice) m_notice(*n);
         m_lastSeq = s.seq;
         restoreRate(player);
-        const bool alreadyGoing = m_pendingAt > 0 && std::llabs(m_pendingTo - target) < 1000;
+        const bool alreadyGoing = m_pendingAt > 0 && std::llabs(m_pendingTo - effectiveTarget) < 1000;
         const qint64 seekAbove = softResume ? qint64(DriftController::HARD_SEEK_THRESHOLD_SEC * 1000) : 1000;
-        const bool needSeek = std::llabs(t - target) > seekAbove && !alreadyGoing;
-        // Комната играет, но ждёт других, а нам ещё перематываться: грузим без паузы
-        const bool pauseNow = needSeek && s.playing && !m_localHold ? false : wantPaused;
+        const bool needSeek = std::llabs(t - effectiveTarget) > seekAbove && !alreadyGoing;
+        // Комната играет, но ждёт других, а нам ещё перематываться: грузим без паузы (кроме ожидания начала файла при отрицательном сдвиге)
+        const bool pauseNow = needSeek && s.playing && !m_localHold && !beforeStart ? false : wantPaused;
         if (p != pauseNow && !(loading && !pauseNow)) { player.applyPaused(pauseNow); np = pauseNow; }
-        if (needSeek) nt = seekRoom(player, target, now);
+        if (needSeek) nt = seekRoom(player, effectiveTarget, now);
         m_ownUntil = now + OWN_MS;
         log(S("[party] apply seq=%1 playing=%2 waiting=%3 target=%4 local=%5")
-                .arg(s.seq).arg(s.playing ? S("true") : S("false")).arg(s.waiting ? S("true") : S("false")).arg(target).arg(t));
+                .arg(s.seq).arg(s.playing ? S("true") : S("false")).arg(s.waiting ? S("true") : S("false")).arg(effectiveTarget).arg(t));
     } else if (s.playing && s.waiting && !loading && !p && othersLoading) {
         // Готовы, но комната ждёт кого-то ещё: стоим здесь
         player.applyPaused(true); np = true; m_ownUntil = now + 1000;
         log(S("[party] ready, waiting for the others at %1").arg(t));
-    } else if (s.playing && !s.waiting && !p && !loading && now > m_ownUntil && player.running()) {
-        const DriftAction a = DriftController::evaluate(float(t) / 1000.f, float(target) / 1000.f);
+    } else if (s.playing && !s.waiting && !p && !loading && !beforeStart && now > m_ownUntil && player.running()) {
+        const DriftAction a = DriftController::evaluate(float(t) / 1000.f, float(effectiveTarget) / 1000.f);
         switch (a.kind) {
         case DriftAction::Kind::None: restoreRate(player); break;
         case DriftAction::Kind::SlowDown:
@@ -726,8 +789,8 @@ void PartySyncEngine::tick(SyncPlayer &player, const QString &key, qint64 now) {
             if (m_drift != a.rate) applyRate(player, a.rate);
             break;
         case DriftAction::Kind::HardSeek:
-            restoreRate(player); nt = seekRoom(player, target, now); m_ownUntil = now + OWN_MS;
-            log(S("[party] drift seek local=%1 target=%2").arg(t).arg(target));
+            restoreRate(player); nt = seekRoom(player, effectiveTarget, now); m_ownUntil = now + OWN_MS;
+            log(S("[party] drift seek local=%1 target=%2").arg(t).arg(effectiveTarget));
             break;
         }
     }

@@ -1,5 +1,6 @@
 package ru.suslikovanora.media
 
+import ru.suslikovanora.media.library.CloudSync
 import ru.suslikovanora.media.core.*
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -17,6 +18,8 @@ import ru.suslikovanora.media.player.PlayerOverlay
 import ru.suslikovanora.media.player.PlayerPartySync
 import ru.suslikovanora.media.party.Party
 import ru.suslikovanora.media.player.PlayerPlaylistQueue
+import ru.suslikovanora.media.core.party.QueueState
+import ru.suslikovanora.media.net.PlaybackApi
 import ru.suslikovanora.media.player.PlayerTrackSelector
 import ru.suslikovanora.media.player.PlayerUiState
 import ru.suslikovanora.media.player.PlayerWatchProgress
@@ -323,6 +326,7 @@ class PlayerActivity : ComponentActivity() {
         // (24.10 journal: «OnWave» played with no delay at all — set while the film's own track was still current).
         override fun audioSelected() { player?.let { trackSelector.syncAudioDelay(it) } }
         override fun endReached() {
+            if (waitingForEpisodeVariant) return
             val owner = player ?: return
             // A dead network connection also shows up as EOF, so only a position near the known
             // duration is a real end; anything else is treated as a dropped stream and reloaded.
@@ -403,9 +407,8 @@ class PlayerActivity : ComponentActivity() {
 
     private fun timeOrLengthChanged(lengthChanged: Boolean) {
         val owner = player ?: return
-        // The previous episode still plays while the next one's voice-overs are signed (onPlayEntry): its clock is not
-        // the new episode's. 18.10 journal: «next» at 18 s of Ep.01 opened Ep.02 at 21 s and saved that as its place.
-        if (sideJob?.isActive == true) return
+        // The old engine can still report time while the next episode resolves its preferred variant.
+        if (waitingForEpisodeVariant) return
         if (lengthChanged) { BurstProxy.setDuration(currentUrl, owner.lengthMs); checkHeavy() }
         val t = timeOf(owner)
         if (t > 0L) {
@@ -523,7 +526,7 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun checkMarkers() {
         val p = player ?: return
-        if (sideJob?.isActive == true) return
+        if (waitingForEpisodeVariant) return
         val len = lengthOf(p)
         if (len > 0L && len != markersLength) recomputeMarkers(len)
         if (serverMarkers == null && markersAskedFor != currentUrl && len > 0L) askServerMarkers()
@@ -695,43 +698,55 @@ class PlayerActivity : ComponentActivity() {
         PlayerWatchProgress(this, object : PlayerWatchProgress.Callback {
             override fun getCurrentUrl(): String = currentUrl
             override fun getCurrentQueueIndex(): Int = playlistQueue.currentIndex
-            override fun getQueueSize(): Int = playlistQueue.size
             override fun getActiveVariantKey(): String? = ui.activeVariantKey
-            override fun getCanonicalId(): String? = canonicalId ?: Party.file?.canonicalId
+            override fun getCanonicalId(): String? = canonicalId
+            override fun isSeriesOrCollection(): Boolean = seriesProgress || panel.collection
             override fun getWatchTitleId(magnetId: Long): String? =
                 libraryStore.magnets.firstOrNull { it.id == magnetId }?.tid
         })
     }
 
     private val scope = kotlinx.coroutines.MainScope()
-    private var sideJob: kotlinx.coroutines.Job? = null
+    private var customTracksJob: kotlinx.coroutines.Job? = null
+    private var waitingForEpisodeVariant = false
+    private var seriesProgress = false
     private var switchVariantJob: kotlinx.coroutines.Job? = null
     private var canonicalId: String? = null
 
     private val playlistQueue: PlayerPlaylistQueue by lazy {
-        PlayerPlaylistQueue(handler, object : PlayerPlaylistQueue.Callback {
-            override fun isActivityAlive(): Boolean = alive && !isDestroyed && !isFinishing
-            override fun getCurrentUrl(): String = currentUrl
+        PlayerPlaylistQueue(handler, scope, object : PlayerPlaylistQueue.Callback {
+            override fun isActivityAlive(): Boolean = alive && !leaving && !isDestroyed && !isFinishing
+            override fun getCurrentIndexInRequest(): Int = watchProgress.keys.indexOf(watchProgress.startKey)
+            override suspend fun prepareEntry(entry: PlaybackLinks.Entry, index: Int): PlaybackLinks.Entry? = try {
+                val path = watchProgress.keys.getOrNull(index)?.substringAfter('|', "").orEmpty()
+                entry.copy(url = trackSelector.prepareEpisode(entry.url, path))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             override fun onSaveCurrentPosition(finished: Boolean) {
                 player?.let { val len = lengthOf(it); if (finished && len > 0L) persistPosition(len, len) else persistPosition(timeOf(it).coerceAtLeast(0L), len) }
             }
-            override fun onPlayEntry(entry: PlayerPlaylistQueue.Entry, index: Int) {
+            override fun onPlayEntry(entry: PlaybackLinks.Entry, index: Int, roomKey: String?) {
                 switchVariantJob?.cancel()
                 switchVariantJob = null
                 ui.switchingVariant = false
+                waitingForEpisodeVariant = false
                 currentUrl = entry.url
+                trackSelector.resetSelectedTracks()
                 resetMarkers()
                 lastKnownLength = 0L
                 lastKnownLengthUrl = ""
                 currentTitle = entry.title
                 val newKey = watchProgress.keys.getOrNull(index)
+                ui.activeVariantKey = newKey
                 // The room switched a guest to this episode (the host went on to it): from the room's place, not from
                 // where the guest once left it here (that place would load first, and then the room would seek again)
-                val roomKey = ru.suslikovanora.media.party.Party.file?.key
-                val targetEpisodePos = if (roomKey != null && (roomKey == roomEntryKey || (newKey != null && ru.suslikovanora.media.party.Party.file?.matches(newKey) == true)) &&
-                    ru.suslikovanora.media.party.Party.isGuest) ru.suslikovanora.media.party.Party.targetMs().coerceAtLeast(0L)
-                else savedPosition()
-                roomEntryKey = null
+                val targetEpisodePos = if (Party.isGuest && roomKey != null && Party.file?.key == roomKey) {
+                    Party.acknowledgeFilm(roomKey)
+                    Party.targetMs().coerceAtLeast(0L)
+                } else savedPosition()
                 playbackPosition = targetEpisodePos
                 lastTime = playbackPosition
                 ended = false
@@ -740,12 +755,13 @@ class PlayerActivity : ComponentActivity() {
                 retryCount = 0
                 needsReload = false
                 ui.time = 0L
+                watchProgress.beginFile()
                 if (newKey != null) {
                     val newVars = variantsForWatchKey(newKey)
-                    if (newVars.isNotEmpty()) ui.variants = newVars
-                    val sp = getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+                    ui.variants = newVars
+                    val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(newKey)
-                    val cid = canonicalId ?: Party.file?.canonicalId
+                    val cid = canonicalId
                     val prefMag = (if (!cid.isNullOrBlank()) sp.getString("vmagnet:c$cid", null) else null)
                         ?: fk?.let { sp.getString("vmagnet:$it", null) }
                     val prefQ = (if (!cid.isNullOrBlank()) sp.getString("vquality:c$cid", null) else null)
@@ -753,22 +769,15 @@ class PlayerActivity : ComponentActivity() {
                         ?: sp.getString("vquality:*", null)
                     val targetVar = (if (!prefMag.isNullOrBlank()) newVars.find { it.key.substringBefore('|') == prefMag } else null)
                         ?: (if (!prefQ.isNullOrBlank()) newVars.find { it.quality == prefQ || it.label == prefQ } else null)
-                    ui.activeVariantKey = newKey
                     if (index > 0 && targetVar != null && targetVar.key != newKey) {
+                        waitingForEpisodeVariant = true
+                        runCatching { player?.pause() }
                         switchVariant(targetVar.key, initialPos = targetEpisodePos)
                         return
                     }
                     fk?.let { sp.edit().putString("vmagnet:$it", newKey.substringBefore('|')).apply() }
                 }
-                if (!trackSelector.needsSidecars(entry.url)) { reconnect(forcePlay = true, startAt = playbackPosition); return }
-                // This episode's own voice-overs and subtitles are signed on the mirror first, then it opens with them.
-                runCatching { player?.pause() }
-                showStatus(tr("play.gotovim_dorozhki"))
-                sideJob?.cancel()
-                sideJob = scope.launch {
-                    trackSelector.signSidecars(entry.url)
-                    if (currentUrl == entry.url && alive) reconnect(forcePlay = true, startAt = playbackPosition)
-                }
+                reconnect(forcePlay = true, startAt = playbackPosition)
             }
             override fun onQueueUiUpdated(
                 hasMultiple: Boolean,
@@ -803,15 +812,15 @@ class PlayerActivity : ComponentActivity() {
                 ui.nextTitle = null
                 if (ended) root.keepScreenOn = false
             }
-            override fun showControlsTemporarily() {
-                this@PlayerActivity.showControlsTemporarily()
+            override fun onEpisodePreparationFailed() {
+                showControlsTemporarily()
+                Toast.makeText(this@PlayerActivity, tr("player.ne_udalos_otkryt_seriyu"), Toast.LENGTH_LONG).show()
             }
         })
     }
 
     // ---- shared viewing: the room's film plays here in step with the others (PlayerPartySync, core PartySyncEngine) ----
     /** The room is switching this player to the episode with this watch key (it opens at the room's place). */
-    private var roomEntryKey: String? = null
     private var seekStamp = 0L // every seek (the user's or the room's) changes it: the room tells its own from the user's
 
     /** Время комнаты — шкала раздачи ведущего. Гость на раздаче другой длины смотрит со сдвигом (core timelineShiftMs):
@@ -836,31 +845,72 @@ class PlayerActivity : ComponentActivity() {
         override fun applyPaused(paused: Boolean) { if (paused) doPause() else doPlay() }
         override fun seekTo(ms: Long) = this@PlayerActivity.seekTo((ms + roomShiftMs()).coerceAtLeast(0L))
         override fun setRate(rate: Float) { runCatching { player?.setRate(rate) } }
+        override val minRoomMs: Long get() = roomShiftMs().let { if (it < 0L) -it else 0L }
     }
 
-    /** Версии фильма из своей медиатеки для ключа ownVariantsKey: считаются один раз на файл, не на каждый тик комнаты. */
+    /** Версии фильма из своей медиатеки для ключа ownVariantsKey: пересчитываются при смене файла или обновлении медиатеки. */
     private var ownVariantsKey: String? = null
+    private var ownVariantsRev: Long = -1L
     private var ownVariants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
+
+    private fun cachedOwnVariants(wk: String?): List<ru.suslikovanora.media.core.party.PartyVariant> {
+        if (wk == null) return emptyList()
+        libraryStore.syncFromShared()
+        val rev = LibraryStore.sharedRevision
+        if (wk != ownVariantsKey || rev != ownVariantsRev || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
+            ownVariantsKey = wk
+            ownVariantsRev = rev
+            ownVariants = variantsForWatchKey(wk)
+        }
+        return ownVariants
+    }
+
+    private fun refreshLiveVariants() {
+        val wk = watchProgress.currentWatchKey() ?: return
+        val localVariants = cachedOwnVariants(wk)
+        val rf = Party.file
+        val matchesRoom = rf != null && (rf.matches(wk, canonicalId) ||
+            ui.activeVariantKey?.let { rf.matches(it, canonicalId) } == true ||
+            localVariants.any { rf.matches(it.key, canonicalId) })
+        val roomVariants = if (matchesRoom) rf!!.variants else emptyList()
+        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
+        val extra = roomVariants.filter { it.key !in ownKeys }
+        val merged = when {
+            localVariants.isEmpty() -> roomVariants
+            extra.isEmpty() -> localVariants
+            else -> (localVariants + extra).sortedByDescending { it.score }
+        }
+        if (merged.isNotEmpty() && merged != ui.variants) ui.variants = merged
+    }
+
+    private val sharedLibraryListener: () -> Unit = {
+        handler.post { if (alive && !leaving) refreshLiveVariants() }
+    }
 
     private val partySync: PlayerPartySync by lazy {
         PlayerPartySync(handler, object : PlayerPartySync.Callback {
             override fun watchKey(): String? = watchProgress.currentWatchKey()
             override fun activeVariantKey(): String? = ui.activeVariantKey
-            override fun canonicalId(): String? = canonicalId ?: Party.file?.canonicalId
+            override fun canonicalId(): String? = canonicalId
             override fun keys(): List<String> = watchProgress.keys
             override fun title(): String = roomTitles.getOrNull(watchProgress.keys.indexOf(watchProgress.currentWatchKey())) ?: currentTitle
-            override fun ready(): Boolean = alive && !leaving && !keptOnStop && player != null && sideJob?.isActive != true
-            override fun canPlayIndex(): Boolean = playlistQueue.size > 0
-            override fun playIndex(i: Int) {
-                if (i != playlistQueue.currentIndex) { roomEntryKey = watchProgress.keys.getOrNull(i); playlistQueue.playEntry(i) }
+            override fun ready(): Boolean = alive && !leaving && !keptOnStop && player != null && !waitingForEpisodeVariant
+            override fun queueState(): QueueState = playlistQueue.state
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean {
+                val roomId = Party.roomId
+                return playlistQueue.playEntry(i, roomKey = roomKey, onAborted = onAborted,
+                    isCurrent = { roomId == Party.roomId && roomKey == Party.file?.key })
+            }
+            override fun episodeUnavailable() {
+                Toast.makeText(this@PlayerActivity, tr("player.ne_udalos_otkryt_seriyu"), Toast.LENGTH_LONG).show()
             }
             override fun notice(text: String) = showSeekLabel(text)
-            override fun onTick() {
+            override fun onTick(roomFilmReady: Boolean) {
                 ui.live = partyGuest()
                 // Длина своей раздачи: по ней гости выравнивают время (у ведущего сервер сдвигает комнату при смене раздачи)
                 val len = lengthOf(player)
                 val vk = ui.activeVariantKey ?: watchProgress.currentWatchKey()
-                if (Party.inRoom && vk != null && len > 0L) Party.reportVariant(vk, len, ui.variants.find { it.key == vk })
+                if (roomFilmReady && vk != null && len > 0L) Party.reportVariant(vk, len, ui.variants.find { it.key == vk })
                 val shift = roomShiftMs()
                 if (shift != loggedShift) {
                     loggedShift = shift
@@ -868,25 +918,32 @@ class PlayerActivity : ComponentActivity() {
                         else "[party] my version is ${kotlin.math.abs(shift)} ms ${if (shift > 0) "longer" else "shorter"} than the host's: time shifted")
                 }
                 val rf = Party.file
-                if (rf != null && rf.variants.isNotEmpty()) {
-                    // Свои раздачи гостя (их нет у ведущего) остаются в списке рядом с вариантами комнаты
-                    val wk = watchProgress.currentWatchKey()
-                    if (wk != ownVariantsKey) { ownVariantsKey = wk; ownVariants = wk?.let { variantsForWatchKey(it) }.orEmpty() }
-                    val own = ownVariants.filter { o -> rf.variants.none { it.key == o.key } }
-                    val merged = if (own.isEmpty()) rf.variants else (rf.variants + own).sortedByDescending { it.score }
-                    if (merged != ui.variants) ui.variants = merged
+                if (roomFilmReady && rf != null) {
                     ui.hostVariantKey = Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key
-                    if (ui.activeVariantKey == null) {
-                        ui.activeVariantKey = rf.variants.find { it.key == watchProgress.currentWatchKey() }?.key ?: rf.variants.first().key
-                    }
-                    val curV = rf.variants.find { it.key == ui.activeVariantKey }
-                    if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
-                        supervisor.bitrateMbps = curV.bitrate
+                    if (rf.variants.isNotEmpty()) {
+                        // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
+                        // из комнаты добавляем только те ключи, которых нет локально.
+                        val wk = watchProgress.currentWatchKey()
+                        val localVariants = cachedOwnVariants(wk)
+                        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
+                        val extra = rf.variants.filter { it.key !in ownKeys }
+                        val merged = if (localVariants.isEmpty()) rf.variants
+                            else if (extra.isEmpty()) localVariants
+                            else (localVariants + extra).sortedByDescending { it.score }
+                        if (merged != ui.variants) ui.variants = merged
+                        if (ui.activeVariantKey == null) {
+                            ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
+                        }
+                        val curV = merged.find { it.key == ui.activeVariantKey }
+                        if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
+                            supervisor.bitrateMbps = curV.bitrate
+                        }
                     }
                 }
             }
             override fun close() = leave()
-            override fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> = variantsForWatchKey(key)
+            override fun variantsFor(key: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
+                if (key == watchProgress.currentWatchKey()) cachedOwnVariants(key) else variantsForWatchKey(key)
         })
     }
 
@@ -897,25 +954,17 @@ class PlayerActivity : ComponentActivity() {
         val store = libraryStore
         val versions = store.versionsOf(magnetId)
         val item = versions.find { it.m.id == magnetId } ?: store.items.find { it.m.id == magnetId }
-        val isSeries = item?.playable is ru.suslikovanora.media.core.Playable.Series
-        val sNum = if (isSeries) {
-            (item!!.playable as ru.suslikovanora.media.core.Playable.Series).seasons.firstNotNullOfOrNull { s ->
-                s.items.find { it.file.path == filePath }?.let { s.season to it.episode }
-            }
-        } else null
+        val isSeries = item?.playable is Playable.Series || seriesProgress
+        val sNum = episodePair(filePath)
 
         val vars = ArrayList<ru.suslikovanora.media.core.party.PartyVariant>()
         for (ver in versions) {
             val vFile = if (ver.m.id == magnetId) {
                 ver.m.files.find { it.path == filePath } ?: ru.suslikovanora.media.core.MFile(0, filePath, filePath, false, 0L, null)
-            } else if (ver.playable is ru.suslikovanora.media.core.Playable.Series && sNum != null) {
-                (ver.playable as ru.suslikovanora.media.core.Playable.Series).seasons
-                    .find { it.season == sNum.first }
-                    ?.items?.find { it.episode == sNum.second }?.file
-            } else if (ver.playable is ru.suslikovanora.media.core.Playable.Movie) {
-                (ver.playable as ru.suslikovanora.media.core.Playable.Movie).file
+            } else if (isSeries || sNum != null) {
+                sNum?.let { number -> ver.m.files.firstOrNull { !it.isFolder && episodePair(it.path) == number } }
             } else {
-                ru.suslikovanora.media.core.mainVideo(ver.m)
+                (ver.playable as? Playable.Movie)?.file
             }
             if (vFile != null) {
                 vars += ru.suslikovanora.media.core.buildPartyVariant(ver, vFile, store.serverProfiles[ver.m.id])
@@ -930,7 +979,13 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** A guest of the room watching its film: pause / play, seeking and episodes are the host's. */
-    private fun partyGuest(): Boolean = Party.isGuest && (Party.file?.matches(watchProgress.currentWatchKey(), canonicalId) == true)
+    private fun partyGuest(): Boolean = Party.isGuest && Party.file?.let { f ->
+        val wk = watchProgress.currentWatchKey()
+        f.key == Party.playerHandlingFile ||
+            f.matches(ui.activeVariantKey, canonicalId) ||
+            f.matches(wk, canonicalId) ||
+            cachedOwnVariants(wk).any { v -> f.matches(v.key, canonicalId) }
+    } == true
     /** The host holds the pause (or the room waits for someone loading): a guest cannot lift it. */
     private fun partyPlayLocked(): Boolean = partyGuest() && Party.state.let { !it.playing || it.waiting }
     private fun guestBlocks(what: String): Boolean {
@@ -948,12 +1003,19 @@ class PlayerActivity : ComponentActivity() {
 
     private fun hideNextCard() = playlistQueue.hideNextCard()
     private fun offerNextEpisode(): Boolean = playlistQueue.offerNextEpisode(PlaybackSettings.nextCountdown(this))
-    private fun fetchPlaylist(url: String) = playlistQueue.fetchPlaylist(url)
+    private fun prepareLibraryPlayback(intent: Intent) {
+        partySync.sessionOpened(intent.getStringExtra(PlayerExtras.GUEST_ROOM))
+        intent.getStringExtra(PlayerExtras.PLAYLIST_REQUEST)?.let(playlistQueue::fetchPlaylist)
+        val key = watchProgress.startKey ?: return
+        customTracksJob = scope.launch { trackSelector.loadCustomTracks(key) }
+    }
 
     private fun positionKey(): String? = watchProgress.positionKey()
     private fun savedPosition(): Long = watchProgress.savedPosition()
     private fun startPosition(i: Intent): Long = watchProgress.startPosition(i)
-    private fun persistPosition(time: Long, length: Long) = watchProgress.persistPosition(time, length, ended)
+    private fun persistPosition(time: Long, length: Long) {
+        if (!waitingForEpisodeVariant) watchProgress.persistPosition(time, length, ended)
+    }
     private fun maybePersist(time: Long) = watchProgress.maybePersist(time, lengthOf(player), ended)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -977,7 +1039,11 @@ class PlayerActivity : ComponentActivity() {
         // The mirror's signature lives 12 hours: a film paused overnight gets a new address instead of 401 forever.
         BurstProxy.refreshUrl = { old ->
             MirrorLink.renewPath(old)?.let { path ->
-                kotlinx.coroutines.runBlocking { ru.suslikovanora.media.net.Api.get(path) }.optString("url").ifBlank { null }
+                kotlinx.coroutines.runBlocking {
+                    PlaybackApi.stage("GET /api/file/mirror-url") {
+                        ru.suslikovanora.media.net.Api.get(path).optString("url").ifBlank { null }
+                    }
+                }
             }
         }
         // Dead sockets of a network that is gone (or a hung one) must not be reused by the repeated request.
@@ -996,6 +1062,7 @@ class PlayerActivity : ComponentActivity() {
             ?: intent.getStringExtra(EXTRA_TITLE)?.ifBlank { tr("main.video") } ?: tr("main.video")
         // The library's watch keys first: the saved place is kept under them (read before, it was looked up by the
         // mirror address — nothing there — and every film started from 0).
+        savedInstanceState?.getString(KEY_WATCH)?.let { intent.putExtra(PlayerExtras.WATCH_KEY, it) }
         readSideExtras(intent)
         playbackPosition = savedInstanceState?.getLong(KEY_POSITION) ?: startPosition(intent)
         playWhenReady = savedInstanceState?.getBoolean(KEY_PLAYING) ?: true
@@ -1158,7 +1225,7 @@ class PlayerActivity : ComponentActivity() {
             libraryStore.restoreSnapshot()
             if (libraryStore.serverProfiles.isEmpty()) libraryStore.refreshTags()
         }
-        intent.getStringExtra(EXTRA_PLAYLIST)?.takeIf { it.isNotBlank() }?.let { fetchPlaylist(it) }
+        prepareLibraryPlayback(intent)
         partySync.start(syncPlayer)
         startVoiceDuck()
         startKickWatch()
@@ -1615,7 +1682,6 @@ class PlayerActivity : ComponentActivity() {
     private fun switchVariant(variantKey: String, initialPos: Long? = null) {
         if (variantKey.isBlank() || (initialPos == null && variantKey == ui.activeVariantKey) || ui.switchingVariant) return
         val prevVariantKey = ui.activeVariantKey
-        ui.activeVariantKey = variantKey
         ui.switchingVariant = true
         showSeekLabel(tr("player.pereklyuchenie_kachestva"))
         val currentPos = initialPos ?: perceivedPosition()
@@ -1635,14 +1701,18 @@ class PlayerActivity : ComponentActivity() {
                     return@launch
                 }
                 val newUrl = res.optString("url")
-                if (newUrl.isBlank()) {
+                if (!PlaybackLinks.ownUrl(newUrl, ru.suslikovanora.media.net.Api.BASE)) {
+                    AppLog.write(playbackError("POST /api/file/variant-url", 200, "Invalid variant URL"))
                     ui.activeVariantKey = prevVariantKey
                     showSeekLabel(tr("player.ne_udalos_smenit_kachestvo"))
                     ui.switchingVariant = false
+                    waitingForEpisodeVariant = false
                     if (initialPos != null) reconnect(forcePlay = true, startAt = initialPos)
                     return@launch
                 }
                 ui.switchingVariant = false
+                waitingForEpisodeVariant = false
+                ui.activeVariantKey = variantKey
                 currentUrl = newUrl
                 val currentVariant = ui.variants.find { it.key == variantKey }
                 if (currentVariant != null && currentVariant.bitrate > 0) {
@@ -1650,11 +1720,11 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val qv: String? = currentVariant?.let { if (it.quality.isNotBlank()) it.quality else it.label }
                 if (!qv.isNullOrBlank()) {
-                    val sp = getSharedPreferences("player_ui", Context.MODE_PRIVATE)
+                    val sp = CloudSync.prefs(this@PlayerActivity, "player_ui")
                     val fk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(watchProgress.currentWatchKey())
                     val newFk = ru.suslikovanora.media.core.sync.WatchSync.filmKeyOf(variantKey)
                     val mag = variantKey.substringBefore('|')
-                    val cid = canonicalId ?: Party.file?.canonicalId
+                    val cid = canonicalId
                     sp.edit().apply {
                         if (fk != null) putString("vquality:$fk", qv)
                         if (newFk != null && newFk != fk) putString("vquality:$newFk", qv)
@@ -1719,9 +1789,10 @@ class PlayerActivity : ComponentActivity() {
                 startWatchdog()
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                AppLog.write("[player] switchVariant failed: ${e.message}")
+                AppLog.write(playbackError("POST /api/file/variant-url", (e as? ru.suslikovanora.media.net.Api.HttpError)?.code, e.message))
                 if (watchProgress.currentWatchKey() == expectedKey) {
                     ui.activeVariantKey = prevVariantKey
+                    waitingForEpisodeVariant = false
                     if (initialPos != null) reconnect(forcePlay = true, startAt = initialPos)
                 }
                 showSeekLabel(tr("player.ne_udalos_smenit_kachestvo"))
@@ -1864,6 +1935,9 @@ class PlayerActivity : ComponentActivity() {
     private fun readSideExtras(i: Intent?) {
         trackSelector.readSideExtras(i)
         watchProgress.readIntent(i)
+        seriesProgress = i?.getBooleanExtra(PlayerExtras.SERIES, false) == true
+        ui.variants = emptyList()
+        ui.activeVariantKey = null
         val varsRaw = i?.getStringExtra(PlayerExtras.VARIANTS)
         if (!varsRaw.isNullOrBlank() && ui.variants.isEmpty()) {
             val arr = runCatching { org.json.JSONArray(varsRaw) }.getOrNull()
@@ -1899,9 +1973,11 @@ class PlayerActivity : ComponentActivity() {
         // The room's canonical id only for the room's own file (a guest following the host): a guest's other film without
         // one must not pass for the room's work, or findEpisodeIndex would match its episodes by number
         val openedKeys = i?.getStringArrayListExtra(EXTRA_WATCH_KEYS).orEmpty() + listOfNotNull(i?.getStringExtra(PlayerExtras.WATCH_KEY))
-        canonicalId = i?.getStringExtra(PlayerExtras.CANONICAL_ID)
-            ?: Party.file?.takeIf { f -> openedKeys.any { k -> k == f.key || f.variants.any { it.key == k } } }?.canonicalId
         panel.collection = i?.getBooleanExtra(PlayerExtras.COLLECTION, false) == true
+        canonicalId = if (panel.collection) null else {
+            i?.getStringExtra(PlayerExtras.CANONICAL_ID)
+                ?: Party.file?.takeIf { f -> openedKeys.any { k -> k == f.key || f.variants.any { it.key == k } } }?.canonicalId
+        }
         markerQueries = i?.getStringExtra(PlayerExtras.MARKERS)?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
         roomTitles = i?.getStringArrayListExtra(PlayerExtras.ROOM_TITLES).orEmpty()
         resetMarkers()
@@ -2127,6 +2203,9 @@ class PlayerActivity : ComponentActivity() {
     // ---- lifecycle -------------------------------------------------------------------------
     override fun onStart() {
         super.onStart()
+        LibraryStore.acquireEvents(libraryStore)
+        LibraryStore.addSharedListener(sharedLibraryListener)
+        partySync.hostReturned()
         audioSession.setActive(true)
         BurstProxy.onScreenOn()
         handler.removeCallbacks(idleReleaseRunnable)
@@ -2187,7 +2266,6 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun keepOnStop(p: PlayerEngine) {
-        partySync.hostAway(perceivedPosition())
         stoppedAt = SystemClock.elapsedRealtime()
         networkAtStop = networkMonitor.activeNetwork()
         endCatchUp()
@@ -2296,7 +2374,6 @@ class PlayerActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val url = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() } ?: return
-        if (url == currentUrl) return
         switchVariantJob?.cancel()
         switchVariantJob = null
         ui.switchingVariant = false
@@ -2306,6 +2383,8 @@ class PlayerActivity : ComponentActivity() {
             handler.removeCallbacks(videoBackRunnable); videoParked = false // the new stream below gets a fresh player: no seek to the old moment
         }
         player?.let { persistPosition(perceivedPosition(), lengthOf(it)) }
+        customTracksJob?.cancel()
+        waitingForEpisodeVariant = false
         currentUrl = url
         lastKnownLength = 0L
         lastKnownLengthUrl = ""
@@ -2319,7 +2398,7 @@ class PlayerActivity : ComponentActivity() {
         playbackPosition = startPosition(intent); lastTime = playbackPosition
         pendingSeekPos = null; ended = false; userPaused = false; playWhenReady = true; retryCount = 0; needsReload = false
         if (player != null) reconnect(forcePlay = true, startAt = playbackPosition)
-        intent.getStringExtra(EXTRA_PLAYLIST)?.takeIf { it.isNotBlank() }?.let { fetchPlaylist(it) }
+        prepareLibraryPlayback(intent)
     }
 
     override fun onDestroy() {
@@ -2327,6 +2406,7 @@ class PlayerActivity : ComponentActivity() {
         // the «running» mark, the reserve) is left alone while another player screen exists.
         val last = --screens <= 0
         if (last) { screens = 0; alive = false }
+        playlistQueue.reset()
         scope.cancel()
         heavyDialog?.let { runCatching { it.dismiss() } }; heavyDialog = null
         AppLog.write("player closed: %.0f MB fetched in this session (%s)".format(
@@ -2348,7 +2428,10 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        player?.let { p ->
+        LibraryStore.removeSharedListener(sharedLibraryListener)
+        LibraryStore.releaseEvents(libraryStore)
+        partySync.hostAway(perceivedPosition())
+        if (!waitingForEpisodeVariant) player?.let { p ->
             playbackPosition = perceivedPosition()
             persistPosition(playbackPosition, lengthOf(p))
         }
@@ -2364,7 +2447,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(KEY_URL, currentUrl)
         outState.putString(KEY_TITLE, currentTitle)
-        outState.putLong(KEY_POSITION, if (player != null) perceivedPosition() else playbackPosition)
+        outState.putString(KEY_WATCH, watchProgress.currentWatchKey())
+        outState.putLong(KEY_POSITION, if (player != null && !waitingForEpisodeVariant) perceivedPosition() else playbackPosition)
         outState.putBoolean(KEY_PLAYING, !userPaused)
         super.onSaveInstanceState(outState)
     }
@@ -2383,10 +2467,10 @@ class PlayerActivity : ComponentActivity() {
         private var screens = 0
         const val EXTRA_URL = PlayerExtras.URL
         const val EXTRA_TITLE = PlayerExtras.TITLE
-        const val EXTRA_PLAYLIST = PlayerExtras.PLAYLIST
         const val EXTRA_FROM_START = PlayerExtras.FROM_START
         private const val KEY_URL = "current_url"
         private val NIGHT = 0xFF090B10.toInt()
+        private const val KEY_WATCH = "player_watch_key"
         private const val KEY_TITLE = "current_title"
         private const val KEY_POSITION = "playback_position"
         private const val KEY_PLAYING = "play_when_ready"

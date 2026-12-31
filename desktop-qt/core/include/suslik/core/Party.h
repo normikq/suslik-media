@@ -126,11 +126,13 @@ struct PartyViewer {
     QString name;
     bool watched = false;
     int score = 0;
+    QString userId;
 };
 
 struct PartyWatchTitle {
     QString key, name;
     QList<PartyViewer> viewers;
+    QString addedBy, authorId, authorKey;
 };
 
 struct PartyWatchActivity {
@@ -148,25 +150,28 @@ struct RoomUpdate {
     std::optional<QList<PartyMember>> members;
     std::optional<QList<VariantOffset>> variantOffsets;
     std::optional<PartyWatchActivity> watchActivity;
+    std::optional<bool> pollActive, spinActive;
     /// state.server_time: ещё одна точка для часов. 0 — нет.
     qint64 serverTime = 0;
 };
 
 /// Событие потока комнаты (`/api/rooms/<id>/events`).
 struct PartyEvent {
-    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity };
+    enum class Kind { Init, StateChanged, MemberJoined, MemberLeft, RefreshLibrary, WatchActivity, ActivityChanged };
     Kind kind = Kind::Init;
     std::optional<QString> myUserId;   ///< Init
-    std::optional<RoomUpdate> room;    ///< Init (может не быть), StateChanged
+    std::optional<RoomUpdate> room;    ///< Init (может не быть), StateChanged, WatchActivity, ActivityChanged
     PartyMember member;                ///< MemberJoined
     QString key;                       ///< MemberLeft
     std::optional<PartyFileRef> file;  ///< RefreshLibrary
 };
 
-/// Discord Activity просит ПК комнаты поискать на RuTracker («search») или добавить найденную раздачу без magnet
-/// («add», только ПК с отпечатком target). Событие потока rutracker_request (website/src/services/pc-search.js).
+/// Discord Activity просит ПК комнаты поискать на RuTracker или Kinozal («search») или добавить найденную раздачу без magnet
+/// («add», только ПК с отпечатком target). События потока rutracker_request / kinozal_request (website/src/services/pc-search.js).
 struct RemoteTrackerRequest {
     QString id, kind, query, topicId, title, target, by;
+    QString tracker; ///< "rutracker" или "kinozal"
+    bool confirmUpload = false; ///< Сервер должен подтвердить, что запрос ещё открыт, до отправки в AllDebrid.
 };
 
 /// Приглушение фильма, когда говорят в Discord (website: services/voice-duck.js): своя настройка аккаунта.
@@ -226,6 +231,8 @@ struct PartyRoom {
     QList<PartyMember> members;
     QList<VariantOffset> variantOffsets;
     PartyWatchActivity watchActivity;
+    bool pollActive = false;
+    bool spinActive = false;
     /// Ведущий поставил этот фильм, сервер ещё не подтвердил: ответы на прежние действия со старым фильмом его не возвращают.
     std::optional<QString> pendingFileKey;
 
@@ -286,7 +293,7 @@ public:
     /// Строка потока SSE: не `data:` или незнакомое событие — пусто.
     static std::optional<PartyEvent> parseEventLine(const QString &line);
     static std::optional<PartyEvent> parseEvent(const QString &text);
-    /// Строка потока с rutracker_request — запрос; иначе (и без id, с незнакомым kind) — пусто.
+    /// Строка потока с rutracker_request / kinozal_request — запрос; иначе (и без id, с незнакомым kind) — пусто.
     static std::optional<RemoteTrackerRequest> remoteRequestOf(const QString &line);
     /// Путь ответа ПК на такой запрос.
     static QString remoteReplyPath(const QString &roomId);
@@ -317,6 +324,8 @@ public:
     virtual void seekTo(qint64 ms) = 0;
     /// Скорость движка (скорость комнаты и подстройка дрейфа); вне комнаты возвращаем userRate().
     virtual void setRate(float rate) = 0;
+    /// Минимальная позиция комнаты, с которой начинается файл плеера (0 обычно; >0 при отрицательном сдвиге).
+    virtual qint64 minRoomMs() const { return 0; }
 };
 
 /// Комната для PartySyncEngine: состояние и команды серверу.
@@ -385,6 +394,7 @@ private:
     qint64 m_lastEngineMs = std::numeric_limits<qint64>::min();
     qint64 m_engineMovedAt = 0;
     bool m_localHold = false;
+    bool m_beforeStart = false;
     std::optional<qint64> m_seenSeek;
     std::optional<PartyState> m_applied;
     qint64 m_waitSince = 0;

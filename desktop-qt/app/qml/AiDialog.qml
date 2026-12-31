@@ -21,9 +21,22 @@ Sheet {
         open = true
     }
 
-    Text { text: Ui.tx("library.ai_okno"); color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20 }
+    Item {
+        width: parent.width
+        height: Math.max(aiTitle.implicitHeight, aiClose.height)
+        Text {
+            id: aiTitle
+            width: parent.width - 44
+            anchors.verticalCenter: parent.verticalCenter
+            text: Ui.tx("library.ai_okno")
+            color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20
+            wrapMode: Text.Wrap
+        }
+        CloseCircle { id: aiClose; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; onClicked: d.open = false }
+    }
     Text { visible: d.message !== ""; width: parent.width; topPadding: 10; text: d.message; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 14; wrapMode: Text.Wrap }
     Text { visible: d.rows.length > 0 && d.editable; width: parent.width; topPadding: 4; bottomPadding: 12; text: Ui.tx("library.ai_okno_pod"); color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13; wrapMode: Text.Wrap }
+    Item { visible: d.rows.length > 0 && !d.editable; width: 1; height: 12 }
     Flickable {
         visible: d.rows.length > 0
         width: parent.width
@@ -70,13 +83,13 @@ Sheet {
         }
     }
     Item {
+        visible: d.editable
         width: parent.width; height: 16 + 38
         Row {
             anchors.right: parent.right; anchors.bottom: parent.bottom
             spacing: 10
-            OutlineButton { text: d.editable ? Ui.tx("library.ai_pozzhe") : Ui.tx("library.zakryt"); onClicked: d.open = false }
+            OutlineButton { text: Ui.tx("library.ai_pozzhe"); onClicked: d.open = false }
             LampButton {
-                visible: d.editable
                 text: Ui.tx("library.ai_sohranit")
                 enabled_: !d.saving
                 onClicked: {

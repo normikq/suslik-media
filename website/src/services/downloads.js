@@ -86,6 +86,10 @@ function isOwner(id, req) {
   return Boolean(o && o.dev === deviceId(req, null));
 }
 
+function hasOwner(id) {
+  return magnetOwners.has(String(id));
+}
+
 // То же для всех раздач одного запроса (cookie читается один раз): добавил сам или админ библиотеки
 function ownerChecker(req) {
   if (isLibraryAdmin(req)) return () => true;
@@ -109,6 +113,21 @@ function ownedBy(owner) {
   const out = [];
   for (const [id, o] of magnetOwners) if (o.dev === owner) out.push(id);
   return out;
+}
+
+function handOffDownload(id, req) {
+  const owner = magnetOwners.get(String(id));
+  if (!owner || owner.dev !== deviceId(req, null)) return false;
+  const { findOtherShelfOwner, setOnShelf } = require("./shelf");
+  const successor = findOtherShelfOwner(id, owner.dev);
+  if (!successor) return false;
+
+  setOnShelf(owner.dev, id, false);
+  owner.dev = successor;
+  persistOwners();
+  // The new owner inherits an existing job without submitting a new one.
+  releaseTrackedDownload(id);
+  return true;
 }
 
 function submittedDownloadName(id) {
@@ -167,14 +186,22 @@ function reserveDownloadSlot(req, res) {
       if (completed) return;
       completed = true;
       state.pending = Math.max(0, state.pending - 1);
+      const key = id !== undefined && id !== null ? String(id) : null;
+      const existingOwner = key !== null ? magnetOwners.get(key) : null;
+      const existingSlots = key !== null ? slotKeysByDownloadId.get(key) : null;
+      const ownedByOther = Boolean(
+        !restarting && (
+          (existingOwner && existingOwner.dev !== dev) ||
+          (existingSlots && [...existingSlots].some(k => k !== slotKey))
+        )
+      );
       if (!restarting) {
         recordOwner(id, dev, ip, submittedName);
         // require внутри: shelf сам зависит от этого модуля.
-        if (id !== undefined && id !== null) require("./shelf").setOnShelf(dev, id, true);
+        if (key !== null) require("./shelf").setOnShelf(dev, id, true);
       }
       libraryChangedHook(); // a library answer already on its way does not know this torrent: it must not free the slot
-      if (!ready && id !== undefined && id !== null) {
-        const key = String(id);
+      if (!ready && key !== null && !ownedByOther) {
         state.ids.add(key);
         if (!slotKeysByDownloadId.has(key)) slotKeysByDownloadId.set(key, new Set());
         slotKeysByDownloadId.get(key).add(slotKey);
@@ -200,11 +227,13 @@ module.exports = {
   MAX_ACTIVE_DOWNLOADS_PER_IP,
   canRemove,
   isOwner,
+  hasOwner,
   ownerChecker,
   removeChecker,
   isLibraryAdmin,
   recordOwner,
   deleteOwner,
+  handOffDownload,
   adoptOwners,
   ownedBy,
   submittedDownloadName,

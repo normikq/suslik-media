@@ -14,13 +14,14 @@ const { activityAuthLimiter, roomLimiter, roomLookupLimiter, apiLimiter, searchL
 const { DISCORD_FRAME_ANCESTORS, isActivityPage } = require("../middleware/security");
 const { exchangeOAuthCode, fetchMe, revokeOAuthToken, checkGuildMember, inviteMessage, sendChannelMessage, userVoiceChannel } = require("../services/discord");
 const { findOrCreateUser } = require("../services/users");
-const { issueActivityToken, revokeActivityToken } = require("../services/activity");
+const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../services/activity");
 const { basePath, sseSender } = require("../utils/helpers");
 const { recapSession, recapUser } = require("../utils/recap-session");
 const { validateTz } = require("../services/stats");
 const rooms = require("../services/rooms");
 const pcSearch = require("../services/pc-search");
 const { getVoiceDuck, setVoiceDuck } = require("../services/voice-duck");
+const { getLibraryRevision, onLibraryChanged } = require("../services/library");
 
 const router = express.Router();
 
@@ -170,7 +171,15 @@ router.post("/api/auth/discord/activity", requireOAuthCode, activityAuthLimiter,
 });
 
 router.post("/api/auth/discord/activity/logout", (req, res) => {
-  revokeActivityToken((req.get("Authorization") || "").replace(/^Bearer\s+/i, ""));
+  const token = (req.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  // The window can close before its last stop event reaches the server.
+  const user = verifyActivityToken(token);
+  if (user) {
+    rooms.clearSpeakingSource(token);
+    const roomId = typeof req.body?.room_id === "string" ? req.body.room_id : "";
+    if (roomId) rooms.leaveWatcherPolling(roomId, user.id);
+  }
+  revokeActivityToken(token);
   res.json({ ok: true });
 });
 
@@ -212,7 +221,12 @@ router.post("/api/activity/room", requireLogin, roomLimiter, async (req, res) =>
   }
   const room = rooms.getOrCreateChannelRoom(channelId, req.user);
   if (!room) return res.status(400).json({ error: "Activity открыта не в голосовом канале." });
-  res.json({ ok: true, room: rooms.getRoomPublicData(room), me: { id: req.user.id, name: req.user.name, avatar: req.user.avatar } });
+  res.json({
+    ok: true,
+    room: rooms.getRoomPublicData(room),
+    library_rev: getLibraryRevision(),
+    me: { id: req.user.id, name: req.user.name, avatar: req.user.avatar }
+  });
 });
 
 // Карточка приглашает к пульту по коду комнаты. Обычный запуск проверяет голосовой канал.
@@ -250,34 +264,57 @@ router.get("/api/activity/rooms/:id/events", requireLogin, limitInvitedRoomLooku
   res.on("error", () => {});
   const send = sseSender(res);
   // Сначала «у пульта» (остальным — activity_changed), потом свой поток: себе — снимок init, где ты уже есть
+  let closed = false;
   const leave = rooms.addWatcher(room, req.user);
-  const removeListener = rooms.addListener(room.id, msg => send(`data: ${msg}\n\n`));
-  send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now() })}\n\n`);
+  const removeListener = rooms.addListener(room.id, msg => {
+    if (closed) return;
+    if (req.user.role === "denied") {
+      cleanup();
+      return res.end();
+    }
+    send(`data: ${msg}\n\n`);
+  });
+  const unsubscribeLibrary = onLibraryChanged(rev => {
+    if (closed) return;
+    if (!resolveAuth(req) || req.user.role === "denied") {
+      cleanup();
+      return res.end();
+    }
+    send(`data: ${JSON.stringify({ event: "library_changed", rev })}\n\n`);
+  });
+  send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now(), library_rev: getLibraryRevision() })}\n\n`);
   const pingTimer = setInterval(() => {
+    if (closed) return;
     if (!resolveAuth(req)) {
-      clearInterval(pingTimer);
+      cleanup();
       return res.end();
     }
     send(": ping\n\n");
   }, 20000);
   pingTimer.unref?.();
-  res.on("close", () => {
+  function cleanup() {
+    if (closed) return;
+    closed = true;
     clearInterval(pingTimer);
+    unsubscribeLibrary();
     removeListener();
     leave();
-  });
+  }
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 });
 
 // Тот же поток событий, но опросом: если прокси Discord держит поток пачкой (тогда страница переходит на опрос)
 router.get("/api/activity/rooms/:id", requireLogin, limitInvitedRoomLookup, activityRoom, (req, res) => {
   const room = req.activityRoom;
   // Опрос из Activity держит человека «у пульта», как открытый поток (rooms.touchWatcher)
-  rooms.touchWatcher(room, req.user);
+  rooms.touchWatcher(room, req.user, req.query.fg === "1");
   res.setHeader("Cache-Control", "no-store");
   res.json({
     ok: true,
     room: rooms.getRoomPublicData(room),
     server_time: Date.now(),
+    library_rev: getLibraryRevision(),
     ...(req.query.invite === "1" && { channel_id: room.channel_id })
   });
 });
@@ -332,7 +369,9 @@ router.post("/api/activity/rooms/:id/speaking", requireLogin, speakingLimiter, a
   // Конец фразы не проверяем: он только возвращает громкость
   const known = speaking ? knownVoiceChannel(discordId) : null;
   if (known && known.channel !== room.channel_id) return res.json({ ok: true, changed: false });
-  const r = rooms.reportSpeaking(room.id, req.user, `u_${discordId}`, speaking);
+  // The token may have been revoked by logout while we waited for Discord.
+  if (!verifyActivityToken(req.activityToken)) return res.status(401).json({ error: "Требуется вход." });
+  const r = rooms.reportSpeaking(room.id, req.user, `u_${discordId}`, speaking, Date.now(), req.activityToken);
   if (!r.ok) return res.status(r.status || 400).json({ error: r.error });
   if (speaking && !known) checkSpeakerLater(discordId, room.id, room.channel_id);
   res.json({ ok: true, changed: r.changed });
@@ -415,35 +454,54 @@ router.post("/api/activity/rooms/:id/invite", requireLogin, roomLimiter, async (
   }
 });
 
-// 5. Поиск раздач: серверные трекеры Activity берёт обычным /api/search, а RuTracker — у ПК комнаты (services/pc-search.js)
-const PC_REASONS = {
-  no_pc: "В комнате нет ПК с Suslik Media: RuTracker ищет приложение на компьютере, вошедшее в эту комнату.",
-  busy: "ПК уже ищет. Подождите несколько секунд.",
-  timeout: "ПК в комнате не ответил.",
-  failed: "ПК не смог выполнить запрос."
+// 5. Поиск раздач: серверные трекеры Activity берёт обычным /api/search, а RuTracker и Kinozal — у ПК комнаты (services/pc-search.js)
+const PC_TRACKERS = {
+  rutracker: "RuTracker",
+  kinozal: "Kinozal"
 };
-function pcAnswer(res, r) {
+function pcReasons(tracker) {
+  const label = PC_TRACKERS[tracker] || "RuTracker";
+  return {
+    no_pc: tracker === "kinozal" ? "В комнате нет ПК с версией Suslik Media, поддерживающей поиск Kinozal."
+      : `В комнате нет ПК с Suslik Media: ${label} ищет приложение на компьютере, вошедшее в эту комнату.`,
+    busy: "ПК уже ищет. Подождите несколько секунд.",
+    timeout: "ПК в комнате не ответил.",
+    unknown: "ПК начал загрузку, но результат неизвестен. Проверьте раздел «Загрузки» перед повтором.",
+    failed: "ПК не смог выполнить запрос."
+  };
+}
+function pcAnswer(res, r, tracker = "rutracker") {
   res.setHeader("Cache-Control", "no-store");
   if (r.ok) return res.json(r);
-  res.json({ ok: false, reason: r.reason, error: r.error || PC_REASONS[r.reason] || PC_REASONS.failed });
+  const reasons = pcReasons(tracker);
+  res.json({ ok: false, reason: r.reason, error: r.error || reasons[r.reason] || reasons.failed });
 }
-router.post("/api/activity/rooms/:id/rutracker/search", requireLogin, searchLimiter, async (req, res) => {
+router.get("/api/activity/rooms/:id/pc-search/:requestId", requireLogin, roomLimiter, (req, res) => {
   const room = atConsole(req, res);
   if (!room) return;
-  const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
-  if (query.length < 2) return res.status(400).json({ error: "Введите хотя бы два символа." });
-  pcAnswer(res, await pcSearch.search(room, req.user, query));
+  const result = pcSearch.status(room, req.user, req.params.requestId);
+  if (!result) return res.status(404).json({ error: "Запрос устарел." });
+  pcAnswer(res, result.value, result.tracker);
 });
-// Раздача RuTracker без magnet: .torrent есть только у того ПК, что её нашёл, — он её и добавляет
-router.post("/api/activity/rooms/:id/rutracker/add", requireLogin, apiLimiter, async (req, res) => {
-  const room = atConsole(req, res);
-  if (!room) return;
-  const target = typeof req.body?.pc === "string" ? req.body.pc.slice(0, 64) : "";
-  const topicId = /^\d{1,12}$/.test(String(req.body?.topic_id ?? "")) ? String(req.body.topic_id) : "";
-  if (!target || !topicId) return res.status(400).json({ error: "Нет номера раздачи." });
-  const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "";
-  pcAnswer(res, await pcSearch.add(room, req.user, { target, topicId, title }));
-});
+for (const tracker of Object.keys(PC_TRACKERS)) {
+  router.post(`/api/activity/rooms/:id/${tracker}/search`, requireLogin, searchLimiter, async (req, res) => {
+    const room = atConsole(req, res);
+    if (!room) return;
+    const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
+    if (query.length < 2) return res.status(400).json({ error: "Введите хотя бы два символа." });
+    pcAnswer(res, await pcSearch.search(room, req.user, query, tracker, req.body?.deferred === true), tracker);
+  });
+  // Раздача без magnet: .torrent (или инфо-хеш Kinozal) есть только у того ПК, что её нашёл, — он её и добавляет
+  router.post(`/api/activity/rooms/:id/${tracker}/add`, requireLogin, apiLimiter, async (req, res) => {
+    const room = atConsole(req, res);
+    if (!room) return;
+    const target = typeof req.body?.pc === "string" ? req.body.pc.slice(0, 64) : "";
+    const topicId = /^\d{1,12}$/.test(String(req.body?.topic_id ?? "")) ? String(req.body.topic_id) : "";
+    if (!target || !topicId) return res.status(400).json({ error: "Нет номера раздачи." });
+    const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "";
+    pcAnswer(res, await pcSearch.add(room, req.user, { target, topicId, title }, tracker, req.body?.deferred === true), tracker);
+  });
+}
 // Ответ ПК (приложение Qt): только участник этой комнаты со своим client_id
 router.post("/api/rooms/:id/rutracker/reply", requireLogin, roomLimiter, (req, res) => {
   const r = pcSearch.reply(String(req.params.id), req.user, req.body);

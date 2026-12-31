@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QVariantMap>
@@ -14,6 +15,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+
+class QNetworkReply;
 
 namespace suslik::core {
 class ApiClient;
@@ -51,6 +54,7 @@ class Library : public QObject {
 
 public:
     Library(ApiClient &api, CloudSync &sync, QObject *parent = nullptr);
+    ~Library() override;
 
     int authenticated() const { return m_auth; }
     bool loading() const { return m_loading; }
@@ -95,6 +99,7 @@ public:
     Q_INVOKABLE void setFavorite(qint64 id, bool on);
     Q_INVOKABLE void setMine(qint64 id, bool on);
     Q_INVOKABLE void remove(qint64 id);
+    void noteMagnetRemoved(qint64 id);
 
     // ---- «Определить через ИИ» ----
     void askAi(const QList<qint64> &ids);
@@ -108,7 +113,8 @@ public:
     // ---- категории и подписи ----
     Category category(const LibraryItem &item) const;
     QString typeLabel(const LibraryItem &item) const;
-    QString titleOf(const LibraryItem &item) const;
+    QString titleOf(const LibraryItem &item, const QString &originalTitle = {}) const;
+    QString playbackTitleOf(const LibraryItem &item);
     bool isCartoon(const LibraryItem &item) const;
     bool isAnime(const LibraryItem &item) const;
     /// Отметки для постера: от сервера (ffprobe), а пока он не ответил — по именам.
@@ -126,7 +132,7 @@ public:
 
     // ---- постеры ----
     /// Путь картинки сервера (/api/poster/img/…) для плитки, если уже известен; иначе запрашивает и потом повышает version.
-    QString posterPath(const QStringList &queries);
+    QString posterPath(const QStringList &queries, qint64 magnetId = 0);
     static bool isTmdbTid(const QString &tid);
     void lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,
                           std::function<void(const QString &)> done);
@@ -139,9 +145,14 @@ public:
     /// «Продолжить просмотр»: широкий кадр, описание, год, оценка, логотип названия.
     struct Hero {
         QString backdrop, overview, year, logo, title, poster;
+        QString russianTitle, originalTitle;
         double rating = 0;
+        QVariantMap details;
     };
     std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
+    static QString collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero);
+    Q_INVOKABLE QVariantMap roomFilm(const QString &key);
+    Q_INVOKABLE QVariantList roomChoices() const;
     Q_INVOKABLE QString backdropFor(qint64 magnetId);
 
     // ---- строка о видео («1920×1080 · 12 Мбит/с») ----
@@ -156,7 +167,8 @@ public:
     std::optional<WatchInfo> watchInfo(const QString &key) const;
     std::optional<WatchInfo> watchInfoWithFallback(const QString &key, const std::optional<QString> &cid = std::nullopt) const;
     /// Плеер: место в файле (в медиатеку и в облако).
-    void noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid = std::nullopt);
+    void noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid = std::nullopt,
+                   qint64 atMs = 0, std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false);
     CloudSync &sync() const { return m_sync; }
     std::optional<std::pair<MFile, WatchInfo>> lastWatched(const Magnet &m) const;
     /// Раздачи, у которых что-то смотрели не раньше since (мс): один проход по прогрессу вместо обхода всех файлов
@@ -167,6 +179,9 @@ public:
     std::optional<QString> lastEpisode(qint64 id) const;
     void saveEpisode(qint64 id, const QString &path);
     /// Прогресс изменился (плеер, другое устройство): плитки пересчитываются.
+    void updateRatingsPrivate(const QString &userId, bool value);
+    void resetWatchProgress(const QString &tid, qint64 magnetId, const QString &fileKey,
+                            const QString &lastFileKey, int season, int episode, qint64 requestedAt);
     Q_INVOKABLE void bumpWatch() { bump(); }
     /// Файл картинки в кэше на диске; без состояния — можно звать из любого потока.
     static QString posterFile(const QString &path);
@@ -197,6 +212,8 @@ private:
     void setStatus(const QString &s, int kind);
     void setAuth(int a);
     void publish(const QList<Magnet> &list);
+    void publishPrepared(QList<LibraryItem> updated, QList<Magnet> voiceOvers);
+    void seedFromMeta(const QList<LibraryItem> &items);
     void restoreSnapshot();
     void checkSession(std::function<void(std::optional<bool>)> done);
     void applyProfile(const std::optional<UserProfile> &u);
@@ -206,35 +223,51 @@ private:
     void scheduleClassifyAnimation();
     void refreshTags(int round);
     void loadLibrary();
-    void notifyRefreshWaiters();
+    void openEvents();
+    void stopEvents();
+    void scheduleEventsReconnect();
+    void finishNotModified();
+    void finishRefresh();
     void setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids = {});
     void noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);
     void recordTitle(const QString &key, const QJsonObject &j);
     void recordAnimation(const QString &key, const QJsonObject &j);
     void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
-                     const QString &tid);
+                     const QString &tid, bool collectionPart = false, qint64 magnetId = 0);
     struct Poster {
         QString path;
         std::optional<QString> year; // nullopt у записей старого кеша
     };
     static Poster cachedPoster(const QString &stored);
     void recordPoster(const QString &key, Poster poster);
-    void lookupPoster(const QString &query);
+    void invalidatePosters(qint64 magnetId, QStringList queries);
+    void lookupPoster(const QString &query, qint64 magnetId);
     void downloadImage(const QString &path, const QString &file, int attempt);
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
 
     ApiClient &m_api;
     CloudSync &m_sync;
-    Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex, &m_episodes, &m_watch, &m_hidden;
+    Store &m_libraryEtag, &m_posterIndex, &m_animIndex, &m_titleIndex, &m_mediaIndex;
     Store &m_profileStore, &m_heroIndex;
 
     QList<LibraryItem> m_items;
     QList<Magnet> m_voiceOvers;
     int m_auth = -1;
-    quint64 m_sessionGeneration = 0;
+    quint64 m_sessionGeneration = 0, m_privacyGeneration = 0;
+    quint64 m_loadGeneration = 0;
+    bool m_hasLibrary = false;
+    bool m_restoringSnapshot = false;
+    bool m_waitingForSnapshot = false;
     bool m_loading = false;
+    bool m_refreshQueued = false;
+    QPointer<QNetworkReply> m_eventsStream;
+    QByteArray m_eventsBuf;
+    int m_eventsGen = 0;
+    int m_eventsFailures = 0;
+    qint64 m_eventsRev = 0;
+    QTimer m_eventsReconnect;
     QString m_status;
     int m_statusKind = 0;
     QString m_profileName, m_profileNote, m_avatar;
@@ -251,6 +284,7 @@ private:
     QHash<QString, QString> m_ruTitles;         // запрос → русское название TMDB
     QHash<qint64, QStringList> m_serverTags;    // id → отметки сервера
     QSet<QString> m_posterAsked;                // запрос уже ушёл (или ответ известен в этом запуске)
+    QHash<qint64, quint64> m_posterRevision;
     QHash<QString, std::vector<std::function<void(const QByteArray &)>>> m_imageWaiters;
     QSet<QString> m_imagePersist; ///< качающиеся картинки, которые кто-то из ждущих просил положить на диск
     QHash<QString, Hero> m_heroes;
@@ -259,19 +293,23 @@ private:
     QSet<QString> m_mediaAsked;
     std::deque<std::pair<qint64, MFile>> m_mediaQueue;
     bool m_mediaBusy = false;
-    QStringList m_classifyTodo;
+    QList<QPair<qint64, QString>> m_classifyTodo;
     bool m_classifyRunning = false;
+    int m_classifyInflight = 0;
     int m_classifyDone = 0;
+    qint64 m_classifyBumpAt = 0;
     int m_quiet = 0;          // > 0 — bump() только отмечает изменение (m_quietDirty)
     bool m_quietDirty = false;
     std::shared_ptr<std::function<void()>> m_classifyStep;
     std::vector<std::function<void()>> m_refreshWaiters;
+    std::vector<std::function<void()>> m_queuedRefreshWaiters;
     int m_tagsRound = 0;
     QHash<qint64, core::PartyVariant> m_serverProfiles;
     struct VersionGroups {
         QHash<qint64, QList<LibraryItem>> versions;
         QHash<qint64, qint64> roots;
     };
+    const VersionGroups &ensureVersionGroups(core::VersionGrouping grouping) const;
     mutable std::optional<VersionGroups> m_sameEditionGroups;
     mutable std::optional<VersionGroups> m_allMovieEditionGroups;
 };

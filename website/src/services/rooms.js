@@ -6,7 +6,7 @@ const stats = require("./stats");
 const history = require("./history");
 const ratings = require("./ratings");
 const { getUser } = require("./users");
-const { roomFileTid, episodeOf } = require("./watch-titles");
+const { identifyRoomFile, roomFileTid, roomFileEpisode } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -53,11 +53,28 @@ function variantOffsetsOf(room) {
 }
 
 // Комната ждёт, пока кто-то грузится (waiting): её время стоит на месте
-function getEstimatedPos(state) {
-  if (!state.playing || state.waiting) return state.pos;
-  const now = Date.now();
-  const elapsedSec = ((now - state.anchor_server_ms) / 1000) * state.rate;
-  return Math.max(0, state.pos + elapsedSec);
+function hostDurationSec(room) {
+  return room.timeline && !room.timeline.awaitingHost ? room.timeline.durationMs / 1000 : Infinity;
+}
+
+function getEstimatedPos(room, now = Date.now()) {
+  const state = room.state;
+  const elapsed = state.playing && !state.waiting ? (now - state.anchor_server_ms) / 1000 * state.rate : 0;
+  return Math.min(hostDurationSec(room), Math.max(0, state.pos + elapsed));
+}
+
+function stopAtEnd(room, now = Date.now()) {
+  const end = hostDurationSec(room);
+  if (!Number.isFinite(end) || getEstimatedPos(room, now) < end) return false;
+  const s = room.state;
+  if (!s.playing && !s.waiting && s.pos === end) return false;
+  const endAt = s.playing && !s.waiting ? s.anchor_server_ms + Math.max(0, end - s.pos) / s.rate * 1000 : now;
+  advanceStatsSegment(room, Math.min(now, endAt));
+  s.pos = end;
+  s.playing = s.waiting = false;
+  s.anchor_server_ms = now;
+  s.seq++;
+  return true;
 }
 
 function currentStatsMembers(room) {
@@ -81,9 +98,8 @@ function syncStatsMembers(room, now) {
 
 function startStatsSegment(room, now) {
   if (!stats.enabled || !room.file) return;
-  const { key, ad_id, canonical_id, name } = room.file;
   room._stats = {
-    fileKey: key, tid: stats.identify({ magnetId: ad_id, cid: canonical_id, name }),
+    fileKey: room.file.key, tid: identifyRoomFile(room.file),
     startedAt: now, at: now, members: new Map()
   };
   syncStatsMembers(room, now);
@@ -152,6 +168,7 @@ function createRoom(hostUser, file = null, controls = "all", hostClientId = null
     host_client_id: normHostClientId,
     host_absent_since: 0, // когда ведущего нет в комнате (noteHostAbsence); 0 — он здесь
     had_members: false, // кто-нибудь уже открывал поток комнаты: до этого комната создателя «его», усыновлять её рано
+    timeline: null, // Шкала позиции комнаты, сохраняется при отключении плеера ведущего
     file: cleanFile(file), // { key, name, ad_id }: из тела запроса — та же проверка, что у change_file
     controls: controls === "host" ? "host" : "all",
     state: {
@@ -172,7 +189,7 @@ function createRoom(hostUser, file = null, controls = "all", hostClientId = null
     candidates: [], // [{ key, name, by, by_name, at }]
     poll: null, // { ends_at, votes: Map(user.id -> key), timer }
     spin: null, // «Рулетка»: { key, name, started_at, ends_at, timer } — барабан крутится у всех, потом победитель включается
-    speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { until, timer } (reportSpeaking)
+    speakers: new Map() // кто говорит в голосовом канале (приглушение): user.id -> { reports, until, timer, talking } (reportSpeaking)
   };
 
   room._statsDev = meta.dev || null;
@@ -205,16 +222,18 @@ function watchActivity(room) {
   function movie(file) {
     if (!file) return null;
     const tid = roomFileTid(file);
-    const episode = episodeOf(file.key.slice(file.key.indexOf("|") + 1));
+    const episode = roomFileEpisode(file.key, file.canonical_id);
     const viewers = [];
     if (tid) for (const user of visible) {
       const item = history.get(user.id, tid);
       const watched = item?.kind === "tv" && episode ? item.episodes[history.episodeKey(episode.season, episode.episode)] : item;
-      const completed = Boolean(watched?.completed);
+      const completed = Boolean(item?.manualTitleAt || watched?.completed);
       const score = ratings.get(user.id, tid)?.s ?? null;
       if (completed || score != null) viewers.push({ id: user.id, name: user.name, watched: completed, score });
     }
-    return { key: file.key, name: file.name, viewers };
+    const author = file.by ? { by: file.by, by_name: file.by_name } : {};
+    if (file.by_key) author.by_key = file.by_key;
+    return { key: file.key, name: file.name, viewers, ...author };
   }
   return { current: movie(room.file), candidates: room.candidates.map(movie) };
 }
@@ -235,6 +254,7 @@ history.onChange(refreshWatchActivity);
 ratings.onChange((tid, uid) => refreshWatchActivity(uid, tid));
 
 function getRoomPublicData(room) {
+  const now = Date.now();
   return {
     id: room.id,
     host_id: room.host_id,
@@ -244,8 +264,8 @@ function getRoomPublicData(room) {
     controls: room.controls,
     state: {
       ...room.state,
-      current_pos: getEstimatedPos(room.state),
-      server_time: Date.now()
+      current_pos: getEstimatedPos(room, now),
+      server_time: now
     },
     members: Array.from(room.members.values()).map(publicMember),
     member_count: room.members.size,
@@ -276,7 +296,7 @@ function broadcast(roomId, event, data) {
   const payload = JSON.stringify({ event, data, time: Date.now() });
   for (const send of list) {
     try {
-      send(payload);
+      send(payload, event);
     } catch {}
   }
 }
@@ -583,7 +603,6 @@ function previewMember(user, clientId) {
   return memberOf(user, clientId);
 }
 
-// Комната, где никого не осталось, встаёт на паузу: иначе её время «идёт» в пустоте
 // Дольше этого чужая загрузка комнату не держит: сломанный плеер не останавливает всех навсегда
 const BUFFERING_LIMIT_MS = 30 * 1000;
 
@@ -596,20 +615,27 @@ function updateWaiting(room) {
   const s = room.state;
   if (someone === Boolean(s.waiting)) return false;
   advanceStatsSegment(room, now);
-  s.pos = getEstimatedPos(s);
+  s.pos = getEstimatedPos(room, now);
   s.waiting = someone;
   s.anchor_server_ms = now;
   s.seq++;
   return true;
 }
 
-function pauseIfEmpty(room) {
-  if (room.members.size > 0 || !room.state.playing) return;
-  room.state.pos = getEstimatedPos(room.state);
-  room.state.waiting = false;
-  room.state.playing = false;
-  room.state.anchor_server_ms = Date.now();
-  room.state.seq++;
+// Без признака watching считаем, что у старого клиента плеер может быть открыт.
+function nobodyWatches(room) {
+  return [...room.members.values()].every(m => m.watching === false);
+}
+
+function pauseRoom(room, now = Date.now()) {
+  const s = room.state;
+  if (!s.playing && !s.waiting) return false;
+  advanceStatsSegment(room, now);
+  s.pos = getEstimatedPos(room, now);
+  s.playing = s.waiting = false;
+  s.anchor_server_ms = now;
+  s.seq++;
+  return true;
 }
 
 // Ведущий ушёл (закрыл приложение, пропала связь) и не вернулся за минуту: ведущим становится тот, кто в комнате
@@ -640,11 +666,21 @@ function promoteIfHostGone(room) {
 }
 
 function setHost(room, who, clientId) {
-  advanceStatsSegment(room);
+  const now = Date.now();
+  const next = room.members.get(clientId);
+  advanceStatsSegment(room, now);
   room.host_id = who.id;
   room.host_name = who.name;
   room.host_client_id = clientId || null;
   room.host_absent_since = 0;
+
+  if (next?.timeline_key && next.timeline_key === next.variant_key) {
+    const shifted = rebaseRoomTimeline(room, next.timeline_key, next.duration_ms, now);
+    if (!stopAtEnd(room, now) && shifted) room.state.seq++;
+  } else if (room.timeline) {
+    // Сохраняем старую шкалу для пересчёта позиции, пока новый плеер не сообщит свою.
+    room.timeline.awaitingHost = true;
+  }
 }
 
 // Ведущего нет в комнате: засекаем, с какого времени. Через минуту без него ведущим станет тот, кто в комнате
@@ -710,6 +746,9 @@ function leaveRoom(roomId, clientId, force = false) {
     advanceStatsSegment(room, now);
     member.streams = force ? 0 : Math.max(0, (member.streams || 1) - 1);
     if (member.streams === 0) {
+      const hostLeft = member.watching === true && isRoomHost(room, { id: member.id }, clientId);
+      const lastViewerLeft = [...room.members.values()].every(m => m === member || m.watching === false);
+      const paused = (hostLeft || lastViewerLeft) && pauseRoom(room, now);
       closeMemberStreams(roomId, clientId);
       room.members.delete(clientId);
       syncStatsMembers(room, now);
@@ -727,9 +766,8 @@ function leaveRoom(roomId, clientId, force = false) {
       sendWatchActivity(room);
       if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
       noteHostAbsence(room);
-      pauseIfEmpty(room);
       // Ушёл тот, кого ждали: комната идёт дальше
-      if (updateWaiting(room)) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      if (paused || updateWaiting(room)) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
   }
 }
@@ -738,6 +776,7 @@ function leaveRoom(roomId, clientId, force = false) {
 // живёт меньше: её код и список фильмов никому не нужны, когда в канале никого не осталось
 function sweepRooms(now = Date.now()) {
   for (const [id, room] of rooms) {
+    if (stopAtEnd(room, now)) broadcast(id, "state_changed", getRoomPublicData(room));
     const ttl = room.channel_id ? CHANNEL_ROOM_TTL_MS : EMPTY_ROOM_TTL_MS;
     if (room.members.size === 0 && room.watchers.size === 0 && room.empty_since && now - room.empty_since > ttl) {
       finishStatsSegment(room, now);
@@ -750,7 +789,7 @@ function sweepRooms(now = Date.now()) {
     }
   }
 }
-setInterval(sweepRooms, 30 * 1000).unref?.();
+setInterval(sweepRooms, 1000).unref?.();
 
 const VARIANT_KEY_RE = /^\d{1,20}\|.{1,900}$/s;
 
@@ -763,6 +802,19 @@ function timelineShiftMs(myDurationMs, hostDurationMs) {
   if (!(myDurationMs > 0) || !(hostDurationMs > 0)) return 0;
   const d = Math.round(myDurationMs - hostDurationMs);
   return Math.abs(d) >= SHIFT_MIN_MS && Math.abs(d) <= SHIFT_MAX_MS ? d : 0;
+}
+
+function rebaseRoomTimeline(room, key, durationMs, now) {
+  const previous = room.timeline;
+  const shift = previous && previous.key !== key
+    ? variantOffsets.get(previous.key, key) ?? timelineShiftMs(durationMs, previous.durationMs)
+    : 0;
+  if (shift !== 0) {
+    room.state.pos = Math.max(0, getEstimatedPos(room, now) + shift / 1000);
+    room.state.anchor_server_ms = now;
+  }
+  room.timeline = { key, durationMs };
+  return shift !== 0;
 }
 
 // Длина раздачи из запроса, мс: от 1 с до 24 ч, иначе null
@@ -796,13 +848,30 @@ function handleRoomAction(roomId, user, action) {
   const room = getRoom(roomId);
   if (!room) return { ok: false, error: "Комната не найдена." };
 
+  if (action.type === "suggest" || action.type === "remove_suggestion") {
+    const { member, error } = actingMember(room, user, action);
+    if (!member) return { ok: false, error: error || "Сначала войдите в комнату." };
+    if (action.type === "suggest") {
+      const result = addSuggestion(room, member, action.file);
+      if (!result.ok) return result;
+    } else {
+      const result = removeSuggestion(room, member, action.key, isRoomHost(room, user, action.client_id));
+      if (!result.ok) return result;
+    }
+    return { ok: true, room: getRoomPublicData(room) };
+  }
+
   // «У меня грузится / готово» — от любого участника, без прав на управление
   if (action.type === "buffering") {
     const { member: m, error } = actingMember(room, user, action);
     if (error) return { ok: false, error };
     if (m) {
-      const b = Boolean(action.buffering);
-      if (Boolean(m.buffering) !== b) {
+      const wasWatching = m.watching;
+      if (typeof action.watching === "boolean") m.watching = action.watching;
+      const watchingChanged = wasWatching !== m.watching;
+      const b = m.watching !== false && Boolean(action.buffering);
+      const bufferingChanged = Boolean(m.buffering) !== b;
+      if (bufferingChanged) {
         m.buffering = b;
         m.buffering_since = b ? Date.now() : 0;
         if (b) {
@@ -811,7 +880,12 @@ function handleRoomAction(roomId, user, action) {
           }, BUFFERING_LIMIT_MS + 100);
           t.unref?.();
         }
-        updateWaiting(room);
+      }
+      const hostClosed = watchingChanged && m.watching === false && isRoomHost(room, user, action.client_id);
+      const paused = (hostClosed || nobodyWatches(room)) && pauseRoom(room);
+      if (watchingChanged || bufferingChanged || paused) {
+        if (!paused && bufferingChanged) updateWaiting(room);
+        stopAtEnd(room);
         broadcast(roomId, "state_changed", getRoomPublicData(room));
       }
     }
@@ -827,11 +901,12 @@ function handleRoomAction(roomId, user, action) {
     if (m) {
       let changed = false;
       let vk = variantKeyFor(room.file, action.variant_key);
-      if (!vk && room.file && Array.isArray(room.file.variants) && action.variant && typeof action.variant === "object") {
+      if (room.file && action.variant && typeof action.variant === "object") {
+        const variants = Array.isArray(room.file.variants) ? room.file.variants : [];
         const own = cleanVariant({ ...action.variant, key: action.variant_key });
-        if (own && VARIANT_KEY_RE.test(own.key) && room.file.variants.length < MAX_VARIANTS) {
-          room.file.variants = [...room.file.variants, own];
-          vk = own.key;
+        if (own && VARIANT_KEY_RE.test(own.key) && !variants.some(v => v.key === own.key) && variants.length < MAX_VARIANTS) {
+          room.file.variants = [...variants, own];
+          if (!vk) vk = own.key;
           changed = true;
         }
       }
@@ -842,22 +917,16 @@ function handleRoomAction(roomId, user, action) {
       }
       const d = durationOf(action.duration_ms);
       if (d && (m.duration_ms !== d || m.timeline_key !== vk)) {
-        // Ведущий перешёл на другую раздачу: время комнаты переезжает на её шкалу, и все, ведущий тоже, перематываются
-        // одной командой. Сдвиг — сохранённая подстройка пары (variant_offset), иначе разница длин (лишнее — в начале)
-        if (m.timeline_key && m.timeline_key !== vk && m.duration_ms && room.file && isRoomHost(room, user, action.client_id)) {
-          const stored = variantOffsets.get(m.timeline_key, vk);
-          const shift = stored != null ? stored : timelineShiftMs(d, m.duration_ms);
-          if (shift !== 0) {
-            room.state.pos = Math.max(0, getEstimatedPos(room.state) + shift / 1000);
-            room.state.anchor_server_ms = Date.now();
-            room.state.seq++;
-          }
-        }
         m.duration_ms = d;
         m.timeline_key = vk;
         changed = true;
       }
-      if (changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
+      const now = Date.now();
+      const shifted = d && room.file && isRoomHost(room, user, action.client_id)
+        && rebaseRoomTimeline(room, vk, d, now);
+      const ended = stopAtEnd(room, now);
+      if (shifted && !ended) room.state.seq++;
+      if (ended || shifted || changed) broadcast(roomId, "state_changed", getRoomPublicData(room));
     }
     return { ok: true, room: getRoomPublicData(room) };
   }
@@ -907,31 +976,40 @@ function handleRoomAction(roomId, user, action) {
   const state = room.state;
   const now = Date.now();
 
+  // Плеер нового ведущего присылает своё время. Команда из Activity не меняет шкалу комнаты.
+  if (room.timeline?.awaitingHost && action.client_id && action.client_id === room.host_client_id) {
+    const pos = action.type === "seek" ? Number(action.pos) : action.pos;
+    if (["play", "pause", "seek"].includes(action.type) && Number.isFinite(pos)) room.timeline = null;
+  }
+
+  let queueChanged = false;
   advanceStatsSegment(room, now);
   switch (action.type) {
     case "play": {
-      const pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
+      const pos = Number.isFinite(action.pos) ? Math.max(0, action.pos) : getEstimatedPos(room, now);
       state.pos = pos;
       state.playing = true;
       state.anchor_server_ms = now;
       state.seq++;
+      if (room.members.size > 0 && nobodyWatches(room)) pauseRoom(room, now);
       break;
     }
     case "pause": {
-      state.pos = typeof action.pos === "number" ? Math.max(0, action.pos) : getEstimatedPos(state);
+      state.pos = Number.isFinite(action.pos) ? Math.max(0, action.pos) : getEstimatedPos(room, now);
       state.playing = false;
       state.anchor_server_ms = now;
       state.seq++;
       break;
     }
     case "seek": {
-      state.pos = Math.max(0, Number(action.pos) || 0);
+      const pos = Number(action.pos);
+      state.pos = Number.isFinite(pos) ? Math.max(0, pos) : 0;
       state.anchor_server_ms = now;
       state.seq++;
       break;
     }
     case "rate": {
-      state.pos = getEstimatedPos(state);
+      state.pos = getEstimatedPos(room, now);
       state.rate = Math.max(0.25, Math.min(3.0, Number(action.rate) || 1.0));
       state.anchor_server_ms = now;
       state.seq++;
@@ -943,8 +1021,10 @@ function handleRoomAction(roomId, user, action) {
       if (action.file != null && !file) return { ok: false, error: "Неверный формат файла." };
       finishStatsSegment(room, now);
       room.file = file; // { key, name, ad_id }
+      room.timeline = null;
+      if (file && !room.poll && !room.spin) queueChanged = removeCurrentCandidate(room);
       startStatsSegment(room, now);
-      state.pos = 0;
+      state.pos = file && Number.isFinite(action.pos) ? Math.max(0, action.pos) : 0;
       state.playing = false;
       // Новый фильм: прежние загрузки не в счёт
       state.waiting = false;
@@ -977,11 +1057,13 @@ function handleRoomAction(roomId, user, action) {
       return { ok: false, error: `Неизвестное действие: ${action.type}` };
   }
 
+  stopAtEnd(room, now);
   const roomData = getRoomPublicData(room);
   broadcast(roomId, "state_changed", roomData);
   if (action.type === "change_file" && room.file) {
     broadcast(roomId, "refresh_library", { file: room.file });
   }
+  if (queueChanged) activityChanged(room);
   return { ok: true, room: roomData };
 }
 
@@ -1068,7 +1150,10 @@ function activityPublicData(room) {
 // короткий шорох не глушит, хоть и числится в speakers ещё 1,5 с.
 // Кто и когда говорил, не хранится и не пишется в журнал.
 const SPEAK_LINGER_MS = 1500;
-const SPEAK_TTL_MS = 12 * 1000;
+// 90 с — с запасом на троттлинг setInterval (~60 с) в скрытом/перекрытом окне Discord Activity
+// (уменьшать нельзя: при полноэкранном плеере поверх Discord речь начнёт сбрасываться посреди фразы;
+// аварийный уход последнего пульта сбрасывает говорящих сразу в dropWatcherIfGone)
+const SPEAK_TTL_MS = 90 * 1000;
 const MAX_SPEAKERS = 50;
 
 function voicePublicData(room) {
@@ -1087,24 +1172,45 @@ function removeSpeaker(room, id, entry) {
  * Событие речи от пульта комнаты голосового канала. userId — участник канала (u_<discord id>), speaking — начал
  * или закончил говорить. Сообщить может только тот, кто сейчас у пульта этой комнаты.
  */
-function reportSpeaking(roomId, reporter, userId, speaking, now = Date.now()) {
+function reportSpeaking(roomId, reporter, userId, speaking, now = Date.now(), source = reporter?.id) {
   const room = rooms.get(roomId);
   if (!room || !room.channel_id) return { ok: false, status: 404, error: "Комната не найдена." };
   if (!reporter || !room.watchers.has(reporter.id)) return { ok: false, status: 403, error: "Только у пульта комнаты." };
   const id = String(userId || "");
   if (!/^u_\d{5,25}$/.test(id)) return { ok: false, status: 400, error: "Нет участника канала." };
+  const changed = updateSpeakingReport(room, id, source, speaking, now);
+  if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
+  return { ok: true, changed };
+}
+
+function updateSpeakingReport(room, id, source, speaking, now) {
   const old = room.speakers.get(id);
-  if (!old && !speaking) return { ok: true, changed: false };
-  if (!old && room.speakers.size >= MAX_SPEAKERS) return { ok: true, changed: false };
+  if (!old && (!speaking || room.speakers.size >= MAX_SPEAKERS)) return false;
+  const reports = old?.reports || new Map();
+  if (!speaking && !reports.has(source)) return false;
+  for (const [reportSource, until] of reports) if (until <= now) reports.delete(reportSource);
+  if (speaking) reports.set(source, now + SPEAK_TTL_MS);
+  else reports.delete(source);
+
   if (old) clearTimeout(old.timer);
-  const entry = { until: now + (speaking ? SPEAK_TTL_MS : SPEAK_LINGER_MS), timer: null, talking: speaking };
-  entry.timer = setTimeout(() => removeSpeaker(room, id, entry), entry.until - now);
+  const talking = reports.size > 0;
+  const until = talking ? Math.max(...reports.values()) : now + SPEAK_LINGER_MS;
+  const entry = { reports, until, timer: null, talking };
+  entry.timer = setTimeout(() => removeSpeaker(room, id, entry), until - now);
   entry.timer.unref?.();
   room.speakers.set(id, entry);
   // Повтор «говорит» без перемены — без события; начал, замолчал, заговорил снова — событие
-  const changed = !old || old.talking !== speaking;
-  if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
-  return { ok: true, changed };
+  return !old || old.talking !== talking;
+}
+
+function clearSpeakingSource(source, now = Date.now()) {
+  for (const room of rooms.values()) {
+    let changed = false;
+    for (const id of room.speakers.keys()) {
+      if (updateSpeakingReport(room, id, source, false, now)) changed = true;
+    }
+    if (changed) broadcast(room.id, "voice_changed", voicePublicData(room));
+  }
 }
 
 /** Снять говорящего сразу, без задержки (бот сказал: его нет в голосовом канале комнаты). */
@@ -1159,20 +1265,37 @@ function addWatcher(room, user) {
 }
 
 // Страница на опросе (прокси Discord держит поток пачкой или поток всё время рвётся): каждый GET комнаты держит
-// человека «у пульта» ещё WATCHER_POLL_MS — иначе без потока он пропал бы из голосования, «Позвать в чат»
-// и проверки ведущего, а комната считалась бы пустой
-const WATCHER_POLL_MS = 15 * 1000;
-function touchWatcher(room, user) {
+// человека «у пульта» ещё WATCHER_POLL_MS (90 с — с запасом на троттлинг таймеров Chromium ~60 с в скрытом окне).
+// Пока окно Activity на виду (?fg=1), опрос идёт каждые 3 с — достаточно WATCHER_POLL_FG_MS (15 с), чтобы при
+// аварийном закрытии без /logout пульт и приглушение не висели 90 с.
+const WATCHER_POLL_MS = 90 * 1000;
+const WATCHER_POLL_FG_MS = 15 * 1000;
+function touchWatcher(room, user, foreground = false) {
   adoptIfHostAbsent(room, user, null);
   const w = watcherOf(room, user);
   if (user.id === room.host_id) room.host_absent_since = 0;
   const isNew = w.fresh;
   w.fresh = false;
-  w.seen_until = Date.now() + WATCHER_POLL_MS;
+  const ttl = foreground ? WATCHER_POLL_FG_MS : WATCHER_POLL_MS;
+  w.seen_until = Date.now() + ttl;
   clearTimeout(w.expire);
-  w.expire = setTimeout(() => dropWatcherIfGone(room, w), WATCHER_POLL_MS + 50);
+  w.expire = setTimeout(() => dropWatcherIfGone(room, w), ttl + 50);
   w.expire.unref?.();
   if (isNew) activityChanged(room);
+}
+
+// Явный выход пульта (POST /api/auth/discord/activity/logout): снимает polling-аренду сразу, не дожидаясь таймера.
+// Если у пользователя открыт SSE-поток (w.streams > 0), watcher останется до закрытия потока.
+function leaveWatcherPolling(roomId, userId) {
+  const room = rooms.get(roomId);
+  if (!room || !room.channel_id) return false;
+  const w = room.watchers.get(String(userId || ""));
+  if (!w) return false;
+  clearTimeout(w.expire);
+  w.expire = null;
+  w.seen_until = 0;
+  dropWatcherIfGone(room, w);
+  return true;
 }
 
 function watcherOf(room, user) {
@@ -1190,6 +1313,12 @@ function dropWatcherIfGone(room, w) {
   clearTimeout(w.expire);
   room.watchers.delete(w.id);
   if (rooms.get(room.id) !== room) return;
+  if (room.watchers.size === 0 && room.speakers && room.speakers.size > 0) {
+    // Ушёл последний пульт — слать speaking=false больше некому, сразу снимаем приглушение
+    for (const entry of room.speakers.values()) clearTimeout(entry.timer);
+    room.speakers.clear();
+    broadcast(room.id, "voice_changed", voicePublicData(room));
+  }
   if (room.members.size === 0 && room.watchers.size === 0) room.empty_since = Date.now();
   noteHostAbsence(room);
   activityChanged(room);
@@ -1278,37 +1407,70 @@ function channelRoomOrError(roomId) {
 function suggestFile(roomId, user, file) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
+  return addSuggestion(room, user, file);
+}
+
+function sameSuggestion(a, b) {
+  if (a.key === b.key) return true;
+  if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
+  if (a.ad_id === b.ad_id) return false;
+  const aEpisode = roomFileEpisode(a.key, a.canonical_id);
+  const bEpisode = roomFileEpisode(b.key, b.canonical_id);
+  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:") && roomFileTid(a) === roomFileTid(b);
+  return !!aEpisode && !!bEpisode && (aEpisode.season ?? 1) === (bEpisode.season ?? 1) && aEpisode.episode === bEpisode.episode;
+}
+
+function addSuggestion(room, user, file) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
   const f = cleanFile(file);
   if (!f) return { ok: false, error: "Не тот файл." };
-  const same = room.candidates.find(c => c.key === f.key || (c.canonical_id && f.canonical_id && c.canonical_id === f.canonical_id));
+  if (room.file?.key === f.key) return { ok: false, error: "Этот фильм уже выбран." };
+  const poster = typeof file.poster === "string" && file.poster.length <= 500 &&
+    /^(?:\/api\/poster\/img\/(?:[\w.-]+|w(?:185|342|500|1280)\/[\w-]+\.(?:jpg|png|webp))|[\w.-]+\.(?:jpg|jpeg|png|webp))$/i.test(file.poster)
+    ? file.poster : null;
+  const year = Number(file.year);
+  const validYear = Number.isInteger(year) && year >= 1888 && year <= 2100;
+  const same = room.candidates.find(c => sameSuggestion(c, f));
   if (same) {
+    let changed = false;
+    if (!same.canonical_id && f.canonical_id) {
+      same.canonical_id = f.canonical_id;
+      changed = true;
+    }
+    if (!same.poster && poster) {
+      same.poster = poster;
+      changed = true;
+    }
+    if (!same.year && validYear) {
+      same.year = year;
+      changed = true;
+    }
     // тот же фильм в другом релизе: пополняем список пресетов, чтобы голосующий мог выбрать любой
     if (f.variants) {
       const have = new Set((same.variants || []).map(v => v.key));
       const extra = f.variants.filter(v => !have.has(v.key));
       if (extra.length) {
         same.variants = [...(same.variants || []), ...extra].slice(0, MAX_VARIANTS);
-        activityChanged(room);
+        changed = true;
       }
     }
+    if (changed) activityChanged(room);
   } else {
     if (room.candidates.length >= MAX_CANDIDATES) return { ok: false, error: `Не больше ${MAX_CANDIDATES} фильмов в списке.` };
     const cand = {
       key: f.key,
       name: f.name,
+      ad_id: f.ad_id,
       by: user.id,
       by_name: user.name,
       at: Date.now()
     };
+    if (user.id === "shared" || user.id === "guest") cand.by_key = clientKey(user.client_id);
     if (f.canonical_id) cand.canonical_id = f.canonical_id;
     if (f.edition) cand.edition = f.edition;
-    if (typeof file.poster === "string" && (/^\/api\/poster\/img\/[a-zA-Z0-9_\-\.]+$/.test(file.poster) || /^[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp)$/i.test(file.poster))) {
-      cand.poster = file.poster.slice(0, 500);
-    }
-    const yr = Number(file.year);
-    if (Number.isInteger(yr) && yr >= 1888 && yr <= 2100) cand.year = yr;
+    if (poster) cand.poster = poster;
+    if (validYear) cand.year = year;
     if (typeof file.original === "string" && file.original.trim()) {
       cand.original = file.original.trim().slice(0, 200);
     }
@@ -1323,14 +1485,30 @@ function suggestFile(roomId, user, file) {
 function unsuggestFile(roomId, user, key) {
   const { room, error } = channelRoomOrError(roomId);
   if (!room) return { ok: false, error };
+  return removeSuggestion(room, user, key, isRoomHost(room, user, null));
+}
+
+function removeSuggestion(room, user, key, isHost) {
   if (room.poll) return { ok: false, error: "Голосование уже идёт: дождитесь итога." };
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
-  const c = room.candidates.find(x => x.key === key);
-  if (!c) return { ok: true };
-  if (c.by !== user.id && !isRoomHost(room, user, null)) return { ok: false, error: "Убрать фильм может тот, кто его предложил, или ведущий." };
-  room.candidates = room.candidates.filter(x => x !== c);
+  const index = room.candidates.findIndex(c => c.key === key);
+  if (index < 0) return { ok: true };
+  const candidate = room.candidates[index];
+  const byDevice = candidate.by === "shared" || candidate.by === "guest";
+  const isAuthor = byDevice
+    ? candidate.by_key && candidate.by_key === clientKey(user.client_id)
+    : candidate.by === user.id;
+  if (!isHost && !isAuthor) return { ok: false, error: "Убрать фильм может тот, кто его предложил, или ведущий." };
+  room.candidates.splice(index, 1);
   activityChanged(room);
   return { ok: true };
+}
+
+function removeCurrentCandidate(room) {
+  const index = room.candidates.findIndex(c => c.key === room.file?.key);
+  if (index < 0) return false;
+  room.candidates.splice(index, 1);
+  return true;
 }
 
 function startPoll(roomId, user, ms = POLL_MS) {
@@ -1389,6 +1567,8 @@ function finishPoll(room) {
   if (win) {
     room.candidates = [];
     handleRoomAction(room.id, { id: room.host_id }, { type: "change_file", file: cleanFile(win.candidate), client_id: room.host_client_id });
+  } else {
+    removeCurrentCandidate(room);
   }
   broadcast(room.id, "poll_result", win ? { key: win.candidate.key, name: win.candidate.name, votes: win.votes } : { key: null });
   activityChanged(room);
@@ -1439,7 +1619,7 @@ function finishSpin(room) {
   return win || null;
 }
 
-// Ведущий передумал, пока крутится барабан: фильм не включается, список остаётся. Страницы останавливают барабан
+// Ведущий передумал, пока крутится барабан: рулетка не включает фильм. Страницы останавливают барабан
 // по событию spin_cancelled (просто spin: null приходит и при обычном итоге — его барабан должен доиграть)
 function cancelSpin(roomId, user) {
   const { room, error } = channelRoomOrError(roomId);
@@ -1448,6 +1628,7 @@ function cancelSpin(roomId, user) {
   if (room.spin) {
     clearTimeout(room.spin.timer);
     room.spin = null;
+    removeCurrentCandidate(room);
     broadcast(room.id, "spin_cancelled", {});
     activityChanged(room);
   }
@@ -1461,6 +1642,7 @@ function cancelPoll(roomId, user) {
   if (room.poll) {
     clearTimeout(room.poll.timer);
     room.poll = null;
+    removeCurrentCandidate(room);
     activityChanged(room);
   }
   return { ok: true };
@@ -1555,10 +1737,12 @@ module.exports = {
   getOrCreateChannelRoom,
   hasChannelRoom,
   reportSpeaking,
+  clearSpeakingSource,
   dropSpeaker,
   notifyUserSettings,
   addWatcher,
   touchWatcher,
+  leaveWatcherPolling,
   suggestFile,
   unsuggestFile,
   startPoll,

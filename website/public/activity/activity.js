@@ -14,34 +14,236 @@
     match = /^room:([A-Za-z0-9_-]{4,32})$/.exec(value);
     return match ? { type: 'room', roomId: match[1] } : null;
   }
+
+  // Ключи LibraryPage на ПК: один фильм для всех монтажей, у сериалов учитывается версия.
+  var SEASON_NOISE = /(?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}])/giu;
+  var EDITIONS = [
+    ['extended', /(?<![\p{L}\p{N}])(?:extended|ext[\s._-]?cut|расширенн\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['directors_cut', /(?<![\p{L}\p{N}])(?:director'?s?[\s._-]?cut|dc|режиссерск\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['unrated', /(?<![\p{L}\p{N}])(?:unrated|uncut|без[\s._-]?цензур\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['remastered', /(?<![\p{L}\p{N}])(?:remaster(?:ed)?|ремастер\p{L}*)(?![\p{L}\p{N}])/iu],
+    ['theatrical', /(?<![\p{L}\p{N}])(?:theatrical|театральн\p{L}*)(?![\p{L}\p{N}])/iu]
+  ];
+  function acceptedAi(it) {
+    var ai = it.m.aiTitle;
+    return ai && ai.status === 'accepted' ? ai : null;
+  }
+  function editionOf(it) {
+    var ai = acceptedAi(it);
+    var edition = (it.m.meta && it.m.meta.edition) || (ai && ai.edition);
+    return EDITIONS.find(function (ed) { return edition ? ed[0] === edition : ed[1].test(it.m.name); });
+  }
+  function catalogKeys(it, poster) {
+    var movie = it.playable.kind === 'movie', kind = movie ? 'm' : 's';
+    var plain = it.baseTitle.toLowerCase().replace(/ё/g, 'е');
+    var words = /[^\p{L}\p{N}]+/gu;
+    var title = plain.replace(SEASON_NOISE, ' ').replace(words, ' ').trim() || plain.replace(words, ' ').trim();
+    if (movie) {
+      var ai = acceptedAi(it), year = /(?<!\d)(19\d{2}|20\d{2})(?!\d)/.exec(it.m.name);
+      title += '|' + ((it.m.meta && it.m.meta.year) || (ai && ai.base && ai.year) || (year ? year[1] : ''));
+    }
+    var edition = !movie && editionOf(it), suffix = edition ? '|' + edition[0] : '';
+    var keys = poster ? [kind + '|poster|' + poster + suffix] : [];
+    keys.push(kind + '|' + title + suffix);
+    return keys;
+  }
+  function catalogTiles(items, posterOf, accept, compare) {
+    var list = items.filter(accept);
+    list.sort(function (a, b) { return Number(b.m.favorite) - Number(a.m.favorite) || compare(a, b); });
+    var byKey = Object.create(null), shown = [];
+    for (var idx = 0; idx < list.length; idx++) {
+      var it = list[idx];
+      if (it.playable.kind === 'none' || !it.m.ready || !it.baseTitle.trim()) { shown.push(it); continue; }
+      var poster = posterOf ? posterOf(it) : null;
+      var keys = catalogKeys(it, poster);
+      var exists = false;
+      for (var i = 0; i < keys.length; i++) if (byKey[keys[i]]) { exists = true; break; }
+      if (!exists) shown.push(it);
+      for (var j = 0; j < keys.length; j++) if (!byKey[keys[j]]) byKey[keys[j]] = true;
+    }
+    return shown;
+  }
+
+  function libraryRoomSig(r) {
+    if (!r) return '';
+    return [r.id, r.host_id, r.poll ? 1 : 0, r.spin ? 1 : 0,
+      (r.candidates || []).map(function (c) { return c.key; }).join('\n')].join('\0');
+  }
+
+  // ---- «Мои загрузки»: чистые функции (совпадают с desktop-qt DownloadsModel) ----
+  var DOWNLOAD_PLACEHOLDER_RE = /^\s*(?:(?:no[\s._-]*name|unnamed|unknown|magnet(?:\s+\d+)?|torrent|без названия)(?:\.torrent)?|[\da-f]{40}|[\da-f]{64}|[a-z2-7]{32})\s*$/i;
+  var DOWNLOAD_RIP_LABELS = { REMUX: 'BDRemux', BLURAY: 'Blu-ray', BDRIP: 'BDRip', WEBDL: 'WEB-DL', WEBRIP: 'WEBRip', HDTV: 'HDTV', DVDRIP: 'DVDRip', CAM: 'CAM / Экранка' };
+  var DOWNLOAD_STATE_LABELS = {
+    active: 'Загружается',
+    searching: 'Поиск сидов',
+    queued: 'В очереди',
+    finishing: 'Завершение',
+    noSeeds: 'Сиды не найдены',
+    failed: 'Ошибка загрузки'
+  };
+  var DOWNLOAD_SUMMARY_ORDER = [
+    ['active', 'в загрузке'],
+    ['searching', 'в поиске'],
+    ['queued', 'в очереди'],
+    ['finishing', 'завершается'],
+    ['noSeeds', 'без сидов'],
+    ['failed', 'с ошибкой']
+  ];
+
+  function usableDownloadName(name) {
+    if (typeof name !== 'string') return '';
+    var trimmed = name.trim();
+    return !trimmed || DOWNLOAD_PLACEHOLDER_RE.test(trimmed) ? '' : trimmed;
+  }
+
+  function downloadStateOf(d) {
+    var code = d && d.statusCode != null && Number.isFinite(Number(d.statusCode)) ? Number(d.statusCode) : -1;
+    if (code === 15) return 'noSeeds';
+    if (code >= 5) return 'failed';
+    if (code === 2 || code === 3) return 'finishing';
+    if (code === 1 && d.seeders != null && Number(d.seeders) === 0 && !(Number(d.downloadSpeed) > 0)) return 'searching';
+    return code === 1 ? 'active' : 'queued';
+  }
+
+  var ruNumFmt = typeof Intl !== 'undefined' && Intl.NumberFormat
+    ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
+    : null;
+  function formatDownloadBytes(value) {
+    var n = Number(value);
+    if (!(n > 0)) return '0';
+    var units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'], i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    var text = i === 0 ? String(Math.round(n)) : (ruNumFmt ? ruNumFmt.format(Math.round(n * 10) / 10) : n.toFixed(1));
+    return text + ' ' + units[i];
+  }
+
+  function downloadsSummary(rows) {
+    var parts = [];
+    for (var i = 0; i < DOWNLOAD_SUMMARY_ORDER.length; i++) {
+      var st = DOWNLOAD_SUMMARY_ORDER[i][0], label = DOWNLOAD_SUMMARY_ORDER[i][1], count = 0;
+      for (var j = 0; j < rows.length; j++) if (rows[j].state === st) count++;
+      if (count > 0) parts.push(count + ' ' + label);
+    }
+    return parts.join(' · ');
+  }
+
+  function buildDownloadRow(d, opts) {
+    opts = opts || {};
+    var id = Number(d.id);
+    var libItem = opts.libraryItem || null;
+    var libName = libItem ? usableDownloadName(libItem.m && libItem.m.name) : '';
+    var name = usableDownloadName(d.name) || libName || usableDownloadName(d.submittedName) || usableDownloadName(opts.titleHint) || '';
+    if (libName !== name || !name) libItem = null;
+    var fallbackItem = !libItem && name && opts.prepareItem ? opts.prepareItem(id, name) : null;
+    var item = libItem || fallbackItem;
+    var title = item && opts.titleOf ? opts.titleOf(item) : name;
+    if (!title) title = name || 'Получаем название…';
+    var year = item && opts.yearOf ? String(opts.yearOf(item) || '') : '';
+    var release = opts.parseRelease && name ? opts.parseRelease(name) : null;
+    var releaseYear = !year && release && release.year ? String(release.year) : year;
+    var subParts = [];
+    if (releaseYear) subParts.push(releaseYear);
+    if (release && release.resolution) subParts.push(release.resolution);
+    if (release && release.ripType && DOWNLOAD_RIP_LABELS[release.ripType]) subParts.push(DOWNLOAD_RIP_LABELS[release.ripType]);
+    var state = downloadStateOf(d);
+    var failed = state === 'failed' || state === 'noSeeds';
+    var code = d.statusCode != null && Number.isFinite(Number(d.statusCode)) ? Number(d.statusCode) : -1;
+    var size = d.size != null && Number.isFinite(Number(d.size)) ? Number(d.size) : 0;
+    var got = d.downloaded != null && Number.isFinite(Number(d.downloaded)) ? Number(d.downloaded) : -1;
+    var speed = d.downloadSpeed != null && Number.isFinite(Number(d.downloadSpeed)) ? Number(d.downloadSpeed) : 0;
+    var progress = size > 0 && got >= 0 ? Math.max(0, Math.min(1, got / size)) : -1;
+    var percent = progress >= 0 ? Math.floor(progress * 100) : -1;
+    var minutes = speed > 0 && got >= 0 && size > got ? Math.ceil((size - got) / speed / 60) : 0;
+    var bytes = '';
+    if (got > 0) bytes = formatDownloadBytes(got);
+    if (size > 0) {
+      var total = formatDownloadBytes(size);
+      bytes = got >= 0 ? (got === 0 ? '0' : bytes) + ' из ' + total : total;
+    }
+    var canManage = d.canManage !== undefined ? Boolean(d.canManage) : true;
+    var ownerKnown = opts.ownerKnown !== undefined ? Boolean(opts.ownerKnown) : true;
+    var legacy = Boolean(opts.legacy);
+    var busy = Boolean(opts.busy);
+    var retrying = Boolean(opts.retrying);
+    var stateLabel = DOWNLOAD_STATE_LABELS[retrying ? 'searching' : state] || '';
+    var detail = '';
+    if (retrying) detail = 'Запрашиваем повторный поиск сидов…';
+    else if (state === 'noSeeds') detail = got > 0
+      ? 'Передача остановилась. Повторный поиск использует ту же раздачу.'
+      : 'У раздачи нет доступных сидов. Можно повторить поиск или выбрать другую раздачу.';
+    else if (state === 'failed') detail = typeof d.status === 'string' ? d.status : '';
+    else if (state === 'searching') detail = 'Загрузка продолжится, когда появится источник.';
+    else if (state === 'active' && speed > 0) {
+      detail = formatDownloadBytes(speed) + '/с' + (minutes > 0 ? ' · ≈ ' + minutes + ' мин' : '');
+    }
+    return {
+      id: id,
+      item: item,
+      title: title,
+      name: name,
+      year: releaseYear,
+      subtitle: subParts.join(' · '),
+      state: state,
+      stateLabel: stateLabel,
+      providerStatus: typeof d.status === 'string' ? d.status : '',
+      bytes: bytes,
+      progress: progress,
+      percent: percent,
+      detail: detail,
+      failed: failed,
+      hasPartial: got > 0,
+      canRetry: !legacy && ownerKnown && canManage && failed && code !== 8 && code !== 11,
+      canCancel: !legacy,
+      canManage: canManage,
+      ownerKnown: ownerKnown,
+      busy: busy,
+      retrying: retrying
+    };
+  }
+
+  var model;
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseCustomId: parseCustomId };
+    model = require('./model');
+    module.exports = {
+      parseCustomId: parseCustomId,
+      catalogKeys: catalogKeys,
+      catalogTiles: catalogTiles,
+      libraryRoomSig: libraryRoomSig,
+      usableDownloadName: usableDownloadName,
+      downloadStateOf: downloadStateOf,
+      formatDownloadBytes: formatDownloadBytes,
+      downloadsSummary: downloadsSummary,
+      buildDownloadRow: buildDownloadRow,
+      fetchCollectionPart: fetchCollectionPart
+    };
     return;
   }
 
-  var D = window.SMDiscord, model = window.SM.model, SC = window.SM.searchcore;
+  model = window.SM.model;
+  var D = window.SMDiscord, SC = window.SM.searchcore;
   var app = document.getElementById('app');
-  var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме']];
+  var CATS = [['all', 'Все'], ['movie', 'Фильмы'], ['series', 'Сериалы'], ['cartoon', 'Мультфильмы'], ['anime', 'Аниме'], ['other', 'Другое']];
   var SORTS = [['new', 'Сначала новые'], ['name', 'По названию (А–Я)'], ['year', 'По году (сначала свежие)'], ['rating', 'По рейтингу']];
 
   var S = {
     clientId: '', token: '', site: '', me: null, recapLinkId: null, roomLinkId: null,
     room: null, linkedRoom: false, roomVoice: false, rpcVoice: null, offset: 0,
-    items: [], shown: [], versions: {}, byId: {},
-    tab: 'now', query: '', sheet: null,
-    // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
-    find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: null, busy: 0, notes: {},
+    items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {}, voiceOverIds: {}, legacyDownloads: [],
+    libraryRev: 0,
+    tab: 'now', query: '', sheet: null, pollMode: 'poll',
+    // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker и Kinozal с ПК комнаты
+    find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: {}, busy: 0, notes: {},
       page: 0, filtersOpen: false, f: null },
     stream: null, streamOk: false, pollTimer: 0, retry: 0,
     // приглушение фильма, когда говорят в Discord: настройка аккаунта ({ enabled, level }) и видит ли страница говорящих
-    duck: null, duckSaving: false, voiceState: 'off',
+    duck: null, duckSaving: false, voiceState: 'off', soundOpen: false,
     // библиотека: категория и сортировка (помнятся в браузере)
     lib: { cat: 'all', sort: 'new' },
     // моя медиатека: категория и сортировка
     mineLib: { cat: 'all', sort: 'new' },
     mineQuery: '',
     // «Посоветовать фильм»: POST /api/search/ai-discovery (Gemini + TMDB, docs/AI-DISCOVERY.md)
-    ai: { q: '', asked: '', busy: 0, items: null, err: '' }
+    ai: { q: '', asked: '', busy: false, items: null, err: '' }
   };
   try {
     var savedLib = JSON.parse(localStorage.getItem('sm.act.lib') || '{}') || {};
@@ -74,6 +276,7 @@
     film: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 4v16M16.5 4v16M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"/>',
     grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
     bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+    download: '<path d="M12 4v11m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2"/>',
     copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.2"/><path d="M15.5 8.5V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7.5a2 2 0 002 2h2.5"/>',
     loading: '<path d="M12 3a9 9 0 109 9"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 4 5.8 4 9s-1.4 6.4-4 9c-2.6-2.6-4-5.8-4-9s1.4-6.4 4-9z"/>',
@@ -90,11 +293,16 @@
     sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/>',
     mute: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>'
   };
+  var iconCache = Object.create(null);
   function icon(name) {
-    var s = document.createElement('span');
-    s.className = 'ico';
-    s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
-    return s;
+    var tpl = iconCache[name];
+    if (!tpl) {
+      tpl = document.createElement('span');
+      tpl.className = 'ico';
+      tpl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
+      iconCache[name] = tpl;
+    }
+    return tpl.cloneNode(true);
   }
 
   var recapLocale = {};
@@ -120,7 +328,7 @@
       recap.refreshLabels();
     }).catch(function () {});
 
-  var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]));
+  var recapEntry = recap.addEntry(h('button', { type: 'button', class: 'tab' }, [icon('recap')]), 'entry');
   var recapSettings = recap.settingsButton();
   recapSettings.replaceChildren(icon('settings'));
 
@@ -251,26 +459,110 @@
   function roomPos() {
     var st = S.room && S.room.state;
     if (!st) return 0;
-    if (!st.playing || st.waiting) return st.pos || 0;
-    return Math.max(0, (st.pos || 0) + (serverNow() - st.anchor_server_ms) / 1000 * (st.rate || 1));
+    var elapsed = st.playing && !st.waiting ? (serverNow() - st.anchor_server_ms) / 1000 * (st.rate || 1) : 0;
+    var duration = S.room.host_duration_ms / 1000;
+    var pos = Math.max(0, (st.pos || 0) + elapsed);
+    return duration > 0 ? Math.min(pos, duration) : pos;
   }
-  function clockText(sec) {
+  function clockText(sec, showHours) {
     sec = Math.floor(sec);
     var hh = Math.floor(sec / 3600), mm = Math.floor(sec % 3600 / 60), ss = sec % 60;
-    return (hh ? hh + ':' + (mm < 10 ? '0' : '') : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+    return (hh || showHours ? hh + ':' : '') + pad2(mm) + ':' + pad2(ss);
   }
   function prettyCode(id) { return /^\d{6}$/.test(id) ? id.slice(0, 3) + '-' + id.slice(3) : id; }
   function isHost() { return !!(S.room && S.me && S.room.host_id === S.me.id); }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
   // ---- медиатека ----
+  var libraryInflight = 0, libraryRefreshQueued = false;
+  var libraryAppliedRev = 0, libraryRetryTimer = 0;
+  function syncOpenSheet() {
+    if (pendingSheet && pendingSheet.it && pendingSheet.it.m && !S.byId[pendingSheet.it.m.id]) {
+      cancelSheetLoad();
+    }
+    if (!S.sheet || !S.sheet.it) return;
+    var oldId = S.sheet.it.m && S.sheet.it.m.id;
+    var fresh = oldId != null ? S.byId[oldId] : null;
+    if (fresh) S.sheet.it = fresh;
+    else S.sheet = null;
+  }
+  function renderAfterLibraryRefresh(hadSheet) {
+    if (!S.room) return;
+    if (hadSheet || S.sheet) {
+      render();
+      return;
+    }
+    if (S.tab === 'downloads') return;
+    if (S.tab === 'library' && S.find.mode === 'library') {
+      var lib = document.getElementById('lib-results');
+      if (lib) { replaceGridResults(lib, libResults); return; }
+      render();
+      return;
+    }
+    if (S.tab === 'mine') {
+      var mine = document.getElementById('mine-results');
+      if (mine) { replaceGridResults(mine, mineResults); return; }
+      render();
+      return;
+    }
+    var focusId = document.activeElement && document.activeElement.id;
+    if (S.tab === 'library' && (focusId === 'q' || focusId === 'aiq')) return;
+    if (S.tab === 'poll' && reel && reel.phase === 'spin') return;
+    render();
+  }
+  function flushQueuedLibraryRefresh() {
+    if (libraryInflight > 0 || !libraryRefreshQueued) return;
+    libraryRefreshQueued = false;
+    if (S.room && S.token) refreshLibraryQueued();
+  }
+  function refreshLibraryQueued() {
+    if (!S.room || !S.token) return Promise.resolve();
+    if (libraryInflight > 0) {
+      libraryRefreshQueued = true;
+      return Promise.resolve();
+    }
+    var hadSheet = Boolean(S.sheet);
+    return loadLibrary().then(function () {
+      renderAfterLibraryRefresh(hadSheet);
+    }, function () {});
+  }
+  function noteLibraryRev(rev, fromInit) {
+    if (typeof rev !== 'number' || !Number.isFinite(rev) || rev <= 0) return;
+    if (!fromInit && rev < S.libraryRev) return;
+    if (rev === S.libraryRev && (rev === libraryAppliedRev || libraryInflight > 0)) return;
+    S.libraryRev = rev;
+    refreshLibraryQueued();
+  }
   function loadLibrary() {
+    // Учитываем ревизию, известную до запроса. Изменения во время запроса требуют повторной загрузки.
+    var requestedRev = S.libraryRev;
+    clearTimeout(libraryRetryTimer); libraryRetryTimer = 0;
+    libraryInflight++;
+    function finish() {
+      libraryInflight--;
+      flushQueuedLibraryRefresh();
+      if (libraryInflight > 0 || !S.room || !S.token || S.libraryRev === libraryAppliedRev) return;
+      libraryRetryTimer = setTimeout(function () {
+        libraryRetryTimer = 0;
+        refreshLibraryQueued();
+      }, 10000);
+    }
     return api('api/library').then(function (j) {
-      var list = model.parseLibrary(j).filter(function (m) { return m.ready && !model.isVoiceOverOnly(m); });
-      S.items = model.prepareItems(list).filter(function (it) { return it.playable.kind !== 'none'; });
+      var parsed = model.parseLibrary(j);
+      var vo = {}, legacyDl = [];
+      parsed.forEach(function (m) {
+        if (model.isVoiceOverOnly(m)) vo[m.id] = true;
+        else if (m.mine && !m.ready) legacyDl.push({
+          id: m.id, name: m.name, statusCode: m.statusCode, status: m.status, size: m.size, downloaded: m.downloaded
+        });
+      });
+      S.voiceOverIds = vo;
+      S.legacyDownloads = legacyDl;
+      var list = parsed.filter(function (m) { return m.ready && !vo[m.id]; });
+      S.items = model.prepareItems(list);
       S.byId = {};
       S.items.forEach(function (it) {
-        S.byId[it.m.id] = it;
+        if (it.playable.kind !== 'none') S.byId[it.m.id] = it;
         if (it.playable.kind !== 'series' || model.isCollection(it.playable, it.m)) return;
         it.posterType = 'tv';
         var year = model.itemYear(it);
@@ -280,15 +572,27 @@
         });
         it.posterQueries = Array.from(new Set(qualified.concat(it.posterQueries)));
       });
-      var g = model.groupVersions(S.items, posters.pathOf);
-      S.shown = g.shown;
-      S.versions = g.versions;
-      // любая раздача фильма -> первая в группе (её плитка на экране): список предложений считает фильмы, а не раздачи
-      S.headOf = {};
-      Object.keys(g.versions).forEach(function (head) { g.versions[head].forEach(function (v) { S.headOf[v.m.id] = Number(head); }); });
+      rebuildLibraryGroups();
+      syncOpenSheet();
       syncSearchNotes();
       classifyLibrary();
+      downloads.onLibraryUpdated();
+      if (!j.stale && requestedRev === S.libraryRev) libraryAppliedRev = requestedRev;
+    }).finally(finish);
+  }
+  function versionsById(groups) {
+    var byId = {};
+    Object.values(groups).forEach(function (versions) {
+      versions.forEach(function (it) { byId[it.m.id] = versions; });
     });
+    return byId;
+  }
+  function rebuildLibraryGroups() {
+    var catalog = model.groupVersions(S.items, posters.pathOf, catalogKeys);
+    S.shown = catalog.shown;
+    S.catalogGroups = versionsById(catalog.versions);
+    S.playbackGroups = versionsById(model.groupVersions(S.items, posters.pathOf).versions);
+    invalidateLibraryCache();
   }
   function titleOf(it) { return model.tileTitle(it, function (q) { return posters.title(it, q); }); }
 
@@ -301,14 +605,80 @@
     p.seasons.forEach(function (s) {
       s.items.forEach(function (e) {
         out.push({
-          file: e.file, label: model.episodeLabel(name, s, e), season: s.season,
-          short: e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
+          file: e.file, label: model.episodeLabel(name, s, e), season: s.season, episode: e.episode, title: e.title,
+          short: (e.file.meta && e.file.meta.title) || e.title || ((s.season === 0 ? 'Спец.' : 'S' + pad2(s.season)) + 'E' + pad2(e.episode))
         });
       });
     });
     return out;
   }
   function keyOf(it, entry) { return model.watchKey(it.m.id, entry.file); }
+
+  var collectionParts = new Map(), partQueue = [], partRequests = 0, partRender = 0;
+  async function fetchCollectionPart(part, request) {
+    var match = null, error = null;
+    for (var query of part.queries) {
+      try {
+        var data = await request('api/poster?part=1&q=' + encodeURIComponent(query)
+          + (part.magnetId ? '&magnetId=' + part.magnetId : ''));
+        if (data.poster) {
+          if (!match || !data.tid || data.tid !== match.tid) return data;
+          var fields = Object.entries(data).filter(function (entry) {
+            return entry[1] != null && entry[1] !== '';
+          });
+          return { ...match, ...Object.fromEntries(fields) };
+        }
+        if (!match && (data.type || data.title || data.title_ru || data.original || data.year || data.runtime)) match = data;
+      } catch (e) {
+        error = e;
+      }
+    }
+    if (!match && error) throw error;
+    return match;
+  }
+  function loadCollectionParts() {
+    partQueue.splice(0, 3 - partRequests).forEach(function (part) {
+      partRequests++;
+      fetchCollectionPart(part, api).then(function (data) {
+        part.data = data;
+        if (!partRender) partRender = setTimeout(function () { partRender = 0; render(); }, 80);
+      }).catch(function () {
+        collectionParts.delete(part.key);
+      }).finally(function () {
+        partRequests--;
+        loadCollectionParts();
+      });
+    });
+  }
+  function collectionPart(it, entry) {
+    if (!model.isCollection(it.playable, it.m)) return null;
+    var meta = entry.file.meta;
+    var isAi = meta && meta.source === 'ai' && meta.posterQueries && meta.posterQueries.length > 0;
+    var baseName = entry.file.name || model.basename(entry.file.path);
+    var hasLetter = /[a-zа-яё]/i.test(baseName);
+    var queries = isAi ? meta.posterQueries : [hasLetter || !entry.file.path ? baseName : entry.file.path];
+    var magnetId = isAi ? null : it.m.id;
+    var key = JSON.stringify([it.m.id, magnetId, isAi ? 'ai' : 'raw', queries.map(function (query) { return query.toLowerCase(); })]);
+    if (!collectionParts.has(key)) {
+      var part = { key: key, queries: queries, magnetId: magnetId, data: null };
+      collectionParts.set(key, part);
+      partQueue.push(part);
+      loadCollectionParts();
+    }
+    return collectionParts.get(key).data;
+  }
+  function entryTitle(it, entry, part) {
+    if (part === undefined) part = collectionPart(it, entry);
+    var meta = entry.file.meta;
+    if (meta && (meta.source === 'tmdb' || meta.source === 'ai') && meta.title) return meta.title;
+    return (part && (part.title_ru || part.original)) || (meta && meta.title) || entry.label;
+  }
+
+  function roomMediaName(media) {
+    var name = (media && media.name || '').trim();
+    return /\.(?:mkv|mp4|m4v|avi|mov|wmv|webm|mpg|mpeg|ts|m2ts|iso|flv|vob)$/i.test(name)
+      ? model.cleanTitle(model.basename(name)) : name;
+  }
 
   /** Файл комнаты в медиатеке: раздача, серия, следующая серия. null — такого у нас нет. */
   function resolve(key) {
@@ -350,7 +720,7 @@
     function queryKey(it, q) { return it.posterType ? it.posterType + '\0' + q : q; }
     function itemKey(it) { return queryKey(it, it.posterQueries.join('\n')); }
     function posterUrl(it, q) {
-      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '');
+      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '') + '&magnetId=' + it.m.id;
     }
     function pathOf(it) {
       var qs = it.posterQueries;
@@ -404,12 +774,17 @@
       if (job.path) return blobOf(job.path);
       return hitFor(job.it, 0).then(function (q) { return q ? blobOf(known[queryKey(job.it, q)].p) : null; });
     }
-    // Не больше 200 картинок в памяти: дольше всех не нужные освобождаются (как у ТВ)
-    var order = [], LIMIT = 200;
+    // Не больше 300 картинок в памяти (LRU): давно не использованные освобождаются
+    var order = [], LIMIT = 300;
+    function touch(key) {
+      var idx = order.indexOf(key);
+      if (idx >= 0) order.splice(idx, 1);
+      order.push(key);
+    }
     function remember(key, u) {
       urls[key] = u;
       if (!u) return;
-      if (order.indexOf(key) < 0) order.push(key);
+      touch(key);
       while (order.length > LIMIT) { var old = order.shift(); if (urls[old]) URL.revokeObjectURL(urls[old]); delete urls[old]; }
     }
     function done(key, u, failed) {
@@ -433,7 +808,10 @@
     function live(w) { return !w.el || w.el.isConnected; }
     function stale(w) { return !live(w) && Date.now() - w.at > 1000; }
     function enqueue(job, cb, el) {
-      if (urls[job.key] !== undefined) { if (urls[job.key]) cb(urls[job.key]); return; }
+      if (urls[job.key] !== undefined) {
+        if (urls[job.key]) { touch(job.key); cb(urls[job.key]); }
+        return;
+      }
       var w = { cb: cb, el: el || null, at: Date.now() };
       if (waits[job.key]) { waits[job.key] = waits[job.key].filter(function (x) { return !stale(x); }); waits[job.key].push(w); return; }
       waits[job.key] = [w];
@@ -494,12 +872,41 @@
     return { pathOf: pathOf, want: want, img: img, title: title, meta: meta, classify: classify, pendingMeta: pendingMeta, details: details };
   })();
 
-  function posterInto(el, it, asBg) {
-    if (!it) return;
+  var posterObserver = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (!entry.isIntersecting) return;
+      var el = entry.target, job = el._posterJob;
+      posterObserver.unobserve(el);
+      if (!job) return;
+      delete el._posterJob;
+      applyPoster(el, job.it, job.asBg);
+    });
+  }, { rootMargin: '320px 320px' }) : null;
+
+  function clearPosterObservers(container) {
+    if (!posterObserver) return;
+    container.querySelectorAll('.poster').forEach(function (el) {
+      if (!el._posterJob) return;
+      posterObserver.unobserve(el);
+      delete el._posterJob;
+    });
+  }
+
+  function applyPoster(el, it, asBg) {
     posters.want(it, function (u) {
       el.style.backgroundImage = 'url("' + u + '")';
       if (!asBg) el.classList.add('has-image');
     }, el);
+  }
+
+  function posterInto(el, it, asBg, lazy) {
+    if (!it) return;
+    if (lazy && posterObserver) {
+      el._posterJob = { it: it, asBg: !!asBg };
+      posterObserver.observe(el);
+      return;
+    }
+    applyPoster(el, it, asBg);
   }
 
   // ---- статус в Discord («Смотрит …» в профиле и в голосовом канале): SET_ACTIVITY ----
@@ -518,8 +925,11 @@
         a.state = 'В комнате: ' + people + ' чел.';
         return a;
       }
-      var title = info ? titleOf(info.it) : f.name || 'Фильм', year = info ? model.itemYear(info.it) : null;
-      var st = r.state || {}, playing = st.playing && !st.waiting, ep = info && info.series ? info.entry.short : '';
+      var part = info && collectionPart(info.it, info.entry);
+      var collection = info && model.isCollection(info.it.playable, info.it.m);
+      var title = info ? collection ? entryTitle(info.it, info.entry, part) : titleOf(info.it) : roomMediaName(f) || 'Фильм';
+      var year = collection ? part && part.year : info ? model.itemYear(info.it) : null;
+      var st = r.state || {}, playing = st.playing && !st.waiting, ep = info && info.series && !collection ? info.entry.short : '';
       a.details = cut(title + (year && title.indexOf(String(year)) < 0 ? ' (' + year + ')' : ''));
       if (playing) {
         a.state = cut(ep || 'Смотрим вместе · ' + people + ' чел.');
@@ -557,13 +967,46 @@
   // События одного человека уходят строго по очереди: два запроса подряд («говорит», сразу «замолчал») по разным
   // соединениям могли прийти на сервер наоборот — и фильм оставался приглушённым до следующей фразы.
   var voice = (function () {
-    var started = false, talking = {}, queue = {}; // discord id -> таймер повтора; discord id -> последний запрос
-    function send(userId, speaking) {
+    var started = false, talking = {}, queue = {}, retryStop = {}, syncedStop = {}; // discord id -> таймер повтора / очередь / повтор stop
+    function clearRetry(id) {
+      if (retryStop[id]) { clearTimeout(retryStop[id]); delete retryStop[id]; }
+    }
+    function isServerTalking(id) {
+      var list = S.room && S.room.voice && S.room.voice.talking;
+      return Array.isArray(list) && list.indexOf('u_' + id) >= 0;
+    }
+    function scheduleStopRetry(userId, roomId, attempt) {
+      if (attempt >= 3 || talking[userId] || !S.room || S.room.id !== roomId || !S.roomVoice || !S.token) return;
+      clearRetry(userId);
+      retryStop[userId] = setTimeout(function () {
+        delete retryStop[userId];
+        if (!talking[userId] && S.room && S.room.id === roomId && S.roomVoice && S.token) {
+          send(userId, false, attempt + 1);
+        }
+      }, 1000 * (attempt + 1));
+    }
+    function send(userId, speaking, attempt) {
       if (!S.room || !S.roomVoice || !S.token) return;
+      attempt = attempt || 0;
+      if (speaking) { clearRetry(userId); delete syncedStop[userId]; }
       var roomId = S.room.id, body = { user_id: userId, speaking: speaking };
       var prev = queue[userId] || Promise.resolve();
       var next = prev.then(function () {
-        return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () { /* не дошло — громкость не главное */ });
+        return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function (e) {
+          if (e && e.status === 403 && S.room && S.room.id === roomId) {
+            return refreshRoom().then(function () {
+              if (!S.room || S.room.id !== roomId || !S.roomVoice || !S.token) return;
+              return api('api/activity/rooms/' + roomId + '/speaking', body).catch(function () {
+                if (!speaking) scheduleStopRetry(userId, roomId, attempt);
+              });
+            }, function () {
+              if (!speaking) scheduleStopRetry(userId, roomId, attempt);
+            });
+          }
+          if (!speaking && (!e || (e.status !== 400 && e.status !== 401 && e.status !== 404))) {
+            scheduleStopRetry(userId, roomId, attempt);
+          }
+        });
       });
       queue[userId] = next;
       next.then(function () { if (queue[userId] === next) delete queue[userId]; });
@@ -578,15 +1021,39 @@
       if (!S.roomVoice) return;
       var id = idOf(d);
       if (!id || talking[id]) return;
+      clearRetry(id);
+      delete syncedStop[id];
       talking[id] = setInterval(function () { send(id, true); }, 5000);
       send(id, true);
     }
     function onStop(d) {
       var id = idOf(d);
-      if (!id || !talking[id]) return;
-      clearInterval(talking[id]);
-      delete talking[id];
-      send(id, false);
+      if (!id) return;
+      var wasTalking = Boolean(talking[id]);
+      if (wasTalking) {
+        clearInterval(talking[id]);
+        delete talking[id];
+      }
+      if (wasTalking || isServerTalking(id)) send(id, false);
+    }
+    // Если мы единственный пульт в комнате и подписаны на голос, сверяем talking с сервером:
+    // зависший говорящий (после обрыва HTTP speaking=false или ухода другого пульта) снимается сам.
+    function sync() {
+      var list = S.room && S.room.voice && Array.isArray(S.room.voice.talking) ? S.room.voice.talking : [];
+      Object.keys(syncedStop).forEach(function (id) {
+        if (list.indexOf('u_' + id) < 0) delete syncedStop[id];
+      });
+      if (!S.room || !S.roomVoice || !S.token || S.voiceState !== 'on' || !S.me) return;
+      if (!Array.isArray(S.room.watchers) || S.room.watchers.length !== 1 || S.room.watchers[0].id !== S.me.id) return;
+      for (var i = 0; i < list.length; i++) {
+        var uid = list[i];
+        if (typeof uid !== 'string' || !/^u_\d{5,25}$/.test(uid)) continue;
+        var id = uid.slice(2);
+        if (!talking[id] && !queue[id] && !retryStop[id] && !syncedStop[id]) {
+          syncedStop[id] = true;
+          send(id, false);
+        }
+      }
     }
     function start() {
       if (started || !D.info.channelId) return;
@@ -594,6 +1061,7 @@
       var args = { channel_id: D.info.channelId };
       Promise.all([D.subscribe('SPEAKING_START', args, onStart), D.subscribe('SPEAKING_STOP', args, onStop)]).then(function () {
         S.voiceState = 'on';
+        sync();
         render();
       }, function () {
         started = false;
@@ -604,8 +1072,15 @@
     function unavailable() { if (!started) { S.voiceState = 'denied'; render(); } }
     function clear() {
       Object.keys(talking).forEach(function (id) { clearInterval(talking[id]); delete talking[id]; });
+      Object.keys(retryStop).forEach(function (id) { clearTimeout(retryStop[id]); delete retryStop[id]; });
+      syncedStop = {};
     }
-    return { start: start, unavailable: unavailable, clear: clear };
+    function takeTalking() {
+      var ids = Object.keys(talking);
+      clear();
+      return ids;
+    }
+    return { start: start, unavailable: unavailable, clear: clear, takeTalking: takeTalking, sync: sync };
   })();
 
   function loadDuck() {
@@ -623,17 +1098,18 @@
   }
 
   // ---- категории и сортировка медиатеки (как на ПК: LibraryView.itemCategory) ----
-  var ANIME_RE = /(^|[^a-zа-яё])(?:anime|аниме|anilibria)(?![a-zа-яё])|\[(?:horriblesubs|erai-raws|subsplease|judas)\]/i;
+  var ANIME_RE = /anime|аниме|anilibria|\[(?:horriblesubs|erai-raws|subsplease|judas)\]/i;
   // То же правило, что у сайта и ПК (website/classify.js): название раздачи, плюс жанр «Анимация» по TMDB
   var CARTOON_RE = /мульт(?!сериал)|анимаци|\bcartoons?\b|\banimation\b|\bPixar\b|\bDreamWorks\b|\bDisney\b/i;
   function categoryOf(it) {
     var text = it.m.name + ' ' + it.baseTitle, mt = posters.meta(it) || {};
-    if (ANIME_RE.test(text) || (mt.a && mt.l === 'ja')) return 'anime';
+    if (mt.a && mt.l === 'ja') return 'anime';
+    if (!(mt.a && mt.l) && ANIME_RE.test(text)) return 'anime';
     if (CARTOON_RE.test(text) || mt.a) return 'cartoon';
     if (model.isCollection(it.playable, it.m)) return 'movie';
-    return it.playable.kind === 'series' ? 'series' : 'movie';
+    return it.playable.kind === 'none' ? 'other' : it.playable.kind;
   }
-  var CAT_LABEL = { movie: 'Фильм', series: 'Сериал', cartoon: 'Мультфильм', anime: 'Аниме' };
+  var CAT_LABEL = { movie: 'Фильм', series: 'Сериал', cartoon: 'Мультфильм', anime: 'Аниме', other: 'Другое' };
   function typeLabel(it) {
     if (model.isCollection(it.playable, it.m)) return 'Сборник';
     var c = categoryOf(it);
@@ -652,37 +1128,55 @@
     try { localStorage.setItem('sm.act.mineLib', JSON.stringify(S.mineLib)); } catch (e) { /* без хранилища */ }
     render();
   }
+  var ruCollator = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('ru') : null;
+  var libVersion = 0, libCache = { all: null, mine: null };
+  function invalidateLibraryCache() {
+    libVersion++;
+    libCache.all = null;
+    libCache.mine = null;
+  }
   /** Плитки библиотеки после поиска, категории и сортировки. */
   function libraryList(mineOnly) {
     var q = (mineOnly ? S.mineQuery : S.query).trim(),
         cat = mineOnly ? S.mineLib.cat : S.lib.cat,
         sort = mineOnly ? S.mineLib.sort : S.lib.sort;
-    var source = mineOnly ? S.shown.filter(function (it) { return it.m.mine; }) : S.shown;
-    var list = source.filter(function (it) {
-      if (q && !model.matchesLibrarySearch(it, titleOf(it), q)) return false;
-      return cat === 'all' || categoryOf(it) === cat;
-    });
-    if (sort === 'new') return list;
-    var order = new Map(list.map(function (it, i) { return [it, i]; }));
-    var byOrder = function (a, b) { return order.get(a) - order.get(b); };
-    var cmp = sort === 'name' ? function (a, b) { return titleOf(a).localeCompare(titleOf(b), 'ru') || byOrder(a, b); }
-      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a) || byOrder(a, b); }
-      : function (a, b) { return ratingOf(b) - ratingOf(a) || byOrder(a, b); };
-    return list.slice().sort(cmp);
+    var slot = mineOnly ? 'mine' : 'all';
+    var cached = libCache[slot];
+    if (cached && cached.ver === libVersion && cached.q === q && cached.cat === cat && cached.sort === sort) {
+      return cached.list;
+    }
+    var cmp = sort === 'name' ? function (a, b) {
+          var ta = titleOf(a), tb = titleOf(b);
+          return ruCollator ? ruCollator.compare(ta, tb) : ta.localeCompare(tb, 'ru');
+        }
+      : sort === 'year' ? function (a, b) { return yearOf(b) - yearOf(a); }
+      : sort === 'rating' ? function (a, b) { return ratingOf(b) - ratingOf(a); }
+      : function () { return 0; };
+    var list = catalogTiles(S.items, posters.pathOf, function (it) {
+      return (!mineOnly || it.m.mine) && (!q || model.matchesLibrarySearch(it, titleOf(it), q)) &&
+        (cat === 'all' || categoryOf(it) === cat);
+    }, cmp);
+    libCache[slot] = { ver: libVersion, q: q, cat: cat, sort: sort, list: list };
+    return list;
   }
   /** Сведения TMDB нужны всей медиатеке (категории, рейтинг): спрашиваем в фоне, по готовности — перерисовка. */
   function classifyLibrary() {
-    posters.classify(S.shown, function () {
+    posters.classify(S.items, function () {
+      rebuildLibraryGroups();
       presence.update();
-      var el = document.activeElement;
-      if ((S.tab !== 'library' && S.tab !== 'mine') || S.find.mode !== 'library' || (el && el.tagName === 'SELECT')) return;
       // Пришли жанры и рейтинг: перерисовать только плитки, поле поиска и фокус в нём не трогаем
-      if (S.tab === 'mine') {
-        var box = document.getElementById('mine-results');
-        if (box && !S.sheet) box.replaceWith(mineResults()); else render();
-      } else {
-        var box = document.getElementById('lib-results');
-        if (box && !S.sheet) box.replaceWith(libResults()); else render();
+      var mine = document.getElementById('mine-results'), lib = document.getElementById('lib-results');
+      if (mine) replaceGridResults(mine, mineResults);
+      if (lib) replaceGridResults(lib, libResults);
+      var fresh = document.getElementById('library-fresh');
+      if (fresh) {
+        var updated = viewFresh();
+        clearPosterObservers(fresh);
+        if (updated) {
+          var scroll = fresh.querySelector('.rail').scrollLeft;
+          fresh.replaceWith(updated);
+          updated.querySelector('.rail').scrollLeft = scroll;
+        } else fresh.remove();
       }
     });
   }
@@ -692,7 +1186,7 @@
   }
   /** «Случайный фильм»: из того, что видно в библиотеке или моей медиатеке (поиск и категория). */
   function rollRandom(not, mineOnly) {
-    var list = libraryList(mineOnly);
+    var list = libraryList(mineOnly).filter(function (it) { return it.playable.kind !== 'none'; });
     if (!list.length) {
       toast(mineOnly ? 'В вашей медиатеке нечего выбрать: смените категорию или поиск.' : 'В библиотеке нечего выбрать: смените категорию или поиск.', true);
       return;
@@ -701,15 +1195,21 @@
   }
 
   // ---- поток событий комнаты (с переходом на опрос, если прокси Discord держит поток) ----
-  function roomPath(id, suffix) {
-    return 'api/activity/rooms/' + encodeURIComponent(id) + (suffix || '') + (S.linkedRoom ? '?invite=1' : '');
+  function roomPath(id, suffix, query) {
+    var qs = [];
+    if (S.linkedRoom) qs.push('invite=1');
+    if (query) qs.push(query);
+    return 'api/activity/rooms/' + encodeURIComponent(id) + (suffix || '') + (qs.length ? '?' + qs.join('&') : '');
   }
+  var streamFallbackTimer = 0, streamRetryTimer = 0;
   function startStream() {
     if (S.stream) S.stream.abort();
+    clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
+    clearTimeout(streamRetryTimer); streamRetryTimer = 0;
     if (!S.room) { S.stream = null; return; } // комнату закрыли, пока ждали переподключения
     var ctrl = new AbortController(), id = S.room.id, gotData = false;
     S.stream = ctrl;
-    var fallback = setTimeout(function () { if (!gotData) startPolling(); }, 7000);
+    streamFallbackTimer = setTimeout(function () { streamFallbackTimer = 0; if (!gotData && S.stream === ctrl && S.room) startPolling(); }, 7000);
     fetch(roomPath(id, '/events'), { headers: { Authorization: 'Bearer ' + S.token }, signal: ctrl.signal })
       .then(function (res) {
         if (res.status === 404) {
@@ -738,11 +1238,11 @@
       })
       .catch(function () { /* оборвалось: ниже переподключимся */ })
       .then(function () {
-        clearTimeout(fallback);
+        clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
         if (S.stream !== ctrl || ctrl.signal.aborted) return;
         startPolling();
         S.retry = Math.min(S.retry + 1, 6);
-        setTimeout(function () { if (S.stream === ctrl) startStream(); }, 1000 * Math.pow(2, S.retry - 1));
+        streamRetryTimer = setTimeout(function () { streamRetryTimer = 0; if (S.stream === ctrl) startStream(); }, 1000 * Math.pow(2, S.retry - 1));
       });
   }
   function startPolling() {
@@ -751,16 +1251,22 @@
     refreshRoom();
   }
   function stopPolling() { clearInterval(S.pollTimer); S.pollTimer = 0; }
-  var refreshing = false;
+  var refreshing = null;
   function refreshRoom() {
-    if (refreshing || !S.room) return;
+    if (!S.room) return Promise.resolve();
+    if (refreshing) return refreshing;
     var id = S.room.id;
-    refreshing = true;
-    api(roomPath(id)).then(function (r) {
-      if (S.room && S.room.id === id) { noteServerTime(r.server_time); setRoom(r.room); }
+    var fg = Boolean(S.pollTimer) && typeof document !== 'undefined' && !document.hidden;
+    refreshing = api(roomPath(id, '', fg ? 'fg=1' : '')).then(function (r) {
+      if (S.room && S.room.id === id) {
+        noteServerTime(r.server_time);
+        setRoom(r.room);
+        noteLibraryRev(r.library_rev, false);
+      }
     }, function (e) {
       if (e.status === 404 && S.room && S.room.id === id) roomClosed();
-    }).then(function () { refreshing = false; });
+    }).then(function () { refreshing = null; });
+    return refreshing;
   }
   function reopenRoom(event) {
     var button = event.currentTarget;
@@ -783,8 +1289,13 @@
     if (S.stream) S.stream.abort();
     S.stream = null; // запланированное переподключение сверяет S.stream со своим потоком и не запустится
     stopPolling();
+    stopRoomTimers();
+    downloads.stop();
     S.room = null;
+    S.libraryRev = 0;
+    libraryAppliedRev = 0;
     S.roomVoice = false;
+    S.soundOpen = false;
     voice.clear();
     S.sheet = null;
     cancelSheetLoad();
@@ -813,7 +1324,14 @@
   var memberRefresh = 0;
   function onEvent(msg) {
     switch (msg.event) {
-      case 'init': noteServerTime(msg.server_time); setRoom(msg.room); break;
+      case 'init':
+        noteServerTime(msg.server_time);
+        setRoom(msg.room);
+        noteLibraryRev(msg.library_rev, true);
+        break;
+      case 'library_changed':
+        noteLibraryRev(msg.rev, false);
+        break;
       case 'state_changed': if (msg.data) { noteServerTime(msg.data.state && msg.data.state.server_time); setRoom(msg.data); } break;
       case 'member_joined':
       case 'member_left':
@@ -832,11 +1350,21 @@
         render();
         break;
       case 'watch_activity':
-        if (S.room) { S.room.watch_activity = msg.data; render(); }
+        if (S.room) {
+          S.room.watch_activity = msg.data;
+          if ((S.tab !== 'library' && S.tab !== 'mine' && S.tab !== 'downloads') || S.sheet) render();
+        }
+        break;
+      case 'voice_changed':
+        if (S.room && msg.data) {
+          S.room.voice = msg.data;
+          voice.sync();
+        }
         break;
       case 'activity_changed': {
         var d = msg.data || {}, wasPoll = !!(S.room && S.room.poll), wasSpin = !!(S.room && S.room.spin);
-        ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name', 'host_duration_ms'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
+        ['watchers', 'candidates', 'poll', 'spin', 'host_id', 'host_name', 'host_duration_ms', 'voice'].forEach(function (k) { if (k in d) S.room[k] = d[k]; });
+        voice.sync();
         // голосование или рулетка началась — карточка выбора у всех
         if ((!wasPoll && S.room.poll) || (!wasSpin && S.room.spin)) { S.tab = 'poll'; S.sheet = null; }
         render();
@@ -847,7 +1375,8 @@
         // Барабан уже крутится у нас: победителя он покажет сам, в момент остановки (и потом переведёт на «Сейчас»)
         if (p.roulette && reel && reel.key === p.key) break;
         if (p.key) {
-          toast((p.roulette ? 'Рулетка выбрала «' : 'Победил «') + (p.name || 'фильм') + '» — включаем в комнате.');
+          var info = resolve(p.key);
+          toast((p.roulette ? 'Рулетка выбрала «' : 'Победил «') + (info ? entryTitle(info.it, info.entry) : roomMediaName(p) || 'фильм') + '» — включаем в комнате.');
           S.tab = 'now';
         } else toast(p.roulette ? 'Рулетка не выбрала фильм.' : 'Никто не проголосовал: фильм не сменился.');
         render();
@@ -858,11 +1387,22 @@
 
   function setRoom(room) {
     if (!room || !room.id) return;
-    var prevKey = S.room && S.room.file ? S.room.file.key : null;
+    var prevRoom = S.room;
+    var prevKey = prevRoom && prevRoom.file ? prevRoom.file.key : null;
     if (room.state && room.state.server_time) noteServerTime(room.state.server_time);
     S.room = room;
+    voice.sync();
     var key = room.file ? room.file.key : null;
-    if (key && key !== prevKey && prevKey !== null && (S.tab === 'library' || S.tab === 'mine') && !isHost()) S.tab = 'now';
+    var switched = false;
+    if (key && key !== prevKey && prevKey !== null && (S.tab === 'library' || S.tab === 'mine') && !isHost()) {
+      S.tab = 'now';
+      switched = true;
+    }
+    if (!switched && prevRoom && !S.sheet && (S.tab === 'library' || S.tab === 'mine' || S.tab === 'downloads') &&
+        libraryRoomSig(prevRoom) === libraryRoomSig(room)) {
+      presence.update();
+      return;
+    }
     render();
   }
 
@@ -870,21 +1410,51 @@
   function action(body) {
     return api('api/rooms/' + S.room.id + '/action', body).then(function (r) { if (r.room) setRoom(r.room); }, function (e) { toast(errText(e), true); });
   }
+  function roomFilePayload(it, entry, forSuggest) {
+    var name = entryTitle(it, entry);
+    var file = { key: keyOf(it, entry), name: name, ad_id: it.m.id };
+    var ai = it.m.aiTitle;
+    var cid = canonicalOf(it) || (ai && ai.status === 'accepted' && ai.canonicalId ? ai.canonicalId : null);
+    if (cid) file.canonical_id = cid;
+    if (ai && ai.status === 'accepted' && ai.edition) file.edition = ai.edition;
+    if (forSuggest) {
+      var y = model.itemYear(it);
+      if (y) file.year = y;
+      if (ai && ai.status === 'accepted' && ai.original) file.original = ai.original;
+    }
+    var grp = groupOf(it);
+    if (isMovie(it) && (cid || grp.length > 1)) {
+      file.variants = grp.map(function (v) {
+        var e = entriesOf(v)[0];
+        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
+      }).filter(Boolean);
+    } else if (!isMovie(it) && !model.isCollection(it.playable, it.m) && entry && entry.season != null && entry.episode != null && grp.length > 1) {
+      var vars = grp.map(function (v) {
+        var e = entriesOf(v).find(function (x) { return x.season === entry.season && x.episode === entry.episode; });
+        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
+      }).filter(Boolean);
+      if (vars.length > 1) file.variants = vars;
+    }
+    return file;
+  }
   function putEntry(it, entry) {
     S.sheet = null;
     S.tab = 'now';
-    return action({ type: 'change_file', file: { key: keyOf(it, entry), name: entry.label, ad_id: it.m.id } }).then(function () {
-      toast('«' + entry.label + '» — в комнате. Откройте его в приложении.');
+    var file = roomFilePayload(it, entry, false);
+    return action({ type: 'change_file', file: file }).then(function () {
+      toast('«' + file.name + '» — в комнате. Откройте его в приложении.');
     });
   }
   /** Все раздачи этого фильма (другие релизы, озвучки): одна плитка, один вариант в списке. */
-  function groupOf(it) { return S.versions && S.versions[S.headOf && S.headOf[it.m.id] || it.m.id] || [it]; }
+  function groupOf(it) { return S.playbackGroups[it.m.id] || [it]; }
+  function catalogGroupOf(it) { return S.catalogGroups[it.m.id] || [it]; }
+  function onShelf(it) { return catalogGroupOf(it).some(function (v) { return v.m.mine; }); }
   function isMovie(it) { return it.playable.kind === 'movie'; }
-  /** Канонический id фильма: от ИИ сервера, иначе m:<название>_<год>:<версия монтажа> (как на сервере и в приложениях). */
+  /** Канонический id фильма/сериала: от ИИ сервера (по всей группе раздач), иначе для фильма m:<название>_<год>:<версия монтажа>. */
   function canonicalOf(it) {
-    if (!isMovie(it)) return null;
     var grp = groupOf(it), i, ai;
     for (i = 0; i < grp.length; i++) { ai = grp[i].m.aiTitle; if (ai && ai.status === 'accepted' && ai.canonicalId) return ai.canonicalId; }
+    if (!isMovie(it)) return null;
     var y = model.itemYear(it);
     if (!y) return null;
     ai = it.m.aiTitle;
@@ -894,6 +1464,7 @@
   /** Этот фильм (любой его релиз) уже в списке предложений? Сериалы — по файлу: у каждой серии свой вариант. */
   function inCandidates(it, key) {
     var cands = S.room.candidates || [];
+    if (!cands.length) return false;
     if (!isMovie(it)) return cands.some(function (c) { return c.key === key; });
     var ids = {}, cid = canonicalOf(it);
     groupOf(it).forEach(function (v) { ids[v.m.id] = true; });
@@ -901,23 +1472,10 @@
   }
   function suggest(it, entry) {
     var key = keyOf(it, entry);
-    if (inCandidates(it, key)) { toast('«' + entry.label + '» уже в списке.'); return; }
-    var file = { key: key, name: entry.label };
-    var cid = canonicalOf(it);
-    if (cid) {
-      file.canonical_id = cid;
-      var ai = it.m.aiTitle, y = model.itemYear(it);
-      if (ai && ai.status === 'accepted' && ai.edition) file.edition = ai.edition;
-      if (y) file.year = y;
-      if (ai && ai.status === 'accepted' && ai.original) file.original = ai.original;
-      // остальные релизы того же фильма — как пресеты качества кандидата
-      file.variants = groupOf(it).map(function (v) {
-        var e = entriesOf(v)[0];
-        return e ? { key: keyOf(v, e), label: model.versionLine(v) || v.m.name } : null;
-      }).filter(Boolean);
-    }
+    if (inCandidates(it, key)) { toast('«' + entryTitle(it, entry) + '» уже в списке.'); return; }
+    var file = roomFilePayload(it, entry, true);
     api('api/activity/rooms/' + S.room.id + '/suggest', { file: file })
-      .then(function () { toast('Предложено: «' + entry.label + '»'); }, function (e) { toast(errText(e), true); });
+      .then(function () { toast('Предложено: «' + file.name + '»'); }, function (e) { toast(errText(e), true); });
   }
   function roomCall(path, body) {
     return api('api/activity/rooms/' + S.room.id + '/' + path, body || {}).catch(function (e) { toast(errText(e), true); });
@@ -974,7 +1532,7 @@
     var button = event.currentTarget;
     var customId = 'room:' + S.room.id;
     var file = S.room.file, info = file && resolve(file.key);
-    var film = info ? titleOf(info.it) : file && file.name;
+    var film = info ? model.isCollection(info.it.playable, info.it.m) ? entryTitle(info.it, info.entry) : titleOf(info.it) : roomMediaName(file);
     button.disabled = true;
     shareInDiscord({
       message: film ? 'Смотрим «' + film + '» вместе. Присоединяйся!' : 'Присоединяйся к киновечеру в Suslik Media!',
@@ -994,29 +1552,58 @@
 
 
   // ---- отрисовка ----
+  var navigation = {
+    now: ['film', 'Смотреть вместе', 'Комната'],
+    library: ['search', 'Поиск', 'Поиск'],
+    mine: ['bookmark', 'Моя медиатека', 'Мои'],
+    downloads: ['download', 'Мои загрузки', 'Загрузки'],
+    poll: ['vote', 'Голосование', 'Опрос']
+  };
+
   function render() {
+    clearGridObservers();
     syncReel();
-    if (!S.room) { if (S.closed) renderClosed(); return; }
-    var top = h('div', { class: 'top' }, [
+    if (!S.room && !S.closed) return;
+    clearPosterObservers(app);
+    if (!S.room) { renderClosed(); return; }
+    downloads.setActive(S.tab === 'downloads');
+    var activeTab = app.querySelector('.tabs .tab.on');
+    var sectionChanged = activeTab && activeTab.dataset.section !== S.tab;
+    if (sectionChanged) S.soundOpen = false;
+    var focusedSection = document.activeElement?.dataset.section;
+    var title = S.tab === 'now' ? 'Совместный просмотр' : S.tab === 'poll' ? 'Выбор фильма' : navigation[S.tab][1];
+    var code = prettyCode(S.room.id);
+    var sidebar = h('aside', { class: 'activity-sidebar' }, [
       h('div', { class: 'brand' }, [h('span', { class: 'brand-mark' }), h('span', { text: 'Suslik Media' })]),
-      h('div', { class: 'grow' }),
-      tabs(),
+      tabs()
+    ]);
+    var top = h('header', { class: 'workspace-header' }, [
+      h('h1', { id: 'workspace-title', text: title }),
       h('div', { class: 'top-room-actions' }, [
-        recapEntry,
+        viewSoundControl(),
         recapSettings,
-        h('button', { class: 'code-pill', type: 'button', title: 'Код комнаты для ТВ и приложений', on: { click: copyCode } },
-          [icon('tv'), h('small', { text: 'Код' }), h('b', { text: prettyCode(S.room.id) })])
+        h('button', { class: 'code-pill', type: 'button', title: 'Скопировать код комнаты',
+          'aria-label': 'Скопировать код комнаты ' + code, on: { click: copyCode } },
+          [icon('tv'), h('small', { text: 'Код комнаты' }), h('b', { text: code })])
       ])
     ]);
-    var page = h('div', { class: 'page' });
+    var page = h('main', { class: 'page', 'aria-labelledby': 'workspace-title' });
     if (S.tab === 'library') page.appendChild(viewLibrary());
     else if (S.tab === 'mine') page.appendChild(viewMine());
+    else if (S.tab === 'downloads') page.appendChild(viewDownloads());
     else if (S.tab === 'poll') page.appendChild(viewPoll());
     else page.appendChild(viewNow());
     var focusId = document.activeElement && document.activeElement.id, focusSearch = focusId === 'q' || focusId === 'mine-q' || focusId === 'aiq';
     var caret = focusSearch ? document.activeElement.selectionStart : 0;
     var oldSheet = app.querySelector('.sheet');
-    app.replaceChildren(top, page);
+    var railScroll = app.querySelector('#library-fresh .rail')?.scrollLeft || 0;
+    app.replaceChildren(h('div', { class: 'activity-shell' }, [
+      sidebar, h('div', { class: 'activity-workspace' }, [top, page])
+    ]));
+    var rail = page.querySelector('#library-fresh .rail');
+    if (rail && railScroll) rail.scrollLeft = railScroll;
+    if (sectionChanged) window.scrollTo(0, 0);
+    if (focusedSection) sidebar.querySelector('[data-section="' + focusedSection + '"]')?.focus({ preventScroll: true });
     if (S.sheet) {
       var overlay = viewSheet();
       app.appendChild(overlay);
@@ -1033,26 +1620,34 @@
 
   function tabs() {
     var n = S.room.candidates ? S.room.candidates.length : 0;
-    function tab(id, ico, text, badge, shortText) {
-      return h('button', { class: 'tab' + (S.tab === id ? ' on' : ''), type: 'button', 'aria-pressed': String(S.tab === id), on: { click: function () { S.tab = id; render(); } } },
+    function tab(id, badge, stateLabel, stateIcon) {
+      var item = navigation[id], label = stateLabel || item[1];
+      return h('button', { class: 'tab' + (S.tab === id ? ' on' : ''), type: 'button', 'data-section': id,
+        'aria-label': label + (badge && badge !== '!' ? ' · ' + badge : ''), 'aria-pressed': String(S.tab === id),
+        on: { click: function () { if (S.tab !== id) { S.tab = id; render(); } } } },
         [
-          icon(ico),
-          shortText ? h('span', { class: 'tab-long', text: text }) : text,
-          shortText ? h('span', { class: 'tab-short', text: shortText }) : null,
+          icon(stateIcon || item[0]),
+          h('span', { class: 'tab-long', text: label }),
+          h('span', { class: 'tab-short', text: stateLabel || item[2] }),
           badge ? h('span', { class: 'badge', text: String(badge) }) : null
         ]);
     }
-    return h('div', { class: 'tabs' }, [
-      tab('now', 'film', 'Сейчас'),
-      tab('library', 'search', 'Поиск'),
-      tab('mine', 'bookmark', 'Моя медиатека', null, 'Мои'),
-      tab('poll', S.room.spin || reel ? 'dice' : 'vote', S.room.spin || reel ? 'Рулетка' : S.room.poll ? 'Голосуем' : 'Голосование', S.room.poll || S.room.spin || reel ? '!' : n)
+    var roulette = S.room.spin || reel;
+    var dlCount = downloads.count();
+    return h('nav', { class: 'tabs', 'aria-label': 'Разделы Suslik Media' }, [
+      tab('now'),
+      tab('library'),
+      tab('mine'),
+      tab('downloads', dlCount || 0),
+      tab('poll', S.room.poll || roulette ? '!' : n, roulette ? 'Рулетка' : S.room.poll ? 'Голосуем' : null, roulette ? 'dice' : null),
+      recapEntry
     ]);
   }
 
   function timeline(r, host) {
-    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos()) });
     var duration = Math.floor(r.host_duration_ms / 1000);
+    var showHours = duration >= 3600;
+    var clock = h('span', { class: 'clock', id: 'clock', text: clockText(roomPos(), showHours) });
     function seek(pos) { action({ type: 'seek', pos: Math.max(0, pos) }); }
     if (!(duration > 0)) {
       return h('div', { class: 'timeline' }, [
@@ -1063,7 +1658,7 @@
     }
     var slider = h('input', { id: 'seek', type: 'range', min: 0, max: duration, value: Math.floor(roomPos()),
       disabled: !host, 'aria-label': 'Позиция просмотра в комнате', on: {
-        input: function () { clock.textContent = clockText(Number(slider.value)); },
+        input: function () { clock.textContent = clockText(Number(slider.value), showHours); },
         change: function () { if (host) seek(Number(slider.value)); }
       } });
     return h('div', { class: 'timeline' }, [clock, slider, h('span', { text: clockText(duration) })]);
@@ -1076,38 +1671,53 @@
     render();
   }
 
-  function watchNotes(key, candidate) {
+  function watchViewers(key, candidate) {
     var activity = S.room && S.room.watch_activity;
-    if (!activity) return null;
+    if (!key || !activity) return [];
     var file = candidate ? (activity.candidates || []).find(function (x) { return x.key === key; }) : activity.current;
-    if (!file || file.key !== key || !Array.isArray(file.viewers) || !file.viewers.length) return null;
-    return h('div', { class: 'small muted', text: file.viewers.map(function (viewer) {
-      return viewer.name + ': ' + (viewer.watched ? 'уже смотрел(а)' : '')
-        + (viewer.watched && viewer.score ? ' · ' : '') + (viewer.score ? '★ ' + viewer.score : '');
-    }).join(' · ') });
+    return file && file.key === key && Array.isArray(file.viewers) ? file.viewers : [];
+  }
+
+  function watchStats(viewer) {
+    if (!viewer || (!viewer.watched && !viewer.score)) return null;
+    return h('span', { class: 'watch-stats' }, [
+      viewer.watched ? h('span', { class: 'watched-mark' }, [icon('check'), 'Уже смотрел(а)']) : null,
+      viewer.score ? h('span', { class: 'viewer-score', title: 'Оценка ' + viewer.score + ' из 10' },
+        [icon('star'), String(viewer.score)]) : null
+    ]);
+  }
+
+  function watchNotes(key) {
+    var notes = watchViewers(key, true).map(function (viewer) {
+      var stats = watchStats(viewer);
+      return stats ? h('span', { class: 'watch-note' }, [h('bdi', { text: viewer.name }), stats]) : null;
+    }).filter(Boolean);
+    return notes.length ? h('span', { class: 'watch-notes' }, notes) : null;
   }
 
   function viewNow() {
     var r = S.room, f = r.file, info = f ? resolve(f.key) : null, host = isHost();
-    var card = h('div', { class: 'panel' });
+    var hostName = (r.host_name || '').trim();
+    var card = h('section', { class: 'panel room-hero', 'aria-labelledby': 'room-film' });
     if (f) {
       var bg = h('div', { class: 'now-bg' });
       if (info) posterInto(bg, info.it, true);
+      var collection = info && model.isCollection(info.it.playable, info.it.m);
       var st = r.state || {};
       var waiting = st.waiting, playing = st.playing && !waiting;
       var loaders = (r.members || []).filter(function (m) { return m.buffering; }).map(function (m) { return m.name; });
-      var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'Пауза';
+      var status = waiting ? 'Ждём: грузится у ' + (loaders.join(', ') || 'кого-то') : playing ? 'Идёт' : 'На паузе';
       card.classList.add('showing');
       var scene = h('div', { class: 'scene' }, [
         bg,
         h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
-        h('h1', { class: 'now-title', text: info ? titleOf(info.it) : f.name || 'Фильм' }),
-        info && info.series ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
+        h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
+        h('h2', { id: 'room-film', class: 'now-title', text: info ? collection ? entryTitle(info.it, info.entry) : titleOf(info.it) : roomMediaName(f) || 'Фильм' }),
+        info && info.series && !collection ? h('div', { class: 'now-sub', text: info.entry.short }) : null,
         !info ? h('div', { class: 'now-sub', text: 'Этого файла нет в медиатеке сервера.' }) : null
       ]);
       var body = h('div', { class: 'controls' }, [
         timeline(r, host),
-        watchNotes(f.key, false),
         h('div', { class: 'row actions' }, [
           host ? btn('lamp', playing || waiting ? 'pause' : 'play', playing || waiting ? 'Пауза у всех' : 'Продолжить у всех', function () {
             action({ type: playing || waiting ? 'pause' : 'play', pos: roomPos() });
@@ -1117,27 +1727,30 @@
         ]),
         h('div', { class: 'small muted', text: host
           ? 'Вы ведущий: фильм, пауза и перемотка — у вас. Видео идёт в приложении Suslik Media.'
-          : 'Фильм выбирает ведущий — ' + (r.host_name || 'ведущий') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
+          : 'Фильм выбирает ведущий' + (hostName ? ' — ' + hostName : '') + '. Видео идёт в приложении Suslik Media, оно само встанет на место комнаты.' })
       ]);
       card.appendChild(scene);
       card.appendChild(body);
     } else {
-      card.appendChild(h('div', { class: 'now' }, [h('div', { class: 'now-body' }, [
-        h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
-        h('h1', { class: 'now-title', text: 'Фильм ещё не выбран' }),
-        h('div', { class: 'now-sub', text: host
-          ? 'Выберите фильм в библиотеке и нажмите «Включить в комнате» — или соберите варианты и устройте голосование.'
-          : 'Ведущий — ' + (r.host_name || 'ведущий') + '. Предложите фильм из библиотеки: ведущий может устроить голосование.' }),
-        h('div', { class: 'spacer' }),
-        h('div', { class: 'row' }, [
-          btn('lamp', 'grid', host ? 'Выбрать в библиотеке' : 'Предложить фильм', function () { goSearch('library'); }),
-          btn('', 'dice', 'Случайный фильм', function () { rollRandom(); }),
-          btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); }),
-          S.linkedRoom ? btn('', 'devices', 'Открыть в приложении', openInApp) : null
+      card.classList.add('room-hero-empty');
+      card.appendChild(h('div', { class: 'now' }, [
+        h('div', { class: 'room-art', 'aria-hidden': 'true' }, [h('span', { class: 'room-art-icon' }, [icon('play')])]),
+        h('div', { class: 'now-body' }, [
+          h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
+          h('h2', { id: 'room-film', class: 'now-title', text: 'Фильм ещё не выбран' }),
+          h('div', { class: 'now-sub', text: host
+            ? 'Включите фильм из медиатеки или соберите варианты для голосования.'
+            : (hostName ? 'Ведущий — ' + hostName + '. ' : '') + 'Предложите фильм из медиатеки для голосования.' }),
+          h('div', { class: 'row room-hero-actions' }, [
+            btn('lamp', 'grid', host ? 'Выбрать в медиатеке' : 'Предложить фильм', function () { goSearch('library'); }),
+            btn('', 'dice', 'Случайный фильм', function () { rollRandom(); }),
+            btn('', 'sparkles', 'Посоветовать фильм', function () { goSearch('ai'); }),
+            S.linkedRoom ? btn('', 'devices', 'Открыть в приложении', openInApp) : null
+          ])
         ])
-      ])]));
+      ]));
     }
-    var main = [card];
+    var main = f ? [] : [card];
     if (f) main.push(h('div', { class: 'row shortcuts' }, [
       btn('small', 'search', 'Поиск', function () { goSearch('library'); }),
       btn('small', 'sparkles', 'Советы ИИ', function () { goSearch('ai'); })
@@ -1152,51 +1765,48 @@
       ])]));
     }
     if (!f) main.push(viewFresh());
-    card = h('div', {}, main);
+    var content = h('div', { class: 'room-main' }, main);
 
     var side = h('div', { class: 'panel room-side' }, [
       h('div', { class: 'now-label', text: 'Код комнаты' }),
       h('div', { class: 'row' }, [h('div', { class: 'tv-code', text: prettyCode(r.id) }),
         btn('small', 'copy', null, copyCode, { title: 'Скопировать код', 'aria-label': 'Скопировать код' })]),
       h('div', { class: 'small muted', text: 'Для входа с ТВ, ПК или телефона' }),
-      h('div', { class: 'row', style: 'margin-top:12px' }, [
+      h('div', { class: 'row room-invite' }, [
         btn('small', 'chat', 'Пригласить в чат', inviteInChat)]),
       viewPeople()
     ]);
-    var sound = viewDuck();
-    var toggleSound = btn('small', 'sound', 'Звук', function () {
-      S.soundOpen = !S.soundOpen;
-      toggleSound.setAttribute('aria-expanded', String(S.soundOpen));
-      sound.hidden = !S.soundOpen;
-    }, { 'aria-expanded': String(!!S.soundOpen) });
-    if (sound) sound.hidden = !S.soundOpen;
-    var sidebar = h('div', {}, [
-      side,
-      sound ? h('div', { class: 'row shortcuts' }, [toggleSound]) : null,
-      sound
-    ]);
+    var sidebar = h('aside', { class: 'room-sidebar', 'aria-label': 'Комната и участники' }, [side]);
     var choices = (r.candidates || []).map(function (candidate) {
       var entry = resolve(candidate.key), mini = h('span', { class: 'mini' });
       if (entry) posterInto(mini, entry.it, true);
       return h('button', { class: 'cand', type: 'button', on: { click: showPoll } }, [
-        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entry.entry.label : candidate.name }),
-          h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key, true)])
+        mini, h('span', { class: 'cbody' }, [h('b', { text: entry ? entryTitle(entry.it, entry.entry) : roomMediaName(candidate) || 'Фильм' }),
+          h('span', { class: 'small muted', text: candidate.by_name }), watchNotes(candidate.key)])
       ]);
     });
     function showPoll() { S.tab = 'poll'; render(); }
-    card.appendChild(h('div', { class: 'h next-up', text: 'Что смотрим дальше?' }));
-    card.appendChild(choices.length ? h('div', { class: 'choices' }, choices)
-      : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); }));
-    return h('div', { class: 'grid2' }, [card, sidebar]);
+    content.appendChild(h('section', { class: 'next-up', 'aria-labelledby': 'next-up-title' }, [
+      h('h2', { class: 'h', id: 'next-up-title', text: 'Что смотрим дальше?' }),
+      choices.length ? h('div', { class: 'choices' }, choices)
+        : btn('', 'plus', 'Предложить фильм', function () { goSearch('library'); })
+    ]));
+    return f ? h('div', { class: 'grid2 room-playing-layout' }, [card, sidebar, content])
+      : h('div', { class: 'grid2' }, [content, sidebar]);
   }
 
   function viewPeople() {
-    var r = S.room, byId = {}, list = [];
+    var r = S.room, byId = new Map(), list = [];
+    var viewers = new Map(watchViewers(r.file?.key).map(function (viewer) { return [viewer.id, viewer]; }));
     function person(id, name, avatar) {
-      if (!byId[id]) { byId[id] = { id: id, name: name, avatar: avatar, here: false, player: false, buffering: false }; list.push(byId[id]); }
-      return byId[id];
+      if (!byId.has(id)) {
+        var entry = { id: id, name: name, avatar: avatar, player: false, buffering: false };
+        byId.set(id, entry);
+        list.push(entry);
+      }
+      return byId.get(id);
     }
-    (r.watchers || []).forEach(function (w) { person(w.id, w.name, w.avatar).here = true; });
+    (r.watchers || []).forEach(function (w) { person(w.id, w.name, w.avatar); });
     (r.members || []).forEach(function (m) {
       var p = person(m.id, m.name, m.avatar);
       p.player = true;
@@ -1208,15 +1818,26 @@
       roomCall('host', { user_id: p.id }).then(function (r) { if (r) toast('Ведущий — ' + p.name + '.'); });
     }
     var rows = list.map(function (p) {
-      var av = h('div', { class: 'avatar', text: p.avatar ? '' : (p.name || '?').slice(0, 1).toUpperCase() });
-      if (p.avatar && /^https:\/\/cdn\.discordapp\.com\//.test(p.avatar)) av.style.backgroundImage = 'url("' + p.avatar + '")';
+      var avatarUrl = p.avatar && /^https:\/\/cdn\.discordapp\.com\//.test(p.avatar) ? p.avatar : '';
+      var av = h('div', { class: 'avatar', 'aria-hidden': 'true', text: avatarUrl ? '' : (p.name || '?').slice(0, 1).toUpperCase() });
+      if (avatarUrl) av.style.backgroundImage = 'url("' + avatarUrl + '")';
       // Ведущему — передать комнату любому, кто сейчас в ней (кроме себя)
       var canGive = host && S.me && p.id !== S.me.id && p.id !== r.host_id;
+      var role = p.id === r.host_id ? h('span', { class: 'tag lamp' }, [icon('crown'), 'Ведущий']) : null;
+      var state = p.buffering ? h('span', { class: 'tag lamp', text: 'Грузится' })
+        : p.player ? h('span', { class: 'tag watching', text: 'Смотрит' }) : null;
       return h('div', { class: 'person' }, [
-        av, h('span', { class: 'name', text: p.name + (S.me && p.id === S.me.id ? ' (вы)' : '') }),
-        p.id === r.host_id ? h('span', { class: 'tag lamp' }, [icon('crown'), 'Ведущий']) : null,
-        p.buffering ? h('span', { class: 'tag lamp', text: 'Грузится' }) : p.player ? h('span', { class: 'tag' }, [icon('devices'), 'Смотрит']) : null,
-        canGive ? btn('icon small', 'crown', null, function () { giveHost(p); }, { title: 'Сделать ведущим' }) : null
+        av,
+        h('div', { class: 'person-info' }, [
+          h('div', { class: 'person-name', title: p.name || 'Участник' }, [
+            h('bdi', { text: p.name || 'Участник' }),
+            S.me && p.id === S.me.id ? h('span', { class: 'person-self', text: ' · вы' }) : null
+          ]),
+          role || state ? h('div', { class: 'person-state' }, [role, state]) : null,
+          watchStats(viewers.get(p.id))
+        ]),
+        canGive ? btn('icon small host-transfer', 'crown', null, function () { giveHost(p); },
+          { title: 'Сделать ведущим', 'aria-label': 'Сделать ведущим: ' + p.name }) : null
       ]);
     });
     // «Закрыть комнату» — в два нажатия (диалоги Discord не открывает): первое нажатие просит подтвердить 4 секунды
@@ -1233,12 +1854,26 @@
     return h('div', { class: 'participants' }, [
       h('div', { class: 'h' }, ['Участники · ' + list.length]),
       rows.length ? h('div', { class: 'people' }, rows) : h('div', { class: 'muted', text: 'Пока никого.' }),
-      h('div', { class: 'small muted', style: 'margin-top:10px', text: '«Смотрит» — открыл фильм в приложении.' + (host ? ' Корона у участника — передать ему комнату.' : '') }),
-      closeBtn ? h('div', { class: 'row', style: 'margin-top:12px' }, [closeBtn]) : null
+      closeBtn ? h('div', { class: 'row room-close' }, [closeBtn]) : null
     ]);
   }
 
   // Меню «Приглушение»: своя настройка аккаунта, действует на свои ПК и телефон в комнате канала
+  function viewSoundControl() {
+    var panel = viewDuck();
+    if (!panel) return null;
+    panel.hidden = !S.soundOpen;
+    var toggle = h('button', { type: 'button', class: 'btn small sound-toggle', title: 'Настройки звука',
+      'aria-label': 'Настройки звука', 'aria-controls': panel.id, 'aria-expanded': String(S.soundOpen),
+      on: { click: function () {
+        S.soundOpen = !S.soundOpen;
+        panel.hidden = !S.soundOpen;
+        toggle.setAttribute('aria-expanded', String(S.soundOpen));
+      } }
+    }, [icon('sound'), h('span', { text: 'Звук' })]);
+    return h('div', { class: 'sound-control' }, [toggle, panel]);
+  }
+
   function duckText(v) { return v === 100 ? 'тишина' : v === 0 ? 'не тише' : 'тише на ' + v + ' %'; }
   function delayText(ms) { return ms === 0 ? 'сразу' : (ms / 1000).toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' с'; }
   /** Ползунок настройки: подпись меняется на ходу, сохраняется, когда отпустили. */
@@ -1263,8 +1898,8 @@
     var note = S.voiceState === 'denied' ? 'Discord не разрешил этой странице видеть, кто говорит: с вашего пульта речь не учитывается. Приглушение работает, если Activity открыта у кого-то ещё в канале.'
       : S.voiceState === 'failed' ? 'Discord не прислал, кто говорит: с вашего пульта речь не учитывается.'
       : 'Пока кто-то в канале говорит, фильм у вас на ПК и телефоне становится тише. Ваш собственный голос ваш фильм не глушит. Работает, пока Activity открыта хотя бы у одного в канале.';
-    return h('div', { class: 'panel' }, [
-      h('div', { class: 'h', text: 'Приглушение' }),
+    return h('section', { class: 'panel sound-panel', id: 'sound-panel', 'aria-labelledby': 'sound-title' }, [
+      h('h2', { class: 'h', id: 'sound-title', text: 'Приглушение' }),
       check(d.enabled, 'Приглушать фильм, когда говорят в Discord', function (on) { var next = duckCopy(d); next.enabled = on; saveDuck(next); }),
       duckSlider(d, { key: 'level', min: 0, max: 100, step: 10, title: 'Насколько тише', aria: 'Насколько тише', text: duckText }),
       duckSlider(d, { key: 'min_ms', min: 0, max: 2000, step: 100, title: 'Глушить, если говорят дольше', aria: 'Глушить, если говорят дольше',
@@ -1297,7 +1932,13 @@
     try { localStorage.setItem(FILTER_KEY, JSON.stringify(S.find.f)); } catch (e) { /* без хранилища */ }
     render();
   }
-  var PC_SOURCE = 'RuTracker (ПК)';
+  var PC_TRACKERS = [
+    { id: 'rutracker', label: 'RuTracker', source: 'RuTracker (ПК)' },
+    { id: 'kinozal', label: 'Kinozal', source: 'Kinozal (ПК)' }
+  ];
+  function pcTrackerInfo(id) {
+    return PC_TRACKERS.find(function (t) { return t.id === id; }) || PC_TRACKERS[0];
+  }
   function trackerOn(name) { return filters().off.indexOf(name) < 0; }
   function toggleTracker(name) {
     var off = filters().off.slice(), i = off.indexOf(name);
@@ -1305,12 +1946,38 @@
     setFilter('off', off);
   }
 
+  function pcRequest(roomId, tracker, action, body, isCurrent) {
+    var roomPath = 'api/activity/rooms/' + roomId + '/';
+    function waitForResult(r, retries) {
+      if (!r.pending || (isCurrent && !isCurrent())) return r;
+      return new Promise(function (resolve) { setTimeout(resolve, 3000); }).then(function () {
+        if (isCurrent && !isCurrent()) return r;
+        return api(roomPath + 'pc-search/' + encodeURIComponent(r.pending)).then(function (next) {
+          return waitForResult(next, 0);
+        }, function (e) {
+          if (retries < 3 && (!e.status || e.status === 429 || e.status >= 500)) return waitForResult(r, retries + 1);
+          if (action === 'add' && (!e.status || e.status === 404 || e.status === 429 || e.status >= 500)) {
+            throw new Error('Не удалось получить результат. Проверьте раздел «Загрузки» перед повтором.');
+          }
+          throw e;
+        });
+      });
+    }
+    return api(roomPath + tracker + '/' + action, { ...body, deferred: true }).then(function (r) {
+      return waitForResult(r, 0);
+    });
+  }
+
   function searchTrackers() {
     var F = S.find, q = F.q.trim();
     if (q.length < 2) { toast('Введите хотя бы два символа.', true); return; }
-    var gen = ++F.busy, cleaned = SC.cleanQuery(q) || q;
+    var gen = ++F.busy, cleaned = SC.cleanQuery(q) || q, roomId = S.room.id;
+    function current() { return gen === F.busy && S.room && S.room.id === roomId; }
     F.asked = q; F.server = null; F.serverErr = ''; F.notes = {}; F.page = 0;
-    F.pc = trackerOn(PC_SOURCE) ? { wait: true } : { off: true };
+    F.pc = {};
+    PC_TRACKERS.forEach(function (t) {
+      F.pc[t.id] = trackerOn(t.source) ? { wait: true } : { off: true };
+    });
     render();
     api('api/search?q=' + encodeURIComponent(cleaned)).then(function (r) {
       if (gen !== F.busy) return;
@@ -1324,25 +1991,35 @@
       F.providers = Array.isArray(r.providers) ? r.providers : [];
       render();
     }, function (e) { if (gen !== F.busy) return; F.server = []; F.serverErr = errText(e); render(); });
-    if (F.pc.off) return;
-    api('api/activity/rooms/' + S.room.id + '/rutracker/search', { query: cleaned }).then(function (r) {
-      if (gen !== F.busy) return;
-      F.pc = r.ok ? { hits: (r.hits || []).map(function (x, i) {
-        var hit = SC.toHit({ id: 'p' + i, title: x.title, size: x.size, seeders: x.seeders, leechers: x.leechers, ru: true, kind: x.kind,
-          provider: PC_SOURCE, date: x.date, magnet: x.magnet });
-        hit.uid = 'p:' + (x.topic_id || btihOf(x.magnet) || i);
-        hit.pc = r.pc; hit.topic_id = x.topic_id; hit.sources = [PC_SOURCE];
-        hit.source = 'RuTracker · ПК ' + (r.pc && r.pc.name || '');
-        return hit;
-      }), pc: r.pc } : { error: r.error || 'ПК не ответил.' };
-      render();
-    }, function (e) { if (gen !== F.busy) return; F.pc = { error: errText(e) }; render(); });
+    PC_TRACKERS.forEach(function (t) {
+      if (!current() || F.pc[t.id].off) return;
+      pcRequest(roomId, t.id, 'search', { query: cleaned }, current).then(function (r) {
+        if (!current()) return;
+        F.pc[t.id] = r.ok ? { hits: (r.hits || []).map(function (x, i) {
+          var hit = SC.toHit({ id: 'p_' + t.id + '_' + i, title: x.title, size: x.size, seeders: x.seeders, leechers: x.leechers, ru: true, kind: x.kind,
+            provider: t.source, date: x.date, magnet: x.magnet });
+          hit.uid = 'p:' + t.id + ':' + (x.topic_id || btihOf(x.magnet) || i);
+          hit.pc = r.pc; hit.pcTracker = t.id; hit.topic_id = x.topic_id; hit.sources = [t.source];
+          hit.source = t.label + ' · ПК ' + (r.pc && r.pc.name || '');
+          return hit;
+        }), pc: r.pc } : { error: r.error || 'ПК не ответил.' };
+        render();
+      }, function (e) { if (!current()) return; F.pc[t.id] = { error: errText(e) }; render(); });
+    });
   }
-  /** Раздачи после фильтров: RuTracker с ПК (если сервер не нашёл ту же) и сервер; выключенные трекеры — мимо. */
+  /** Раздачи после фильтров: RuTracker и Kinozal с ПК (если сервер не нашёл ту же) и сервер; выключенные трекеры — мимо. */
   function trackerHits() {
     var F = S.find, f = filters(), all = [], seen = {};
     (F.server || []).forEach(function (h) { var b = btihOf(h.magnet); if (b) seen[b] = 1; });
-    if (F.pc && F.pc.hits) F.pc.hits.forEach(function (h) { var b = btihOf(h.magnet); if (!(b && seen[b])) all.push(h); });
+    PC_TRACKERS.forEach(function (t) {
+      var st = F.pc && F.pc[t.id];
+      if (st && st.hits) st.hits.forEach(function (h) {
+        var b = btihOf(h.magnet);
+        if (b && seen[b]) return;
+        if (b) seen[b] = 1;
+        all.push(h);
+      });
+    });
     all = all.concat(F.server || []);
     all = all.filter(function (h) { return h.sources.some(trackerOn); });
     return SC.filter(all, { query: F.asked, kind: f.kind, preset: f.preset, resolution: f.resolution || null,
@@ -1377,11 +2054,16 @@
     var p;
     if (hit.pc && hit.magnet) p = api('api/magnets', { magnet: hit.magnet });
     else if (hit.pc) {
-      note(hit.uid, 'ПК качает .torrent с RuTracker…');
-      p = api('api/activity/rooms/' + S.room.id + '/rutracker/add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
+      var tr = hit.pcTracker || 'rutracker';
+      var trLabel = pcTrackerInfo(tr).label;
+      note(hit.uid, 'ПК качает с ' + trLabel + '…');
+      p = pcRequest(S.room.id, tr, 'add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
         .then(function (r) { if (!r.ok) throw new Error(r.error || 'ПК не смог добавить раздачу.'); return r; });
     } else p = api('api/search/add', { id: hit.id });
-    p.then(function (r) { return waitReady(hit.uid, r.id, r.ready); })
+    p.then(function (r) {
+      if (r && r.id && !r.ready) downloads.track(r.id, hit.title);
+      return waitReady(hit.uid, r.id, r.ready);
+    })
       .then(function (id) { return libraryWith(id, 0).then(function () { useAdded(hit.uid, id, how); }); })
       .catch(function (e) { note(hit.uid, errText(e), true); });
   }
@@ -1395,6 +2077,7 @@
         setTimeout(function () {
           if (Date.now() - started > 20 * 60000) { reject(new Error('Долго качается: раздача появится в медиатеке, когда докачается.')); return; }
           api('api/magnets/' + id).then(function (st) {
+            downloads.observe(id, st);
             if (Number(st.statusCode) === 4 || st.ready) { resolve(id); return; }
             if (Number(st.statusCode) >= 5) { reject(new Error('Облако не скачало: ' + (st.status || 'ошибка'))); return; }
             var pct = st.size > 0 ? ' · ' + Math.floor(st.downloaded * 100 / st.size) + '%' : '';
@@ -1453,7 +2136,10 @@
   function viewFilters() {
     var F = S.find, f = filters();
     var trackers = F.providers.map(function (p) { return { name: p.name, count: p.count, ok: p.ok, error: p.error }; });
-    trackers.push({ name: PC_SOURCE, count: F.pc && F.pc.hits ? F.pc.hits.length : null, ok: !(F.pc && F.pc.error), error: F.pc && F.pc.error });
+    PC_TRACKERS.forEach(function (t) {
+      var st = F.pc && F.pc[t.id];
+      trackers.push({ name: t.source, count: st && st.hits ? st.hits.length : null, ok: !(st && st.error), error: st && st.error });
+    });
     return h('div', { class: 'filters' }, [
       h('div', { class: 'filter-row' }, [
         select(f.resolution, [['', 'Любое качество'], ['4K', '4K'], ['1080p', '1080p'], ['720p', '720p']], function (v) { setFilter('resolution', v); }, 'Качество'),
@@ -1536,18 +2222,24 @@
     ];
     if (F.filtersOpen) kids.push(viewFilters());
     if (!F.asked) {
-      kids.push(h('div', { class: 'empty', text: 'Поиск по трекерам сервера и по RuTracker через ПК, который вошёл в эту комнату.' }));
+      kids.push(h('div', { class: 'empty', text: 'Поиск по трекерам сервера, RuTracker и Kinozal через ПК, который вошёл в эту комнату.' }));
       return h('div', {}, kids);
     }
     var lines = [];
     lines.push(F.server === null ? 'Трекеры сервера: ищем…' : F.serverErr ? 'Трекеры сервера: ' + F.serverErr : 'Трекеры сервера: ' + F.server.length);
-    lines.push(F.pc.off ? 'RuTracker с ПК: выключен в фильтрах' : F.pc.wait ? 'RuTracker с ПК: ищем…' : F.pc.error ? 'RuTracker с ПК: ' + F.pc.error :
-      'RuTracker с ПК ' + (F.pc.pc && F.pc.pc.name || '') + ': ' + F.pc.hits.length);
-    var hits = trackerHits(), total = (F.server || []).length + (F.pc && F.pc.hits ? F.pc.hits.length : 0);
+    var pcTotal = 0, anyPcWait = false;
+    PC_TRACKERS.forEach(function (t) {
+      var st = F.pc && F.pc[t.id] || { off: true };
+      if (st.wait) anyPcWait = true;
+      if (st.hits) pcTotal += st.hits.length;
+      lines.push(st.off ? t.label + ' с ПК: выключен в фильтрах' : st.wait ? t.label + ' с ПК: ищем…' : st.error ? t.label + ' с ПК: ' + st.error :
+        t.label + ' с ПК ' + (st.pc && st.pc.name || '') + ': ' + st.hits.length);
+    });
+    var hits = trackerHits(), total = (F.server || []).length + pcTotal;
     if (hits.length < total) lines.push('Под фильтры подходит ' + hits.length + ' из ' + total);
     kids.push(h('div', { class: 'small muted find-status' }, lines.map(function (l) { return h('div', { text: l }); })));
     if (!hits.length) {
-      if (F.server !== null && !F.pc.wait) kids.push(h('div', { class: 'empty', text: total ? 'Под фильтры ничего не подходит.' : 'Раздач не нашлось.' }));
+      if (F.server !== null && !anyPcWait) kids.push(h('div', { class: 'empty', text: total ? 'Под фильтры ничего не подходит.' : 'Раздач не нашлось.' }));
       return h('div', {}, kids);
     }
     var pages = Math.ceil(hits.length / PAGE);
@@ -1576,17 +2268,18 @@
   /** Плитка фильма: постер, название, год или сезоны; ведущему у фильма — «Включить» в один клик. */
   function tileOf(it) {
     var name = titleOf(it), poster = h('div', { class: 'poster' }, [h('span', { class: 'poster-title', text: name })]);
+    var mine = onShelf(it);
     var cand = isMovie(it) ? inCandidates(it, '') : (S.room.candidates || []).some(function (c) { return Number(c.key.split('|')[0]) === it.m.id; });
     if (cand) poster.appendChild(h('span', { class: 'mark tag lamp' }, [icon('vote'), 'В списке']));
     var rating = ratingOf(it);
     if (rating) poster.appendChild(h('span', { class: 'rating' }, [icon('star'), rating.toFixed(1)]));
-    posterInto(poster, it);
+    posterInto(poster, it, false, true);
     var p = it.playable, entries = isHost() && isMovie(it) ? entriesOf(it) : [];
     var sub = p.kind === 'series' ? model.seriesLine(p) : (yearOf(it) || '');
     var warmTimer;
     function warm() {
       clearTimeout(warmTimer);
-      warmTimer = setTimeout(function () { posters.details((S.versions[it.m.id] || [it])[0]); }, 180);
+      warmTimer = setTimeout(function () { posters.details(catalogGroupOf(it)[0]); }, 180);
     }
     function stopWarm() { clearTimeout(warmTimer); }
     return h('div', { class: 'tile' }, [
@@ -1597,8 +2290,8 @@
         poster, h('div', { class: 'tname', text: name }), sub ? h('div', { class: 'tsub', text: String(sub) }) : null
       ]),
       btn('mark-mine', 'bookmark', null, function () { toggleMine(it); }, {
-        title: it.m.mine ? 'Из моей медиатеки' : 'В мою медиатеку',
-        'aria-label': 'Закладка · ' + name, 'aria-pressed': String(!!it.m.mine)
+        title: mine ? 'Из моей медиатеки' : 'В мою медиатеку',
+        'aria-label': 'Закладка · ' + name, 'aria-pressed': String(mine)
       }),
       entries.length === 1 ? btn('quick', 'play', null, function () { putEntry(it, entries[0]); },
         { title: 'Включить в комнате', 'aria-label': 'Включить в комнате · ' + name }) : null
@@ -1607,15 +2300,53 @@
 
   /** «Сейчас», пока фильм не выбран: последние добавленные — включить или открыть в один клик. */
   function viewFresh() {
-    var list = S.shown.slice(0, 8);
+    var list = S.shown.filter(function (it) { return it.playable.kind !== 'none'; }).slice(0, 8);
     if (!list.length) return null;
-    return h('div', { class: 'panel' }, [
-      h('div', { class: 'row', style: 'margin-bottom:12px' }, [
-        h('div', { class: 'h', style: 'margin:0', text: 'Новое в библиотеке' }), h('div', { class: 'spacer' }),
+    return h('section', { class: 'fresh-section', id: 'library-fresh', 'aria-labelledby': 'fresh-title' }, [
+      h('div', { class: 'row fresh-heading' }, [
+        h('h2', { class: 'h', id: 'fresh-title', text: 'Новое в библиотеке' }), h('div', { class: 'spacer' }),
         btn('small', 'grid', 'Вся библиотека', function () { S.tab = 'library'; S.find.mode = 'library'; render(); })
       ]),
       h('div', { class: 'rail' }, list.map(tileOf))
     ]);
+  }
+
+  var TILE_BATCH = 30, gridObservers = [];
+  function clearGridObservers() {
+    while (gridObservers.length) gridObservers.pop().disconnect();
+  }
+  function replaceGridResults(container, view) {
+    clearGridObservers();
+    clearPosterObservers(container);
+    container.replaceWith(view());
+  }
+  function tileGrid(list) {
+    var cap = list.slice(0, 240);
+    var grid = h('div', { class: 'tiles' });
+    var rendered = 0;
+    function appendBatch(n) {
+      var frag = document.createDocumentFragment();
+      var end = Math.min(cap.length, rendered + n);
+      for (; rendered < end; rendered++) frag.appendChild(tileOf(cap[rendered]));
+      grid.appendChild(frag);
+    }
+    if (typeof IntersectionObserver === 'undefined' || cap.length <= TILE_BATCH) {
+      appendBatch(cap.length);
+      return grid;
+    }
+    appendBatch(TILE_BATCH);
+    var sentinel = h('div', { class: 'tiles-sentinel', 'aria-hidden': 'true' });
+    grid.appendChild(sentinel);
+    var obs = new IntersectionObserver(function (entries) {
+      if (!sentinel.isConnected || !entries.some(function (e) { return e.isIntersecting; })) return;
+      sentinel.remove();
+      appendBatch(TILE_BATCH);
+      if (rendered < cap.length) grid.appendChild(sentinel);
+      else obs.disconnect();
+    }, { rootMargin: '480px 0px' });
+    obs.observe(sentinel);
+    gridObservers.push(obs);
+    return grid;
   }
 
   // Поиск по медиатеке перерисовывает только плитки (#lib-results) и не чаще раза в SEARCH_MS: поле ввода остаётся
@@ -1626,18 +2357,17 @@
     clearTimeout(searchTimer);
     searchTimer = setTimeout(function () {
       var el = document.getElementById('lib-results');
-      if (el) el.replaceWith(libResults()); else render();
+      if (el) replaceGridResults(el, libResults); else render();
     }, SEARCH_MS);
   }
   function libResults() {
     var list = libraryList(false), cat = S.lib.cat;
-    var tiles = list.slice(0, 240).map(tileOf);
     // Мультфильмы, аниме и рейтинг знает TMDB: пока сведения не пришли, список неполный — говорим об этом
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.lib.sort === 'rating';
     return h('div', { id: 'lib-results' }, [
       h('div', { class: 'h', text: (S.query.trim() ? 'Результаты' : 'Библиотека') + ' · ' + list.length }),
       needMeta && pending ? h('div', { class: 'small muted find-status', text: 'Уточняем жанры и рейтинг по TMDB: осталось ' + pending + '…' }) : null,
-      tiles.length ? h('div', { class: 'tiles' }, tiles) : h('div', { class: 'empty', text: S.query.trim() || cat !== 'all' ? 'Ничего не нашлось.' : 'Библиотека пуста.' })
+      list.length ? tileGrid(list) : h('div', { class: 'empty', text: S.query.trim() || cat !== 'all' ? 'Ничего не нашлось.' : 'Библиотека пуста.' })
     ]);
   }
 
@@ -1663,16 +2393,15 @@
     clearTimeout(mineSearchTimer);
     mineSearchTimer = setTimeout(function () {
       var el = document.getElementById('mine-results');
-      if (el) el.replaceWith(mineResults()); else render();
+      if (el) replaceGridResults(el, mineResults); else render();
     }, SEARCH_MS);
   }
   function mineResults() {
     var list = libraryList(true), cat = S.mineLib.cat;
-    var totalMine = S.shown.filter(function (it) { return it.m.mine; }).length;
-    var tiles = list.slice(0, 240).map(tileOf);
+    var hasMine = S.items.some(function (it) { return it.m.mine; });
     var pending = posters.pendingMeta(), needMeta = cat === 'cartoon' || cat === 'anime' || S.mineLib.sort === 'rating';
     var emptyEl;
-    if (!totalMine) {
+    if (!hasMine) {
       emptyEl = h('div', { class: 'empty empty-mine' }, [
         h('div', { class: 'empty-mine-icon' }, [icon('bookmark')]),
         h('div', { class: 'empty-mine-title', text: 'В «Моей медиатеке» пока пусто' }),
@@ -1685,7 +2414,7 @@
     return h('div', { id: 'mine-results' }, [
       h('div', { class: 'h', text: 'Моя медиатека · ' + list.length }),
       needMeta && pending ? h('div', { class: 'small muted find-status', text: 'Уточняем жанры и рейтинг по TMDB: осталось ' + pending + '…' }) : null,
-      tiles.length ? h('div', { class: 'tiles' }, tiles) : emptyEl
+      list.length ? tileGrid(list) : emptyEl
     ]);
   }
   function viewMine() {
@@ -1704,6 +2433,459 @@
     ]);
   }
 
+  // ---- «Мои загрузки»: очередь AllDebrid (как DownloadsModel / DownloadsView на ПК) ----
+  var downloads = (function () {
+    var ACTIVE_MS = 5000, BG_MS = 30000, LEGACY_PROBE_MS = 60000, LIBRARY_RETRY_MS = 2500;
+    var FINISHED_HOLD_MS = 120000, AWAITING_LIB_MS = 60000;
+    var session = 0, timer = 0, libTimer = 0, active = false;
+    var pending = false, refreshAfterRequest = false, awaitingInflight = false;
+    var loaded = false, legacy = false, legacyPollAt = 0, legacyProbeAt = 0, error = '';
+    var snapshot = [], rows = [], prevCount = 0;
+    var actions = {}, recent = {}, observed = {}, finished = {}, awaitingLibrary = {}, cancelledIds = {};
+    var legacyInflight = {}, legacyRepoll = {}, titleHints = {}, prevRaw = {};
+
+    function clearTimers() {
+      clearInterval(timer); timer = 0;
+      clearTimeout(libTimer); libTimer = 0;
+    }
+    function scheduleTimer() {
+      clearInterval(timer);
+      if (!S.room || !S.token) { timer = 0; return; }
+      timer = setInterval(refresh, active ? ACTIVE_MS : BG_MS);
+    }
+    function stop() {
+      session++;
+      clearTimers();
+      pending = false; refreshAfterRequest = false; awaitingInflight = false;
+      loaded = false; legacy = false; legacyPollAt = 0; legacyProbeAt = 0; error = '';
+      snapshot = []; rows = []; prevCount = 0;
+      actions = {}; recent = {}; observed = {}; finished = {}; awaitingLibrary = {}; cancelledIds = {};
+      legacyInflight = {}; legacyRepoll = {}; titleHints = {}; prevRaw = {};
+    }
+    function start() {
+      stop();
+      if (!S.room || !S.token) return;
+      refresh();
+      scheduleTimer();
+    }
+    function setActive(on) {
+      on = Boolean(on);
+      if (active === on) return;
+      active = on;
+      if (timer) scheduleTimer();
+      if (active) refresh(true);
+    }
+    function prepareFallbackItem(id, name) {
+      var list = model.prepareItems([{ id: id, name: name, ready: false, files: [] }]);
+      return list.length ? list[0] : null;
+    }
+    function notifyUi(force, rendering) {
+      var countChanged = rows.length !== prevCount;
+      prevCount = rows.length;
+      if (!rendering && (S.tab === 'downloads' || countChanged || force)) render();
+    }
+    function enqueueAwaiting(id) {
+      var seen = Boolean(S.byId[id]);
+      if (!awaitingLibrary[id]) awaitingLibrary[id] = { expiresAt: Date.now() + AWAITING_LIB_MS, seen: seen, missing: 0 };
+      else {
+        awaitingLibrary[id].expiresAt = Date.now() + AWAITING_LIB_MS;
+        awaitingLibrary[id].seen = awaitingLibrary[id].seen || seen;
+        awaitingLibrary[id].missing = 0;
+      }
+    }
+    function triggerAwaitingRefresh() {
+      if (!S.room || !S.token || !Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; return; }
+      if (awaitingInflight) return;
+      awaitingInflight = true;
+      clearTimeout(libTimer); libTimer = 0;
+      var cur = session;
+      loadLibrary().then(function () {
+        if (cur !== session) return;
+        awaitingInflight = false;
+        onAwaitingChecked(true);
+      }, function () {
+        if (cur !== session) return;
+        awaitingInflight = false;
+        onAwaitingChecked(false);
+      });
+    }
+    function onAwaitingChecked(freshOk) {
+      var now = Date.now(), ids = Object.keys(awaitingLibrary);
+      for (var i = 0; i < ids.length; i++) {
+        var id = Number(ids[i]), entry = awaitingLibrary[id];
+        if (S.byId[id] || S.voiceOverIds[id] || now >= entry.expiresAt) {
+          delete awaitingLibrary[id];
+          continue;
+        }
+        if (freshOk) {
+          entry.missing++;
+          if (entry.missing >= (entry.seen ? 1 : 2)) delete awaitingLibrary[id];
+        }
+      }
+      if (!Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; }
+      else libTimer = setTimeout(retryAwaiting, LIBRARY_RETRY_MS);
+    }
+    function retryAwaiting() {
+      libTimer = 0;
+      if (!S.room || !S.token) { awaitingLibrary = {}; return; }
+      syncAwaiting(false);
+      if (Object.keys(awaitingLibrary).length) triggerAwaitingRefresh();
+    }
+    function syncAwaiting(immediate) {
+      var now = Date.now(), ids = Object.keys(awaitingLibrary);
+      for (var i = 0; i < ids.length; i++) {
+        var id = Number(ids[i]);
+        if (S.byId[id] || S.voiceOverIds[id] || now >= awaitingLibrary[id].expiresAt) delete awaitingLibrary[id];
+      }
+      if (immediate && S.room && S.token) {
+        if (Object.keys(awaitingLibrary).length) triggerAwaitingRefresh();
+        else loadLibrary().then(function () { if (S.tab !== 'downloads') render(); }, function () {});
+      }
+      if (!Object.keys(awaitingLibrary).length) { clearTimeout(libTimer); libTimer = 0; }
+      else if (!awaitingInflight && !libTimer) libTimer = setTimeout(retryAwaiting, LIBRARY_RETRY_MS);
+    }
+    function rebuildRows(rendering) {
+      var now = Date.now();
+      Object.keys(finished).forEach(function (k) {
+        var id = Number(k);
+        if (now >= finished[id] || S.byId[id]) delete finished[id];
+      });
+      var next = {};
+      for (var i = 0; i < snapshot.length; i++) {
+        var d = snapshot[i], id = Number(d && d.id);
+        if (!(id > 0) || d.statusCode == null || !Number.isFinite(Number(d.statusCode))) continue;
+        if (Number(d.statusCode) === 4 || d.ready) { delete recent[id]; continue; }
+        if (S.byId[id] || finished[id]) { delete recent[id]; continue; }
+        next[id] = Object.assign({}, d);
+        delete recent[id];
+      }
+      var expiredRecent = {};
+      Object.keys(recent).forEach(function (k) {
+        var id = Number(k), rec = recent[id];
+        if (S.byId[id] || finished[id]) delete recent[id];
+        else if (now >= rec.expiresAt) { expiredRecent[id] = true; delete recent[id]; }
+        else next[id] = Object.assign({}, rec.download);
+      });
+      Object.keys(S.voiceOverIds || {}).forEach(function (k) { delete next[Number(k)]; });
+      Object.keys(observed).forEach(function (k) {
+        var id = Number(k), obs = observed[id];
+        if (!next[id] || now >= obs.expiresAt) { delete observed[id]; return; }
+        var st = obs.download, code = Number(st.statusCode);
+        if (code === 4 || st.ready) delete next[id];
+        else if (legacy || recent[id]) {
+          ['statusCode', 'status', 'size', 'downloaded', 'seeders', 'downloadSpeed'].forEach(function (field) {
+            if (st[field] !== undefined && st[field] !== null) next[id][field] = st[field];
+          });
+          var fn = usableDownloadName(st.filename);
+          if (fn) next[id].name = fn;
+        }
+      });
+      Object.keys(titleHints).forEach(function (k) { if (!next[Number(k)]) delete titleHints[Number(k)]; });
+
+      var leftQueue = false;
+      for (var j = 0; j < rows.length; j++) {
+        var oldId = rows[j].id;
+        if (next[oldId]) {
+          var prev = prevRaw[oldId];
+          if (prev) {
+            if ((next[oldId].size == null || !Number.isFinite(Number(next[oldId].size))) && prev.size != null) next[oldId].size = prev.size;
+            if ((next[oldId].downloaded == null || !Number.isFinite(Number(next[oldId].downloaded))) && prev.downloaded != null) next[oldId].downloaded = prev.downloaded;
+          }
+          continue;
+        }
+        var wasExpired = Boolean(expiredRecent[oldId]);
+        if (!cancelledIds[oldId] && !wasExpired && !S.byId[oldId]) {
+          leftQueue = true;
+          if (!S.voiceOverIds[oldId]) enqueueAwaiting(oldId);
+        }
+        delete cancelledIds[oldId];
+      }
+
+      var ids = Object.keys(next).map(Number).sort(function (a, b) { return b - a; });
+      prevRaw = next;
+      rows = ids.map(function (id) {
+        return buildDownloadRow(next[id], {
+          libraryItem: S.byId[id] || null,
+          titleHint: titleHints[id] || '',
+          prepareItem: prepareFallbackItem,
+          titleOf: titleOf,
+          yearOf: yearOf,
+          parseRelease: SC && SC.parse,
+          ownerKnown: !recent[id],
+          legacy: legacy,
+          busy: actions[id] !== undefined,
+          retrying: actions[id] === true
+        });
+      });
+      syncAwaiting(leftQueue);
+      notifyUi(false, rendering);
+    }
+    function syncLegacy() {
+      snapshot = (S.legacyDownloads || []).slice();
+      rebuildRows();
+    }
+    function pollLegacyItem(id) {
+      if (!S.room || !S.token || !legacy) return;
+      if (legacyInflight[id]) { legacyRepoll[id] = true; return; }
+      delete legacyRepoll[id];
+      legacyInflight[id] = true;
+      var cur = session;
+      api('api/magnets/' + id).then(function (st) {
+        if (cur !== session) return;
+        delete legacyInflight[id];
+        observe(id, st);
+        if (!legacyRepoll[id] || !legacy) return;
+        delete legacyRepoll[id];
+        var d = prevRaw[id];
+        if (d && Number(d.statusCode) < 4) pollLegacyItem(id);
+      }, function () {
+        if (cur !== session) return;
+        delete legacyInflight[id];
+        delete legacyRepoll[id];
+      });
+    }
+    function pollLegacyItems() {
+      if (!S.room || !S.token) return;
+      for (var i = 0; i < rows.length; i++) {
+        var d = prevRaw[rows[i].id];
+        if (d && Number(d.statusCode) < 4) pollLegacyItem(rows[i].id);
+      }
+    }
+    function refresh(rendering) {
+      if (!S.room || !S.token || Object.keys(actions).length > 0) return;
+      if (pending) return;
+      if (legacy && legacyProbeAt && Date.now() - legacyProbeAt < LEGACY_PROBE_MS) {
+        pollLegacyItems();
+        if (!legacyPollAt || Date.now() - legacyPollAt >= (active ? ACTIVE_MS : BG_MS)) {
+          legacyPollAt = Date.now();
+          loadLibrary().catch(function () {});
+        }
+        rebuildRows(rendering);
+        return;
+      }
+      pending = true;
+      var cur = session;
+      api('api/downloads').then(function (r) {
+        if (cur !== session) return;
+        pending = false;
+        if (refreshAfterRequest) { refreshAfterRequest = false; refresh(); return; }
+        if (r && Array.isArray(r.downloads)) {
+          legacy = false;
+          error = '';
+          loaded = true;
+          snapshot = r.downloads;
+          rebuildRows();
+        } else {
+          error = 'Сервер не вернул очередь загрузок.';
+          notifyUi(false);
+        }
+      }, function (e) {
+        if (cur !== session) return;
+        pending = false;
+        if (refreshAfterRequest) { refreshAfterRequest = false; refresh(); return; }
+        if (e && e.status === 404) {
+          legacy = true;
+          legacyPollAt = Date.now();
+          legacyProbeAt = Date.now();
+          error = '';
+          loaded = true;
+          syncLegacy();
+          pollLegacyItems();
+          loadLibrary().catch(function () {});
+        } else {
+          error = errText(e);
+          notifyUi(false);
+        }
+      });
+    }
+    function track(id, name) {
+      id = Number(id);
+      if (!S.room || !S.token || !(id > 0)) return;
+      if (pending) refreshAfterRequest = true;
+      delete observed[id];
+      delete finished[id];
+      delete awaitingLibrary[id];
+      delete cancelledIds[id];
+      delete legacyRepoll[id];
+      snapshot = snapshot.filter(function (d) { return Number(d && d.id) !== id; });
+      var hint = usableDownloadName(name);
+      if (hint) titleHints[id] = hint;
+      recent[id] = { download: { id: id, statusCode: 0 }, expiresAt: Date.now() + 120000 };
+      rebuildRows();
+      refresh();
+    }
+    function observe(id, status) {
+      id = Number(id);
+      if (!S.room || !S.token || !status) return;
+      if (!recent[id] && !prevRaw[id]) return;
+      if (status.statusCode == null || !Number.isFinite(Number(status.statusCode))) return;
+      if (Number(status.statusCode) === 4 || status.ready) {
+        delete recent[id];
+        delete observed[id];
+        delete legacyRepoll[id];
+        finished[id] = Date.now() + FINISHED_HOLD_MS;
+        if (!S.byId[id]) enqueueAwaiting(id);
+      } else {
+        observed[id] = { download: status, expiresAt: Date.now() + 35000 };
+      }
+      rebuildRows();
+    }
+    function change(id, retrying) {
+      id = Number(id);
+      if (!S.room || !S.token || legacy || actions[id] !== undefined) return;
+      var row = rows.find(function (r) { return r.id === id; });
+      if (!row || !(retrying ? row.canRetry : row.canCancel)) return;
+      actions[id] = Boolean(retrying);
+      if (pending) refreshAfterRequest = true;
+      rebuildRows();
+      var cur = session;
+      api('api/downloads/' + id + '/' + (retrying ? 'retry' : 'cancel'), {}).then(function () {
+        if (cur !== session) return;
+        delete actions[id];
+        if (!retrying) {
+          cancelledIds[id] = true;
+          delete recent[id];
+          delete observed[id];
+          delete awaitingLibrary[id];
+          snapshot = snapshot.filter(function (d) { return Number(d && d.id) !== id; });
+        }
+        rebuildRows();
+        refresh();
+      }, function (e) {
+        if (cur !== session) return;
+        delete actions[id];
+        rebuildRows();
+        toast(errText(e), true);
+        refresh();
+      });
+    }
+    function onLibraryUpdated() {
+      if (!S.room || !S.token) return;
+      if (legacy) syncLegacy();
+      else if (rows.length || Object.keys(awaitingLibrary).length) rebuildRows();
+    }
+    return {
+      start: start,
+      stop: stop,
+      setActive: setActive,
+      refresh: refresh,
+      track: track,
+      observe: observe,
+      retry: function (id) { change(id, true); },
+      cancel: function (id) { change(id, false); },
+      onLibraryUpdated: onLibraryUpdated,
+      count: function () { return rows.length; },
+      state: function () { return { rows: rows, loaded: loaded, legacy: legacy, error: error, summary: downloadsSummary(rows) }; }
+    };
+  })();
+
+  function findAlternativeDownload(row) {
+    var title = row.title || row.name || '';
+    var query = row.year && title.indexOf(row.year) < 0 ? title + ' ' + row.year : title;
+    S.tab = 'library';
+    S.find.mode = 'trackers';
+    S.find.q = query;
+    searchTrackers();
+  }
+
+  function confirmCancelDownload(row) {
+    var detail = row.ownerKnown
+      ? (row.canManage
+        ? 'Раздача исчезнет из вашей очереди. Если у неё есть другие участники, загрузка продолжится для них.'
+        : 'Раздача исчезнет из «Моих загрузок» и не попадёт в вашу медиатеку. У владельца она останется.')
+      : '';
+    var dialog = h('dialog', { class: 'sheet dl-confirm-dialog', 'aria-labelledby': 'dl-cancel-heading' }, [
+      h('div', { class: 'sheet-head' }, [
+        h('h2', { id: 'dl-cancel-heading', text: 'Отменить загрузку «' + row.title + '»?' })
+      ]),
+      detail ? h('p', { class: 'muted dl-confirm-detail', text: detail }) : null,
+      h('div', { class: 'row dl-confirm-actions' }, [
+        btn('small', null, 'Назад', function () { dialog.close(); }),
+        btn('lamp small', null, 'Отменить загрузку', function () {
+          dialog.close();
+          downloads.cancel(row.id);
+        })
+      ])
+    ]);
+    dialog.addEventListener('close', function () { dialog.remove(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
+  function viewDownloads() {
+    var dl = downloads.state();
+    var kids = [];
+    if (dl.summary) {
+      kids.push(h('div', { class: 'dl-summary muted', text: dl.summary }));
+    }
+    if (dl.error) {
+      kids.push(h('div', { class: 'panel dl-error-bar' }, [
+        h('span', { class: 'bad', text: dl.error }),
+        btn('small', null, 'Обновить', function () { downloads.refresh(); })
+      ]));
+    }
+    if (dl.legacy && dl.rows.length) {
+      kids.push(h('div', { class: 'small muted dl-legacy',
+        text: 'Очередь обновляется из медиатеки. Повторный поиск и отмена станут доступны после обновления сервера.' }));
+    }
+    if (!dl.rows.length && (dl.loaded || !dl.error)) {
+      kids.push(h('div', { class: 'panel empty empty-dl' }, [
+        h('div', { class: 'empty-mine-icon' }, [icon('download')]),
+        h('div', { class: 'empty-mine-title', text: dl.loaded ? 'Очередь пуста' : 'Проверяем очередь…' }),
+        dl.loaded ? h('div', { class: 'empty-mine-sub', text: 'Добавленные раздачи появятся здесь.' }) : null,
+        dl.loaded ? btn('small blue', 'globe', 'Найти раздачу', function () { goSearch('trackers'); }) : null
+      ]));
+      return h('div', { class: 'downloads-page' }, kids);
+    }
+    var cards = dl.rows.map(function (row) {
+      var problem = row.failed;
+      var poster = h('div', { class: 'dl-poster' }, [icon('film')]);
+      if (row.item) posterInto(poster, row.item, false);
+      var statusCls = 'dl-status ' + (problem ? 'problem' : row.state === 'active' && !row.retrying ? 'active' : 'queued');
+      var progressFill = h('div', {
+        class: 'dl-bar-fill' + (problem ? ' problem' : ''),
+        style: 'width:' + (row.progress >= 0 ? Math.round(row.progress * 1000) / 10 : 0) + '%'
+      });
+      var barAttrs = {
+        class: 'dl-bar',
+        role: 'progressbar',
+        'aria-label': row.title,
+        'aria-valuemin': '0',
+        'aria-valuemax': '100'
+      };
+      if (row.percent >= 0) barAttrs['aria-valuenow'] = String(row.percent);
+      else barAttrs['aria-valuetext'] = row.stateLabel;
+
+      var actions = [
+        problem ? btn('lamp small', 'search', 'Найти другую раздачу', function () { findAlternativeDownload(row); }, { disabled: row.busy || !row.name }) : null,
+        row.canRetry ? btn('small', null, 'Повторить поиск', function () { downloads.retry(row.id); }, { disabled: row.busy }) : null,
+        row.canCancel ? btn('small', null, 'Отменить', function () { confirmCancelDownload(row); }, { disabled: row.busy }) : null
+      ].filter(Boolean);
+
+      return h('article', { class: 'panel dl-card' + (problem ? ' problem' : '') }, [
+        poster,
+        h('div', { class: 'dl-body' }, [
+          h('div', { class: 'dl-head' }, [
+            h('div', { class: 'dl-titles' }, [
+              h('div', { class: 'dl-title', text: row.title }),
+              row.subtitle ? h('div', { class: 'dl-sub small muted', text: row.subtitle }) : null
+            ]),
+            h('span', { class: statusCls }, [h('span', { class: 'dl-dot' }), row.stateLabel])
+          ]),
+          row.bytes || row.percent >= 0 ? h('div', { class: 'dl-metrics' }, [
+            h('span', { class: 'small muted', text: row.bytes }),
+            row.percent >= 0 ? h('span', { class: 'dl-pct', text: row.percent + '%' }) : null
+          ]) : null,
+          h('div', barAttrs, [progressFill]),
+          row.detail ? h('div', { class: 'dl-detail small' + (problem ? ' problem' : ' muted'), text: row.detail }) : null,
+          actions.length ? h('div', { class: 'row dl-actions' + (problem ? '' : ' end') }, actions) : null
+        ])
+      ]);
+    });
+    kids.push(h('div', { class: 'dl-list' }, cards));
+    return h('div', { class: 'downloads-page' }, kids);
+  }
+
   // ---- «Посоветовать фильм»: подборка ИИ по настроению (docs/AI-DISCOVERY.md) ----
   // Что из подборки уже есть в медиатеке — «Включить» и «Предложить»; чего нет — «Найти раздачу» на трекерах.
   var VIBES = [
@@ -1715,30 +2897,41 @@
   ];
   function runAi(q, fresh) {
     var A = S.ai;
+    if (A.busy) return;
     q = String(q || '').replace(/\s+/g, ' ').trim();
     if (q.length < 2) { toast('Опишите, что хочется посмотреть.', true); return; }
-    var gen = ++A.busy;
-    A.q = q; A.asked = q; A.err = '';
+    var body = { query: q.slice(0, 300), fresh: !!fresh };
+    if (fresh && q === A.asked && A.items) {
+      body.exclude = A.items.flatMap(function (film) { return [film.title, film.original, film.tmdbTitle].filter(Boolean); });
+    }
+    A.busy = true;
+    A.q = q; A.err = '';
     render();
-    api('api/search/ai-discovery', { query: q.slice(0, 300), fresh: !!fresh }).then(function (r) {
-      if (gen !== A.busy) return;
-      A.busy = 0;
-      A.items = Array.isArray(r.items) ? r.items.filter(function (x) { return x && typeof x.title === 'string'; }) : [];
-      if (!A.items.length) A.err = 'ИИ ничего не подобрал. Попробуйте описать иначе.';
+    api('api/search/ai-discovery', body).then(function (r) {
+      A.busy = false;
+      var items = Array.isArray(r.items) ? r.items.filter(function (x) { return x && typeof x.title === 'string' && x.title.trim(); }) : [];
+      if (items.length) {
+        A.items = items;
+        A.asked = q;
+      } else {
+        A.err = 'ИИ ничего не подобрал. Попробуйте описать иначе.';
+      }
       render();
     }, function (e) {
-      if (gen !== A.busy) return;
-      A.busy = 0;
+      A.busy = false;
       // прежняя подборка остаётся на экране, сверху — причина
       A.err = e.status === 404 ? 'Сервер пока не умеет подбирать фильмы: его нужно обновить.' : errText(e);
       render();
     });
   }
-  function normTitle(t) { return String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim(); }
+  function normTitle(t) {
+    return String(t || '').toLowerCase().normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+      .normalize('NFC').replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
   function fileName(p) { return p ? String(p).slice(String(p).lastIndexOf('/') + 1) : ''; }
   /** Ключи медиатеки для сверки (как SearchModel::libraryKeys на ПК): постер TMDB, названия, год, имя раздачи. */
   function libraryKeys() {
-    return S.shown.map(function (it) {
+    return S.items.filter(function (it) { return it.playable.kind !== 'none'; }).map(function (it) {
       var ai = it.m.aiTitle, names = {};
       [it.baseTitle, titleOf(it), ai && ai.status === 'accepted' ? ai.original : ''].forEach(function (n) { var k = normTitle(n); if (k) names[k] = 1; });
       return { it: it, poster: fileName(posters.pathOf(it)), names: names, year: model.itemYear(it), text: ' ' + normTitle(it.m.name) + ' ' };
@@ -1844,8 +3037,10 @@
   app.addEventListener('input', cancelSheetLoad, true);
 
   function openSheet(it, opts) {
-    var versions = S.versions[it.m.id] || [it];
-    loadSheetDetails({ versions: versions, v: 0, season: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine) });
+    var versions = catalogGroupOf(it);
+    var current = S.room.file && resolve(S.room.file.key);
+    var preferred = isMovie(it) && current && versions.includes(current.it) ? current.it : versions[0];
+    loadSheetDetails({ it: preferred, season: null, random: !!(opts && opts.random), mine: !!(opts && opts.mine) });
   }
 
   function loadSheetDetails(sh) {
@@ -1865,7 +3060,7 @@
     app.setAttribute('aria-busy', 'true');
     // Если источник недоступен, не блокируем выбор серии и запуск фильма.
     sh.timeout = setTimeout(function () { show(null); }, 5000);
-    posters.details(sh.versions[sh.v]).then(show, function () { show(null); });
+    posters.details(sh.it).then(show, function () { show(null); });
   }
 
   function runtimeText(min, series) {
@@ -1875,12 +3070,13 @@
   }
 
   function toggleMine(it) {
-    var next = !it.m.mine;
-    var versions = S.versions[S.headOf[it.m.id] || it.m.id] || [it];
+    var next = !onShelf(it);
+    var versions = catalogGroupOf(it);
     api('api/shelf', { id: it.m.id, ids: versions.map(function (v) { return v.m.id; }), mine: next }).then(function (result) {
       var ids = new Set((result.ids || [it.m.id]).map(String));
       S.items.forEach(function (x) { if (ids.has(String(x.m.id))) x.m.mine = next; });
       it.m.mine = next;
+      invalidateLibraryCache();
       render();
       toast(next ? 'Добавлено в мою медиатеку' : 'Удалено из моей медиатеки');
     }).catch(function (e) {
@@ -1888,17 +3084,38 @@
     });
   }
 
+  // Соседние сезоны могут храниться в разных раздачах. На экране у каждой серии один источник.
+  function sheetSeasons(it, currentKey) {
+    var seasons = new Map();
+    catalogGroupOf(it).forEach(function (source) {
+      entriesOf(source).forEach(function (entry) {
+        var season = seasons.get(entry.season);
+        if (!season) { season = new Map(); seasons.set(entry.season, season); }
+        var key = entry.title ? normTitle(entry.title) : entry.episode;
+        if (!season.has(key) || keyOf(source, entry) === currentKey) {
+          season.set(key, Object.assign({ it: source }, entry));
+        }
+      });
+    });
+    return Array.from(seasons, function (pair) {
+      return { season: pair[0], items: Array.from(pair[1].values()).sort(function (a, b) { return a.episode - b.episode; }) };
+    }).sort(function (a, b) { return a.season - b.season; });
+  }
+
   function viewSheet() {
-    var sh = S.sheet, it = sh.versions[sh.v], host = isHost(), entries = entriesOf(it), series = it.playable.kind === 'series';
-    var seasons = [];
-    entries.forEach(function (e) { if (e.season != null && seasons.indexOf(e.season) < 0) seasons.push(e.season); });
+    var sh = S.sheet, it = sh.it, host = isHost(), series = it.playable.kind === 'series';
+    var mine = onShelf(it);
     var curKey = S.room.file ? S.room.file.key : '';
-    if (sh.season == null || seasons.indexOf(sh.season) < 0) {
-      var cur = resolve(curKey);
-      sh.season = cur && cur.it === it && cur.entry.season != null ? cur.entry.season : seasons[0];
+    var seasons = series ? sheetSeasons(it, curKey) : [];
+    var selectedSeason = seasons.find(function (s) { return s.season === sh.season; });
+    if (!selectedSeason && seasons.length) {
+      selectedSeason = seasons.find(function (s) {
+        return s.items.some(function (e) { return keyOf(e.it, e) === curKey; });
+      }) || seasons[0];
+      sh.season = selectedSeason.season;
     }
-    var shownEntries = seasons.length > 1 ? entries.filter(function (e) { return e.season === sh.season; }) : entries;
     var d = sh.det || {}, mt = posters.meta(it) || {}, name = titleOf(it);
+    var collection = model.isCollection(it.playable, it.m);
     var poster = h('div', { class: 'sheet-poster' + (sh.random ? ' rolled' : '') });
     posterInto(poster, it);
     var close = function () { S.sheet = null; render(); };
@@ -1907,10 +3124,10 @@
     var genres = Array.isArray(d.genres) && d.genres.length ? d.genres : mt.g || [];
     var facts = [h('span', { class: 'tag' + (series ? '' : ' lamp'), text: typeLabel(it) }),
       year ? h('span', { text: String(year) }) : null,
-      d.runtime ? h('span', { text: runtimeText(d.runtime, series) }) : null,
-      series ? h('span', { text: model.seriesLine(it.playable) }) : null,
+      d.runtime && !collection ? h('span', { text: runtimeText(d.runtime, series) }) : null,
+      series ? h('span', { text: model.seriesLine({ seasons: seasons }) }) : null,
       rating ? h('span', { class: 'ai-rating' }, [icon('star'), rating.toFixed(1)]) : null];
-    var one = entries.length === 1 ? entries[0] : null, oneKey = one ? keyOf(it, one) : '';
+    var one = isMovie(it) ? entriesOf(it)[0] : null, oneKey = one ? keyOf(it, one) : '';
     var oneIn = one && inCandidates(it, oneKey);
     var busy = S.room.poll || S.room.spin;
     var kids = [
@@ -1923,44 +3140,33 @@
         h('p', { class: 'overview' + (d.overview ? '' : ' muted'), text: d.overview || 'Описания нет.' }),
         h('div', { class: 'row' }, [
           one && host && oneKey !== curKey ? btn('lamp', 'play', 'Включить в комнате', function () { putEntry(it, one); }) : null,
+          one && oneKey === curKey ? h('span', { class: 'tag lamp', text: 'Сейчас в комнате' }) : null,
           one && !busy && !oneIn ? btn('', 'vote', 'Предложить', function () { suggest(it, one); }) : null,
           oneIn ? h('span', { class: 'tag', text: 'В списке' }) : null,
-          btn(it.m.mine ? 'blue' : '', 'bookmark', it.m.mine ? 'Из моей медиатеки' : 'В мою медиатеку', function () { toggleMine(it); }),
+          btn(mine ? 'blue' : '', 'bookmark', mine ? 'Из моей медиатеки' : 'В мою медиатеку', function () { toggleMine(it); }),
           sh.random ? btn('', 'dice', 'Крутить ещё', function () { rollRandom(it, sh.mine); }) : null
         ])
       ]), btn('icon close', 'close', null, close, { title: 'Закрыть' })])
     ];
-    if (sh.versions.length > 1) {
-      kids.push(h('div', { class: 'h', text: 'Версия' }));
-      kids.push(h('div', { class: 'chips' }, sh.versions.map(function (v, i) {
-        var line = model.versionLine(v) || model.formatBytes(v.m.size);
-        return h('button', { class: 'chip' + (i === sh.v ? ' on' : ''), type: 'button', title: v.m.name,
-          on: { click: function () { if (sh.v !== i) loadSheetDetails(Object.assign({}, sh, { v: i, season: null })); } } }, [line + ' · ' + model.formatBytes(v.m.size)]);
-      })));
-    }
-    kids.push(h('div', { class: 'h', style: 'margin-top:6px', text: series ? 'Серии' : 'Файл' }));
+    if (selectedSeason) kids.push(h('div', { class: 'h', text: collection ? 'Фильмы' : 'Серии' }));
     if (seasons.length > 1) {
-      kids.push(h('div', { class: 'chips' }, seasons.map(function (s) {
+      kids.push(h('div', { class: 'chips' }, seasons.map(function (season) {
+        var s = season.season;
         return h('button', { class: 'chip' + (s === sh.season ? ' on' : ''), type: 'button', on: { click: function () { sh.season = s; render(); } } },
           [s === 0 ? 'Спецвыпуски' : 'Сезон ' + s]);
       })));
     }
-    kids.push(h('div', { class: 'files' }, shownEntries.map(function (e) {
-      var key = keyOf(it, e), current = key === curKey;
-      var inList = inCandidates(it, key);
-      // У фильма кнопки — выше, здесь сведения о файле
-      if (one) {
-        return h('div', { class: 'file' + (current ? ' current' : '') }, [
-          h('span', { class: 'fname', text: model.basename(e.file.path), title: e.file.path }),
-          h('span', { class: 'small muted', text: model.formatBytes(e.file.size) }),
-          current ? h('span', { class: 'tag lamp', text: 'Сейчас' }) : null
-        ]);
-      }
+    if (selectedSeason) kids.push(h('div', { class: 'files' }, selectedSeason.items.map(function (e) {
+      var key = keyOf(e.it, e), current = key === curKey;
+      var inList = inCandidates(e.it, key);
+      var part = collection ? collectionPart(e.it, e) : null;
+      var title = (collection || e.title) ? entryTitle(e.it, e, part) : '';
       return h('div', { class: 'file' + (current ? ' current' : '') }, [
-        h('span', { class: 'fname', text: series ? e.short : e.label, title: e.file.path }),
+        h('span', { class: 'fname', text: title || (e.season === 0 ? 'Спецвыпуск ' : 'Серия ') + e.episode }),
+        part && part.runtime > 0 ? h('span', { class: 'small muted', text: runtimeText(part.runtime, false) }) : null,
         current ? h('span', { class: 'tag lamp', text: 'Сейчас' }) : null,
-        !inList && !busy ? btn('small', 'vote', 'Предложить', function () { suggest(it, e); }) : inList ? h('span', { class: 'tag', text: 'В списке' }) : null,
-        host && !current ? btn('lamp small', 'play', 'Включить в комнате', function () { putEntry(it, e); }) : null
+        !inList && !busy ? btn('small', 'vote', 'Предложить', function () { suggest(e.it, e); }) : inList ? h('span', { class: 'tag', text: 'В списке' }) : null,
+        host && !current ? btn('lamp small', 'play', 'Включить в комнате', function () { putEntry(e.it, e); }) : null
       ]);
     })));
     return h('div', { class: 'scrim', on: { click: function (ev) { if (ev.target === ev.currentTarget) close(); } } }, [h('div', { class: 'sheet' }, kids)]);
@@ -1983,6 +3189,21 @@
     var r = S.room, host = isHost(), p = r.poll, spin = r.spin || reel, cands = r.candidates || [];
     // Барабан рисуется по своему снимку списка: сервер очищает предложенные сразу после итога
     if (reel) { p = null; cands = reel.cands; }
+    var mode = spin ? 'roulette' : p ? 'poll' : S.pollMode;
+    var roulette = mode === 'roulette';
+    function modeButton(value, ico, label) {
+      var selected = value === mode, id = 'poll-mode-' + value;
+      return btn('poll-mode', ico, label, function () {
+        if (selected) return;
+        S.pollMode = value;
+        render();
+        document.getElementById(id)?.focus({ preventScroll: true });
+      }, { id: id, 'aria-pressed': String(selected), disabled: !!(spin || p) && !selected });
+    }
+    var modeSwitch = h('div', { class: 'poll-mode-switch', role: 'group', 'aria-label': 'Режим выбора фильма' }, [
+      modeButton('poll', 'vote', 'Голосование'),
+      modeButton('roulette', 'dice', 'Рулетка')
+    ]);
     var lit = reel ? reelIndex() : -1, landed = !!reel && reel.phase === 'win';
     var myVote = p && p.votes && S.me ? p.votes[S.me.id] : null;
     var total = 0;
@@ -1996,7 +3217,7 @@
       var row = h('div', { class: 'cand' + (mine ? ' mine' : '') + (isWin ? ' winner' : '') + (!landed && cands.indexOf(c) === lit ? ' lit' : ''), 'data-key': c.key }, [
         p ? h('div', { class: 'bar', style: 'width:' + (total ? Math.round(n / total * 100) : 0) + '%' }) : null,
         mini,
-        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? info.entry.label : c.name }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key, true)]),
+        h('div', { class: 'cbody' }, [h('div', { class: 'cname', text: info ? entryTitle(info.it, info.entry) : roomMediaName(c) || 'Фильм' }), h('div', { class: 'small muted', text: 'Предложил(а): ' + (c.by_name || '—') }), watchNotes(c.key)]),
         p ? h('div', { class: 'votes', text: String(n) }) : null,
         isWin ? h('span', { class: 'win-badge' }, [icon('star'), 'Выпал']) : null,
         spin ? null : p ? btn(mine ? 'blue small' : 'small', 'vote', mine ? 'Ваш голос' : 'Голосую', function () { roomCall('vote', { key: c.key }); })
@@ -2007,39 +3228,51 @@
     var head;
     if (spin) {
       var win = landed ? (resolve(reel.key) || null) : null;
-      head = h('div', { class: 'row' }, [
+      head = h('div', { class: 'poll-head' }, [
         h('div', {}, landed
-          ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? win.entry.label : reel.name || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
+          ? [h('div', { class: 'h', text: 'Выпало: «' + (win ? entryTitle(win.it, win.entry) : roomMediaName(reel) || 'фильм') + '»' }), h('div', { class: 'muted', text: 'Включаем в комнате…' })]
           : [h('div', { class: 'h', text: 'Рулетка' }), h('div', { class: 'muted', text: 'Крутим барабан… Выпавший фильм сразу включится в комнате.' })]),
-        h('div', { class: 'spacer' }), muteButton(),
-        host && !landed && r.spin ? btn('small', 'close', 'Отменить', function () { roomCall('roulette/cancel'); }, { title: 'Остановить барабан: фильм не включится' }) : null,
-        icon('dice')
+        h('div', { class: 'row poll-tools' }, [
+          muteButton(),
+          host && !landed && r.spin ? btn('small', 'close', 'Отменить', function () { roomCall('roulette/cancel'); }, { title: 'Остановить барабан: фильм не включится' }) : null
+        ])
       ]);
     } else if (p) {
-      head = h('div', { class: 'row' }, [
+      head = h('div', { class: 'poll-head' }, [
         h('div', {}, [h('div', { class: 'h', text: 'Голосование' }), h('div', { class: 'muted', text: p.all_voted
           ? 'Все проголосовали — итог через несколько секунд. Ещё можно передумать.'
           : 'Выберите фильм. Победитель сразу включится в комнате.' })]),
-        h('div', { class: 'spacer' }), h('span', { class: 'timer', id: 'timer', text: pollLeft() }),
-        host ? finishButton(p) : null,
-        host ? btn('small', 'close', 'Отменить', function () { roomCall('poll/cancel'); }) : null
+        h('div', { class: 'row poll-tools' }, [
+          h('span', { class: 'timer', id: 'timer', text: pollLeft() }),
+          host ? finishButton(p) : null,
+          host ? btn('small', 'close', 'Отменить', function () { roomCall('poll/cancel'); }) : null
+        ])
       ]);
     } else {
-      head = h('div', { class: 'row' }, [
-        h('div', {}, [h('div', { class: 'h', text: 'Что посмотреть?' }), h('div', { class: 'muted', text: host
-          ? 'Когда наберётся 2–4 варианта, начните голосование (45 секунд) или доверьтесь рулетке — победитель включится у всех.'
-          : 'Предлагайте фильмы из библиотеки — ведущий запустит голосование или рулетку.' })]),
-        h('div', { class: 'spacer' }),
-        host ? btn('lamp', 'vote', 'Начать голосование', function () { roomCall('poll'); }, { disabled: cands.length < 2 }) : null,
-        host ? btn('', 'dice', 'Рулетка', function () { roomCall('roulette', { seconds: spinSeconds() }); }, { disabled: cands.length < 2, title: 'Случайный фильм из предложенных' }) : null,
-        host ? select(String(spinSeconds()), SPIN_CHOICES.map(function (n) { return [String(n), n + ' с']; }),
-          function (v) { setSpinSeconds(v); }, 'Сколько крутится рулетка') : null,
-        btn('', 'plus', 'Предложить', function () { S.tab = 'library'; render(); }),
-        muteButton()
+      var hint = roulette
+        ? 'Случайный фильм из списка сразу включится в комнате.'
+        : 'Участники голосуют 45 секунд. Фильм с наибольшим числом голосов включится в комнате.';
+      head = h('div', { class: 'poll-head' }, [
+        h('div', {}, [h('div', { class: 'h', text: 'Что посмотреть?' }),
+          h('div', { class: 'muted', text: cands.length < 2 ? 'Добавьте хотя бы два фильма. ' + hint : hint })]),
+        h('div', { class: 'row poll-tools' }, [
+          host && roulette ? select(String(spinSeconds()), SPIN_CHOICES.map(function (n) { return [String(n), n + ' с']; }),
+            function (v) { setSpinSeconds(v); }, 'Сколько крутится рулетка') : null,
+          host ? btn('lamp', roulette ? 'dice' : 'vote', roulette ? 'Запустить рулетку' : 'Начать голосование', function () {
+            if (roulette) roomCall('roulette', { seconds: spinSeconds() });
+            else roomCall('poll');
+          }, { disabled: cands.length < 2 }) : null,
+          btn('', 'plus', 'Предложить', function () { S.tab = 'library'; render(); }),
+          roulette ? muteButton() : null
+        ])
       ]);
     }
-    return h('div', { class: 'panel' }, [head, h('div', { style: 'height:14px' }),
-      rows.length ? h('div', { class: 'cands' + (reel ? ' reel' : '') + (landed ? ' landed' : '') }, rows) : h('div', { class: 'empty', text: 'Пока ничего не предложено. Откройте фильм в библиотеке и нажмите «Предложить».' })]);
+    return h('div', {}, [
+      modeSwitch,
+      h('div', { class: 'panel' }, [head, h('div', { style: 'height:14px' }),
+        rows.length ? h('div', { class: 'cands' + (reel ? ' reel' : '') + (landed ? ' landed' : '') }, rows)
+          : h('div', { class: 'empty', text: 'Пока ничего не предложено. Откройте фильм в библиотеке и нажмите «Предложить».' })])
+    ]);
   }
 
   // ---- «Рулетка»: барабан, звук и эффект победителя ----
@@ -2120,7 +3353,7 @@
     reel.phase = 'win';
     sfx.win();
     var info = resolve(reel.key);
-    toast('Рулетка выбрала «' + (info ? info.entry.label : reel.name || 'фильм') + '» — включаем в комнате.');
+    toast('Рулетка выбрала «' + (info ? entryTitle(info.it, info.entry) : roomMediaName(reel) || 'фильм') + '» — включаем в комнате.');
     render();
     var el = document.querySelector('.cand.winner');
     if (el) confetti(el.getBoundingClientRect());
@@ -2254,8 +3487,9 @@
   function tick() {
     var c = document.getElementById('clock'), slider = document.getElementById('seek');
     if (c && !(slider && slider.matches(':active'))) {
-      c.textContent = clockText(roomPos());
-      if (slider) slider.value = Math.floor(roomPos());
+      var pos = roomPos();
+      c.textContent = clockText(pos, S.room && S.room.host_duration_ms >= 3600000);
+      if (slider) slider.value = Math.floor(pos);
     }
     var t = document.getElementById('timer');
     if (t) t.textContent = pollLeft();
@@ -2267,10 +3501,23 @@
     if (l) { l.textContent = text; l.className = 'boot-line' + (bad ? ' bad' : ''); }
   }
 
-  var roomTimersStarted = false;
+  var roomTimersStarted = false, tickTimer = 0, libraryPollTimer = 0;
+  function stopRoomTimers() {
+    clearInterval(tickTimer); tickTimer = 0;
+    clearInterval(libraryPollTimer); libraryPollTimer = 0;
+    clearTimeout(libraryRetryTimer); libraryRetryTimer = 0;
+    clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
+    clearTimeout(streamRetryTimer); streamRetryTimer = 0;
+    clearTimeout(memberRefresh); memberRefresh = 0;
+    clearTimeout(searchTimer); searchTimer = 0;
+    clearTimeout(mineSearchTimer); mineSearchTimer = 0;
+    libraryRefreshQueued = false;
+    roomTimersStarted = false;
+  }
   function activateRoom(r, linked) {
     S.closed = false;
     S.linkedRoom = linked;
+    S.libraryRev = r.library_rev || 0;
     S.roomVoice = !!D.info.channelId && (!linked || D.info.channelId === r.channel_id);
     noteServerTime(r.server_time);
     if (r.me) S.me = r.me;
@@ -2286,13 +3533,14 @@
     return loadLibrary().catch(function (e) {
       toast('Медиатека не загрузилась: ' + errText(e), true);
     }).then(function () {
+      downloads.start();
       render();
       if (!linked && S.room) startStream();
       if (roomTimersStarted) return;
       roomTimersStarted = true;
-      setInterval(tick, 1000);
-      // Медиатека меняется (добавили раздачи).
-      setInterval(function () { if (S.room) loadLibrary().then(render, function () {}); }, 5 * 60 * 1000);
+      tickTimer = setInterval(tick, 1000);
+      // Медиатека меняется (редкий резерв для раздач, добавленных напрямую в AllDebrid).
+      libraryPollTimer = setInterval(function () { if (S.room) refreshLibraryQueued(); }, 5 * 60 * 1000);
     });
   }
 
@@ -2354,22 +3602,45 @@
   // на сервере, а не ждём, пока истечёт. Каждый запуск всё равно входит заново; вернулись из кэша страницы — api()
   // на 401 войдёт сам
   function logout() {
+    stopPolling();
+    stopRoomTimers();
+    downloads.stop();
+    var stopSpeakers = voice.takeTalking();
     var token = S.token;
     if (!token) return;
+    var roomId = S.room ? S.room.id : '';
+    var hadVoice = Boolean(S.roomVoice);
     S.token = null;
     recap.setSession({});
     try {
-      fetch('api/auth/discord/activity/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true })
-        .catch(function () {});
+      var headers = { Authorization: 'Bearer ' + token };
+      var opts = { method: 'POST', headers: headers, keepalive: true };
+      if (roomId) {
+        var payload = { room_id: roomId };
+        if (hadVoice && stopSpeakers.length) payload.stop_speakers = stopSpeakers;
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(payload);
+      }
+      fetch('api/auth/discord/activity/logout', opts).catch(function () {});
     } catch (e) { /* выгрузка */ }
   }
   D.onClose(function () { if (S.stream) S.stream.abort(); logout(); });
   window.addEventListener('pagehide', function (e) { if (!e.persisted) logout(); });
+  document.addEventListener('visibilitychange', function () {
+    if (!S.pollTimer || !S.room || !S.token) return;
+    var wasBusy = Boolean(refreshing);
+    var hiding = Boolean(document.hidden);
+    var p = refreshRoom();
+    if (hiding && wasBusy) p.then(function () { if (document.hidden && S.pollTimer && S.room && S.token) refreshRoom(); });
+  });
 
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     cancelSheetLoad();
-    if (S.sheet) { S.sheet = null; render(); }
+    if (S.sheet) { S.sheet = null; render(); return; }
+    if (!S.soundOpen || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    var sound = app.querySelector('.sound-toggle');
+    if (sound) { sound.click(); sound.focus(); }
   });
   boot();
 })();

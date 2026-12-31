@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import ru.suslikovanora.media.core.LibraryItem
 import ru.suslikovanora.media.core.Playable
 import ru.suslikovanora.media.core.sync.WatchSync
 import ru.suslikovanora.media.net.Api
@@ -63,16 +64,51 @@ private data class HistoryEntry(
     }
 
     fun target(store: LibraryStore): PlayTarget? {
-        val item = store.items.firstOrNull { it.m.id == magnet } ?: return null
-        if (episode != null) {
-            val series = item.playable as? Playable.Series ?: return null
-            val episodes = series.seasons.filter { season == null || it.season == season }.flatMap { it.items }
-            val file = (episodes.firstOrNull { it.file.path == path } ?: episodes.firstOrNull { it.episode == episode })?.file
-                ?: return null
-            return targetFor(item, file)
-        }
-        return path?.let { targetForKey(store.items, "$magnet|$it") } ?: versionTarget(item, store)
+        val item = store.items.firstOrNull { it.m.id == magnet && it.m.ready } ?: return null
+        val alternatives = if (episode == null) emptyList() else store.versionsOf(magnet).filter { it.m.id != magnet }
+        return historyReleaseTarget(item, alternatives, season, episode, path) ?: versionTarget(item, store)
     }
+}
+
+internal fun historyReleaseTarget(
+    item: LibraryItem, alternatives: List<LibraryItem>, season: Int?, episode: Int?, path: String?
+): PlayTarget? {
+    if (episode != null) {
+        val matches = (listOf(item) + alternatives).asSequence().filter { it.m.ready }.flatMap { release ->
+            val series = release.playable as? Playable.Series
+            series?.seasons.orEmpty().asSequence()
+                .filter { it.season == (season ?: 1) }
+                .flatMap { it.items.asSequence() }
+                .filter { it.episode == episode }
+                .map { release to it.file }
+        }.toList()
+        val match = matches.firstOrNull { it.second.path == path } ?: matches.firstOrNull()
+        if (match != null) return targetFor(match.first, match.second)
+    }
+    // The server can return a fallback path from another season or episode.
+    return item.m.files.firstOrNull { it.path == path }?.let { targetFor(item, it) }
+}
+
+internal data class HistoryPages(
+    val items: List<JSONObject>, val offset: Int, val hasMore: Boolean, val years: List<Int>
+)
+
+internal suspend fun loadHistoryPages(
+    start: Int, minimum: Int, fetch: suspend (offset: Int, limit: Int) -> JSONObject
+): HistoryPages {
+    val items = mutableListOf<JSONObject>()
+    var offset = start
+    var hasMore: Boolean
+    var years: List<Int>
+    do {
+        val response = fetch(offset, (minimum - offset).coerceIn(1, 100))
+        val page = response.objects("items")
+        items.addAll(page)
+        offset += page.size
+        hasMore = page.isNotEmpty() && response.optBoolean("hasMore")
+        years = response.years()
+    } while (hasMore && offset < minimum)
+    return HistoryPages(items, offset, hasMore, years)
 }
 
 private enum class HistoryFilter(val value: String, val label: String) {
@@ -108,20 +144,22 @@ internal fun HistoryScreen(
     LaunchedEffect(user, filter, query, year, reload, revision, more) {
         if (!eligible) return@LaunchedEffect
         val nextOffset = if (append) offset else 0
-        val limit = if (nextOffset == 0) offset.coerceIn(30, 100) else 30
+        val minimum = if (nextOffset == 0) offset.coerceAtLeast(30) else nextOffset + 30
         append = false
         loading = true
         error = null
         try {
             if (nextOffset == 0) delay(250)
             val yearParam = if (year > 0) "&year=$year" else ""
-            val response = Api.get("/api/history?filter=${filter.value}&q=${Uri.encode(query.trim())}&offset=$nextOffset&limit=$limit$yearParam")
-            val page = response.objects("items")
-            val items = page.mapNotNull(HistoryEntry::parse)
-            entries = if (nextOffset == 0) items else (entries + items).distinctBy { it.id }
-            offset = nextOffset + page.size
-            hasMore = page.isNotEmpty() && response.optBoolean("hasMore")
-            years = response.years()
+            val url = "/api/history?filter=${filter.value}&q=${Uri.encode(query.trim())}$yearParam"
+            val pages = loadHistoryPages(nextOffset, minimum) { start, limit ->
+                Api.get("$url&offset=$start&limit=$limit")
+            }
+            val items = pages.items.mapNotNull(HistoryEntry::parse)
+            entries = (if (nextOffset == 0) items else entries + items).distinctBy { it.id }
+            offset = pages.offset
+            hasMore = pages.hasMore
+            years = pages.years
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -183,7 +221,7 @@ internal fun HistoryScreen(
                     Text(period, color = Sm.muted, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                 }
                 items(rows, key = { it.id }) { row ->
-                    val target = remember(row, store.items) { row.target(store) }
+                    val target = remember(row, store.items, store.posterVersion) { row.target(store) }
                     HistoryRow(row, target?.let { { onOpen(it) } }) { removal = row.id }
                 }
             }

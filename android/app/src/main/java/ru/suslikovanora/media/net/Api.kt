@@ -93,6 +93,10 @@ object Api {
         get() = authPrefs()?.getString("device_token", null)?.takeIf { it.isNotBlank() }
         set(value) { authPrefs()?.edit()?.apply { if (value == null) remove("device_token") else putString("device_token", value) }?.apply() }
 
+    /** True if a device token or session cookie is already saved locally. */
+    fun hasSavedCredentials(): Boolean =
+        deviceToken != null || runCatching { !CookieManager.getInstance().getCookie(BASE).isNullOrBlank() }.getOrDefault(false)
+
     @Volatile private var cacheDir: java.io.File? = null
     /** Called once by the activities: enables the small HTTP cache (needs a Context for its folder). */
     fun init(ctx: android.content.Context) {
@@ -152,7 +156,15 @@ object Api {
 
     private val jsonType = "application/json".toMediaType()
 
+    data class ConditionalResponse(val notModified: Boolean, val json: JSONObject, val etag: String?)
+
     suspend fun get(path: String): JSONObject = call(Request.Builder().url(BASE + path).get().build())
+
+    suspend fun getConditional(path: String, etag: String?): ConditionalResponse {
+        val builder = Request.Builder().url(BASE + path).get()
+        if (!etag.isNullOrBlank()) builder.header("If-None-Match", etag)
+        return callRaw(builder.build(), hedged = true, allow304 = true)
+    }
 
     suspend fun delete(path: String): JSONObject =
         call(Request.Builder().url(BASE + path).delete().build(), hedged = false)
@@ -190,7 +202,7 @@ object Api {
      * network a new connection sometimes hangs in the TLS handshake for the whole 30 s (2.0.2 journal: library 20 s,
      * unlock and mirror-url 30 s), while a fresh one connects in a second.
      */
-    private fun attempt(request: Request, limitMs: Long?): JSONObject {
+    private fun attemptRaw(request: Request, limitMs: Long?, allow304: Boolean): ConditionalResponse {
         val call = client.newCall(request)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         val task = limitMs?.let { watchdog.schedule({ timedOut.set(true); call.cancel() }, it, TimeUnit.MILLISECONDS) }
@@ -198,12 +210,14 @@ object Api {
             call.execute().use { res ->
                 task?.cancel(false)
                 if (timedOut.get()) throw java.net.SocketTimeoutException("no answer in ${limitMs} ms")
+                val etag = res.header("ETag")?.takeIf { it.isNotBlank() }
+                if (allow304 && res.code == 304) return ConditionalResponse(notModified = true, json = JSONObject(), etag = etag)
                 val text = res.body?.string().orEmpty()
                 val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
                 if (!res.isSuccessful) {
                     throw HttpError(res.code, json.optString("error").ifBlank { tr("api.oshibka_servera_code", "code" to res.code) })
                 }
-                return json
+                return ConditionalResponse(notModified = false, json = json, etag = etag)
             }
         } catch (e: java.io.IOException) {
             if (timedOut.get() && e !is java.net.SocketTimeoutException) throw java.net.SocketTimeoutException("no answer in ${limitMs} ms")
@@ -213,13 +227,13 @@ object Api {
         }
     }
 
-    private suspend fun call(request: Request, hedged: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
-        if (!hedged) return@withContext attempt(request, null)
+    private suspend fun callRaw(request: Request, hedged: Boolean = true, allow304: Boolean = false): ConditionalResponse = withContext(Dispatchers.IO) {
+        if (!hedged) return@withContext attemptRaw(request, null, allow304)
         val limits = longArrayOf(6_000L, 8_000L, 10_000L)
         var n = 0
         while (true) {
             try {
-                return@withContext attempt(request, limits[n])
+                return@withContext attemptRaw(request, limits[n], allow304)
             } catch (e: java.io.IOException) {
                 // No DNS answer means no network at all: another attempt will not help. Any other failure (reset, TLS,
                 // refused) is often a connection that died with the switch Wi-Fi ↔ mobile or a VPN drop: a new one works.
@@ -234,6 +248,8 @@ object Api {
         }
         @Suppress("UNREACHABLE_CODE") error("unreachable")
     }
+
+    private suspend fun call(request: Request, hedged: Boolean = true): JSONObject = callRaw(request, hedged, allow304 = false).json
 
     /** Human-readable message for any failure (no network, timeout, server error). */
     fun describe(e: Throwable): String = when (e) {

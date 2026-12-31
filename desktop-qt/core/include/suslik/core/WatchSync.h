@@ -18,6 +18,9 @@ struct WatchEntry {
     qint64 len = 0;
     qint64 at = 0;
     std::optional<QString> cid = std::nullopt;
+    // Stats use the measured position, while pos may already mark completion.
+    std::optional<qint64> playbackPos = std::nullopt;
+    bool mirrored = false;
     bool operator==(const WatchEntry &) const = default;
 };
 
@@ -74,6 +77,7 @@ public:
     explicit WatchSync(SyncStore &store) : m_store(store) {}
 
     void noteWatch(const WatchEntry &e);
+    bool resetLocalWatch(const QString &key, qint64 requestedAt);
     /// Поле, которое не меняли, — пусто (второй выбор дополняет первый, а не стирает).
     void noteTrack(const TrackEntry &e);
     bool hasPending() const;

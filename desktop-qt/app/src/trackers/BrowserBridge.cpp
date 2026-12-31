@@ -34,6 +34,7 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #endif
 
@@ -266,7 +267,7 @@ using pfnNtQueryInformationProcess = NTSTATUS(NTAPI *)(
     PULONG ReturnLength
 );
 
-QString getProcessCommandLine(DWORD pid) {
+QString getProcessCommandLine(HANDLE process) {
     static auto pNtQuery = []() -> pfnNtQueryInformationProcess {
         HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
         if (!ntdll) ntdll = LoadLibraryW(L"ntdll.dll");
@@ -274,20 +275,13 @@ QString getProcessCommandLine(DWORD pid) {
     }();
     if (!pNtQuery) return {};
 
-    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!hProc) return {};
-
     ULONG retLen = 0;
     // ProcessCommandLineInformation = 60
-    pNtQuery(hProc, 60, nullptr, 0, &retLen);
-    if (retLen == 0) {
-        CloseHandle(hProc);
-        return {};
-    }
+    pNtQuery(process, 60, nullptr, 0, &retLen);
+    if (retLen == 0) return {};
 
     QByteArray buf(int(retLen), 0);
-    NTSTATUS status = pNtQuery(hProc, 60, buf.data(), retLen, &retLen);
-    CloseHandle(hProc);
+    NTSTATUS status = pNtQuery(process, 60, buf.data(), retLen, &retLen);
 
     if (status != 0) return {};
     auto *uStr = reinterpret_cast<SM_UNICODE_STRING *>(buf.data());
@@ -295,25 +289,34 @@ QString getProcessCommandLine(DWORD pid) {
     return QString::fromWCharArray(uStr->Buffer, int(uStr->Length / sizeof(wchar_t)));
 }
 
-void cleanOrphanTrackerProcesses() {
-    static const QStringList kProfiles = {
-        S("edge_tracker_profile"),
-        S("chrome_tracker_profile"),
-        S("yandex_tracker_profile"),
-        S("brave_tracker_profile"),
-        S("opera_tracker_profile"),
-        S("opera_gx_tracker_profile"),
-        S("vivaldi_tracker_profile"),
-        S("chromium_tracker_profile"),
-        S("_tracker_profile")
-    };
+bool usesTrackerProfile(const QString &commandLine, const QString &appDir) {
+    if (commandLine.isEmpty()) return false;
+    int argc = 0;
+    auto argv = CommandLineToArgvW(reinterpret_cast<LPCWSTR>(commandLine.utf16()), &argc);
+    if (!argv) return false;
 
+    const auto flag = S("--user-data-dir=");
+    QString profile;
+    for (int i = 1; i < argc; ++i) {
+        const auto arg = QString::fromWCharArray(argv[i]);
+        if (arg.startsWith(flag)) profile = arg.mid(flag.size());
+    }
+    LocalFree(argv);
+    if (profile.isEmpty() || QDir::isRelativePath(profile)) return false;
+
+    const QFileInfo dir(QDir::cleanPath(QDir::fromNativeSeparators(profile)));
+    return dir.fileName().endsWith(S("_tracker_profile"), Qt::CaseInsensitive)
+        && dir.absolutePath().compare(appDir, Qt::CaseInsensitive) == 0;
+}
+
+void cleanOrphanTrackerProcesses() {
+    // У обычной и Debug-сборок разные каталоги данных, но одинаковые имена профилей.
+    const QString appDir = QDir(AppDir::dir()).absolutePath();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
 
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof pe;
-    QList<DWORD> pidsToKill;
     const DWORD myPid = GetCurrentProcessId();
     const DWORD activeVis = s_activeVisiblePid.load();
 
@@ -321,30 +324,17 @@ void cleanOrphanTrackerProcesses() {
         do {
             if (pe.th32ProcessID == 0 || pe.th32ProcessID == myPid) continue;
             if (activeVis != 0 && (pe.th32ProcessID == activeVis || pe.th32ParentProcessID == activeVis)) continue;
-            const QString cmd = getProcessCommandLine(pe.th32ProcessID);
-            if (cmd.isEmpty()) continue;
-            for (const auto &prof : kProfiles) {
-                if (cmd.contains(prof, Qt::CaseInsensitive)) {
-                    pidsToKill.append(pe.th32ProcessID);
-                    break;
-                }
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                                         FALSE, pe.th32ProcessID);
+            if (!process) continue;
+            if (usesTrackerProfile(getProcessCommandLine(process), appDir)) {
+                PlayerLog::write(S("[trackers] cleanOrphanTrackerProcesses: terminating orphan pid %1").arg(pe.th32ProcessID));
+                TerminateProcess(process, 0);
             }
+            CloseHandle(process);
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
-
-    for (DWORD pid : pidsToKill) {
-        if (activeVis != 0 && pid == activeVis) continue;
-        PlayerLog::write(S("[trackers] cleanOrphanTrackerProcesses: terminating orphan pid %1").arg(pid));
-        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-        if (h) {
-            TerminateProcess(h, 0);
-            CloseHandle(h);
-        } else {
-            // нет прав открыть процесс — тогда taskkill (отдельный процесс, ждём его: только в этом редком случае)
-            QProcess::execute(S("taskkill"), {S("/F"), S("/PID"), QString::number(pid)});
-        }
-    }
 }
 #else
 void cleanOrphanTrackerProcesses() {}
@@ -530,8 +520,6 @@ QString jsQuote(const QString &s) {
 class BrowserBridge::Worker : public QObject {
 public:
     static constexpr int IDLE_SHUTDOWN_MS = 15000;
-    /// Длинные адреса GET — формой POST: сервер отвечает 414 на строку запроса больше ~8 КБ.
-    static constexpr int MAX_GET_URL = 6000;
 
     std::atomic<bool> aborting{false};
     bool m_stopRequested = false;
@@ -568,30 +556,36 @@ public:
     struct SearchOut { std::optional<QString> json; QString error; };
     SearchOut search(const QString &baseUrl, const QString &query, const CookieList &cookies) {
         QElapsedTimer clock; clock.start();
-        const auto over = [&] { return clock.elapsed() > 25000 || aborting || m_stopRequested; };
+        const auto over = [&] { return clock.elapsed() > 25000 || aborting; };
         QString err;
         const int port = ensureRunning(&err);
-        if (!port) return {std::nullopt, {}};
+        if (!port) {
+            PlayerLog::write(S("[trackers] rutracker search: browser unavailable: %1").arg(err));
+            return {std::nullopt, {}};
+        }
         Tab tab(this, port);
-        if (!tab.ok) return {std::nullopt, {}};
+        if (!tab.ok) {
+            PlayerLog::write(S("[trackers] rutracker search: failed to open CDP tab (port %1, http=%2)").arg(port).arg(tab.httpCode));
+            return {std::nullopt, {}};
+        }
         setCookies(tab, baseUrl, cookies, false);
 
         const QString base = trimSlash(baseUrl);
-        // Отсев на стороне трекера: только разделы кино, сериалов, мультфильмов и аниме
-        if (!m_videoForums) loadVideoForumIds(tab, base);
-        const QStringList forums = m_videoForums.value_or(QStringList());
-        const QString fParam = forums.isEmpty() ? QString() : S("f=") + forums.join(QLatin1Char(',')) + QLatin1Char('&');
-        const QString target = base + S("/forum/tracker.php?") + fParam + S("nm=") + QString::fromLatin1(Cp1251::urlEncode(query));
-        if (target.length() <= MAX_GET_URL) tab.cdp.send(S("Page.navigate"), {{S("url"), target}});
-        else postTrackerSearch(tab, base, forums, query);
+        // Поиск напрямую по tracker.php?nm=... без длинного списка f=... (200+ разделов в GET
+        // вешают/таймаутят навигацию); не-видео разделы отсеиваются при разборе результатов.
+        const QString encodedQuery = QString::fromLatin1(Cp1251::urlEncode(query));
+        const QString target = base + S("/forum/tracker.php?nm=") + encodedQuery;
+        const auto nr = tab.cdp.send(S("Page.navigate"), {{S("url"), target}}, 10000);
+        QString navNote = nr ? nr->value(S("result")).toObject().value(S("errorText")).toString() : S("nav-timeout");
+        if (navNote.isEmpty()) navNote = S("ok");
 
         static const QString js = S(R"js((() => {
-  if (window.__smPosted) return '';
   const table = document.getElementById('tor-tbl');
   if (!table) {
+    if (location.protocol === 'chrome-error:') return '__NETERR__';
     if (document.querySelector('input[name="login_username"]')) return '__LOGIN__';
     if (document.body && (document.body.innerText.includes('Не найдено') || document.body.innerText.includes('Результатов поиска: 0'))) return '[]';
-    if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
+    if (/just a moment|один момент|attention required|access denied|sorry, you have been blocked|подождите/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, #cf-wrapper, #cf-error-details, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
     return '';
   }
   const rows = table.querySelectorAll('tr.hl-tr, tr.tCenter, tr[id^="trs-tr-"]');
@@ -622,12 +616,37 @@ public:
 })())js");
         QString last;
         for (int attempt = 0; attempt < 28 && !over(); ++attempt) {
+            if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) break;
             sleepMs(400);
             const QString v = evalString(tab.cdp, js);
             if (v == S("__LOGIN__")) return {std::nullopt, S("куки не приняты — обновите bb_session в «Трекеры»")};
-            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return {v, {}};
+            if (v == S("__NETERR__")) {
+                PlayerLog::write(S("[trackers] rutracker search: browser network error (%1)").arg(pageSummary(tab.cdp)));
+                return {std::nullopt, {}};
+            }
+            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) {
+                const int rawCount = QJsonDocument::fromJson(v.toUtf8()).array().size();
+                const int videoCount = RuTracker::parseJsonResults(v).size();
+                // Кросс-медийный запрос («Ведьмак», «Fallout»): если страница близка к лимиту 50 раздач,
+                // а видео-раздач мало, уточняем выдачу одним POST-запросом fetch() по видео-разделам из select#fs-main.
+                if (rawCount >= 40 && videoCount < 15 && clock.elapsed() < 20000 && !over()) {
+                    const int rem = int(std::min<qint64>(10000, 25000 - clock.elapsed()));
+                    const QString refined = searchVideoForums(tab.cdp, encodedQuery, rem);
+                    if (refined.startsWith(QLatin1Char('[')) && refined.endsWith(QLatin1Char(']'))) {
+                        const int refinedVideoCount = RuTracker::parseJsonResults(refined).size();
+                        if (refinedVideoCount > videoCount) {
+                            PlayerLog::write(S("[trackers] rutracker search: video-forum POST refined %1 -> %2 video hits (raw %3)")
+                                                 .arg(videoCount).arg(refinedVideoCount).arg(rawCount));
+                            return {refined, {}};
+                        }
+                    }
+                }
+                return {v, {}};
+            }
             if (!v.isEmpty()) last = v;
         }
+        PlayerLog::write(S("[trackers] rutracker search: no results after %1ms (nav=%2, last=%3, %4)")
+                             .arg(clock.elapsed()).arg(navNote, last.isEmpty() ? S("empty") : last, pageSummary(tab.cdp)));
         if (last == S("__CF__")) return {std::nullopt, S("Cloudflare не пропустил проверку — повторите поиск позже")};
         return {std::nullopt, {}};
     }
@@ -664,14 +683,19 @@ public:
         Tab tab(this, port);
         if (!tab.ok) return {false, S("Не удалось подключиться к браузеру"), {}};
         setCookies(tab, baseUrl, cookies, true);
-        tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/forum/index.php")}});
+        const auto nr = tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/forum/index.php")}}, 10000);
+        QString navNote = nr ? nr->value(S("result")).toObject().value(S("errorText")).toString() : S("nav-timeout");
+        if (navNote.isEmpty()) navNote = S("ok");
         static const QString js = S("(() => { "
+            "if (location.protocol === 'chrome-error:') return '__NETERR__'; "
             "const u = document.querySelector('#logged-in-username, .logged-in-username, a[href*=\"mode=viewprofile\"] b'); "
             "if (u && u.innerText.trim()) return 'USER:' + u.innerText.trim(); "
             "if (document.querySelector('input[name=\"login_username\"]')) return '__LOGIN__'; "
-            "if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*=\"challenges.cloudflare.com\"]')) return '__CF__'; "
+            "if (/just a moment|один момент|attention required|access denied|sorry, you have been blocked|подождите/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, #cf-wrapper, #cf-error-details, iframe[src*=\"challenges.cloudflare.com\"]')) return '__CF__'; "
             "return ''; })()");
-        for (int i = 0; i < 28 && !aborting && !m_stopRequested; ++i) {
+        QString last;
+        for (int i = 0; i < 28 && !aborting; ++i) {
+            if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) break;
             sleepMs(500);
             const QString v = evalString(tab.cdp, js);
             if (v.startsWith(S("USER:"))) {
@@ -680,8 +704,19 @@ public:
                     updated = RuTracker::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl).value_or(QString());
                 return {true, v.mid(5).trimmed(), updated};
             }
-            if (v == S("__LOGIN__")) return {false, S("Сессия не принята (обновите bb_session в %1)").arg(BrowserBridge::activeBrowserName()), {}};
+            if (v == S("__LOGIN__")) {
+                PlayerLog::write(S("[trackers] rutracker check: session rejected (%1)").arg(pageSummary(tab.cdp)));
+                return {false, S("Сессия не принята (обновите bb_session в %1)").arg(BrowserBridge::activeBrowserName()), {}};
+            }
+            if (v == S("__NETERR__")) {
+                PlayerLog::write(S("[trackers] rutracker check: browser network error (%1)").arg(pageSummary(tab.cdp)));
+                return {false, S("Не удалось открыть сайт через браузер (таймаут/ошибка сети)"), {}};
+            }
+            if (!v.isEmpty()) last = v;
         }
+        PlayerLog::write(S("[trackers] rutracker check: failed (nav=%1, last=%2, %3)")
+                             .arg(navNote, last.isEmpty() ? S("empty") : last, pageSummary(tab.cdp)));
+        if (last == S("__CF__")) return {false, S("Cloudflare не пропустил проверку — попробуйте позже"), {}};
         return {false, S("Не удалось проверить авторизацию (таймаут ответа)"), {}};
     }
 
@@ -706,7 +741,7 @@ public:
         args << S("about:blank");
         if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
         std::optional<QString> res;
-        for (int i = 0; i < 25 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 25 && !aborting; ++i) {
             sleepMs(150);
             Cdp cdp;
             if (!openBrowserSession(cdp, port)) continue;
@@ -723,10 +758,23 @@ public:
         const QString exe = Browsers::executable(type);
         const QString name = Browsers::displayName(type);
         if (exe.isEmpty()) return {false, tx(S("trackers.browser_not_found"), {{"browser", name}})};
-        if (const auto have = existing(type, baseUrl); have && have->contains(S("bb_session"))) {
-            PlayerLog::write(S("[trackers] login() found valid existing cookies in profile"));
+        auto sessionOf = [](const QString &cookieHeader) -> QString {
+            for (const auto &[k, v] : RuTracker::parseCookieMap(cookieHeader))
+                if (k == S("bb_session")) return v;
+            return {};
+        };
+        QString revokedSession;
+        if (const auto have = existing(type, baseUrl); have && !sessionOf(*have).isEmpty()) {
+            const BrowserType prevType = BrowserBridge::preferredType();
             BrowserBridge::setPreferredType(type);
-            return {true, *have};
+            const auto chk = check(baseUrl, RuTracker::parseCookieMap(*have));
+            if (chk.ok) {
+                PlayerLog::write(S("[trackers] login() verified existing cookies in profile"));
+                return {true, chk.cookie.isEmpty() ? *have : chk.cookie};
+            }
+            BrowserBridge::setPreferredType(prevType);
+            revokedSession = sessionOf(*have);
+            PlayerLog::write(S("[trackers] login() existing cookies rejected by server, opening login page"));
         }
         stopInternal(); // фоновый браузер держит профиль
         sleepMs(300);   // даём ОС гарантированно освободить файловые блокировки SingletonLock профиля
@@ -780,7 +828,8 @@ public:
             const auto r = cdp.send(S("Storage.getCookies"), {});
             if (!r) continue;
             const auto header = RuTracker::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
-            if (header && header->contains(S("bb_session"))) {
+            const QString newSession = header ? sessionOf(*header) : QString();
+            if (header && !newSession.isEmpty() && newSession != revokedSession) {
                 PlayerLog::write(S("[trackers] visible %1 login successful (cookie %2 chars)").arg(name).arg(header->size())); // сами cookie в журнал не пишем
                 status(tx(S("trackers.browser_login_success")));
                 BrowserBridge::setPreferredType(type);
@@ -805,20 +854,29 @@ public:
 
     SearchOut searchKinozal(const QString &baseUrl, const QString &query, const CookieList &cookies) {
         QElapsedTimer clock; clock.start();
-        const auto over = [&] { return clock.elapsed() > 25000 || aborting || m_stopRequested; };
+        const auto over = [&] { return clock.elapsed() > 25000 || aborting; };
         QString err;
         const int port = ensureRunning(&err);
-        if (!port) return {std::nullopt, {}};
+        if (!port) {
+            PlayerLog::write(S("[trackers] kinozal search: browser unavailable: %1").arg(err));
+            return {std::nullopt, {}};
+        }
         Tab tab(this, port);
-        if (!tab.ok) return {std::nullopt, {}};
+        if (!tab.ok) {
+            PlayerLog::write(S("[trackers] kinozal search: failed to open CDP tab (port %1, http=%2)").arg(port).arg(tab.httpCode));
+            return {std::nullopt, {}};
+        }
         setCookies(tab, baseUrl, cookies, false);
 
         const QString target = trimSlash(baseUrl) + S("/browse.php?s=") + QString::fromLatin1(Cp1251::urlEncode(query)) +
                                S("&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
-        tab.cdp.send(S("Page.navigate"), {{S("url"), target}});
+        const auto nr = tab.cdp.send(S("Page.navigate"), {{S("url"), target}}, 10000);
+        QString navNote = nr ? nr->value(S("result")).toObject().value(S("errorText")).toString() : S("nav-timeout");
+        if (navNote.isEmpty()) navNote = S("ok");
 
         static const QString js = S(R"js((() => {
-  if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
+  if (location.protocol === 'chrome-error:') return '__NETERR__';
+  if (/just a moment|один момент|attention required|access denied|sorry, you have been blocked|подождите/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, #cf-wrapper, #cf-error-details, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
   if (document.readyState !== 'complete' && !document.querySelector('table.t_peer, tr.bg')) return '';
   const rows = document.querySelectorAll('table.t_peer tr.bg, table.t_peer tr.first, tr.bg');
   if (rows && rows.length > 0) {
@@ -850,12 +908,19 @@ public:
 })())js");
         QString last;
         for (int attempt = 0; attempt < 28 && !over(); ++attempt) {
+            if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) break;
             sleepMs(400);
             const QString v = evalString(tab.cdp, js);
             if (v == S("__LOGIN__")) return {std::nullopt, S("куки не приняты — обновите вход Kinozal в «Трекеры»")};
+            if (v == S("__NETERR__")) {
+                PlayerLog::write(S("[trackers] kinozal search: browser network error (%1)").arg(pageSummary(tab.cdp)));
+                return {std::nullopt, {}};
+            }
             if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return {v, {}};
             if (!v.isEmpty()) last = v;
         }
+        PlayerLog::write(S("[trackers] kinozal search: no results after %1ms (nav=%2, last=%3, %4)")
+                             .arg(clock.elapsed()).arg(navNote, last.isEmpty() ? S("empty") : last, pageSummary(tab.cdp)));
         if (last == S("__CF__")) return {std::nullopt, S("Cloudflare не пропустил проверку — повторите поиск позже")};
         return {std::nullopt, {}};
     }
@@ -918,7 +983,7 @@ public:
   }
   return '__LOGIN__';
 })())js").arg(jsQuote(uid));
-        for (int i = 0; i < 28 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 28 && !aborting; ++i) {
             sleepMs(500);
             const QString v = evalString(tab.cdp, js);
             if (v.startsWith(S("USER:"))) {
@@ -952,7 +1017,7 @@ public:
         args << S("about:blank");
         if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
         std::optional<QString> res;
-        for (int i = 0; i < 25 && !aborting && !m_stopRequested; ++i) {
+        for (int i = 0; i < 25 && !aborting; ++i) {
             sleepMs(150);
             Cdp cdp;
             if (!openBrowserSession(cdp, port)) continue;
@@ -1138,6 +1203,7 @@ private:
     struct Tab {
         Tab(Worker *w, int port) : w(w), port(port) {
             const auto r = w->http(S("http://127.0.0.1:%1/json/new?about:blank").arg(port), "PUT", 3000);
+            httpCode = r.code;
             if (!r.ok || r.code != 200) return;
             const auto o = QJsonDocument::fromJson(r.body).object();
             id = o.value(S("id")).toString();
@@ -1149,6 +1215,7 @@ private:
         }
         Worker *w;
         int port;
+        int httpCode = 0;
         QString id;
         Cdp cdp;
         bool ok = false;
@@ -1166,67 +1233,92 @@ private:
         return r ? r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toString() : QString();
     }
 
+    static QString searchVideoForums(Cdp &cdp, const QString &encodedQuery, int timeoutMs) {
+        const QString js = S(R"js((async () => {
+  try {
+    const sel = document.querySelector('select#fs-main, select[name="f[]"], select[name="f"]');
+    if (!sel) return '';
+    const keep = /кино|видео|мульт|аниме|сериал/i, drop = /обуч|музык|игр|программ|книг|софт/i;
+    const ids = [];
+    const seen = new Set();
+    for (const g of sel.querySelectorAll('optgroup')) {
+      const label = g.getAttribute('label') || '';
+      if (drop.test(label)) continue;
+      const whole = keep.test(label);
+      for (const o of g.querySelectorAll('option')) {
+        if (!/^\d+$/.test(o.value) || seen.has(o.value)) continue;
+        const name = o.textContent || '';
+        if (whole || (keep.test(name) && !drop.test(name))) { seen.add(o.value); ids.push(o.value); }
+      }
+    }
+    if (!ids.length) return '';
+    const body = ids.map(id => 'f%5B%5D=' + id).join('&') + '&nm=' + %1 + '&o=10&s=2';
+    const resp = await fetch('/forum/tracker.php', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body
+    });
+    if (!resp.ok) return '';
+    const html = new TextDecoder('windows-1251').decode(await resp.arrayBuffer());
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const table = doc.getElementById('tor-tbl');
+    if (!table) return '';
+    const rows = table.querySelectorAll('tr.hl-tr, tr.tCenter, tr[id^="trs-tr-"]');
+    const items = [];
+    for (const r of rows) {
+      const link = r.querySelector('a.tLink, a[href*="viewtopic.php?t="]');
+      if (!link) continue;
+      const href = link.getAttribute('href') || '';
+      const tMatch = href.match(/viewtopic\.php\?t=(\d+)/);
+      const topicId = tMatch ? tMatch[1] : '';
+      if (!topicId) continue;
+      const title = link.textContent.trim();
+      if (!title) continue;
+      const forumEl = r.querySelector('a.f, a[href*="tracker.php?f="]');
+      const forum = forumEl ? forumEl.textContent.trim() : '';
+      const sizeEl = r.querySelector('td.tor-size');
+      const sizeBytes = sizeEl ? (parseInt(sizeEl.getAttribute('data-ts_text') || '0', 10) || 0) : 0;
+      const seedEl = r.querySelector('.seedmed');
+      const seeds = seedEl ? (parseInt(seedEl.textContent.replace(/\D/g, ''), 10) || 0) : 0;
+      const leechEl = r.querySelector('.leechmed');
+      const leeches = leechEl ? (parseInt(leechEl.textContent.replace(/\D/g, ''), 10) || 0) : 0;
+      const magnetEl = r.querySelector('a[href^="magnet:"]');
+      const magnet = magnetEl ? magnetEl.getAttribute('href') : '';
+      items.push({ topicId, title, forum, sizeBytes, seeds, leeches, magnet });
+    }
+    return JSON.stringify(items);
+  } catch (e) { return ''; }
+})())js").arg(jsQuote(encodedQuery));
+        const auto r = cdp.send(S("Runtime.evaluate"), {{S("expression"), js}, {S("awaitPromise"), true}, {S("returnByValue"), true}}, timeoutMs);
+        return r ? r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toString() : QString();
+    }
+
+    static QString pageSummary(Cdp &cdp) {
+        if (cdp.ws.state() != QAbstractSocket::ConnectedState)
+            return S("ws-state=%1, err=%2").arg(int(cdp.ws.state())).arg(cdp.ws.errorString());
+        static const QString js = S(R"js((() => {
+  try {
+    const p = location.protocol === 'chrome-error:' ? 'chrome-error' : (location.origin + location.pathname);
+    return 'state=' + document.readyState + ', url=' + p + ', title=' + String(document.title || '').slice(0, 80);
+  } catch (e) { return 'eval-error'; }
+})())js");
+        const QString s = evalString(cdp, js);
+        return s.isEmpty() ? S("cdp-no-reply(ws=%1)").arg(int(cdp.ws.state())) : s;
+    }
+
     static QString trimSlash(QString s) { while (s.endsWith(QLatin1Char('/'))) s.chop(1); return s; }
 
     void setCookies(Tab &tab, const QString &baseUrl, const CookieList &cookies, bool withUrl) {
         const QString domain = QLatin1Char('.') + RuTracker::cookieDomain(baseUrl);
         for (const auto &[k, v] : cookies) {
+            // cf_clearance и __cf_bm привязаны к TLS/UA-отпечатку конкретного браузера: не затираем ими собственный профиль Edge/Chrome
+            if (k.compare(S("cf_clearance"), Qt::CaseInsensitive) == 0 ||
+                k.compare(S("__cf_bm"), Qt::CaseInsensitive) == 0)
+                continue;
             QJsonObject c{{S("name"), k}, {S("value"), v}, {S("domain"), domain}, {S("path"), S("/")}};
             if (withUrl) c.insert(S("url"), trimSlash(baseUrl) + QLatin1Char('/'));
             tab.cdp.send(S("Network.setCookie"), c);
-        }
-    }
-
-    void loadVideoForumIds(Tab &tab, const QString &base) {
-        tab.cdp.send(S("Page.navigate"), {{S("url"), base + S("/forum/tracker.php")}});
-        static const QString js = S(R"js((() => {
-  const sel = document.querySelector('select#fs-main, select[name="f[]"], select[name="f"]');
-  if (!sel) return '';
-  const keep = /кино|видео|мульт|аниме|сериал/i, drop = /обуч|музык|игр|программ|книг|софт/i;
-  const ids = [];
-  for (const g of sel.querySelectorAll('optgroup')) {
-    const label = g.getAttribute('label') || '';
-    if (drop.test(label)) continue;
-    const whole = keep.test(label);
-    for (const o of g.querySelectorAll('option')) {
-      if (!/^\d+$/.test(o.value)) continue;
-      const name = o.textContent || '';
-      if (whole || (keep.test(name) && !drop.test(name))) ids.push(o.value);
-    }
-  }
-  return JSON.stringify(ids);
-})())js");
-        for (int i = 0; i < 15 && !aborting; ++i) {
-            sleepMs(400);
-            const QString v = evalString(tab.cdp, js);
-            if (v.startsWith(QLatin1Char('['))) {
-                QStringList ids;
-                for (const auto &x : QJsonDocument::fromJson(v.toUtf8()).array())
-                    if (!ids.contains(x.toString())) ids << x.toString();
-                if (!ids.isEmpty()) m_videoForums = ids;
-                return;
-            }
-        }
-        // список не получили — ищем без отбора разделов
-    }
-
-    void postTrackerSearch(Tab &tab, const QString &base, const QStringList &forums, const QString &query) {
-        tab.cdp.send(S("Page.navigate"), {{S("url"), base + S("/forum/tracker.php")}});
-        const QString js = S(R"js((() => {
-  if (document.readyState !== 'complete' || !/tracker\.php$/.test(location.pathname)) return 'wait';
-  const form = document.createElement('form');
-  form.method = 'post'; form.action = 'tracker.php'; form.acceptCharset = document.characterSet;
-  const add = (name, value) => { const i = document.createElement('input'); i.type = 'hidden'; i.name = name; i.value = value; form.appendChild(i); };
-  for (const f of %1) add('f[]', f);
-  add('nm', %2);
-  document.body.appendChild(form);
-  window.__smPosted = true;
-  form.submit();
-  return 'sent';
-})())js").arg(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(forums)).toJson(QJsonDocument::Compact)), jsQuote(query));
-        for (int i = 0; i < 15 && !aborting; ++i) {
-            sleepMs(400);
-            if (evalString(tab.cdp, js) == S("sent")) return;
         }
     }
 
@@ -1265,6 +1357,8 @@ private:
             const auto r = http(S("http://127.0.0.1:%1/json/version").arg(port), "GET", 1000);
             if (r.ok && r.code == 200) return port;
         }
+        PlayerLog::write(S("[trackers] background %1 did not respond on CDP port %2 (running=%3)")
+                             .arg(Browsers::displayName(type)).arg(port).arg(m_proc.running()));
         stopInternal();
         *err = S("Не удалось запустить фоновый процесс браузера");
         return 0;
@@ -1316,7 +1410,6 @@ private:
     QTimer m_idle;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
-    std::optional<QStringList> m_videoForums;
 };
 
 // ---- снаружи ----
@@ -1383,7 +1476,7 @@ QString BrowserBridge::profileDir(BrowserType t) {
     case BrowserType::VIVALDI: name = S("vivaldi_tracker_profile"); break;
     default: name = S("chromium_tracker_profile"); break;
     }
-    const QString dir = AppDir::file(name);
+    const QString dir = QDir(AppDir::dir()).absoluteFilePath(name);
     QDir().mkpath(dir);
     return dir;
 }

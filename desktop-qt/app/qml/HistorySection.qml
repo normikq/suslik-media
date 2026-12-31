@@ -312,9 +312,9 @@ ListView {
         Item {
             id: rowItem
             width: parent.width
-            height: 108
+            height: 120
             readonly property var entry: groupWrap.modelData
-            readonly property bool isCompleted: Boolean((entry.currentCompleted ?? entry.completed) && !entry.rewatching)
+            readonly property bool isCompleted: Boolean(entry.currentCompleted ?? (entry.completed && !entry.rewatching))
             readonly property bool hovered: rowHover.hovered
 
             HoverHandler { id: rowHover }
@@ -341,7 +341,7 @@ ListView {
                 id: posterBox
                 x: 0
                 anchors.verticalCenter: parent.verticalCenter
-                width: 60; height: 86
+                width: 68; height: 98
                 Rectangle {
                     anchors.fill: parent
                     radius: 8
@@ -355,7 +355,7 @@ ListView {
                     zoom: rowItem.hovered && !Theme.simple ? 1.05 : 1.0
                     Behavior on zoom { NumberAnimation { duration: 260; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
                     source: rowItem.entry.poster ? "image://suslik" + rowItem.entry.poster : ""
-                    sourceSize: Qt.size(120, 172)
+                    sourceSize: Qt.size(136, 196)
                 }
             }
 
@@ -378,7 +378,7 @@ ListView {
                         text: rowItem.entry.title || ""
                         textFormat: Text.PlainText
                         color: Theme.text
-                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 15
+                        font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 16
                         elide: Text.ElideRight
                         width: Math.min(implicitWidth, Math.max(80, parent.width
                             - (yearLbl.visible ? yearLbl.implicitWidth + 8 : 0)
@@ -407,7 +407,7 @@ ListView {
                             anchors.centerIn: parent
                             text: "S" + (rowItem.entry.s ?? 1) + "E" + rowItem.entry.e
                             color: "#B8BACB"
-                            font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11
+                            font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
                         }
                     }
                 }
@@ -433,7 +433,7 @@ ListView {
                         Text {
                             text: Ui.tx("mine_tabs.completed")
                             color: "#6FE2A3"
-                            font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12
+                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -446,7 +446,7 @@ ListView {
                     Text {
                         text: Ui.tx(rowItem.entry.rewatching ? "mine_tabs.rewatching" : "mine_tabs.in_progress")
                         color: "#9A9CB0"
-                        font.family: Theme.onest; font.pixelSize: 12
+                        font.family: Theme.onest; font.pixelSize: 13
                     }
                     Rectangle {
                         width: Math.min(220, parent.width)
@@ -465,7 +465,7 @@ ListView {
                 // Оценки: Другие оценки ★ 9.2 · 4  ·  Моя оценка ★ 10
                 Row {
                     spacing: 5
-                    readonly property var sr: rowItem.entry.serverRating
+                    readonly property var sr: rowItem.entry.friendsRating ?? rowItem.entry.serverRating
                     readonly property bool hasOtherRatings: Boolean(sr && sr.count > 0)
                     readonly property bool hasMine: Boolean(rowItem.entry.myRating)
 
@@ -473,59 +473,59 @@ ListView {
                         visible: parent.hasOtherRatings
                         text: Ui.tx("mine_tabs.other_ratings")
                         color: "#8E90A6"
-                        font.family: Theme.onest; font.pixelSize: 13
+                        font.family: Theme.onest; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Icon {
                         visible: parent.hasOtherRatings
-                        name: "star"; filled: true; size: 12; color: "#F5B041"
+                        name: "star"; filled: true; size: 13; color: "#F5B041"
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         visible: parent.hasOtherRatings
                         text: parent.hasOtherRatings ? Number(parent.sr.avg).toFixed(1) : ""
                         color: "#F5B041"
-                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
+                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         visible: parent.hasOtherRatings
                         text: parent.hasOtherRatings ? "· " + parent.sr.count : ""
                         color: "#9A9CB0"
-                        font.family: Theme.onest; font.pixelSize: 13
+                        font.family: Theme.onest; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         visible: parent.hasOtherRatings && parent.hasMine
                         text: " · "
                         color: "#5E6075"
-                        font.family: Theme.onest; font.pixelSize: 13
+                        font.family: Theme.onest; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         visible: parent.hasMine
                         text: Ui.tx("mine_tabs.my_score")
                         color: "#8E90A6"
-                        font.family: Theme.onest; font.pixelSize: 13
+                        font.family: Theme.onest; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Icon {
                         visible: parent.hasMine
-                        name: "star"; filled: true; size: 12; color: "#F5B041"
+                        name: "star"; filled: true; size: 13; color: "#F5B041"
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         visible: parent.hasMine
                         text: parent.hasMine ? String(rowItem.entry.myRating) : ""
                         color: "#F5B041"
-                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
+                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 14
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         visible: !parent.hasOtherRatings && !parent.hasMine
                         text: Ui.tx("mine_tabs.unrated")
                         color: "#72748A"
-                        font.family: Theme.onest; font.pixelSize: 12
+                        font.family: Theme.onest; font.pixelSize: 13
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -537,6 +537,7 @@ ListView {
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                 width: 32; height: 32
                 hoverUp: 1.04
+                Accessible.name: Ui.tx("mine_tabs.remove")
                 onClicked: historyModel.remove(rowItem.entry.tid)
                 Rectangle {
                     anchors.fill: parent; radius: 16

@@ -33,7 +33,10 @@ router.get("/api/poster", requireLogin, posterLimiter, async (req, res) => {
   try {
     const season = /^\d{1,2}$/.test(String(req.query.season || "")) ? Number(req.query.season) : 0;
     const magnetId = typeof req.query.magnetId === "string" && /^\d{1,20}$/.test(req.query.magnetId) ? req.query.magnetId : null;
-    const body = await searchPoster(query, { hero: req.query.hero === "1", season, type: req.query.type, magnetId, tid: req.query.tid });
+    const body = await searchPoster(query, {
+      hero: req.query.hero === "1", collectionPart: req.query.part === "1",
+      season, type: req.query.type, magnetId, tid: req.query.tid
+    });
     // Найденный постер браузер помнит неделю, «постера нет» — сутки (TMDB мог его ещё не завести).
     res.set("Cache-Control", body.lookupUnavailable ? "private, no-store" : `private, max-age=${body.poster ? 604800 : 86400}`);
     res.json(body);

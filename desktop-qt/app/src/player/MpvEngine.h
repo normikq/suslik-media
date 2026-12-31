@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <atomic>
+#include <optional>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -132,6 +133,8 @@ private:
     QString m_openUrl;
     quint64 m_openGen = 0;
     QList<SideTrack> m_sideAudio, m_sideSubs;
+    /// Перемотка, пришедшая до MPV_EVENT_FILE_LOADED (например, от комнаты при смене раздачи): применяем сразу после загрузки.
+    std::optional<qint64> m_pendingSeekMs;
     /// drain() уже в очереди: из потока mpv (wakeup) — не ставить второй.
     std::atomic<bool> m_drainQueued{false};
 };

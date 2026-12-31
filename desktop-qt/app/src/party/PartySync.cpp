@@ -40,6 +40,7 @@ PartySync::PartySync(PlayerModel &player, Party &party, QObject *parent)
     connect(&m_timer, &QTimer::timeout, this, &PartySync::tick);
     connect(&m_player, &PlayerModel::openChanged, this, &PartySync::onOpen);
     connect(&m_player, &PlayerModel::entryChanged, this, &PartySync::onEntry);
+    connect(&m_player, &PlayerModel::queueStateChanged, this, &PartySync::onRoom);
     connect(&m_party, &Party::changed, this, &PartySync::onRoom);
     // кто-то говорит в Discord — фильм тише (Party::duckFactor)
     connect(&m_party, &Party::duckChanged, this, [this] { m_player.setDuck(m_party.duckFactor()); });
@@ -66,6 +67,40 @@ QString PartySync::myVariantKey() const {
     return m_player.activeVariantKey().isEmpty() ? m_player.activeWatchKey() : m_player.activeVariantKey();
 }
 
+bool PartySync::matchesRoomFile() const {
+    const auto &f = m_party.file();
+    const QString activeKey = m_player.activeWatchKey();
+    const QString baseKey = m_player.currentWatchKey();
+    if (!f) {
+        const QString rk = m_party.fileKey();
+        return !rk.isEmpty() && ((!activeKey.isEmpty() && rk == activeKey) || (!baseKey.isEmpty() && rk == baseKey));
+    }
+    const QString cid = m_player.canonicalId();
+    if (f->matches(activeKey, cid) || f->matches(baseKey, cid)) return true;
+    for (const auto &v : m_player.requestVariants()) {
+        if (f->matches(v.key, cid)) return true;
+    }
+    return false;
+}
+
+qint64 PartySync::suggestedShiftMs() const {
+    if (!canNudge() || m_player.fileLength() <= 0) return 0;
+    return m_party.suggestedShiftFor(myVariantKey(), m_player.fileLength());
+}
+
+bool PartySync::shiftPromptVisible() const {
+    return canNudge() && m_player.fileLength() > 0 && suggestedShiftMs() != 0 &&
+           !m_party.hasSavedOffset(myVariantKey());
+}
+
+void PartySync::setShift(qint64 offsetMs) {
+    if (!canNudge()) return;
+    const qint64 oldShift = shiftMs();
+    m_party.setShift(myVariantKey(), offsetMs);
+    if (offsetMs != oldShift) m_player.roomSeekTo(std::max<qint64>(0, m_party.targetMs() + offsetMs));
+    emit shiftChanged();
+}
+
 void PartySync::nudge(qint64 deltaMs) {
     if (!canNudge() || deltaMs == 0) return;
     const qint64 t = m_player.syncTimeMs();
@@ -90,42 +125,47 @@ float PartySync::userRate() const { return float(m_player.rate()); }
 void PartySync::applyPaused(bool p) { m_player.roomSetPaused(p); }
 void PartySync::seekTo(qint64 ms) { m_player.roomSeekTo(std::max<qint64>(0, ms + shiftMs())); }
 void PartySync::setRate(float r) { m_player.engineRate(r); }
+qint64 PartySync::minRoomMs() const {
+    const qint64 s = shiftMs();
+    return s < 0 ? -s : 0;
+}
 
 // ---- открыли, сменили серию, закрыли ----
 
 void PartySync::onOpen() {
     const bool showing = m_player.isOpen() && !m_player.closing();
-    if (showing && !m_watching) {
-        m_watching = true;
-        ++m_party.watching;
+    if (showing) {
+        if (!m_watching) {
+            m_watching = true;
+            m_party.playerOpened();
+            m_timer.start();
+        }
         m_showedRoomFilm = false;
         m_episodeNotice.clear();
         // в комнате фильм ведущего становится фильмом комнаты (другой фильм гостя играет только у него)
         const QString key = m_player.activeWatchKey();
-        if (!key.isEmpty() && m_party.inRoom() && m_party.isHost()) {
+        if (!key.isEmpty() && m_party.inRoom() && m_party.isHost() && !matchesRoomFile()) {
             PartyFileRef ref{key, m_player.entryLabel()};
             if (!m_player.canonicalId().isEmpty()) ref.canonicalId = m_player.canonicalId();
             ref.edition = m_player.edition();
             ref.variants = m_player.requestVariants();
             m_party.putFilm(ref);
-            if (!m_player.activeVariantKey().isEmpty() && m_player.activeVariantKey() != ref.key) {
-                m_party.sendVariantChange(m_player.activeVariantKey());
-            }
         }
         m_roomKey = S("\x01"); // onRoom — как при первом показе
-        m_timer.start();
+        m_lastKey = key;
+        m_party.reportWatching(matchesRoomFile());
         onRoom();
     } else if (!showing && m_watching) {
         m_watching = false;
         --m_party.watching;
         m_timer.stop();
-        m_engine.idle(*this);
-        // ведущий закрыл фильм: комната остаётся без него (через миг — пересоздание плеера закрытием не считается)
-        if (m_party.isHost() && !m_lastKey.isEmpty() && (m_party.fileKey() == m_lastKey || (m_party.file() && m_party.file()->matches(m_lastKey, m_player.canonicalId())))) {
-            m_party.closeIfNobodyWatches();
+        // Ведущий закрыл плеер: фильм остаётся в комнате на паузе.
+        if (m_party.isHost() && !m_lastKey.isEmpty() && (m_party.fileKey() == m_lastKey || matchesRoomFile())) {
+            if (m_party.playing()) m_party.pause(timeMs());
         }
+        m_party.reportWatching(false);
+        m_engine.idle(*this);
     }
-    if (showing) m_lastKey = m_player.activeWatchKey();
 }
 
 /// Ведущий перешёл к другой серии этой очереди: комната идёт за ним.
@@ -135,16 +175,13 @@ void PartySync::onEntry() {
     m_lastKey = key;
     const auto &f = m_party.file();
     if (!f || key.isEmpty() || !m_party.isHost()) return;
-    if (key == f->key && m_player.currentWatchKey() == f->key) return;
-    if (m_player.findEpisodeIndex(*f) < 0 && !m_player.watchKeys().contains(f->key) && !f->matches(key, m_player.canonicalId())) return;
+    if (matchesRoomFile()) return;
+    if (m_player.findEpisodeIndex(*f) < 0 && !m_player.watchKeys().contains(f->key)) return;
     PartyFileRef ref{key, m_player.entryLabel()};
     if (!m_player.canonicalId().isEmpty()) ref.canonicalId = m_player.canonicalId();
     ref.edition = m_player.edition();
     ref.variants = m_player.requestVariants();
     m_party.putFilm(ref);
-    if (!m_player.activeVariantKey().isEmpty() && m_player.activeVariantKey() != ref.key) {
-        m_party.sendVariantChange(m_player.activeVariantKey());
-    }
 }
 
 /// Фильм комнаты сменился: плеер гостя включает серию ведущего, если она в его очереди.
@@ -152,25 +189,34 @@ void PartySync::onRoom() {
     if (!m_watching) return;
     const QString rk = m_party.fileKey();
     if (rk == m_roomKey && !m_roomKey.isEmpty()) return;
-    m_roomKey = rk;
-    if (rk.isEmpty()) return;
+    if (rk.isEmpty()) { m_roomKey.clear(); m_episodeNotice.clear(); return; }
     const auto &f = m_party.file();
     const QString key = m_player.activeWatchKey();
-    if (f && f->matches(key, m_player.canonicalId())) return;
+    if (rk == key || matchesRoomFile()) { m_roomKey = rk; return; }
+    if (m_party.guest() && !m_party.playing()) return;
     const int i = f ? m_player.findEpisodeIndex(*f) : int(m_player.watchKeys().indexOf(rk));
-    if (rk != key && i >= 0 && i != m_player.index() && !m_player.closing()) {
+    if (i >= 0 && i != m_player.index() && !m_player.closing()) {
+        if (m_player.queueState() == PlayerModel::QueueState::Failed || !m_player.roomPlayEntry(i)) {
+            m_episodeNotice.clear();
+            return;
+        }
         PlayerLog::write(S("[party] room episode -> %1").arg(i));
-        m_player.roomPlayEntry(i);
-        if (!m_party.isHost()) m_episodeNotice = tx(S("party.vklyuchaet"), {{"who", m_party.hostWho()}, {"title", m_party.fileTitle()}});
+        m_roomKey = rk;
+        if (m_party.guest()) {
+            m_episodeNotice = tx(S("party.vklyuchaet"), {{"who", m_party.hostWho()}, {"title", m_party.fileTitle()}});
+            m_party.setFollowed(rk);
+        }
+        return;
     }
+    m_roomKey = rk;
 }
 
 void PartySync::tick() {
     const QString key = m_player.activeWatchKey();
     const bool inRoom = m_party.inRoom();
-    const auto &f = m_party.file();
     const QString rk = m_party.fileKey();
-    const bool matches = f ? f->matches(key, m_player.canonicalId()) : (!rk.isEmpty() && rk == key);
+    const bool matches = matchesRoomFile();
+    m_party.reportWatching(inRoom && matches);
     // Ведущий закрыл фильм (в комнате его больше нет): гость, смотревший его, тоже закрывает
     if (inRoom && !key.isEmpty() && matches) m_showedRoomFilm = true;
     else if (!inRoom || !rk.isEmpty()) m_showedRoomFilm = false;
@@ -196,7 +242,14 @@ void PartySync::tick() {
         }
         const qint64 shift = shiftMs();
         const bool can = canNudge();
-        if (can != m_shownCanNudge) { m_shownCanNudge = can; emit shiftChanged(); }
+        const qint64 suggested = suggestedShiftMs();
+        const bool prompt = shiftPromptVisible();
+        if (can != m_shownCanNudge || suggested != m_shownSuggested || prompt != m_shownPrompt) {
+            m_shownCanNudge = can;
+            m_shownSuggested = suggested;
+            m_shownPrompt = prompt;
+            emit shiftChanged();
+        }
         if (shift != m_loggedShift) {
             m_loggedShift = shift;
             emit shiftChanged();
@@ -204,7 +257,7 @@ void PartySync::tick() {
                                         : S("[party] my version is %1 ms %2 than the host's: time shifted")
                                               .arg(std::abs(shift)).arg(shift > 0 ? S("longer") : S("shorter")));
         }
-        m_engine.tick(*this, key, QDateTime::currentMSecsSinceEpoch());
+        m_engine.tick(*this, rk.isEmpty() ? key : rk, QDateTime::currentMSecsSinceEpoch());
     } else {
         m_engine.idle(*this);
     }

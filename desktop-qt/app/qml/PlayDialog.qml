@@ -8,15 +8,26 @@ Sheet {
     id: d
     readonly property alias model: m
     signal play()
+    signal roomFilmSelected()
     signal findRequested(string title)
+    readonly property bool roomCard: party.inRoom && !m.standalone
+    readonly property bool hostCard: roomCard && party.isHost
+    readonly property bool guestCard: roomCard && party.guest
+    readonly property bool queueLocked: party.pollActive || party.spinActive
+    readonly property string roomTarget: [m.magnetId, m.seasonIndex, m.episodeIndex, m.filmIndex].join("/")
+    property bool personalResume: false
+    onRoomTargetChanged: personalResume = false
+    onGuestCardChanged: personalResume = false
     readonly property string rateTid: open ? m.tid : ""
     onRateTidChanged: ratingsModel.loadTitle(rateTid)
     function showStandalone(entry) { m.loadStandalone(entry); open = true; updateArtwork() }
-    readonly property var watchedUnit: {
-        const watched = ratingsModel.detail.watched
-        if (!watched || m.episodeNumber < 0) return watched
-        return watched.episodes?.["S" + m.seasonNumber + "E" + m.episodeNumber]
-    }
+    readonly property var watchedDetail: ratingsModel.detail.watched
+    readonly property int watchedEpisode: m.episodeNumber >= 0 ? m.episodeNumber
+        : m.standalone ? (watchedDetail?.e ?? -1) : -1
+    readonly property int watchedSeason: m.seasonNumber >= 0 ? m.seasonNumber
+        : watchedEpisode >= 0 ? (watchedDetail?.s ?? 1) : -1
+    readonly property var watchedUnit: watchedEpisode < 0 ? watchedDetail
+        : watchedDetail?.episodes?.["S" + watchedSeason + "E" + watchedEpisode]
     signal changeVersion(string title, var ids)
     maxWidth: m.kind === 2 ? 620 : 840
     pad: 18
@@ -34,7 +45,7 @@ Sheet {
     function updateArtwork() {
         artwork = (open || visible) && m.kind !== 2 ? lib.backdropFor(m.magnetId) : ""
     }
-    onOpenChanged: updateArtwork()
+    onOpenChanged: { personalResume = false; updateArtwork() }
     onVisibleChanged: updateArtwork()
     Connections { target: lib; function onHeroReady() { d.updateArtwork() } }
     onDismissed: open = false
@@ -130,6 +141,7 @@ Sheet {
                     y: hero.width < 560 ? 34 : (hero.height - height) / 2
                     width: hero.expectBackdrop && hero.width >= 640 ? hero.width * 0.56
                         : Math.max(0, hero.width - x - (hero.width < 560 ? 16 : 44))
+                    RoomBadge {}
                     Text {
                         width: parent.width
                         text: m.heading
@@ -190,6 +202,7 @@ Sheet {
                         Column {
                             id: ch
                             width: parent.width - 44
+                            RoomBadge {}
                             Text { width: parent.width; text: m.heading; color: "white"; font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 20; wrapMode: Text.Wrap }
                             Text { width: parent.width; topPadding: 4; text: m.collectionLine; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13; wrapMode: Text.Wrap }
                         }
@@ -269,7 +282,7 @@ Sheet {
                                             width: fr.width - 10 - 34 - 24 - 20 - 30 - 20
                                             anchors.verticalCenter: parent.verticalCenter
                                             Text { width: parent.width; text: fr.modelData.title; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14; elide: Text.ElideRight }
-                                            Text { text: fr.modelData.details; color: "#7E879B"; font.family: Theme.onest; font.pixelSize: 12 }
+                                            Text { text: fr.modelData.details; visible: text.length > 0; color: "#7E879B"; font.family: Theme.onest; font.pixelSize: 12 }
                                         }
                                     }
                                     Rectangle { // переключатель
@@ -378,7 +391,7 @@ Sheet {
                     }
                     // ---- состояние, место, «Смотреть» ----
                     Text {
-                        visible: m.kind !== 2 && m.status !== ""
+                        visible: (!d.roomCard || d.guestCard && !m.loading && !m.canWatch) && m.kind !== 2 && m.status !== ""
                         topPadding: m.kind === 1 ? 8 : 10; bottomPadding: 6
                         width: parent.width
                         text: m.status
@@ -386,33 +399,45 @@ Sheet {
                         wrapMode: Text.Wrap
                     }
                     Item { visible: m.kind === 2; width: 1; height: 12 }
+                    Text {
+                        visible: d.roomCard
+                        width: parent.width; topPadding: 8; bottomPadding: 6
+                        text: Ui.tx(d.hostCard ? "party.card_host_choice" : "party.card_guest_choice")
+                        color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13
+                    }
                     Grid {
-                        visible: m.resumeLabel !== ""
+                        visible: d.guestCard || m.resumeLabel !== ""
                         width: parent.width
-                        columns: width < 380 ? 1 : 2
+                        columns: width < 380 || d.guestCard && !m.resumeLabel ? 1 : 2
                         spacing: 10
                         bottomPadding: 10
                         // обе карточки одной высоты (у «Продолжить» ещё полоска прогресса)
                         StartOption {
                             id: resumeOpt
+                            visible: d.guestCard || m.resumeLabel !== ""
                             width: (parent.width - parent.spacing * (parent.columns - 1)) / parent.columns
                             height: Math.max(natural, againOpt.natural)
-                            title: m.resumeLabel
-                            hint: Ui.tx("library.prodolzhit_s_proshlogo_mesta")
-                            on: !m.fromStart
-                            icon: "play"
-                            progress: m.resumeFraction
-                            onClicked: m.fromStart = false
+                            title: d.guestCard ? m.kind === 1 ? m.episodeValue : Ui.tx("party.card_propose") : m.resumeLabel
+                            hint: d.guestCard ? m.kind === 1 ? Ui.tx("party.card_propose") : ""
+                                : Ui.tx(d.hostCard ? "party.card_resume_all" : "library.prodolzhit_s_proshlogo_mesta")
+                            on: d.guestCard ? !d.personalResume : !m.fromStart
+                            icon: d.guestCard ? "" : "play"
+                            glyph: d.guestCard ? "+" : ""
+                            progress: d.guestCard ? -1 : m.resumeFraction
+                            onClicked: { if (d.guestCard) d.personalResume = false; else m.fromStart = false }
                         }
                         StartOption {
                             id: againOpt
+                            visible: m.resumeLabel !== ""
                             width: resumeOpt.width
                             height: parent.columns === 2 ? resumeOpt.height : natural
-                            title: Ui.tx("library.det_s_nachala")
-                            hint: Ui.tx("library.det_smotret_zanovo")
-                            on: m.fromStart
-                            glyph: "↺"
-                            onClicked: m.fromStart = true
+                            title: d.guestCard ? Ui.tx("party.card_continue_at", { time: m.resumeTime }) : Ui.tx("library.det_s_nachala")
+                            hint: Ui.tx(d.guestCard ? "party.card_for_self" : d.hostCard ? "party.card_restart" : "library.det_smotret_zanovo")
+                            on: d.guestCard ? d.personalResume : m.fromStart
+                            icon: d.guestCard ? "play" : ""
+                            glyph: d.guestCard ? "" : "↺"
+                            progress: d.guestCard ? m.resumeFraction : -1
+                            onClicked: { if (d.guestCard) d.personalResume = true; else m.fromStart = true }
                         }
                     }
                     Btn {
@@ -420,10 +445,16 @@ Sheet {
                         visible: !m.standalone
                         width: parent.width; height: 44
                         hoverUp: 1
-                        enabled_: m.canWatch
+                        enabled_: d.hostCard ? m.canSelectFilm : d.guestCard ? m.canSelectFilm && !d.queueLocked : m.canWatch
                         onClicked: {
-                            if (d.watchedUnit?.completed && !d.watchedUnit.rewatching) m.fromStart = true
-                            m.play()
+                            if (d.hostCard) {
+                                if (m.selectFilm()) { d.open = false; d.roomFilmSelected() }
+                            } else if (d.guestCard) {
+                                m.suggestFilm()
+                            } else {
+                                if (d.watchedUnit?.completed && !d.watchedUnit.rewatching) m.fromStart = true
+                                m.play()
+                            }
                         }
                         Rectangle {
                             anchors.fill: parent; radius: 12
@@ -433,34 +464,69 @@ Sheet {
                         Row {
                             anchors.centerIn: parent
                             spacing: 8
-                            Icon { name: "play"; size: 12; color: watch.enabled_ ? Theme.text : Theme.dim; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: m.loading ? Ui.tx("library.gotovim") : d.watchedUnit?.completed && !d.watchedUnit.rewatching ? Ui.tx("mine_tabs.rewatch") : m.resumeLabel && !m.fromStart ? Ui.tx("library.prodolzhit") : Ui.tx("library.smotret"); color: watch.enabled_ ? Theme.text : Theme.dim; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            Icon { visible: !d.guestCard; name: "play"; size: 12; color: watch.enabled_ ? Theme.text : Theme.dim; anchors.verticalCenter: parent.verticalCenter }
+                            Text {
+                                text: d.hostCard ? Ui.tx("party.card_select") : d.guestCard ? "+  " + Ui.tx("party.card_suggest")
+                                    : m.loading ? Ui.tx("library.gotovim") : d.watchedUnit?.completed && !d.watchedUnit.rewatching ? Ui.tx("mine_tabs.rewatch")
+                                    : m.resumeLabel && !m.fromStart ? Ui.tx("library.prodolzhit") : Ui.tx("library.smotret")
+                                color: watch.enabled_ ? Theme.text : Theme.dim; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14
+                            }
                         }
+                    }
+                    Text {
+                        visible: d.roomCard
+                        width: parent.width; topPadding: 6; bottomPadding: 8
+                        horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                        text: d.hostCard
+                            ? Ui.tx(m.kind === 1 ? "party.card_select_episode_hint" : "party.card_select_hint",
+                                    { episode: m.episodeNumber, count: party.memberCount })
+                            : d.queueLocked ? Ui.tx(party.pollActive ? "party.room_poll_active" : "party.room_spin_active")
+                            : Ui.tx("party.card_suggest_hint")
+                        color: Theme.muted; font.family: Theme.onest; font.pixelSize: 12
+                    }
+                    ShelfButton {
+                        visible: d.roomCard
+                        width: parent.width
+                        enabled_: d.hostCard ? m.canSelectFilm && !d.queueLocked : m.canWatch
+                        text: d.hostCard ? "+  " + Ui.tx("party.card_queue")
+                            : Ui.tx(m.loading ? "library.gotovim" : "party.card_watch_personally")
+                        icon: d.guestCard ? "play" : ""
+                        iconColor: d.controlAccent
+                        onClicked: {
+                            if (d.hostCard) { m.suggestFilm(); return }
+                            m.fromStart = !d.personalResume || !m.resumeLabel
+                            party.leave()
+                            m.play()
+                        }
+                    }
+                    Text {
+                        visible: d.hostCard && d.queueLocked
+                        width: parent.width; topPadding: 4
+                        horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                        text: Ui.tx(party.pollActive ? "party.room_poll_active" : "party.room_spin_active")
+                        color: Theme.muted; font.family: Theme.onest; font.pixelSize: 12
                     }
 
                     // «Моя медиатека» и избранное
                     Grid {
                         visible: !m.standalone && m.kind !== 2
                         width: parent.width
-                        columns: width < 380 ? 1 : 2
+                        columns: width < 410 ? 1 : 2
                         topPadding: 8
                         spacing: 10
                         ShelfButton {
                             width: (parent.width - parent.spacing * (parent.columns - 1)) / parent.columns
-                            on: m.mine
                             text: m.mine ? Ui.tx("library.det_iz_moey_mediateki") : Ui.tx("library.det_v_moyu_mediateku")
-                            icon: "bookmark"; iconColor: m.mine ? d.controlAccent : "#c4cbd8"
+                            icon: "bookmark"; iconColor: m.mine ? Theme.accent : Theme.muted
                             onClicked: m.toggleMine()
                         }
                         ShelfButton {
                             width: (parent.width - parent.spacing * (parent.columns - 1)) / parent.columns
-                            on: m.favorite
-                            text: m.favorite ? Ui.tx("library.iz_izbrannogo") : Ui.tx("library.det_v_izbrannoe")
-                            icon: "heart"; iconColor: m.favorite ? "#FF6B8A" : "#C4CBD8"
+                            text: m.favorite ? Ui.tx("library.det_iz_izbrannogo") : Ui.tx("library.det_v_izbrannoe")
+                            icon: "heart"; filledIcon: m.favorite; iconColor: m.favorite ? "#EC7293" : Theme.muted
                             onClicked: m.toggleFavorite()
                         }
                     }
-                    // сборник: «Закрыть» внизу
                 }
             }
             Item { visible: titleRatings.visible; width: 1; height: 12 }
@@ -470,9 +536,11 @@ Sheet {
                 visible: m.standalone || !!detail.tid
                 detail: ratingsModel.detail
                 canRate: ratingsModel.discordAccount && !!detail.tid
-                watched: !!d.watchedUnit?.completed
+                selfId: ratingsModel.userId
+                watched: !!d.watchedUnit?.completed || !!d.watchedDetail?.manualTitleAt
                 onPicked: score => ratingsModel.rate(detail.tid, score, m.heading)
-                onToggleWatched: ratingsModel.markWatched(detail.tid, !watched, m.heading, m.magnetId, m.seasonNumber, m.episodeNumber)
+                onToggleWatched: ratingsModel.markWatched(detail.tid, !watched, m.heading, m.magnetId, d.watchedDetail?.manualTitleAt ? -1 : d.watchedSeason,
+                    d.watchedDetail?.manualTitleAt ? -1 : d.watchedEpisode, m.currentWatchKey)
                 onRemoveScore: ratingsModel.removeRating(detail.tid)
             }
             Item { visible: m.standalone; width: 1; height: 12 }
@@ -480,15 +548,6 @@ Sheet {
                 visible: m.standalone
                 text: Ui.tx("mine_tabs.find")
                 onClicked: { d.open = false; d.findRequested(m.heading) }
-            }
-            Item { visible: m.kind === 2; width: 1; height: 14 }
-            Btn {
-                id: closeBottom
-                visible: m.kind === 2
-                width: parent.width; height: 44; hoverUp: 1
-                onClicked: d.open = false
-                Rectangle { anchors.fill: parent; radius: 12; color: closeBottom.hovered ? "#1C2232" : "#141824"; border.color: closeBottom.hovered ? "#323B50" : "#242A3A" }
-                Text { anchors.centerIn: parent; text: Ui.tx("library.zakryt"); color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14 }
             }
         }
     }
@@ -498,6 +557,27 @@ Sheet {
         width: t.implicitWidth + 16; height: t.implicitHeight + 6
         radius: 7; color: "#232936"; border.color: "#323a4d"
         Text { id: t; anchors.centerIn: parent; color: "#D6DBE4"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 12 }
+    }
+
+    component RoomBadge: Item {
+        visible: d.roomCard
+        width: parent.width
+        height: badgeText.implicitHeight + 13
+        Rectangle {
+            width: Math.min(parent.width, badgeText.implicitWidth + 34)
+            height: badgeText.implicitHeight + 6
+            radius: height / 2
+            color: d.hostCard ? "#ecc277" : "#345ca5"
+            Icon { visible: d.guestCard; x: 8; anchors.verticalCenter: parent.verticalCenter; name: "people"; size: 12 }
+            Text { visible: d.hostCard; x: 8; anchors.verticalCenter: parent.verticalCenter; text: "♛"; color: "#33200a"; font.pixelSize: 13 }
+            Text {
+                id: badgeText
+                x: 25; width: parent.width - 32; anchors.verticalCenter: parent.verticalCenter
+                text: Ui.tx(d.hostCard ? "party.card_host_badge" : "party.card_guest_badge", { code: party.roomId })
+                color: d.hostCard ? "#33200a" : "white"; font.family: Theme.onest; font.weight: Font.Bold; font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+        }
     }
 
     component StartOption: Btn {
@@ -535,7 +615,7 @@ Sheet {
                     width: parent.width - 44
                     anchors.verticalCenter: parent.verticalCenter
                     Text { width: parent.width; text: so.title; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 14; elide: Text.ElideRight }
-                    Text { width: parent.width; text: so.hint; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 12; elide: Text.ElideRight }
+                    Text { visible: !!text; width: parent.width; text: so.hint; color: Theme.muted; font.family: Theme.onest; font.pixelSize: 12; elide: Text.ElideRight }
                 }
             }
             Item {
@@ -554,20 +634,34 @@ Sheet {
     component ShelfButton: Btn {
         id: sb
         property string text
-        property bool on: false
         property string icon
+        property bool filledIcon: false
         property color iconColor
         height: 40; hoverUp: 1
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Accessible.onPressAction: if (enabled_) clicked()
         Rectangle {
             anchors.fill: parent; radius: 10
-            color: sb.hovered ? d.controlHover : sb.on ? "#1b2030" : "#171c28"
-            border.color: sb.on || sb.hovered ? "#3d4359" : d.controlEdge
+            color: sb.enabled_ && sb.hovered ? d.controlHover : "#171B25"
+            border.color: sb.enabled_ && sb.hovered ? "#3D4359" : d.controlEdge
         }
         Row {
             anchors.centerIn: parent
-            spacing: 7
-            Icon { name: sb.icon; filled: sb.on; size: 15; color: sb.iconColor; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: sb.text; color: "white"; font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 13 }
+            spacing: 8
+            Icon {
+                id: shelfIcon
+                visible: !!name; name: sb.icon; filled: sb.filledIcon; size: 17
+                color: sb.enabled_ ? sb.iconColor : Theme.dim
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                width: Math.min(implicitWidth, Math.max(0, sb.width - 24 - (shelfIcon.visible ? shelfIcon.width + parent.spacing : 0)))
+                elide: Text.ElideRight
+                text: sb.text; color: sb.enabled_ ? "#DBDFEA" : Theme.dim
+                font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 14
+                anchors.verticalCenter: parent.verticalCenter
+            }
         }
     }
 

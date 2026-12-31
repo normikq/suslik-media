@@ -89,8 +89,15 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
     val e = entries.firstOrNull { it.item.m.id == chosen } ?: entries.first()
     val queries = e.posterQueries
     val heroSeason = watchedSeason(e.item, e.target.file.path)?.season ?: 0
-    var hero by remember(e.item.m.id, e.target.file.path) { mutableStateOf(store.cachedHero(queries, heroSeason)) }
-    LaunchedEffect(e.item.m.id, e.target.file.path) { if (hero == null) hero = store.hero(queries, heroSeason) }
+    val collection = isCollection(e.item.playable, e.item.m)
+    var hero by remember(e.item.m.id, e.item.m.tid, e.target.file.path, queries) {
+        mutableStateOf(if (collection) store.cachedCollectionHero(e.target.file, e.item.m) else store.cachedHero(queries, heroSeason, e.item.m))
+    }
+    LaunchedEffect(e.item.m.id, e.item.m.tid, e.target.file.path, queries) {
+        if (hero?.hasCurrentSchema != true) {
+            (if (collection) store.collectionHero(e.target.file, e.item.m) else store.hero(queries, heroSeason, magnet = e.item.m))?.let { hero = it }
+        }
+    }
 
     // The banners change by themselves, one after another (not while the remote is on the banner)
     LaunchedEffect(entries.map { it.item.m.id }, chosen, focused) {
@@ -127,8 +134,9 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
         ) {
             Column {
                 Text(tr("library.prodolzhit_prosmotr").uppercase(), color = Color(0xFF9AA3B8), fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 1.6.sp)
-                val bannerTitle = if (isCollection(e.item.playable, e.item.m)) {
-                    hero?.title ?: continueItemTitle(e.item, e.target.file)
+                val bannerTitle = if (collection) {
+                    e.target.file.meta?.takeIf { it.authoritative }?.title
+                        ?: hero?.collectionTitle ?: continueItemTitle(e.item, e.target.file)
                 } else {
                     store.titleOf(e.item)
                 }
@@ -166,7 +174,15 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
             }
             Column {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(episodeSub(e) ?: e.sub, color = Color(0xFFC3C9D6), fontFamily = Onest, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    val partTitle = e.target.file.meta?.takeIf { it.authoritative }?.title ?: hero?.collectionTitle
+                    val collectionSub = if (collection) partTitle?.let { title ->
+                        val next = tr("library.dalshe")
+                        val prefix = if (e.sub.startsWith(next)) next else ""
+                        prefix + filmSub(e.item, e.target.file, title)
+                    } else null
+                    Text(if (collection) collectionSub ?: e.sub else episodeSub(e) ?: e.sub,
+                        color = Color(0xFFC3C9D6), fontFamily = Onest, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     timeLeft(e)?.let { Text(it, color = Color(0xFF8E96A8), fontFamily = Onest, fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                 }
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF))) {
@@ -209,8 +225,13 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
 @Composable
 private fun HeroThumb(e: ContinueEntry, store: LibraryStore, selected: Boolean, onFocus: () -> Unit, onClick: () -> Unit) {
     val context = LocalContext.current
-    var poster by remember(e.item.m.id, e.target.file.path) { mutableStateOf(store.cachedPoster(e.posterQueries)) }
-    LaunchedEffect(e.item.m.id, e.target.file.path) { if (poster == null) poster = store.poster(e.posterQueries) }
+    val magnet = e.posterMagnet
+    var poster by remember(magnet?.id, magnet?.tid, e.posterQueries) {
+        mutableStateOf(store.cachedPoster(e.posterQueries, magnet))
+    }
+    LaunchedEffect(magnet?.id, magnet?.tid, e.posterQueries) {
+        if (poster == null) poster = store.poster(e.posterQueries, magnet)
+    }
     Box(
         Modifier.width(78.dp).height(117.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF222736))
             .border(if (selected) 2.dp else 1.dp, if (selected) Color(0xFF7DD3FC) else Color(0x26FFFFFF), RoundedCornerShape(10.dp))
@@ -234,8 +255,10 @@ suspend fun warmHero(store: LibraryStore, context: android.content.Context) {
     for (e in continueEntries(store.items, store).take(CONTINUE_SHOWN)) {
         val q = e.posterQueries
         runCatching {
-            store.poster(q)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).memoryCacheKey(it).build()) }
-            store.hero(q, watchedSeason(e.item, e.target.file.path)?.season ?: 0)?.let { h ->
+            store.poster(q, e.posterMagnet)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).memoryCacheKey(it).build()) }
+            val hero = if (isCollection(e.item.playable, e.item.m)) store.collectionHero(e.target.file, e.item.m)
+                else store.hero(q, watchedSeason(e.item, e.target.file.path)?.season ?: 0, magnet = e.item.m)
+            hero?.let { h ->
                 for (u in listOfNotNull(h.backdrop, h.logo)) loader.enqueue(ImageRequest.Builder(context).data(u).memoryCacheKey(u).build())
             }
         }

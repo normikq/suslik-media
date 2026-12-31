@@ -17,7 +17,122 @@ const assert = require("node:assert/strict");
 const { findOrCreateUser } = require("../src/services/users");
 const rooms = require("../src/services/rooms");
 const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require("../src/services/activity");
-const { parseCustomId } = require("../public/activity/activity");
+const vm = require("vm");
+const {
+  parseCustomId, catalogKeys, catalogTiles, libraryRoomSig,
+  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow, fetchCollectionPart
+} = require("../public/activity/activity");
+const searchcore = require("../public/searchcore");
+const model = require("../public/activity/model");
+
+function release(id, baseTitle, name, kind = "movie", flags = {}) {
+  return {
+    baseTitle,
+    searchText: name.toLowerCase(),
+    playable: { kind },
+    m: { id, name, ready: true, favorite: false, size: 1, ...flags }
+  };
+}
+
+test("Activity keeps collection film details when a fallback query finds the poster", async () => {
+  const part = { queries: ["Dune (1984)", "Дюна (1984)"], magnetId: null };
+  const responses = [
+    { tid: "tmdb:movie:841", type: "movie", title: "Dune", title_ru: "Дюна", original: "Dune", year: "1984", runtime: 137, poster: null },
+    { tid: "tmdb:movie:841", title: "Дюна (1984)", title_ru: "", original: null, poster: "/api/poster/img/w500/dune.jpg" }
+  ];
+  const requests = [];
+  const result = await fetchCollectionPart(part, async request => {
+    requests.push(request);
+    return responses[requests.length - 1];
+  });
+
+  assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&q=" + encodeURIComponent(q)));
+  assert.deepEqual(result, {
+    tid: "tmdb:movie:841", type: "movie", title: "Дюна (1984)", title_ru: "Дюна", original: "Dune",
+    year: "1984", runtime: 137, poster: "/api/poster/img/w500/dune.jpg"
+  });
+});
+
+test("Activity does not merge metadata from different or unidentified fallback films", async () => {
+  const part = { queries: ["Harbor Light (2004)", "Свет гавани (2004)"], magnetId: null };
+  for (const [firstId, fallbackId] of [["tmdb:movie:11", "tmdb:movie:22"], [undefined, undefined]]) {
+    const first = { tid: firstId, title: "Harbor Light", year: "2004", runtime: 137, poster: null };
+    const fallback = { tid: fallbackId, title: "Harbor Light", year: "2004", poster: "/api/poster/img/w500/lighthouse.jpg" };
+    const responses = [first, fallback];
+    assert.deepEqual(await fetchCollectionPart(part, async () => responses.shift()), fallback);
+  }
+});
+
+test("Activity: монтажи фильма считаются одной карточкой, одноимённый ремейк и сериал отдельно", () => {
+  const releases = [
+    release(1, "Dune", "Dune.2021.Theatrical"),
+    release(2, "Dune", "Dune.2022.Extended", "movie", {
+      aiTitle: { status: "accepted", base: "Dune", year: 2021, edition: "extended" }
+    }),
+    release(3, "Dune", "Dune.1984"),
+    release(4, "Dune S01", "Dune.S01", "series"),
+    release(5, "Dune S02", "Dune.S02", "series"),
+    release(6, "Dune S02", "Dune.S02.Uncut", "series")
+  ];
+  assert.deepEqual(catalogTiles(releases, null, () => true, () => 0).map(it => it.m.id), [1, 3, 4, 6]);
+  // Группы вариантов для комнаты продолжают различать монтажи.
+  assert.deepEqual(model.groupVersions(releases.slice(0, 3)).shown.map(it => it.m.id), [1, 2, 3]);
+});
+
+test("Activity: ключи каталога учитывают год и монтаж из метаданных", () => {
+  const poster = "/shared.jpg";
+  const regular = release(1, "DC Show", "DC.Show.S01", "series", {
+    aiTitle: { status: "accepted", base: "DC Show", edition: "default" }
+  });
+  assert.deepEqual(catalogKeys(regular, poster), ["s|poster|/shared.jpg", "s|dc show"]);
+
+  const remastered = release(2, "DC Show", "DC.Show.S02", "series", {
+    aiTitle: { status: "accepted", base: "DC Show", edition: "extended" },
+    meta: { edition: "remastered" }
+  });
+  assert.deepEqual(catalogKeys(remastered, poster), ["s|poster|/shared.jpg|remastered", "s|dc show|remastered"]);
+  remastered.m.meta.edition = "default";
+  assert.deepEqual(catalogKeys(remastered, poster), catalogKeys(regular, poster));
+
+  const film = release(3, "Dune", "Dune.2022.Extended", "movie", {
+    aiTitle: { status: "accepted", base: "Dune", year: 2020, edition: "extended" },
+    meta: { year: 2021, edition: "extended" }
+  });
+  assert.deepEqual(catalogKeys(film, poster), ["m|poster|/shared.jpg", "m|dune|2021"]);
+  assert.deepEqual(catalogTiles([film, release(4, "Dune", "Dune.2021")], null, () => true, () => 0)
+    .map(it => it.m.id), [3]);
+});
+
+test("Activity: метка сборника действует только для раздачи с несколькими видео", () => {
+  const films = ["Dune.1984.mkv", "Dune.2021.mkv"].map(path => ({ path, size: 2_000_000_000 }));
+  for (const [count, kind] of ["none", "movie", "series"].entries()) {
+    const magnet = {
+      name: "Dune Collection", files: films.slice(0, count),
+      meta: { source: "tmdb", kind: "collection" }
+    };
+    const playable = model.buildPlayable(magnet);
+    assert.equal(playable.kind, kind);
+    assert.equal(model.isCollection(playable, magnet), count === 2);
+  }
+});
+
+test("Activity: поиск, категория и личная медиатека отбирают раздачи до подсчёта карточек", () => {
+  const releases = [
+    release(1, "千と千尋", "Spirited Away (2001) 1080p"),
+    release(2, "千と千尋", "Spirited Away (2001) 2160p", "movie", { mine: true }),
+    release(3, "猫の恩返し", "The Cat Returns (2001)"),
+    release(4, "Extras", "Extras", "none")
+  ];
+  const tiles = (accept, posterOf = null) =>
+    catalogTiles(releases, posterOf, accept, () => 0).map(it => it.m.id);
+  assert.deepEqual(tiles(() => true), [1, 3, 4]);
+  assert.deepEqual(tiles(it => it.m.mine), [2]);
+  assert.deepEqual(tiles(it => model.matchesLibrarySearch(it, it.baseTitle, "2160p")), [2]);
+  assert.deepEqual(tiles(it => it.playable.kind === "none"), [4]);
+  // После загрузки постеров ключ TMDB связывает и раздачи с разными названиями.
+  releases[1].m.favorite = true;
+  assert.deepEqual(tiles(() => true, it => it.playable.kind === "movie" ? "/shared.jpg" : null), [2, 4]);
+});
 
 const alice = findOrCreateUser({ id: "1001", username: "alice", global_name: "Алиса", avatar: null }, "allow");
 const bob = findOrCreateUser({ id: "1002", username: "bob", global_name: "Боб", avatar: null }, "allow");
@@ -106,12 +221,6 @@ test("Activity: приглашённый открывает пульт и пот
   assert.equal(rooms.closeRoom(room.id, alice).ok, true);
   assert.equal((await fetch(url + "?invite=1", { headers })).status, 404);
   assert.equal((await fetch(url + "/events?invite=1", { headers })).status, 404);
-});
-
-test("model.js у Activity — та же копия, что у ТВ", () => {
-  const a = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "model.js"), "utf8");
-  const b = fs.readFileSync(path.join(__dirname, "..", "..", "tizen", "js", "model.js"), "utf8");
-  assert.equal(a, b, "скопируйте tizen/js/model.js в website/public/activity/model.js");
 });
 
 test("комната канала: одна на канал, код из шести цифр, ведущий — первый", () => {
@@ -343,6 +452,8 @@ test("RuTracker через ПК: запрос в поток комнаты, от
 
   rooms.joinRoom(room.id, bob, "pc_bob1");
   rooms.joinRoom(room.id, carol, "android_carol");
+  assert.deepEqual(await pcSearch.search(room, alice, "Dune", "kinozal"), { ok: false, reason: "no_pc" });
+  const unregisterKinozal = pcSearch.registerKinozal(room.members.get("pc_bob1"));
   const sent = [];
   const stop = rooms.addListener(room.id, msg => sent.push(JSON.parse(msg)));
   const wait = pcSearch.search(room, alice, "Dune");
@@ -386,9 +497,158 @@ test("RuTracker через ПК: запрос в поток комнаты, от
   assert.equal(ar.target, got.pc.key);
   pcSearch.reply(room.id, bob, { request_id: ar.request_id, client_id: "pc_bob1", id: 4242, ready: true });
   assert.deepEqual(await adding, { ok: true, id: 4242, ready: true });
+
+  // Kinozal: отдельное SSE-событие kinozal_request, общий /rutracker/reply, параллельные запросы с RuTracker
+  const rtParallel = pcSearch.search(room, alice, "Matrix", "rutracker");
+  const kzParallel = pcSearch.search(room, alice, "Matrix", "kinozal");
+  const rtParallelReq = sent.filter(m => m.event === "rutracker_request").pop().data;
+  const kzParallelReq = sent.filter(m => m.event === "kinozal_request").pop().data;
+  assert.equal(kzParallelReq.kind, "search");
+  assert.equal(kzParallelReq.query, "Matrix");
+  assert.notEqual(rtParallelReq.request_id, kzParallelReq.request_id);
+  pcSearch.reply(room.id, bob, { request_id: rtParallelReq.request_id, client_id: "pc_bob1", hits: [] });
+  pcSearch.reply(room.id, bob, {
+    request_id: kzParallelReq.request_id, client_id: "pc_bob1",
+    hits: [{ title: "Матрица / The Matrix (1999) BDRip 1080p", size: 8e9, seeders: 25, topic_id: "2051234" }]
+  });
+  assert.equal((await rtParallel).ok, true);
+  const kzGot = await kzParallel;
+  assert.equal(kzGot.ok, true);
+  assert.equal(kzGot.hits.length, 1);
+  assert.equal(kzGot.hits[0].topic_id, "2051234");
+  assert.equal(kzGot.hits[0].magnet, null);
+
+  const kzAdd = pcSearch.add(room, alice, { target: kzGot.pc.key, topicId: "2051234", title: "Матрица" }, "kinozal");
+  const kzAddReq = sent.filter(m => m.event === "kinozal_request").pop().data;
+  assert.equal(kzAddReq.kind, "add");
+  assert.equal(kzAddReq.topic_id, "2051234");
+  assert.equal(kzAddReq.target, kzGot.pc.key);
+  assert.equal(kzAddReq.confirm_upload, true);
+  assert.equal(pcSearch.reply(room.id, bob, { request_id: kzAddReq.request_id, client_id: "pc_bob1", phase: "upload" }).ok, true);
+  pcSearch.reply(room.id, bob, { request_id: kzAddReq.request_id, client_id: "pc_bob1", id: 7373, ready: false });
+  assert.deepEqual(await kzAdd, { ok: true, id: 7373, ready: false });
+
   stop();
+  unregisterKinozal();
   rooms.leaveRoom(room.id, "pc_bob1", true);
   rooms.leaveRoom(room.id, "android_carol", true);
+});
+
+test("зависшие запросы Kinozal не занимают места RuTracker, поиск переживает общую очередь ПК", async t => {
+  const pcSearch = require("../src/services/pc-search");
+  const room = rooms.getOrCreateChannelRoom("999999999999999998", alice);
+  const clientId = "pc_bob_deferred";
+  rooms.joinRoom(room.id, bob, clientId);
+  const unregister = pcSearch.registerKinozal(room.members.get(clientId));
+  t.after(() => { unregister(); pcSearch._reset(); rooms.leaveRoom(room.id, clientId, true); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (let i = 0; i < 4; i++) {
+    assert.ok((await pcSearch.search(room, alice, "Dune", "kinozal", true)).pending);
+  }
+  assert.equal((await pcSearch.search(room, alice, "Dune", "kinozal", true)).reason, "busy");
+  const { pending } = await pcSearch.search(room, alice, "Dune", "rutracker", true);
+  assert.ok(pending);
+  t.mock.timers.tick(40000);
+  assert.equal(pcSearch.status(room, alice, pending).value.pending, pending);
+  assert.equal(pcSearch.status(room, carol, pending), null);
+  assert.equal(pcSearch.reply(room.id, bob, { request_id: pending, client_id: clientId, hits: [] }).ok, true);
+  assert.equal(pcSearch.status(room, alice, pending).value.ok, true);
+});
+
+test("Kinozal: долгая подготовка, подтверждение перед загрузкой и итог после прежнего таймаута", async t => {
+  const pcSearch = require("../src/services/pc-search");
+  const room = rooms.getOrCreateChannelRoom("999999999999999997", alice);
+  const clientId = "pc_bob_upload";
+  rooms.joinRoom(room.id, bob, clientId);
+  const unregister = pcSearch.registerKinozal(room.members.get(clientId));
+  t.after(() => { unregister(); pcSearch._reset(); rooms.leaveRoom(room.id, clientId, true); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const add = () => pcSearch.add(room, alice, { target: rooms.clientKey(clientId), topicId: "123", title: "Dune" }, "kinozal", true);
+  const { pending } = await add();
+  const reply = (id, fields) => pcSearch.reply(room.id, bob, { request_id: id, client_id: clientId, ...fields });
+  t.mock.timers.tick(170000);
+  assert.equal(pcSearch.status(room, alice, pending).value.pending, pending);
+  assert.equal(reply(pending, { id: 42, ready: true }).status, 409);
+  assert.equal(reply(pending, { phase: "upload" }).ok, true);
+  t.mock.timers.tick(30000);
+  assert.equal(reply(pending, { id: 42, ready: true }).ok, true);
+  assert.deepEqual(pcSearch.status(room, alice, pending).value, { ok: true, id: 42, ready: true });
+
+  const { pending: expired } = await add();
+  t.mock.timers.tick(180000);
+  assert.equal(reply(expired, { phase: "upload" }).status, 404);
+  assert.equal(pcSearch.status(room, alice, expired).value.reason, "timeout");
+
+  const { pending: unconfirmed } = await add();
+  assert.equal(reply(unconfirmed, { phase: "upload" }).ok, true);
+  assert.equal(reply(unconfirmed, { phase: "upload_unknown" }).ok, true);
+  assert.equal(pcSearch.status(room, alice, unconfirmed).value.reason, "unknown");
+});
+
+test("Activity: Kinozal через SSE ПК с поддержкой, результат доступен инициатору запроса", async t => {
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const room = rooms.getOrCreateChannelRoom("999999999999999996", alice);
+  t.after(() => rooms.closeRoom(room.id, alice));
+  rooms.touchWatcher(room, alice);
+  rooms.touchWatcher(room, carol);
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const pcUrl = `${base}/rooms/${room.id}`;
+  const activityUrl = `${base}/activity/rooms/${room.id}`;
+  const headersFor = user => ({
+    Authorization: `Bearer ${issueActivityToken(user.id).token}`,
+    "Content-Type": "application/json"
+  });
+  const aliceHeaders = headersFor(alice);
+  const bobHeaders = headersFor(bob);
+  const start = () => fetch(activityUrl + "/kinozal/search", {
+    method: "POST", headers: aliceHeaders, body: JSON.stringify({ query: "Dune", deferred: true })
+  }).then(r => r.json());
+  async function connect(clientId, headers) {
+    const stream = await fetch(pcUrl + "/events?client_id=" + clientId, {
+      headers: { ...headers, "Accept-Encoding": "identity" }, signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.getReader();
+    t.after(() => reader.cancel());
+    const decoder = new TextDecoder();
+    let buffer = "";
+    return async function event(name) {
+      while (true) {
+        while (buffer.includes("\n\n")) {
+          const end = buffer.indexOf("\n\n");
+          const line = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (!line.startsWith("data: ")) continue;
+          const message = JSON.parse(line.slice(6));
+          if (message.event === name) return message;
+        }
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+  }
+  const oldEvent = await connect("pc_legacy", headersFor(carol));
+  await oldEvent("init");
+  assert.equal((await start()).reason, "no_pc");
+  const event = await connect("pc_kinozal", { ...bobHeaders, "X-Suslik-PC-Kinozal": "1" });
+  await event("init");
+  const { pending } = await start();
+  assert.ok(pending);
+  assert.equal((await event("kinozal_request")).data.request_id, pending);
+  const statusUrl = activityUrl + "/pc-search/" + pending;
+  assert.equal((await fetch(statusUrl, { headers: headersFor(carol) })).status, 404);
+  assert.deepEqual(await fetch(statusUrl, { headers: aliceHeaders }).then(r => r.json()), { ok: true, pending });
+  assert.equal((await fetch(pcUrl + "/rutracker/reply", {
+    method: "POST", headers: bobHeaders,
+    body: JSON.stringify({ client_id: "pc_kinozal", request_id: pending, hits: [] })
+  })).status, 200);
+  const done = await fetch(statusUrl, { headers: aliceHeaders }).then(r => r.json());
+  assert.equal(done.ok, true);
+  assert.deepEqual(done.hits, []);
 });
 
 test("ключ Activity: живёт, отзывается, неизвестный не пускает", () => {
@@ -477,7 +737,8 @@ test("сервер: страница Activity встраивается толь�
     const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
     const made = await fetch(`${base}/api/activity/room`, { method: "POST", headers: auth, body: JSON.stringify({ channel_id: "888888888888888888" }) });
     assert.equal(made.status, 200);
-    const { room } = await made.json();
+    const { room, library_rev } = await made.json();
+    assert.equal(library_rev, require("../src/services/library").getLibraryRevision());
     assert.match(room.id, /^\d{6}$/);
     assert.equal(room.host_id, bob.id);
 
@@ -508,7 +769,7 @@ test("сервер: страница Activity встраивается толь�
     clearTimeout(pw.expire);
     rooms.getRoom(room.id).watchers.delete(bob.id);
     // не у пульта — действия комнаты запрещены даже ведущему (аудит 23.11: код комнаты — не пропуск)
-    for (const p of ["roulette/cancel", "poll/finish", "suggest", "vote", "rutracker/search", "rutracker/add"]) {
+    for (const p of ["roulette/cancel", "poll/finish", "suggest", "vote", "rutracker/search", "rutracker/add", "kinozal/search", "kinozal/add"]) {
       const r = await fetch(`${base}/api/activity/rooms/${room.id}/${p}`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune", pc: "x", topic_id: "1" }) });
       assert.equal(r.status, 403, p);
     }
@@ -524,12 +785,25 @@ test("сервер: страница Activity встраивается толь�
     const spin = await fetch(`${base}/api/activity/rooms/${room.id}/roulette`, { method: "POST", headers: auth, body: "{}" });
     assert.equal(spin.status, 400); // меньше двух фильмов
 
-    // RuTracker через ПК: без ПК в комнате — сразу понятный ответ, а не ожидание
+    // RuTracker и Kinozal через ПК: без ПК в комнате — сразу понятный ответ, а не ожидание
     const rt = await fetch(`${base}/api/activity/rooms/${room.id}/rutracker/search`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune" }) });
     assert.equal(rt.status, 200);
     const rtj = await rt.json();
     assert.equal(rtj.ok, false);
     assert.equal(rtj.reason, "no_pc");
+    assert.match(rtj.error, /RuTracker/);
+    const kz = await fetch(`${base}/api/activity/rooms/${room.id}/kinozal/search`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune" }) });
+    assert.equal(kz.status, 200);
+    const kzj = await kz.json();
+    assert.equal(kzj.ok, false);
+    assert.equal(kzj.reason, "no_pc");
+    assert.match(kzj.error, /Kinozal/);
+    const kza = await fetch(`${base}/api/activity/rooms/${room.id}/kinozal/add`, { method: "POST", headers: auth, body: JSON.stringify({ pc: "deadbeef", topic_id: "2051234", title: "Dune" }) });
+    assert.equal(kza.status, 200);
+    const kzaj = await kza.json();
+    assert.equal(kzaj.ok, false);
+    assert.equal(kzaj.reason, "no_pc");
+    assert.match(kzaj.error, /Kinozal/);
     const big = await fetch(`${base}/api/rooms/${room.id}/rutracker/reply`, { method: "POST", headers: auth,
       body: JSON.stringify({ request_id: "rq_x", client_id: "pc_1", hits: Array(100).fill({ title: "x".repeat(300), topic_id: "1" }) }) });
     assert.equal(big.status, 404); // тело больше 20 КБ принято, запрос просто устарел
@@ -592,7 +866,9 @@ test("приглушение: говорящие сводятся в один с
   assert.equal(rooms.reportSpeaking(room.id, dan, dan.id, false).changed, false);
 
   // конец фразы: ещё 1,5 с в списке (паузы между словами не дёргают громкость), потом voice_changed пустой
-  rooms.reportSpeaking(room.id, dan, eve.id, false);
+  assert.equal(rooms.reportSpeaking(room.id, dan, eve.id, false).changed, false);
+  assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+  assert.equal(rooms.reportSpeaking(room.id, eve, eve.id, false).changed, true);
   assert.equal(room.speakers.has(eve.id), true);
   // замолчала: ещё в speakers, но уже не в talking — плеер, чей порог не набран, не глушит
   assert.deepEqual(events.at(-1).data, { active: true, speakers: [eve.id], talking: [] });
@@ -677,12 +953,79 @@ test("приглушение: «замолчал» сразу после «го�
   assert.equal(room.speakers.size, 0);
   assert.deepEqual(events.at(-1), { active: false, speakers: [], talking: [] });
   assert.equal(rooms.dropSpeaker(room.id, eve.id), false);
-  // без повторов «говорит» запись живёт не дольше 12 с
+  // без повторов «говорит» запись живёт до 90 с (переживает троттлинг setInterval ~60 с в скрытом окне Activity)
   rooms.reportSpeaking(room.id, dan, eve.id, true);
-  assert.ok(room.speakers.get(eve.id).until - Date.now() <= 12000);
+  const ttl = room.speakers.get(eve.id).until - Date.now();
+  assert.ok(ttl > 60000 && ttl <= 90000);
   rooms.dropSpeaker(room.id, eve.id);
   stop();
   leave();
+});
+
+test("приглушение на опросе: GET комнаты (touchWatcher) возвращает право слать /speaking после истечения watcher", async () => {
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  await new Promise(r => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { token } = issueActivityToken(dan.id);
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const room = rooms.getOrCreateChannelRoom("778877887788778877", dan);
+    // Без открытого потока и без опроса /speaking отклоняется с 403
+    const denied = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: auth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(denied.status, 403);
+    // Опрос комнаты (GET) вызывает touchWatcher → /speaking снова принимается
+    const polled = await fetch(`${base}/api/activity/rooms/${room.id}`, { headers: auth });
+    assert.equal(polled.status, 200);
+    const w = room.watchers.get(dan.id);
+    assert.ok(w && w.seen_until - Date.now() > 60000);
+    const ok = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: auth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).changed, true);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.speakers, [eve.id]);
+    // Два окна с одной учётной записью сообщают об одном говорящем.
+    const { token: secondToken } = issueActivityToken(dan.id);
+    const secondAuth = { ...auth, Authorization: `Bearer ${secondToken}` };
+    const repeated = await fetch(`${base}/api/activity/rooms/${room.id}/speaking`, {
+      method: "POST", headers: secondAuth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(repeated.status, 200);
+    assert.equal((await repeated.json()).changed, false);
+    const logout = headers => fetch(`${base}/api/auth/discord/activity/logout`, {
+      method: "POST", headers, body: JSON.stringify({})
+    });
+    assert.equal((await logout(auth)).status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+    assert.equal(verifyActivityToken(token), null);
+
+    // One window logged out before its queued stop arrived, so its request lacked a stop list.
+    const stop = headers => fetch(base + "/api/activity/rooms/" + room.id + "/speaking", {
+      method: "POST", headers, body: JSON.stringify({ user_id: eve.discord_id, speaking: false })
+    });
+    assert.equal((await stop(auth)).status, 401);
+    const stopped = await stop(secondAuth);
+    assert.equal(stopped.status, 200);
+    assert.equal((await stopped.json()).changed, true);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+
+    const resumed = await fetch(base + "/api/activity/rooms/" + room.id + "/speaking", {
+      method: "POST", headers: secondAuth, body: JSON.stringify({ user_id: eve.discord_id, speaking: true })
+    });
+    assert.equal(resumed.status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, [eve.id]);
+    assert.equal((await logout(secondAuth)).status, 200);
+    assert.deepEqual(rooms.getRoomPublicData(room).voice.talking, []);
+    assert.equal(verifyActivityToken(secondToken), null);
+    rooms.dropSpeaker(room.id, eve.id);
+    clearTimeout(w.expire);
+    room.watchers.delete(dan.id);
+  } finally {
+    server.close();
+  }
 });
 
 test("ведущего можно передать тому, кто в комнате; передать может только ведущий", () => {
@@ -791,4 +1134,1313 @@ test("вход с другого устройства: старое устрой
   assert.equal(rooms.joinRoom(room.id, alice, "pc_old").ok, false, "и войти оно уже не может");
   assert.equal(rooms.joinRoom(room.id, alice, "an_new").ok, true);
   rooms.leaveRoom(room.id, "an_new", true);
+});
+
+test("Activity stops sending watch activity as soon as a viewer is denied", async t => {
+  const { createApp } = require("../src/app");
+  const history = require("../src/services/history");
+  const host = findOrCreateUser({ id: 39471, username: "Host" });
+  const guest = findOrCreateUser({ id: 39472, username: "Guest" });
+  const room = rooms.getOrCreateChannelRoom("123456789000039471", host);
+  rooms.joinRoom(room.id, host, "pc_watch");
+  rooms.handleRoomAction(room.id, host, {
+    type: "change_file", file: { key: "39471|Horizon.mkv", name: "Horizon" }
+  }, "pc_watch");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+
+  const { token } = issueActivityToken(guest.id);
+  const headers = { Authorization: `Bearer ${token}` };
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const route = `/api/activity/rooms/${room.id}`;
+  const response = await fetch(address + route + "/events?invite=1", { headers, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await reader.read()).value), /"event":"init"/);
+    guest.role = "denied";
+    history.markWatched(host.id, "magnet:39471", { completed: true });
+    assert.equal((await reader.read()).done, true);
+    assert.equal((await fetch(address + route + "?invite=1", { headers })).status, 401);
+  } finally {
+    await reader.cancel();
+    rooms.closeRoom(room.id, host);
+  }
+});
+
+test("Activity perf: catalogTiles совпадает с model.groupVersions.shown, включая спец-имена прототипа", () => {
+  const releases = [
+    release(1, "constructor", "constructor.2020.1080p"),
+    release(2, "constructor", "constructor.2020.2160p", "movie", { favorite: true }),
+    release(3, "toString", "toString.S01"),
+    release(4, "toString", "toString.S02"),
+    release(5, "__proto__", "__proto__.2021"),
+    release(6, " ", "EmptyTitle.2021"),
+    release(7, "Broken", "Broken", "none"),
+    release(8, "NotReady", "NotReady.2022", "movie", { ready: false }),
+    release(9, "Matrix", "Matrix.1999.1080p"),
+    release(10, "Матрица", "Матрица.1999.2160p")
+  ];
+  const posterOf = it => (it.m.id === 9 || it.m.id === 10) ? "/api/poster/img/matrix.jpg" : null;
+  const cmp = (a, b) => a.m.id - b.m.id;
+  const expected = model.groupVersions(
+    releases.slice().sort((a, b) => Number(b.m.favorite) - Number(a.m.favorite) || cmp(a, b)),
+    posterOf,
+    catalogKeys
+  ).shown.map(it => it.m.id);
+  const actual = catalogTiles(releases, posterOf, () => true, cmp).map(it => it.m.id);
+  assert.deepEqual(actual, expected);
+});
+
+test("Activity perf: libraryRoomSig игнорирует фоновые обновления комнаты, но реагирует на ведущего, опрос и кандидатов", () => {
+  const base = {
+    id: "123456",
+    host_id: "u_1",
+    poll: null,
+    spin: null,
+    candidates: [{ key: "1|a.mkv" }],
+    state: { playing: true, pos: 10, waiting: false },
+    members: [{ id: "u_1", name: "A", buffering: false }],
+    watchers: [{ id: "u_1", name: "A" }],
+    watch_activity: { current: null, candidates: [] },
+    host_duration_ms: 3600000,
+    file: { key: "1|a.mkv", name: "A" }
+  };
+  const sig = libraryRoomSig(base);
+  assert.equal(libraryRoomSig({
+    ...base,
+    state: { playing: false, pos: 99, waiting: true },
+    members: [{ id: "u_1", name: "A", buffering: true }],
+    watchers: [{ id: "u_1", name: "A" }, { id: "u_2", name: "B" }],
+    watch_activity: { current: { key: "1|a.mkv", viewers: [] }, candidates: [] },
+    host_duration_ms: 7200000
+  }), sig, "фоновые изменения плеера и участников не должны перестраивать медиатеку");
+
+  assert.notEqual(libraryRoomSig({ ...base, host_id: "u_2" }), sig, "смена ведущего должна обновлять плитки");
+  assert.notEqual(libraryRoomSig({ ...base, poll: { ends_at: 1 } }), sig, "старт голосования должен обновлять вкладку");
+  assert.notEqual(libraryRoomSig({ ...base, spin: { key: "1|a.mkv" } }), sig, "старт рулетки должен обновлять вкладку");
+  assert.notEqual(libraryRoomSig({ ...base, candidates: [{ key: "1|a.mkv" }, { key: "2|b.mkv" }] }), sig, "новый кандидат должен обновлять бейдж");
+  assert.notEqual(libraryRoomSig({ ...base, id: "654321" }), sig, "смена кода комнаты должна обновлять шапку");
+});
+
+test("Activity perf: порционный рендер, ленивые постеры, кеш SVG и пропуск лишних перерисовок на вкладках медиатеки", async t => {
+  class FakeClassList {
+    constructor(el) { this.el = el; }
+    _set() { return new Set((this.el.className || "").split(/\s+/).filter(Boolean)); }
+    add(...cls) { const s = this._set(); cls.forEach(c => s.add(c)); this.el.className = [...s].join(" "); }
+    remove(...cls) { const s = this._set(); cls.forEach(c => s.delete(c)); this.el.className = [...s].join(" "); }
+    contains(c) { return this._set().has(c); }
+  }
+
+  let svgInnerHtmlWrites = 0;
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.attrs = Object.create(null);
+      this.dataset = Object.create(null);
+      this.listeners = Object.create(null);
+      this.style = {};
+      this.className = "";
+      this.id = "";
+      this.value = "";
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.hidden = false;
+      this.classList = new FakeClassList(this);
+      this._text = "";
+      this._innerHTML = "";
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur) { if (cur === doc.body) return true; cur = cur.parentNode; }
+      return false;
+    }
+    get textContent() { return this._text; }
+    set textContent(v) { this._text = String(v == null ? "" : v); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) {
+      if (this.className === "ico") svgInnerHtmlWrites++;
+      this._innerHTML = String(v == null ? "" : v);
+    }
+    setAttribute(k, v) {
+      const val = String(v);
+      this.attrs[k] = val;
+      if (k === "id") this.id = val;
+      if (k === "class") this.className = val;
+      if (k === "value") this.value = val;
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[camel] = val;
+      }
+    }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+    click() {
+      for (const fn of (this.listeners.click || [])) fn({ target: this, currentTarget: this, preventDefault() {} });
+    }
+    appendChild(node) {
+      if (!node) return node;
+      if (node.tagName === "#FRAGMENT") {
+        for (const c of node.children.slice()) this.appendChild(c);
+        return node;
+      }
+      if (node.parentNode) node.remove();
+      node.parentNode = this;
+      this.children.push(node);
+      return node;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i >= 0) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const p = this.parentNode, i = p.children.indexOf(this);
+      this.parentNode = null;
+      if (node.parentNode) node.remove();
+      node.parentNode = p;
+      p.children[i] = node;
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      for (const n of nodes) if (n) this.appendChild(n);
+    }
+    cloneNode() {
+      const copy = new FakeElement(this.tagName);
+      copy.className = this.className;
+      copy.id = this.id;
+      copy._text = this._text;
+      copy._innerHTML = this._innerHTML; // прямое копирование, без вызова сеттера innerHTML
+      Object.assign(copy.attrs, this.attrs);
+      Object.assign(copy.dataset, this.dataset);
+      return copy;
+    }
+    focus() { doc.activeElement = this; }
+    setSelectionRange() {}
+    matches() { return false; }
+    _walk(pred, out = []) {
+      for (const c of this.children) {
+        if (pred(c)) out.push(c);
+        c._walk(pred, out);
+      }
+      return out;
+    }
+    querySelectorAll(sel) {
+      if (sel === ".tile") return this._walk(c => c.classList.contains("tile"));
+      if (sel === ".tiles") return this._walk(c => c.classList.contains("tiles"));
+      if (sel === ".tiles-sentinel") return this._walk(c => c.classList.contains("tiles-sentinel"));
+      if (sel === ".poster") return this._walk(c => c.classList.contains("poster"));
+      if (sel === ".tabs .tab.on") return this._walk(c => c.classList.contains("tab") && c.classList.contains("on"));
+      if (sel === ".sheet") return this._walk(c => c.classList.contains("sheet"));
+      if (sel === ".scrim") return this._walk(c => c.classList.contains("scrim"));
+      if (sel.startsWith('[data-section="')) {
+        const name = sel.slice(15, -2);
+        return this._walk(c => c.dataset.section === name);
+      }
+      return [];
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const appEl = new FakeElement("div");
+  appEl.id = "app";
+  const toastEl = new FakeElement("div");
+  toastEl.id = "toast";
+  const bootLineEl = new FakeElement("div");
+  bootLineEl.id = "boot-line";
+  const bodyEl = new FakeElement("body");
+  bodyEl.appendChild(appEl);
+  bodyEl.appendChild(toastEl);
+  appEl.appendChild(bootLineEl);
+
+  const doc = {
+    body: bodyEl,
+    activeElement: null,
+    createElement: tag => new FakeElement(tag),
+    createTextNode: text => { const el = new FakeElement("#TEXT"); el._text = String(text); return el; },
+    createDocumentFragment: () => new FakeElement("#FRAGMENT"),
+    getElementById: id => bodyEl._walk(c => c.id === id)[0] || null,
+    querySelector: sel => bodyEl.querySelector(sel),
+    addEventListener() {}
+  };
+
+  const observers = [];
+  class FakeIntersectionObserver {
+    constructor(cb, opts) {
+      this.cb = cb;
+      this.opts = opts;
+      this.targets = new Set();
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(el) { this.targets.add(el); }
+    unobserve(el) { this.targets.delete(el); }
+    disconnect() { this.targets.clear(); this.disconnected = true; }
+    trigger(el) { this.cb([{ target: el, isIntersecting: true }]); }
+  }
+
+  const timers = new Set();
+  const intervals = new Set();
+  t.after(() => {
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  });
+
+  const magnets = Array.from({ length: 85 }, (_, i) => ({
+    id: i + 1,
+    name: `Movie ${i + 1} (${2000 + (i % 25)}) 1080p`,
+    status: "Ready",
+    statusCode: 4,
+    size: 2_000_000_000,
+    downloaded: 2_000_000_000,
+    mine: i < 40,
+    favorite: false,
+    files: [{ name: `Movie.${i + 1}.mkv`, path: `Movie.${i + 1}.mkv`, size: 2_000_000_000 }]
+  }));
+
+  let posterApiCalls = 0;
+  let roomData = {
+    id: "123456",
+    host_id: "u_1",
+    host_name: "Host",
+    host_duration_ms: 3600000,
+    file: null,
+    state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
+    members: [],
+    watchers: [{ id: "u_1", name: "Host", avatar: null }],
+    candidates: [],
+    poll: null,
+    spin: null
+  };
+
+  let pushSse = null;
+  const fakeFetch = async (url, opts) => {
+    const u = String(url);
+    if (u.startsWith("activity/ru.json")) return { ok: true, status: 200, json: async () => ({}) };
+    if (u.startsWith("api/activity/config")) return { ok: true, status: 200, json: async () => ({ client_id: "123", enabled: true }) };
+    if (u.startsWith("api/auth/discord/activity")) {
+      return { ok: true, status: 200, json: async () => ({ token: "tok", user: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.startsWith("api/activity/room") && !u.includes("/events")) {
+      return { ok: true, status: 200, json: async () => ({ room: roomData, server_time: Date.now(), me: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.includes("/events")) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              read() {
+                return new Promise(resolve => {
+                  pushSse = obj => resolve({ done: false, value: new TextEncoder().encode(`data:${JSON.stringify(obj)}\n\n`) });
+                });
+              }
+            };
+          }
+        }
+      };
+    }
+    if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
+    if (u.startsWith("api/library")) return { ok: true, status: 200, json: async () => ({ magnets }) };
+    if (u.startsWith("api/poster/img/")) return { ok: true, status: 200, blob: async () => ({ size: 10 }) };
+    if (u.startsWith("api/poster?")) {
+      const n = ++posterApiCalls;
+      return { ok: true, status: 200, json: async () => ({ poster: `/api/poster/img/${n}.jpg`, rating: 7.5 }) };
+    }
+    if (u.startsWith("api/shelf")) {
+      const body = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, ids: body.ids }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+    Intl,
+    TextDecoder,
+    AbortController,
+    encodeURIComponent,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    IntersectionObserver: FakeIntersectionObserver,
+    fetch: fakeFetch,
+    document: doc,
+    requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
+    setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms) => { const id = setInterval(fn, Math.max(ms || 1000, 10000)); intervals.add(id); return id; },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    scrollTo() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.SM = { model, searchcore: {} };
+  sandbox.SMDiscord = {
+    inDiscord: true,
+    info: { channelId: "111", customId: "" },
+    start: async () => {},
+    authorize: async () => ({ code: "c" }),
+    authenticate: async () => {},
+    setActivity: async () => {},
+    subscribe: async () => {},
+    onClose() {}
+  };
+  sandbox.SMRecap = {
+    create: () => ({
+      refreshLabels() {},
+      addEntry: el => el,
+      settingsButton: () => new FakeElement("button"),
+      setSession() {}
+    }),
+    headers: () => ({})
+  };
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "activity.js" });
+
+  // Ждём завершения асинхронного boot() + loadLibrary()
+  for (let i = 0; i < 20 && !appEl.querySelector('[data-section="library"]'); i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const libTab = appEl.querySelector('[data-section="library"]');
+  assert.ok(libTab, "вкладка «Поиск» должна отрендериться после запуска");
+
+  // 1. Переключение на «Поиск»: рендерится первая порция (30 из 85), а не все 85 сразу
+  const posterObserver = observers[0];
+  libTab.click();
+  const assertCurrentPosters = () => {
+    assert.deepEqual(posterObserver.targets, new Set(appEl.querySelectorAll(".poster")));
+  };
+  assert.equal(appEl.querySelectorAll(".tile").length, 30, "при переключении на Поиск рендерится только первая порция (30 плиток)");
+  const sentinel = appEl.querySelector(".tiles-sentinel");
+  assert.ok(sentinel, "должен быть маркер догрузки .tiles-sentinel");
+  assertCurrentPosters();
+
+  // 2. Кеш SVG-иконок: на 30 плиток с 2-3 иконками каждая innerHTML не растёт линейно
+  const svgWritesAfter30 = svgInnerHtmlWrites;
+  const gridObserver = observers[observers.length - 1];
+  gridObserver.trigger(sentinel);
+  assert.equal(appEl.querySelectorAll(".tile").length, 60, "после прокрутки до маркера догружаются следующие 30 плиток");
+  assert.equal(svgInnerHtmlWrites, svgWritesAfter30, "повторный рендер плиток клонирует SVG-шаблоны без innerHTML");
+
+  gridObserver.trigger(sentinel);
+  assert.equal(appEl.querySelectorAll(".tile").length, 85, "последняя порция догружает оставшиеся плитки");
+  assert.equal(appEl.querySelector(".tiles-sentinel"), null, "маркер удаляется после полной загрузки списка");
+  assert.equal(gridObserver.disconnected, true, "наблюдатель отключается после полной загрузки");
+
+  // 3. Переключение на «Моя медиатека»: снова порция 30 из 40
+  const libraryPosters = [...posterObserver.targets];
+  appEl.querySelector('[data-section="mine"]').click();
+  const mineGridBefore = appEl.querySelector(".tiles");
+  assert.equal(appEl.querySelectorAll(".tile").length, 30, "в Моей медиатеке сначала рендерится 30 из 40 плиток");
+  assertCurrentPosters();
+  assert.ok(libraryPosters.every(el => !el.isConnected && !el._posterJob));
+  const mineObserver = observers[observers.length - 1];
+
+  // 4. Фоновое событие комнаты (state_changed / watch_activity) НЕ перестраивает сетку медиатеки
+  assert.ok(pushSse, "SSE поток должен быть открыт");
+  roomData = { ...roomData, state: { ...roomData.state, playing: true, pos: 42 } };
+  pushSse({ event: "state_changed", data: roomData });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(appEl.querySelector(".tiles"), mineGridBefore, "state_changed не должен перестраивать DOM-сетку на вкладке медиатеки");
+
+  pushSse({ event: "watch_activity", data: { current: null, candidates: [] } });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(appEl.querySelector(".tiles"), mineGridBefore, "watch_activity не должен перестраивать DOM-сетку на вкладке медиатеки");
+
+  // 5. Важное событие (смена ведущего) ОБЯЗАНО перерисовать вкладку
+  roomData = { ...roomData, host_id: "u_2" };
+  pushSse({ event: "state_changed", data: roomData });
+  await new Promise(r => setTimeout(r, 15));
+  assert.notEqual(appEl.querySelector(".tiles"), mineGridBefore, "смена ведущего должна перерисовывать плитки");
+  assert.equal(mineObserver.disconnected, true, "предыдущий IntersectionObserver сетки отключается при перерисовке");
+
+  // 6. Догрузка оставшихся 10 плиток в Моей медиатеке
+  const mineObserver2 = observers[observers.length - 1];
+  mineObserver2.trigger(appEl.querySelector(".tiles-sentinel"));
+  assert.equal(appEl.querySelectorAll(".tile").length, 40, "все 40 плиток Моей медиатеки догружаются по скроллу");
+
+  appEl.querySelector('[data-section="library"]').click();
+  const input = doc.getElementById("q");
+  const oldPosters = [...posterObserver.targets];
+  const oldSentinel = appEl.querySelector(".tiles-sentinel");
+  const oldObserver = observers.at(-1);
+  input.value = "Movie 85";
+  input.listeners.input[0]({ target: input });
+  await new Promise(r => setTimeout(r, 220));
+  assert.equal(doc.getElementById("q"), input, "поиск заменяет только результаты");
+  assert.equal(appEl.querySelectorAll(".tile").length, 1);
+  assert.equal(oldObserver.disconnected, true);
+  oldObserver.trigger(oldSentinel);
+  assertCurrentPosters();
+  assert.ok(oldPosters.every(el => !el.isConnected && !el._posterJob));
+});
+
+test("Activity: «Мои загрузки» — разбор состояний, имён, сводки и прав действий", () => {
+  assert.equal(usableDownloadName("Magnet 42"), "");
+  assert.equal(usableDownloadName("без названия"), "");
+  assert.equal(usableDownloadName("a".repeat(40)), "");
+  assert.equal(usableDownloadName("  Dune.2021.1080p.WEB-DL.mkv  "), "Dune.2021.1080p.WEB-DL.mkv");
+
+  assert.equal(downloadStateOf({ statusCode: 0 }), "queued");
+  assert.equal(downloadStateOf({ statusCode: 1, seeders: 0, downloadSpeed: 0 }), "searching");
+  assert.equal(downloadStateOf({ statusCode: 1, seeders: null, downloadSpeed: null }), "active");
+  assert.equal(downloadStateOf({ statusCode: 1, seeders: 5, downloadSpeed: 1024 }), "active");
+  assert.equal(downloadStateOf({ statusCode: 2 }), "finishing");
+  assert.equal(downloadStateOf({ statusCode: 3 }), "finishing");
+  assert.equal(downloadStateOf({ statusCode: 15 }), "noSeeds");
+  assert.equal(downloadStateOf({ statusCode: 7 }), "failed");
+
+  const activeRow = buildDownloadRow({
+    id: 101,
+    name: "Dune.2021.1080p.WEB-DL.mkv",
+    statusCode: 1,
+    size: 4 * 1024 * 1024 * 1024,
+    downloaded: 1024 * 1024 * 1024,
+    downloadSpeed: 10 * 1024 * 1024,
+    seeders: 12,
+    canManage: true
+  }, { parseRelease: searchcore.parse });
+  assert.equal(activeRow.state, "active");
+  assert.equal(activeRow.percent, 25);
+  assert.equal(activeRow.subtitle, "2021 · 1080p · WEB-DL");
+  assert.equal(activeRow.failed, false);
+  assert.equal(activeRow.canRetry, false);
+  assert.equal(activeRow.canCancel, true);
+  assert.match(activeRow.detail, /\/с · ≈ \d+ мин$/);
+
+  const noSeedsRow = buildDownloadRow({
+    id: 102,
+    name: "Magnet 102",
+    submittedName: "Matrix.1999.BDRip.mkv",
+    statusCode: 15,
+    size: 2 * 1024 * 1024 * 1024,
+    downloaded: 512 * 1024 * 1024,
+    canManage: true
+  }, { parseRelease: searchcore.parse });
+  assert.equal(noSeedsRow.state, "noSeeds");
+  assert.equal(noSeedsRow.name, "Matrix.1999.BDRip.mkv");
+  assert.equal(noSeedsRow.failed, true);
+  assert.equal(noSeedsRow.canRetry, true);
+  assert.equal(noSeedsRow.hasPartial, true);
+  assert.match(noSeedsRow.detail, /Передача остановилась/);
+
+  const nonRetryable = buildDownloadRow({ id: 103, name: "Broken.mkv", statusCode: 8, canManage: true });
+  assert.equal(nonRetryable.canRetry, false);
+  const notOwner = buildDownloadRow({ id: 104, name: "Other.mkv", statusCode: 15, canManage: false });
+  assert.equal(notOwner.canRetry, false);
+  assert.equal(notOwner.canCancel, true);
+  const legacyRow = buildDownloadRow({ id: 105, name: "Old.mkv", statusCode: 15, canManage: true }, { legacy: true });
+  assert.equal(legacyRow.canRetry, false);
+  assert.equal(legacyRow.canCancel, false);
+
+  assert.equal(downloadsSummary([activeRow, noSeedsRow, nonRetryable]), "1 в загрузке · 1 без сидов · 1 с ошибкой");
+});
+
+test("Activity: вкладка «Мои загрузки» отображает очередь, повторяет, отменяет и ищет другую раздачу", async t => {
+  const timers = new Set();
+  const intervals = new Set();
+  let appRenders = 0;
+  t.after(() => {
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  });
+
+  function makeEl(tag) {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      children: [],
+      attributes: new Map(),
+      listeners: new Map(),
+      style: { setProperty() {} },
+      className: "",
+      dataset: {},
+      textContent: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      open: false,
+      isConnected: true,
+      classList: {
+        add(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          el.className = [...set].join(" ");
+        },
+        remove(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          el.className = [...set].join(" ");
+        },
+        contains(c) { return (el.className || "").split(/\s+/).includes(c); }
+      },
+      setAttribute(k, v) {
+        el.attributes.set(k, String(v));
+        if (k === "id") el.id = String(v);
+        if (k === "disabled") el.disabled = true;
+        if (k.startsWith("data-")) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      },
+      getAttribute(k) { return el.attributes.has(k) ? el.attributes.get(k) : null; },
+      removeAttribute(k) { el.attributes.delete(k); },
+      addEventListener(ev, fn) {
+        if (!el.listeners.has(ev)) el.listeners.set(ev, []);
+        el.listeners.get(ev).push(fn);
+      },
+      appendChild(child) {
+        if (!child) return child;
+        if (typeof child === "object") child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      replaceChildren(...nodes) {
+        if (el.id === "app") appRenders++;
+        el.children = [];
+        for (const n of nodes) el.appendChild(n);
+      },
+      remove() {
+        if (!el.parentNode) return;
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      },
+      showModal() { el.open = true; },
+      close() {
+        el.open = false;
+        for (const fn of el.listeners.get("close") || []) fn({ target: el, currentTarget: el });
+      },
+      click() {
+        if (el.disabled) return;
+        for (const fn of el.listeners.get("click") || []) fn({ target: el, currentTarget: el, preventDefault() {} });
+      },
+      cloneNode() {
+        const c = makeEl(el.tagName);
+        c.className = el.className;
+        return c;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = node => {
+          for (const ch of node.children || []) {
+            if (!ch || typeof ch !== "object") continue;
+            let match = false;
+            if (sel.startsWith(".")) match = ch.classList.contains(sel.slice(1));
+            else if (sel.startsWith("[data-section=")) match = ch.getAttribute("data-section") === sel.slice(14, -1).replace(/^"|"$/g, "");
+            else match = ch.tagName.toLowerCase() === sel.toLowerCase();
+            if (match) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      fullText() {
+        let out = el.textContent || "";
+        for (const ch of el.children) {
+          if (typeof ch === "string") out += ch;
+          else if (ch && typeof ch.fullText === "function") out += " " + ch.fullText();
+        }
+        return out.trim();
+      }
+    };
+    return el;
+  }
+
+  const appEl = makeEl("div");
+  appEl.id = "app";
+  const toastEl = makeEl("div");
+  toastEl.id = "toast";
+  const bodyEl = makeEl("body");
+  bodyEl.appendChild(appEl);
+  bodyEl.appendChild(toastEl);
+
+  const doc = {
+    body: bodyEl,
+    hidden: false,
+    activeElement: null,
+    createElement: tag => makeEl(tag),
+    createTextNode: text => String(text),
+    createDocumentFragment: () => makeEl("#frag"),
+    getElementById: id => (id === "app" ? appEl : id === "toast" ? toastEl : null),
+    querySelector: sel => bodyEl.querySelector(sel),
+    querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+    addEventListener() {}
+  };
+
+  let downloadsData = [
+    {
+      id: 201,
+      name: "Interstellar.2014.1080p.WEB-DL.mkv",
+      statusCode: 1,
+      status: "Downloading",
+      size: 4 * 1024 * 1024 * 1024,
+      downloaded: 2 * 1024 * 1024 * 1024,
+      downloadSpeed: 8 * 1024 * 1024,
+      seeders: 10,
+      canManage: true
+    },
+    {
+      id: 202,
+      name: "Matrix.1999.1080p.BDRip.mkv",
+      statusCode: 15,
+      status: "No peers",
+      size: 2 * 1024 * 1024 * 1024,
+      downloaded: 0,
+      downloadSpeed: 0,
+      seeders: 0,
+      canManage: true
+    }
+  ];
+  const calls = [];
+  let releaseDownloads;
+  const initialDownloads = new Promise(resolve => { releaseDownloads = resolve; });
+  let firstPoll = true;
+  let activePoll;
+  let refreshLibrary;
+  let legacy = false;
+  let holdNextPoll = false;
+  let releaseStalePoll;
+  const collection = {
+    id: 303, name: "Dune Collection", statusCode: 4, files: [
+      {
+        name: "Dune.1984.mkv", path: "Dune.1984.mkv", size: 2_000_000_000,
+        meta: { title: "Дюна", source: "ai", posterQueries: ["Dune (1984)", "Дюна (1984)"] }
+      },
+      { name: "Dune.2021.mkv", path: "Dune.2021.mkv", size: 2_000_000_000 }
+    ]
+  };
+  let magnets = [collection];
+  const roomData = {
+    id: "654321",
+    channel: true,
+    host_id: "u_1",
+    host_name: "Host",
+    file: { key: "303|Dune.1984.mkv", name: "Dune" },
+    state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
+    members: [],
+    watchers: [{ id: "u_1", name: "Host", avatar: null }],
+    candidates: [],
+    poll: null,
+    spin: null
+  };
+
+  const fakeFetch = async (url, opts = {}) => {
+    const u = String(url);
+    calls.push({ method: opts.method || "GET", url: u });
+    if (u.startsWith("activity/ru.json")) return { ok: true, status: 200, json: async () => ({}) };
+    if (u.startsWith("api/activity/config")) return { ok: true, status: 200, json: async () => ({ client_id: "123", enabled: true }) };
+    if (u.startsWith("api/auth/discord/activity")) return { ok: true, status: 200, json: async () => ({ token: "tok", user: { id: "u_1", name: "Host" } }) };
+    if (u.startsWith("api/activity/room") && !u.includes("/events")) {
+      return { ok: true, status: 200, json: async () => ({ room: roomData, server_time: Date.now(), me: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.includes("/events")) {
+      return { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } };
+    }
+    if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
+    if (u === "api/library") return { ok: true, status: 200, json: async () => ({ magnets }) };
+    if (u === "api/downloads") {
+      if (legacy) return { ok: false, status: 404, json: async () => ({}) };
+      if (firstPoll) {
+        firstPoll = false;
+        await initialDownloads;
+      }
+      const snapshot = downloadsData.slice();
+      if (holdNextPoll) {
+        holdNextPoll = false;
+        await new Promise(resolve => { releaseStalePoll = resolve; });
+      }
+      return { ok: true, status: 200, json: async () => ({ downloads: snapshot }) };
+    }
+    if (u === "api/downloads/202/retry") return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
+    if (u === "api/downloads/202/cancel") {
+      downloadsData = downloadsData.filter(d => d.id !== 202);
+      return { ok: true, status: 200, json: async () => ({ ok: true, id: 202 }) };
+    }
+    if (u.startsWith("api/search?")) return { ok: true, status: 200, json: async () => ({
+      results: [{ id: "replacement", title: "Matrix.1999.1080p.BDRip.mkv", provider: "Tracker", seeders: 20 }]
+    }) };
+    if (u === "api/search/add") {
+      downloadsData = downloadsData.map(d => d.id === 202 ? { ...d, statusCode: 1, seeders: 20 } : d);
+      return { ok: true, status: 200, json: async () => ({ id: 202, ready: false }) };
+    }
+    if (u.includes("/rutracker/search") || u.includes("/kinozal/search")) return { ok: true, status: 200, json: async () => ({ ok: false, error: "no pc" }) };
+    if (u.startsWith("api/poster?")) {
+      const q = new URL(u, "http://localhost").searchParams.get("q");
+      const data = q === "Дюна (1984)" ? { poster: "/api/poster/img/w500/dune.jpg", year: "1984" } : { poster: null };
+      return { ok: true, status: 200, json: async () => data };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Array, Object, Map, Set, RegExp, Error, Promise, Intl, TextDecoder, AbortController, encodeURIComponent,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: fakeFetch,
+    document: doc,
+    requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
+    setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms) => {
+      if (ms === 5000 && fn.name === "refresh") activePoll = fn;
+      if (ms === 5 * 60 * 1000) refreshLibrary = fn;
+      const id = setInterval(fn, Math.max(ms || 1000, 60000));
+      intervals.add(id);
+      return id;
+    },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    scrollTo() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.SM = { model, searchcore };
+  sandbox.SMDiscord = {
+    inDiscord: true,
+    info: { channelId: "111", customId: "" },
+    start: async () => {},
+    authorize: async () => ({ code: "c" }),
+    authenticate: async () => {},
+    setActivity: async () => {},
+    subscribe: async () => {},
+    onClose() {}
+  };
+  sandbox.SMRecap = {
+    create: () => ({
+      refreshLabels() {},
+      addEntry: el => el,
+      settingsButton: () => makeEl("button"),
+      setSession() {}
+    }),
+    headers: () => ({})
+  };
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "activity.js" });
+
+  for (let i = 0; i < 30 && !calls.some(c => c.url === "api/downloads"); i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const dlTab = appEl.querySelector('[data-section="downloads"]');
+  assert.ok(dlTab, "вкладка «Мои загрузки» должна быть в навигации");
+  const partLookups = calls.map(c => new URL(c.url, "http://localhost"))
+    .filter(url => url.pathname === "/api/poster" && url.searchParams.get("part") === "1");
+  assert.deepEqual(partLookups.map(url => [url.searchParams.get("q"), url.searchParams.get("magnetId")]), [
+    ["Dune (1984)", null], ["Дюна (1984)", null]
+  ]);
+
+  dlTab.click();
+  assert.equal(typeof activePoll, "function");
+  activePoll();
+  activePoll();
+  assert.equal(calls.filter(c => c.url === "api/downloads").length, 1);
+  releaseDownloads();
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.filter(c => c.url === "api/downloads").length, 1, "медленный ответ применяется без повторного запроса");
+  assert.equal(appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge")?.textContent, "2");
+  assert.equal(appEl.querySelector(".dl-summary")?.textContent, "1 в загрузке · 1 без сидов");
+  const cards = appEl.querySelectorAll(".dl-card");
+  assert.equal(cards.length, 2, "должны отображаться обе карточки загрузок");
+  assert.equal(cards[0].classList.contains("problem"), true, "карточка с большим id (202, без сидов) идёт первой и помечена как проблемная");
+
+  const retryBtn = cards[0].querySelectorAll("button").find(b => b.fullText().includes("Повторить поиск"));
+  assert.ok(retryBtn, "у раздачи без сидов должна быть кнопка «Повторить поиск»");
+  retryBtn.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(calls.some(c => c.method === "POST" && c.url === "api/downloads/202/retry"), "кнопка «Повторить поиск» отправляет POST /api/downloads/202/retry");
+
+  const altBtn = appEl.querySelectorAll(".dl-card")[0].querySelectorAll("button").find(b => b.fullText().includes("Найти другую раздачу"));
+  assert.ok(altBtn, "у проблемной раздачи должна быть кнопка «Найти другую раздачу»");
+  altBtn.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(calls.some(c => c.url.startsWith("api/search?q=")), "«Найти другую раздачу» запускает поиск на трекерах");
+
+  holdNextPoll = true;
+  activePoll();
+  assert.equal(typeof releaseStalePoll, "function");
+  const addButton = appEl.querySelector(".hit").querySelectorAll("button")
+    .find(b => b.fullText().includes("Предложить"));
+  assert.ok(addButton);
+  addButton.click();
+  await new Promise(r => setImmediate(r));
+  assert.ok(calls.some(c => c.method === "POST" && c.url === "api/search/add"));
+  appEl.querySelector('[data-section="downloads"]').click();
+  assert.equal(appEl.querySelectorAll(".dl-card")[0].classList.contains("problem"), false);
+  const oldPollCount = calls.filter(c => c.url === "api/downloads").length;
+  holdNextPoll = true;
+  releaseStalePoll();
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.filter(c => c.url === "api/downloads").length, oldPollCount + 1);
+  assert.equal(appEl.querySelectorAll(".dl-card")[0].classList.contains("problem"), false);
+  releaseStalePoll();
+  await new Promise(r => setImmediate(r));
+  const cancelBtn = appEl.querySelectorAll(".dl-card")[0].querySelectorAll("button").find(b => b.fullText() === "Отменить");
+  assert.ok(cancelBtn);
+  cancelBtn.click();
+  const dialog = bodyEl.querySelector(".dl-confirm-dialog");
+  assert.ok(dialog && dialog.open, "кнопка «Отменить» открывает диалог подтверждения");
+  const confirmBtn = dialog.querySelectorAll("button").find(b => b.fullText() === "Отменить загрузку");
+  assert.ok(confirmBtn);
+  const libraryGets = () => calls.filter(c => c.method === "GET" && c.url === "api/library").length;
+  const beforeCancel = libraryGets();
+  confirmBtn.click();
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(calls.some(c => c.method === "POST" && c.url === "api/downloads/202/cancel"), "подтверждение отправляет POST /api/downloads/202/cancel");
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 1, "отменённая загрузка исчезает из списка");
+  assert.equal(appEl.querySelector('[data-section="downloads"]')?.querySelector(".badge")?.textContent, "1", "счётчик на вкладке уменьшается до 1");
+  assert.equal(libraryGets(), beforeCancel, "отмена загрузки не запрашивает медиатеку");
+
+  const beforeCompletion = libraryGets();
+  magnets = [...magnets, {
+    id: 201, name: "Interstellar.2014.mkv", statusCode: 4,
+    files: [{ path: "Interstellar.2014.mkv", size: 4_000_000_000 }]
+  }];
+  refreshLibrary();
+  await new Promise(r => setImmediate(r));
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 0, "готовая раздача исчезает из очереди");
+  assert.equal(libraryGets(), beforeCompletion + 1, "обновление медиатеки уже нашло готовую раздачу");
+
+  legacy = true;
+  magnets = [...magnets, { id: 204, name: "Legacy.mkv", statusCode: 1, mine: true, files: [] }];
+  activePoll();
+  await new Promise(r => setImmediate(r));
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 1);
+  appEl.querySelector('[data-section="now"]').click();
+  const beforeLegacyTab = appRenders;
+  appEl.querySelector('[data-section="downloads"]').click();
+  assert.equal(appRenders, beforeLegacyTab + 1, "legacy-очередь отображается за одну перестройку #app");
+  assert.equal(appEl.querySelectorAll(".dl-card").length, 1);
+});
+
+async function setupActivityLibrary(t) {
+  const timers = new Set();
+  const intervals = new Set();
+  let appRenders = 0;
+  t.after(() => {
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  });
+
+  function makeEl(tag) {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      children: [],
+      parentNode: null,
+      attributes: new Map(),
+      listeners: new Map(),
+      style: { setProperty() {} },
+      className: "",
+      id: "",
+      dataset: {},
+      textContent: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      isConnected: true,
+      classList: {
+        add(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          el.className = [...set].join(" ");
+        },
+        remove(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          el.className = [...set].join(" ");
+        },
+        contains(c) { return (el.className || "").split(/\s+/).includes(c); }
+      },
+      setAttribute(k, v) {
+        el.attributes.set(k, String(v));
+        if (k === "id") el.id = String(v);
+        if (k === "class") el.className = String(v);
+        if (k === "value") el.value = String(v);
+        if (k.startsWith("data-")) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      },
+      getAttribute(k) { return el.attributes.has(k) ? el.attributes.get(k) : null; },
+      removeAttribute(k) { el.attributes.delete(k); },
+      addEventListener(ev, fn) {
+        if (!el.listeners.has(ev)) el.listeners.set(ev, []);
+        el.listeners.get(ev).push(fn);
+      },
+      appendChild(child) {
+        if (!child) return child;
+        if (typeof child === "object") {
+          if (child.parentNode) child.remove();
+          child.parentNode = el;
+        }
+        el.children.push(child);
+        return child;
+      },
+      replaceWith(node) {
+        if (!el.parentNode) return;
+        const p = el.parentNode, i = p.children.indexOf(el);
+        el.parentNode = null;
+        if (node.parentNode) node.remove();
+        node.parentNode = p;
+        p.children[i] = node;
+      },
+      replaceChildren(...nodes) {
+        if (el.id === "app") appRenders++;
+        for (const c of el.children) if (typeof c === "object") c.parentNode = null;
+        el.children = [];
+        for (const n of nodes) if (n) el.appendChild(n);
+      },
+      remove() {
+        if (!el.parentNode) return;
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      },
+      focus() { doc.activeElement = el; },
+      setSelectionRange() {},
+      matches() { return false; },
+      click() {
+        if (el.disabled) return;
+        for (const fn of el.listeners.get("click") || []) fn({ target: el, currentTarget: el, preventDefault() {} });
+      },
+      cloneNode() {
+        const c = makeEl(el.tagName);
+        c.className = el.className;
+        return c;
+      },
+      _walk(pred, out = []) {
+        for (const ch of el.children) {
+          if (!ch || typeof ch !== "object") continue;
+          if (pred(ch)) out.push(ch);
+          ch._walk(pred, out);
+        }
+        return out;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        if (sel.startsWith(".")) return el._walk(c => c.classList.contains(sel.slice(1)));
+        if (sel.startsWith("[data-section=")) {
+          const val = sel.slice(14, -1).replace(/^"|"$/g, "");
+          return el._walk(c => c.getAttribute("data-section") === val);
+        }
+        return el._walk(c => c.tagName.toLowerCase() === sel.toLowerCase());
+      },
+      fullText() {
+        let out = el.textContent || "";
+        for (const ch of el.children) {
+          if (typeof ch === "string") out += ch;
+          else if (ch && typeof ch.fullText === "function") out += " " + ch.fullText();
+        }
+        return out.trim();
+      }
+    };
+    return el;
+  }
+
+  const appEl = makeEl("div");
+  appEl.id = "app";
+  const toastEl = makeEl("div");
+  toastEl.id = "toast";
+  const bodyEl = makeEl("body");
+  bodyEl.appendChild(appEl);
+  bodyEl.appendChild(toastEl);
+
+  const doc = {
+    body: bodyEl,
+    hidden: false,
+    activeElement: null,
+    createElement: tag => makeEl(tag),
+    createTextNode: text => String(text),
+    createDocumentFragment: () => makeEl("#frag"),
+    getElementById: id => bodyEl._walk(c => c.id === id)[0] || null,
+    querySelector: sel => bodyEl.querySelector(sel),
+    querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+    addEventListener() {}
+  };
+
+  let magnets = [
+    { id: 1, name: "Alpha.2020.1080p.mkv", statusCode: 4, files: [{ path: "Alpha.2020.mkv", size: 2_000_000_000 }] }
+  ];
+  let roomData = {
+    id: "777888",
+    host_id: "u_1",
+    host_name: "Host",
+    host_duration_ms: 3600000,
+    file: null,
+    state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
+    members: [],
+    watchers: [{ id: "u_1", name: "Host", avatar: null }],
+    candidates: [],
+    poll: null,
+    spin: null
+  };
+  let libraryCalls = 0;
+  let activeLibrary = 0;
+  let maxConcurrentLibrary = 0;
+  let holdLibrary = null;
+  let libraryError = false;
+  let serverRev = 5;
+  let pushSse = null;
+  let endSse = null;
+
+  const fakeFetch = async url => {
+    const u = String(url);
+    if (u.startsWith("activity/ru.json")) return { ok: true, status: 200, json: async () => ({}) };
+    if (u.startsWith("api/activity/config")) return { ok: true, status: 200, json: async () => ({ client_id: "123", enabled: true }) };
+    if (u.startsWith("api/auth/discord/activity")) return { ok: true, status: 200, json: async () => ({ token: "tok", user: { id: "u_1", name: "Host" } }) };
+    if (u.startsWith("api/activity/room") && !u.includes("/events")) {
+      return { ok: true, status: 200, json: async () => ({ room: roomData, server_time: Date.now(), library_rev: serverRev, me: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.includes("/events")) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              read() {
+                return new Promise(resolve => {
+                  endSse = () => resolve({ done: true });
+                  pushSse = (...events) => resolve({
+                    done: false,
+                    value: new TextEncoder().encode(events.map(obj => `data:${JSON.stringify(obj)}\n\n`).join(""))
+                  });
+                });
+              }
+            };
+          }
+        }
+      };
+    }
+    if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
+    if (u === "api/library") {
+      libraryCalls++;
+      activeLibrary++;
+      maxConcurrentLibrary = Math.max(maxConcurrentLibrary, activeLibrary);
+      if (holdLibrary) await holdLibrary();
+      activeLibrary--;
+      if (libraryError) return { ok: false, status: 502, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ magnets }) };
+    }
+    if (u.startsWith("api/downloads")) return { ok: true, status: 200, json: async () => ({ downloads: [] }) };
+    if (u.startsWith("api/poster?")) return { ok: true, status: 200, json: async () => ({ poster: null }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Array, Object, Map, Set, RegExp, Error, Promise, Intl, TextDecoder, AbortController, encodeURIComponent,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: fakeFetch,
+    document: doc,
+    requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
+    setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, Math.max(ms || 1000, 60000));
+      intervals.add(id);
+      return id;
+    },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    scrollTo() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.SM = { model, searchcore };
+  sandbox.SMDiscord = {
+    inDiscord: true,
+    info: { channelId: "111", customId: "" },
+    start: async () => {},
+    authorize: async () => ({ code: "c" }),
+    authenticate: async () => {},
+    setActivity: async () => {},
+    subscribe: async () => {},
+    onClose() {}
+  };
+  sandbox.SMRecap = {
+    create: () => ({
+      refreshLabels() {},
+      addEntry: el => el,
+      settingsButton: () => makeEl("button"),
+      setSession() {}
+    }),
+    headers: () => ({})
+  };
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "activity.js" });
+
+  for (let i = 0; i < 30 && !pushSse; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(pushSse, "SSE поток должен открыться");
+  assert.equal(libraryCalls, 1, "первая загрузка медиатеки при запуске");
+
+  return {
+    appEl, doc, roomData,
+    pushSse: (...events) => pushSse(...events),
+    endSse: () => endSse(),
+    get appRenders() { return appRenders; },
+    get libraryCalls() { return libraryCalls; },
+    get maxConcurrentLibrary() { return maxConcurrentLibrary; },
+    get magnets() { return magnets; },
+    set magnets(next) { magnets = next; },
+    set holdLibrary(hold) { holdLibrary = hold; },
+    set serverRev(rev) { serverRev = rev; },
+    set libraryError(failed) { libraryError = failed; }
+  };
+}
+
+test("Activity: автообновление медиатеки через library_rev (склейка, переподключение, polling, фокус поиска, S.sheet)", async t => {
+  const activity = await setupActivityLibrary(t);
+  const { appEl, doc, roomData, pushSse } = activity;
+
+  // 1. Первый init с ревизией ответа открытия комнаты не повторяет GET /api/library
+  pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 5 });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(activity.libraryCalls, 1, "первый init не должен вызывать повторный GET /api/library");
+
+  // 2. Повторный init с той же library_rev не вызывает лишний GET /api/library
+  pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 5 });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(activity.libraryCalls, 1, "повторный init с той же ревизией не дёргает /api/library");
+
+  // 3. Переподключение (init) с новой library_rev догоняет пропущенные изменения
+  activity.magnets = [
+    ...activity.magnets,
+    { id: 2, name: "Beta.2021.1080p.mkv", statusCode: 4, files: [{ path: "Beta.2021.mkv", size: 2_000_000_000 }] }
+  ];
+  pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 7 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(activity.libraryCalls, 2, "init с новой ревизией должен обновить медиатеку");
+
+  // 4. Серия быстрых library_changed склеивается: без параллельных запросов, ровно 1 повтор после завершения текущего
+  let releaseFirst;
+  activity.holdLibrary = () => new Promise(resolve => { releaseFirst = () => { activity.holdLibrary = null; resolve(); }; });
+  pushSse({ event: "library_changed", rev: 8 });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(activity.libraryCalls, 3);
+  pushSse({ event: "library_changed", rev: 9 }, { event: "library_changed", rev: 10 });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(activity.libraryCalls, 3, "параллельные GET /api/library не должны запускаться");
+  assert.equal(activity.maxConcurrentLibrary, 1);
+  activity.magnets = [
+    ...activity.magnets,
+    { id: 3, name: "Gamma.2022.1080p.mkv", statusCode: 4, files: [{ path: "Gamma.2022.mkv", size: 2_000_000_000 }] }
+  ];
+  releaseFirst();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(activity.libraryCalls, 4, "после завершения текущего должен выполниться ровно один повторный запрос");
+  assert.equal(activity.maxConcurrentLibrary, 1);
+
+  // 5. На вкладке Поиск обновление не сбрасывает DOM-элемент #q и фокус
+  appEl.querySelector('[data-section="library"]').click();
+  const qInput = doc.getElementById("q");
+  assert.ok(qInput);
+  qInput.focus();
+  assert.equal(appEl.querySelectorAll(".tile").length, 3);
+  activity.magnets = [
+    ...activity.magnets,
+    { id: 4, name: "Delta.2023.1080p.mkv", statusCode: 4, files: [{ path: "Delta.2023.mkv", size: 2_000_000_000 }] }
+  ];
+  pushSse({ event: "library_changed", rev: 11 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(doc.getElementById("q"), qInput, "инпут поиска не должен пересоздаваться");
+  assert.equal(doc.activeElement, qInput, "фокус на поиске должен сохраняться");
+  assert.equal(appEl.querySelectorAll(".tile").length, 4, "сетка обновилась новым фильмом");
+
+  // 6. На вкладке «Мои загрузки» refreshLibraryQueued не вызывает лишний render()
+  appEl.querySelector('[data-section="downloads"]').click();
+  await new Promise(r => setTimeout(r, 20)); // дать завершиться первичному api/downloads
+  const rendersBeforeDlRefresh = activity.appRenders;
+  pushSse({ event: "library_changed", rev: 12 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(activity.libraryCalls, 6);
+  assert.equal(activity.appRenders, rendersBeforeDlRefresh, "на вкладке Загрузки лишний render() не вызывается");
+
+  // 7. Открытая карточка фильма (S.sheet) обновляется при изменении и закрывается при удалении / очистке библиотеки
+  appEl.querySelector('[data-section="library"]').click();
+  const firstTileOpen = appEl.querySelector(".tile-open");
+  assert.ok(firstTileOpen);
+  firstTileOpen.click();
+  await new Promise(r => setTimeout(r, 25));
+  assert.ok(appEl.querySelector(".sheet"), "карточка фильма должна открыться");
+  activity.magnets = [
+    { ...activity.magnets[0], aiTitle: { status: "accepted", base: "Alpha Updated", year: 2020 } },
+    ...activity.magnets.slice(1)
+  ];
+  pushSse({ event: "library_changed", rev: 13 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.ok(appEl.querySelector(".sheet"), "обновлённая раздача оставляет S.sheet открытой");
+  assert.match(appEl.querySelector(".sheet").fullText(), /Alpha Updated/, "S.sheet подхватывает обновлённый объект из S.byId");
+
+  activity.magnets = [];
+  pushSse({ event: "library_changed", rev: 14 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(appEl.querySelector(".sheet"), null, "удалённая раздача должна закрыть S.sheet");
+  assert.equal(appEl.querySelectorAll(".tile").length, 0, "пустой список отображается без ошибок");
+
+  // 8. Polling fallback: рост library_rev в GET /api/activity/rooms/:id запускает обновление медиатеки
+  activity.serverRev = 20;
+  activity.magnets = [
+    { id: 10, name: "Restored.2024.1080p.mkv", statusCode: 4, files: [{ path: "Restored.2024.mkv", size: 2_000_000_000 }] }
+  ];
+  const callsBeforePoll = activity.libraryCalls;
+  pushSse({ event: "member_joined", data: {} });
+  await new Promise(r => setTimeout(r, 360));
+  assert.equal(activity.libraryCalls, callsBeforePoll + 1, "новая library_rev из GET /api/activity/rooms/:id должна обновить медиатеку");
+  assert.equal(appEl.querySelectorAll(".tile").length, 1, "восстановленный фильм появился в каталоге");
+});
+
+test("Activity: первый SSE init обновляет снимок, если медиатека изменилась после загрузки", async t => {
+  const activity = await setupActivityLibrary(t);
+  activity.appEl.querySelector('[data-section="library"]').click();
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 1);
+
+  activity.serverRev = 6;
+  activity.magnets = [
+    ...activity.magnets,
+    { id: 2, name: "Beta.2021.1080p.mkv", statusCode: 4, files: [{ path: "Beta.2021.mkv", size: 2_000_000_000 }] }
+  ];
+  activity.pushSse({ event: "init", room: activity.roomData, library_rev: 6 });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(activity.libraryCalls, 2);
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 2);
+});
+
+test("Activity: опрос комнаты повторяет загрузку той же ревизии после HTTP 502", async t => {
+  const activity = await setupActivityLibrary(t);
+  activity.appEl.querySelector('[data-section="library"]').click();
+  activity.pushSse({ event: "init", room: activity.roomData, library_rev: 5 });
+  await new Promise(resolve => setImmediate(resolve));
+
+  activity.serverRev = 6;
+  activity.libraryError = true;
+  activity.magnets = [];
+  activity.pushSse({ event: "library_changed", rev: 6 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(activity.libraryCalls, 2);
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 1);
+
+  activity.libraryError = false;
+  activity.endSse();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(activity.libraryCalls, 3);
+  assert.equal(activity.appEl.querySelectorAll(".tile").length, 0);
 });

@@ -15,6 +15,7 @@ class WatchListModel : public QObject {
     Q_PROPERTY(QVariantList years READ years NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool discordAccount READ discordAccount NOTIFY changed)
+    Q_PROPERTY(QString userId READ userId NOTIFY changed)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 
@@ -25,11 +26,12 @@ public:
     QVariantList years() const { return m_years; }
     bool busy() const { return m_busy; }
     bool discordAccount() const { return m_user && m_user->isDiscordAccount(); }
+    QString userId() const { return m_user ? m_user->id : QString(); }
     bool hasMore() const { return m_hasMore; }
     QString error() const { return m_error; }
 
     virtual void applySession(const core::SessionInfo &session);
-    Q_INVOKABLE void load(const QString &option, const QString &query, int year = 0);
+    Q_INVOKABLE void load(const QString &option, const QString &query, int year = 0, const QString &kind = {});
     Q_INVOKABLE void more();
     Q_INVOKABLE void refresh();
 
@@ -48,7 +50,7 @@ protected:
 private:
     void requestPage(bool append, int minimum = 0);
     void fetchPage(quint64 generation, int offset, int minimum, QVariantList entries);
-    QString m_route, m_optionName, m_value, m_query, m_error;
+    QString m_route, m_optionName, m_value, m_query, m_kind, m_error;
     QVariantList m_items, m_years;
     quint64 m_request = 0;
     int m_offset = 0, m_pageSize = 0;

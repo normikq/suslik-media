@@ -8,9 +8,10 @@ const config = require("../config");
 const { apiLimiter } = require("../middleware/rate-limit");
 const { requireLogin, deviceId } = require("../middleware/auth");
 const { adAuth, adUploadMagnet, adUploadTorrent, flattenMagnetFiles } = require("../services/alldebrid");
-const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, ownedBy, submittedDownloadName } = require("../services/downloads");
+const { reserveDownloadSlot, releaseTrackedDownload, canRemove, isLibraryAdmin, isOwner, hasOwner, ownedBy, submittedDownloadName, handOffDownload } = require("../services/downloads");
+const { ownerOf, shelfOf, setOnShelf } = require("../services/shelf");
 const { deleteMagnet } = require("../services/cleanup");
-const { getLibrary, libraryChanged, getMagnetStatuses } = require("../services/library");
+const { getLibrary, libraryChanged, noteMagnetReady, getMagnetStatuses } = require("../services/library");
 
 const router = express.Router();
 const downloadOperations = new Set();
@@ -20,20 +21,24 @@ const metric = value => value == null || !Number.isSafeInteger(Number(value)) ||
 
 router.get("/api/downloads", requireLogin, apiLimiter, async (req, res) => {
   res.set("Cache-Control", "private, no-store");
-  const ids = new Set(ownedBy(deviceId(req, null)));
-  if (!ids.size) return res.json({ downloads: [] });
+  const dev = deviceId(req, null);
+  if (!ownedBy(dev).length && !shelfOf(req)?.size) return res.json({ downloads: [] });
   try {
     const magnets = await getMagnetStatuses();
     if (!magnets) return res.status(502).json({ error: "Облачное хранилище не вернуло список раздач." });
+    const owned = new Set(ownedBy(dev));
+    const shelf = shelfOf(req);
     const downloads = [];
     for (const m of magnets) {
-      if (!ids.has(String(m?.id))) continue;
+      const idKey = String(m?.id);
+      if (!owned.has(idKey) && !shelf?.has(idKey)) continue;
       const statusCode = statusCodeOf(m);
       if (statusCode === null || statusCode === 4) continue;
       downloads.push({
         id: Number(m.id), name: m.filename || m.name || `Magnet ${m.id}`, submittedName: submittedDownloadName(m.id),
         statusCode, status: m.status || "", size: metric(m.size), downloaded: metric(m.downloaded),
-        downloadSpeed: metric(m.downloadSpeed), seeders: metric(m.seeders)
+        downloadSpeed: metric(m.downloadSpeed), seeders: metric(m.seeders),
+        canManage: owned.has(idKey)
       });
     }
     return res.json({ downloads: downloads.sort((a, b) => b.id - a.id) });
@@ -48,7 +53,13 @@ router.post("/api/downloads/:id/:action", requireLogin, apiLimiter, async (req, 
   if (!Number.isSafeInteger(id) || id <= 0 || !["retry", "cancel"].includes(action)) {
     return res.status(400).json({ error: "Некорректное действие с загрузкой." });
   }
-  if (!isOwner(id, req)) return res.status(403).json({ error: "Это действие доступно владельцу загрузки." });
+  let shelfOwner;
+  if (!isOwner(id, req)) {
+    shelfOwner = ownerOf(req);
+    if (action !== "cancel" || !shelfOwner || !shelfOf(req)?.has(String(id))) {
+      return res.status(403).json({ error: "Это действие доступно владельцу загрузки." });
+    }
+  }
   if (downloadOperations.has(id)) return res.status(409).json({ error: "Действие с этой загрузкой уже выполняется." });
   downloadOperations.add(id);
   let slot;
@@ -61,8 +72,12 @@ router.post("/api/downloads/:id/:action", requireLogin, apiLimiter, async (req, 
     if (statusCode === null || statusCode === 4) {
       return res.status(409).json({ error: "Загрузка уже завершена или её состояние неизвестно." });
     }
+    if (shelfOwner) {
+      setOnShelf(shelfOwner, id, false);
+      return res.json({ ok: true, id });
+    }
     if (action === "cancel") {
-      await deleteMagnet(id);
+      if (!handOffDownload(id, req)) await deleteMagnet(id);
       libraryChanged();
       return res.json({ ok: true, id });
     }
@@ -161,26 +176,51 @@ router.post(["/api/magnets/:id/cancel", "/api/magnets/:id/delete"], requireLogin
   if (!Number.isSafeInteger(id) || id <= 0) {
     return res.status(400).json({ error: "Некорректный идентификатор magnet-ссылки." });
   }
-  if (!isLibraryAdmin(req)) {
-    // Состояние раздачи — с сервера, не со слов клиента: готовую удаляет только админ
+  if (downloadOperations.has(id)) return res.status(409).json({ error: "Действие с этой загрузкой уже выполняется." });
+  downloadOperations.add(id);
+  try {
+    const admin = isLibraryAdmin(req);
     let statusCode;
-    try {
-      const { data } = await getLibrary();
-      statusCode = (data.magnets || []).find(m => m.id === id)?.statusCode;
-    } catch {}
-    if (!canRemove(id, req, statusCode)) {
+    if (/\/cancel\/?$/i.test(req.path) && hasOwner(id)) {
+      const magnets = await getMagnetStatuses(true);
+      if (!magnets) return res.status(502).json({ error: "Облачное хранилище не вернуло список раздач." });
+      statusCode = statusCodeOf(magnets.find(m => Number(m?.id) === id));
+      if (statusCode === null) return res.status(409).json({ error: "Состояние загрузки неизвестно." });
+      if (statusCode !== 4) {
+        if (isOwner(id, req)) {
+          if (handOffDownload(id, req)) {
+            libraryChanged();
+            return res.json({ ok: true, id });
+          }
+        } else if (!admin && config.OWNER_LOCK) {
+          const dev = ownerOf(req);
+          if (!dev || !shelfOf(req)?.has(String(id))) {
+            return res.status(403).json({ error: "Это действие доступно участникам загрузки." });
+          }
+          setOnShelf(dev, id, false);
+          return res.json({ ok: true, id });
+        }
+      }
+    }
+    if (!admin && statusCode === undefined) {
+      try {
+        const { data } = await getLibrary();
+        statusCode = (data.magnets || []).find(m => m.id === id)?.statusCode;
+      } catch {}
+    }
+    if (!admin && !canRemove(id, req, statusCode)) {
       return res.status(403).json({
         error: "Удалять фильмы из библиотеки может только админ. Отменить можно свою незаконченную загрузку; " +
           "фильмы, которые долго никто не открывает, удаляются сами."
       });
     }
-  }
-  try {
     const message = await deleteMagnet(id);
     libraryChanged();
     res.json({ ok: true, id, message });
   } catch (err) {
     res.status(err.status || 502).json({ error: err.message || "Не удалось удалить раздачу." });
+  } finally {
+    downloadOperations.delete(id);
   }
 });
 
@@ -234,6 +274,7 @@ router.get("/api/magnets/:id", requireLogin, apiLimiter, async (req, res) => {
     const statusCode = Number.isFinite(Number(magnet.statusCode)) ? Number(magnet.statusCode) : 0;
     // AllDebrid status 4 is ready; 5+ are terminal errors. Free the IP slot in either case.
     if (statusCode >= 4) releaseTrackedDownload(id);
+    if (statusCode === 4) noteMagnetReady(id);
     res.json({
       id: magnet.id,
       filename: magnet.filename,

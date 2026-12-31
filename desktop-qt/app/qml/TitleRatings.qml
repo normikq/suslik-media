@@ -6,11 +6,17 @@ Rectangle {
     required property var detail
     required property bool canRate
     property bool watched: false
+    property string selfId: ""
     signal picked(int score)
     signal toggleWatched()
     signal removeScore()
 
-    readonly property var otherRatings: detail?.serverRating
+    readonly property bool hasFriendsRating: Boolean(detail?.friendsRating)
+    readonly property var otherRatings: detail?.friendsRating ?? detail?.serverRating
+    readonly property int otherHiddenCount: otherRatings?.hiddenCount !== undefined
+        ? otherRatings.hiddenCount
+        : (hasFriendsRating ? Math.max(0, (otherRatings?.count || 0) - votersFlick.votersList.length)
+            : (detail?.serverRating?.hiddenCount || 0))
     readonly property int score: detail?.myRating || 0
     readonly property color gold: "#FFB745"
     readonly property bool sideBySide: canRate && width >= 600
@@ -136,7 +142,8 @@ Rectangle {
 
             Flickable {
                 id: votersFlick
-                readonly property var votersList: panel.otherRatings?.voters || []
+                readonly property var votersList: panel.otherRatings?.voters
+                    ?? (panel.detail?.serverRating?.voters || []).filter(v => !panel.hasFriendsRating || !panel.selfId || v.id !== panel.selfId)
                 readonly property int maxVisibleHeight: 28 * 2 + 8
                 visible: votersList.length > 0
                 width: parent.width
@@ -216,10 +223,10 @@ Rectangle {
             }
 
             Text {
-                visible: !(panel.otherRatings?.count > 0) || panel.otherRatings?.hiddenCount > 0
+                visible: !(panel.otherRatings?.count > 0) || panel.otherHiddenCount > 0
                 width: parent.width
                 text: panel.otherRatings?.count > 0
-                    ? Ui.tx("mine_tabs.hidden", { count: panel.otherRatings.hiddenCount }) : Ui.tx("mine_tabs.unrated")
+                    ? Ui.tx("mine_tabs.hidden", { count: panel.otherHiddenCount }) : Ui.tx("mine_tabs.unrated")
                 wrapMode: Text.Wrap
                 color: Theme.muted
                 font.family: Theme.onest; font.pixelSize: 13

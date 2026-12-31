@@ -83,6 +83,8 @@ qt_add_resources(suslik_media sm_shared_res
     ${SM_RES}/strings/ru.json
     ${SM_RES}/changelog.json
     ${SM_RES}/libmpv.properties
+    ${SM_RES}/sounds/party-notification.wav
+    ${SM_RES}/artwork/login-still.jpg
     ${SM_RES}/fonts/onest_regular.ttf
     ${SM_RES}/fonts/onest_medium.ttf
     ${SM_RES}/fonts/onest_semibold.ttf
@@ -112,7 +114,7 @@ if(WIN32)
   configure_file(win/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
   target_sources(suslik_media PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)
   # windowsapp — системные медиа-кнопки (C++/WinRT), opengl32 — вывод видео mpv через OpenGL
-  target_link_libraries(suslik_media PRIVATE dwmapi msi windowsapp opengl32)
+  target_link_libraries(suslik_media PRIVATE comctl32 dwmapi msi windowsapp opengl32 winmm)
 endif()
 if(MSVC)
   target_compile_options(suslik_entry PRIVATE /utf-8)

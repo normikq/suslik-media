@@ -140,6 +140,11 @@ void MpvEngine::onEvent(const mpv_event &ev) {
     switch (ev.event_id) {
     case MPV_EVENT_FILE_LOADED: {
         m_loaded = true;
+        if (m_pendingSeekMs) {
+            const qint64 seekMs = *m_pendingSeekMs;
+            m_pendingSeekMs.reset();
+            command({S("seek"), num(seekMs / 1000.0), S("absolute")});
+        }
         addSideTracks();
         readTracks();
         updateVideoSize();
@@ -292,6 +297,7 @@ void MpvEngine::open(const QString &url, qint64 startMs, bool nightMode, const Q
     if (!handle()) { emit stateChanged(); emit failed(core::Strings::get(S("app.mpv_ne_skachan"))); return; }
     m_loaded = false;
     m_playingSent = false;
+    m_pendingSeekMs.reset();
     m_time = m_length = 0;
     m_videoW = m_videoH = 0;
     m_cacheWait = false;
@@ -358,6 +364,7 @@ void MpvEngine::stop() {
     // сеанс кончился: прежние время, дорожки, главы и размер кадра больше не действуют
     ++m_openGen;
     m_loaded = m_playingSent = m_cacheWait = false;
+    m_pendingSeekMs.reset();
     m_time = m_length = 0;
     m_cachePercent = 0;
     m_videoW = m_videoH = 0;
@@ -372,6 +379,11 @@ void MpvEngine::stop() {
 }
 void MpvEngine::seekTo(qint64 ms) {
     m_cachePercent = 0;
+    if (!m_loaded) {
+        m_pendingSeekMs = ms;
+        return;
+    }
+    m_pendingSeekMs.reset();
     command({S("seek"), num(ms / 1000.0), S("absolute")});
 }
 void MpvEngine::seekToFraction(double f) {

@@ -201,7 +201,7 @@ QVariantList AudioAttachModel::sources() const {
                            {S("note"), s.note}, {S("noteOk"), s.noteOk}, {S("valid"), s.valid}, {S("done"), s.done},
                            {S("candidates"), cands}, {S("rows"), rows},
                            {S("targetCount"), int(s.targetIds.size())}, {S("targetNames"), s.targetNames.join(S(", "))},
-                           {S("moviePoster"), movie ? const_cast<Library *>(m_lib)->posterPath(movie->posterQueries) : QString()},
+                           {S("moviePoster"), movie ? const_cast<Library *>(m_lib)->posterPath(movie->posterQueries, movie->m.id) : QString()},
                            {S("canCheck"), !s.busy && !s.done && s.valid != 1}};
     }
     return out;

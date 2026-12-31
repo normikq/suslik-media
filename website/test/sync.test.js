@@ -180,3 +180,16 @@ test("sync: поиск по cid видит новые записи и забыв
   dropMagnet(202);
   assert.equal(getProgress(U, "303|c.mkv", "m:x_2020:default").key, "101|a.mkv");
 });
+
+test("resume lookup shares a CID only with the same episode and season", () => {
+  _reset();
+  const now = 1_000 * DAY;
+  const cid = "s:observatory";
+  const first = { key: "421|Show.E01.mkv", pos: 30_000, len: 90_000, cid, at: now - 1 };
+  const second = { ...first, key: "422|Show.S02E01.mkv", pos: 50_000, at: now };
+  apply(U, { watch: [first, second] }, now);
+  assert.equal(getProgress(U, "423|Show.S01E01.mkv", cid).pos, 30_000);
+  assert.equal(getProgress(U, "423|Show.S02E01.mkv", cid).pos, 50_000);
+  assert.equal(getProgress(U, "423|Show.S01E02.mkv", cid), null);
+  assert.equal(getProgress(U, "423|Show.mkv", cid), null);
+});

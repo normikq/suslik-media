@@ -38,6 +38,9 @@ if(SM_BUILD_APP)
   endforeach()
 
   find_package(Qt6 REQUIRED COMPONENTS Gui)
+  target_sources(RatingsModelTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(RatingsModelTest PRIVATE Qt6::Gui)
+
   sm_test(RecapModelTest)
   target_include_directories(RecapModelTest PRIVATE ../app/src)
   target_sources(RecapModelTest PRIVATE ../app/src/RecapModel.cpp ../app/src/Library.cpp
@@ -49,11 +52,34 @@ if(SM_BUILD_APP)
   target_include_directories(LibraryPosterTest PRIVATE ../app/src)
   target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
   target_link_libraries(LibraryPosterTest PRIVATE Qt6::Gui)
+
+  sm_test(DownloadsModelTest)
+  target_include_directories(DownloadsModelTest PRIVATE ../app/src)
+  target_sources(DownloadsModelTest PRIVATE ../app/src/DownloadsModel.cpp ../app/src/Library.cpp
+                                            ../app/src/LibraryPage.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_link_libraries(DownloadsModelTest PRIVATE Qt6::Gui)
+  set_tests_properties(DownloadsModelTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  find_package(Qt6 REQUIRED COMPONENTS WebSockets)
+  sm_test(PlayerPlaylistTest)
+  target_include_directories(PlayerPlaylistTest PRIVATE ../app/src ../third_party)
+  target_sources(PlayerPlaylistTest PRIVATE
+    ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp ../app/src/Library.cpp
+    ../app/src/PlayModel.cpp ../app/src/Settings.cpp ../app/src/Updater.cpp
+    ../app/src/party/Party.cpp ../app/src/party/PartySync.cpp
+    ../app/src/player/Mpv.cpp ../app/src/player/MpvEngine.cpp ../app/src/player/PlayerLog.cpp
+    ../app/src/player/PlayerModel.cpp ../app/src/player/PlayerParty.cpp ../app/src/player/Reserve.cpp
+    ../app/src/trackers/BrowserBridge.cpp ../app/src/trackers/RuTrackerClient.cpp
+    ../app/src/trackers/KinozalClient.cpp)
+  target_link_libraries(PlayerPlaylistTest PRIVATE Qt6::Gui Qt6::WebSockets)
+  if(WIN32)
+    target_link_libraries(PlayerPlaylistTest PRIVATE msi)
+  endif()
 endif()
 
 if(WIN32 AND SM_BUILD_APP)
   find_package(Qt6 REQUIRED COMPONENTS Quick)
   sm_test(WindowGeometryTest)
   target_sources(WindowGeometryTest PRIVATE ../app/src/TitleBar.cpp ../app/src/player/WindowMode.cpp)
-  target_link_libraries(WindowGeometryTest PRIVATE Qt6::Quick dwmapi)
+  target_link_libraries(WindowGeometryTest PRIVATE Qt6::Quick comctl32 dwmapi)
 endif()

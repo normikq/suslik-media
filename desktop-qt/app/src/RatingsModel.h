@@ -25,7 +25,8 @@ public:
     Q_INVOKABLE void rate(const QString &tid, int score, const QString &title);
     Q_INVOKABLE void removeRating(const QString &tid);
     Q_INVOKABLE void setPrivate(bool value);
-    Q_INVOKABLE void markWatched(const QString &tid, bool completed, const QString &title, qint64 magnetId, int season, int episode);
+    Q_INVOKABLE void markWatched(const QString &tid, bool completed, const QString &title, qint64 magnetId, int season, int episode,
+                                 const QString &fileKey = {});
     Q_INVOKABLE void dismiss(bool permanent = true);
     void requestPrompt(const QString &tid, const QString &title);
 
@@ -33,8 +34,10 @@ signals:
     void detailChanged();
     void promptChanged();
     void ratingsChanged();
+    void privacyChanged(const QString &userId, bool value);
     void historyChanged();
-    void progressReset();
+    void progressReset(const QString &tid, qint64 magnetId, const QString &fileKey,
+                       const QString &lastFileKey, int season, int episode, qint64 requestedAt);
 
 private:
     void readPage(const QJsonObject &data) override;

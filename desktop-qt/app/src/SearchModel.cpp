@@ -112,7 +112,7 @@ QList<int> SearchModel::computePageRange(int current, int total) {
 QVariantList SearchModel::providers() const {
     QVariantList out;
     for (const auto &p : m_providers) {
-        QString text = p.ok ? S("✓ %1 · %2").arg(p.name).arg(p.count) : S("✕ ") + p.name;
+        QString text = p.ok ? S("%1 · %2").arg(p.name).arg(p.count) : p.name;
         if (!p.ok && !p.error.trimmed().isEmpty()) text += S(": ") + p.error.left(60);
         out << QVariantMap{{S("text"), text}, {S("ok"), p.ok}};
     }
@@ -143,14 +143,25 @@ QVariantList SearchModel::pageRange() const {
 QVariantList SearchModel::rows() const {
     QVariantList out;
     const QString pc = tx(S("search.pc_source_suffix"));
-    for (int i = fromIndex(); i < toIndex(); ++i) {
+    const int first = fromIndex();
+    const int end = toIndex();
+    QSet<qint64> shownDownloads;
+    for (int i = 0; i < end; ++i) {
         const SearchHit &h = m_shown[i];
+        const auto note = m_notes.constFind(h.id);
+        const bool hasNote = note != m_notes.constEnd();
+        bool sharedDownload = false;
+        if (hasNote && note->ok && note->magnetId > 0 && !note->inLibrary) {
+            sharedDownload = shownDownloads.contains(note->magnetId);
+            shownDownloads.insert(note->magnetId);
+        }
+        if (i < first) continue;
         const QString clean = h.release.cleanTitle.trimmed();
         QString kindText;
         if (h.kind == S("series")) kindText = tx(S("search.serial"));
         else if (h.kind == S("movie")) kindText = tx(S("search.film"));
         else if (h.kind == S("cartoon")) kindText = tx(S("search.multfilm"));
-        const auto note = m_notes.constFind(h.id);
+        const QString noteText = sharedDownload ? tx(S("search.same_download")) : hasNote ? note->text : QString();
         out << QVariantMap{
             {S("id"), h.id},
             {S("title"), clean.isEmpty() ? h.title : clean},
@@ -163,9 +174,9 @@ QVariantList SearchModel::rows() const {
             {S("kind"), kindText},
             {S("source"), h.source + (h.localTrackerId && !h.source.contains(pc) ? pc : QString())},
             {S("date"), h.date},
-            {S("note"), note != m_notes.constEnd() ? note->text : QString()},
-            {S("noteOk"), note != m_notes.constEnd() ? note->ok : true},
-            {S("canAdd"), note == m_notes.constEnd() || !note->ok},
+            {S("note"), noteText},
+            {S("noteOk"), !hasNote || note->ok},
+            {S("canAdd"), !hasNote || !note->ok},
         };
     }
     return out;
@@ -619,12 +630,14 @@ void SearchModel::rematch(bool force) {
     // медиатека меняется часто (прогресс, докачка): если для подборки ничего не поменялось, карточки не пересоздаются
     if (!force && out == m_aiHits) return;
     m_aiHits = out;
-    const int lib_ = aiInLibrary();
-    const int n = int(m_aiHits.size());
-    m_aiStatus = tx(S("discover.found"), {{"count", QString::number(n)},
-                                          {"word", pluralRu(n, tx(S("discover.word_one")), tx(S("discover.word_few")), tx(S("discover.word_many")))}}) +
-                 (lib_ > 0 ? tx(S("discover.found_in_library"), {{"count", QString::number(lib_)}}) : QString());
-    m_aiStatusOk = true;
+    if (force || m_aiStatusOk) {
+        const int lib_ = aiInLibrary();
+        const int n = int(m_aiHits.size());
+        m_aiStatus = tx(S("discover.found"), {{"count", QString::number(n)},
+                                              {"word", pluralRu(n, tx(S("discover.word_one")), tx(S("discover.word_few")), tx(S("discover.word_many")))}}) +
+                     (lib_ > 0 ? tx(S("discover.found_in_library"), {{"count", QString::number(lib_)}}) : QString());
+        m_aiStatusOk = true;
+    }
     emit aiChanged();
 }
 
@@ -639,15 +652,25 @@ void SearchModel::runAi(const QString &rawQuery, bool fresh) {
     }
     const int gen = ++m_aiGen;
     m_aiBusy = true;
-    m_aiQuery = q;
     m_aiStatus = tx(S("discover.thinking"));
     m_aiStatusOk = true;
     // прежняя подборка остаётся: при ошибке (кулдаун, лимит, сервис занят) она снова на экране, сверху — причина
     emit aiChanged();
     QPointer<SearchModel> self(this);
     QJsonObject body{{S("query"), q.left(300)}};
-    if (fresh) body.insert(S("fresh"), true);
-    m_lib->api().post(S("/api/search/ai-discovery"), body, [self, gen](const ApiResult &r) {
+    if (fresh) {
+        body.insert(S("fresh"), true);
+        if (q == m_aiQuery && !m_aiRaw.isEmpty()) {
+            QJsonArray exclude;
+            for (const auto &v : m_aiRaw) {
+                const QVariantMap film = v.toMap();
+                for (const char *key : {"title", "original", "tmdbTitle"})
+                    if (const QString name = film.value(S(key)).toString(); !name.isEmpty()) exclude.append(name);
+            }
+            body.insert(S("exclude"), exclude);
+        }
+    }
+    m_lib->api().post(S("/api/search/ai-discovery"), body, [self, gen, q](const ApiResult &r) {
         if (!self || self->m_aiGen != gen) return;
         self->m_aiBusy = false;
         if (!r.ok()) {
@@ -679,14 +702,14 @@ void SearchModel::runAi(const QString &rawQuery, bool fresh) {
                 {S("tmdbTitle"), o.value(S("tmdbTitle")).toString()},
             };
         }
-        self->m_aiRaw = raw;
         if (raw.isEmpty()) {
-            self->m_aiHits.clear();
             self->m_aiStatus = tx(S("discover.nothing"));
             self->m_aiStatusOk = false;
             emit self->aiChanged();
             return;
         }
+        self->m_aiRaw = raw;
+        self->m_aiQuery = q;
         self->rematch(true);
     });
 }

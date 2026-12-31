@@ -23,8 +23,8 @@ Item {
     clip: true
 
     component SideLink: NavItem {
-        height: 40 - 4 * side.expansion
-        iconInset: 17 - 5 * side.expansion
+        height: 40 - 2 * side.expansion
+        iconInset: 16 - 5 * side.expansion
         labelOpacity: side.labelOpacity
         expandedWidth: width + side.expandedWidth - side.width
     }
@@ -46,7 +46,6 @@ Item {
 
     // гость комнаты «Вместе» смотрит фильм комнаты: медиатека закрыта, пока он не выйдет из неё
     readonly property bool guest: party.guest
-    readonly property string lockNote: guest ? Ui.tx("sidebar.vy_v_komnate") : ""
     readonly property bool inLibrary: tab === 0
     readonly property bool inMine: tab === 1
 
@@ -69,7 +68,7 @@ Item {
                 visible: opacity > 0
                 text: "Suslik Media"
                 color: Theme.text
-                font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 15
+                font.family: Theme.unbounded; font.weight: Font.Bold; font.pixelSize: 16
             }
             Btn {
                 id: fold
@@ -82,7 +81,7 @@ Item {
                 Accessible.onPressAction: clicked()
                 Icon {
                     anchors.centerIn: parent
-                    name: "chevronLeft"; size: 13
+                    name: "chevronLeft"; size: 15
                     rotation: 180 * (1 - side.expansion)
                     color: fold.hovered ? "white" : Theme.muted
                 }
@@ -108,14 +107,12 @@ Item {
                     id: homeItem
                     width: parent.width; icon: "home"
                     text: Ui.tx("sidebar.glavnaya"); active: side.inLibrary; glowing: side.glowTab === 0
-                    enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inLibrary) side.chooseCategory(0); side.select(0) }
                 }
                 SideLink {
                     id: mineItem
                     width: parent.width; icon: "bookmark"
                     text: Ui.tx("sidebar.moya_mediateka"); active: side.inMine; glowing: side.glowTab === 1
-                    enabled_: !side.guest; note: side.lockNote
                     onClicked: { if (side.inMine) side.chooseCategory(0); side.select(1) }
                 }
                 SideLink {
@@ -135,7 +132,7 @@ Item {
                         text: Ui.tx("sidebar.torrents")
                         color: Theme.dim
                         font.family: Theme.onest
-                        font.pixelSize: 10
+                        font.pixelSize: 11
                         font.letterSpacing: 0.8
                     }
                 }
@@ -153,7 +150,6 @@ Item {
                     width: parent.width; icon: "download"
                     text: Ui.tx("downloads.title"); active: side.tab === 5
                     badgeCount: side.downloadCount
-                    enabled_: !side.guest; note: side.lockNote
                     onClicked: side.select(5)
                 }
             }

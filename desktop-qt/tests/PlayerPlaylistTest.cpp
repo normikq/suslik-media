@@ -1,0 +1,1125 @@
+#include "FakeServer.h"
+#include "AppDir.h"
+#include "Library.h"
+#include "PlayModel.h"
+#include "party/Party.h"
+#include "party/PartySync.h"
+#include "player/PlayerLog.h"
+#include "player/PlayerModel.h"
+#include "suslik/core/CloudSync.h"
+#include "suslik/core/Store.h"
+#include "suslik/core/Strings.h"
+
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QUrlQuery>
+#include <algorithm>
+
+using namespace suslik::app;
+using namespace suslik::core;
+using testutil::FakeServer;
+using State = PlayerModel::QueueState;
+
+namespace {
+QString episode(int n) { return QStringLiteral("Series.S01E%1.mkv").arg(n, 2, 10, QLatin1Char('0')); }
+QString key(int n, int magnet = 80) { return QString::number(magnet) + QLatin1Char('|') + episode(n); }
+QString link(int n, int magnet = 80) { return QStringLiteral("https://alldebrid.com/f/%1-%2").arg(magnet).arg(n); }
+
+FakeServer::Response json(const QJsonObject &body, int status = 200, int delay = 0) {
+    return {"HTTP/1.1 " + QByteArray::number(status) + " Status\r\nContent-Type: application/json\r\n\r\n" +
+        QJsonDocument(body).toJson(QJsonDocument::Compact), delay};
+}
+
+QJsonObject room(int ep) {
+    return {{"id", "123456"}, {"host_id", "host"}, {"host_key", "host-client"},
+        {"file", QJsonObject{{"key", key(ep)}, {"title", episode(ep)}}}};
+}
+
+struct Fixture {
+    FakeServer server;
+    ApiClient api{server.base()};
+    CloudSync sync{api};
+    Library library{api, sync};
+    PlayModel play;
+    PlayerModel player;
+    int postDelay = 0;
+    int m3uDelay = 0;
+    int postStatus = 200;
+    int m3uStatus = 200;
+    QList<int> m3uOrder{1, 2, 3};
+    int hostEpisode = 1;
+    bool expired = false;
+    int episodeCount = 3;
+    QString seriesRelease = QStringLiteral("Series");
+
+    Fixture() {
+        play.setLibrary(&library);
+        player.setLibrary(&library);
+        server.respond = [this](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (const int id : {80, 81}) {
+                    QJsonArray files;
+                    for (int n = 1; n <= episodeCount; ++n)
+                        files.append(QJsonObject{{"type", "file"}, {"path", episode(n)}, {"name", episode(n)},
+                            {"size", 600000000}, {"sourceLink", link(n, id)}});
+                    magnets.append(QJsonObject{{"id", id}, {"name", id == 80 ? seriesRelease : QStringLiteral("Another series")},
+                        {"statusCode", 4}, {"files", files}});
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path == "/api/file/mirror-urls")
+                return json({{"url", server.base() + "/current.iso"}});
+            if (req.path.startsWith("/api/file/mirror-url?"))
+                return json({{"url", server.base() + "/renewed.iso"}});
+            if (req.path == "/api/playlist") {
+                const int magnet = QJsonDocument::fromJson(req.body).object().value("magnetId").toInt();
+                if (postStatus != 200 && magnet == 80)
+                    return json({{"error", "queue unavailable; sig=private&token=private"}}, postStatus, postDelay);
+                return json({{"url", server.base() + QStringLiteral("/playlist/%1.m3u").arg(magnet)}}, 200, magnet == 80 ? postDelay : 0);
+            }
+            if (req.path.startsWith("/playlist/")) {
+                const int magnet = req.path.mid(10, 2).toInt();
+                QByteArray body = "\xEF\xBB\xBF#EXTM3U\r\n";
+                for (int n : m3uOrder) {
+                    const QByteArray exp = expired && n == 2 ? "&exp=1" : "";
+                    body += "#EXTINF:-1,Episode " + QByteArray::number(n) + "\r\n" + server.base().toUtf8() +
+                        "/queued.iso?link=" + QUrl::toPercentEncoding(link(n, magnet)) + exp + "\r\n";
+                }
+                return FakeServer::Response{"HTTP/1.1 " + QByteArray::number(m3uStatus) +
+                    " Status\r\nContent-Type: audio/x-mpegurl\r\n\r\n" + body, magnet == 80 ? m3uDelay : 0};
+            }
+            if (req.path.contains("/123456/join"))
+                return json({{"room", room(1)}, {"member", QJsonObject{{"id", "guest"}}}});
+            if (req.path.contains("/123456/events?")) {
+                auto snapshot = room(hostEpisode);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"seq", 1}});
+                const QJsonObject event{{"event", "state_changed"}, {"data", snapshot}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n", 50};
+            }
+            if (req.path.endsWith("/123456")) return json({{"room", room(1)}});
+            return json({});
+        };
+        library.refresh();
+    }
+
+    ~Fixture() { player.close(); player.finishClose(); }
+
+    int count(const QByteArray &prefix) const {
+        return int(std::count_if(server.requests.cbegin(), server.requests.cend(),
+            [&prefix](const FakeServer::Request &r) { return r.path.startsWith(prefix); }));
+    }
+};
+} // namespace
+
+class PlayerPlaylistTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir directory;
+
+private slots:
+    void ratingPromptCountsFourTimesPlaybackButSkipsJumps() {
+        PlayerModel player;
+        player.m_req.watchKeys = {QStringLiteral("80|Film.mkv")};
+        player.m_index = 0;
+        player.m_rate = 4;
+        player.observeRatePlayback(0, 1000, true);
+        player.observeRatePlayback(4000, 2000, true);
+        player.observeRatePlayback(8000, 3000, true);
+        player.observeRatePlayback(28000, 4000, true);
+        QCOMPARE(player.m_ratePlayedMs, 8000);
+    }
+
+    void initTestCase() {
+        QVERIFY(directory.isValid());
+        qputenv("SUSLIK_APPDIR", directory.path().toUtf8());
+        qputenv("TEMP", directory.path().toUtf8());
+        qputenv("TMP", directory.path().toUtf8());
+        Store::setDirectory(directory.path());
+    }
+
+    void movieHeadingUsesAcceptedAiOrExactTmdbTitle() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        const QString russian = QStringLiteral("Русское название");
+        const QString remake = QStringLiteral("Название ремейка");
+        const QString original = QStringLiteral("Original title");
+        const QString accepted = QStringLiteral("Принятое название");
+        const QString release = QStringLiteral("Release title");
+        const QString path = release + QStringLiteral(".mkv");
+        f.server.respond = [responses, russian, remake, original, accepted, release, path](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (int id = 101; id <= 104; ++id) {
+                    const QJsonObject file{{"type", "file"}, {"path", path}, {"name", path},
+                        {"size", 600000000}, {"sourceLink", link(1, id)}};
+                    QJsonObject magnet{{"id", id}, {"name", release}, {"statusCode", 4},
+                        {"tid", QStringLiteral("tmdb:movie:%1").arg(id)}, {"files", QJsonArray{file}}};
+                    if (id == 104) magnet.insert("aiTitle", QJsonObject{{"base", accepted}, {"status", "accepted"}});
+                    magnets.append(magnet);
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path.startsWith("/api/poster?hero=1")) {
+                const QUrlQuery query(QUrl::fromEncoded(req.path));
+                const QString tid = query.queryItemValue(QStringLiteral("tid"), QUrl::FullyDecoded);
+                const int id = tid.section(QLatin1Char(':'), -1).toInt();
+                return json({{"tid", tid}, {"overview", "Description"}, {"title", "Search title"},
+                    {"title_ru", id == 101 || id == 104 ? russian : QString()},
+                    {"original", id != 103 ? original : QString()}});
+            }
+            if (req.path.startsWith("/api/poster?q=")) return json({{"title_ru", remake}});
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(104));
+        QVERIFY(f.library.item(104)->m.acceptedAi());
+        QCOMPARE(f.library.item(104)->baseTitle, accepted);
+
+        QVERIFY(f.library.item(102));
+        QVERIFY(f.library.item(103));
+        const auto queries = f.library.item(102)->posterQueries;
+        QVERIFY(!queries.isEmpty());
+        QCOMPARE(f.library.item(103)->posterQueries, queries);
+        f.library.posterPath(queries, 102);
+        f.library.posterPath(queries, 103);
+        QTRY_COMPARE(f.library.titleOf(*f.library.item(102)), remake);
+        QTRY_COMPARE(f.library.titleOf(*f.library.item(103)), remake);
+
+        const QList<QString> expectedTitles{russian, original, release, accepted};
+        for (int id = 101; id <= 104; ++id) {
+            f.play.load(id, path);
+            QTRY_COMPARE(f.play.overview(), QStringLiteral("Description"));
+            const QString &expected = expectedTitles[id - 101];
+            QCOMPARE(f.play.heading(), expected);
+            f.player.m_req.magnetId = id;
+            f.player.m_title = release;
+            emit f.player.entryChanged();
+            QCOMPARE(f.player.heading(), expected);
+        }
+    }
+
+    void playerHeadingKeepsEpisodeNumberWhenMetadataOrQueueChanges_data() {
+        QTest::addColumn<QString>("base");
+        QTest::addColumn<QString>("suffix");
+        QTest::newRow("hyphen") << QStringLiteral("Ayda!") << QStringLiteral(" - S01");
+        QTest::newRow("em dash") << QStringLiteral("Other series") << QStringLiteral(" — Сезон 1");
+    }
+
+    void playerHeadingKeepsEpisodeNumberWhenMetadataOrQueueChanges() {
+        QFETCH(QString, base);
+        QFETCH(QString, suffix);
+        Fixture f;
+        f.seriesRelease = base + suffix;
+        const auto responses = f.server.respond;
+        const QString localized = QStringLiteral("Айда!");
+        f.server.respond = [responses, localized](const FakeServer::Request &req) {
+            if (req.path.startsWith("/api/poster?hero=1"))
+                return json({{"type", "tv"}, {"title_ru", localized}}, 200, 1200);
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(2));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QCOMPARE(f.player.heading(), base + QStringLiteral(" • S01E02  ·  2/3"));
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        QSignalSpy headingChanges(&f.player, &PlayerModel::headingChanged);
+        QSignalSpy entryChanges(&f.player, &PlayerModel::entryChanged);
+        f.library.heroReady();
+        QCOMPARE(headingChanges.size(), 0);
+        QCOMPARE(entryChanges.size(), 0);
+        QTRY_COMPARE(f.player.heading(), localized + QStringLiteral(" • S01E02  ·  2/3"));
+        QCOMPARE(headingChanges.size(), 1);
+        QCOMPARE(entryChanges.size(), 0);
+        f.library.heroReady();
+        QCOMPARE(headingChanges.size(), 1);
+        QCOMPARE(entryChanges.size(), 0);
+
+        f.player.playEntry(0);
+        QCOMPARE(f.player.heading(), localized + QStringLiteral(" • S01E01  ·  1/3"));
+    }
+
+    void activeVariantUsesActualLengthAfterSwitch() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonObject ai{{"base", "Film"}, {"status", "accepted"}, {"canonical_id", "m:film"}};
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 80}, {"name", "Film 1080p"}, {"statusCode", 4}, {"tid", "magnet:80"}, {"aiTitle", ai},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.mkv"}, {"name", "Film.mkv"},
+                            {"size", 600000000}, {"sourceLink", link(1, 80)}}}}},
+                    QJsonObject{{"id", 81}, {"name", "Film 4K"}, {"statusCode", 4}, {"tid", "magnet:81"}, {"aiTitle", ai},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.4K.mkv"}, {"name", "Film.4K.mkv"},
+                            {"size", 1200000000}, {"sourceLink", link(1, 81)}}}}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(80) && f.library.item(81));
+        f.sync.setUserId(QStringLiteral("u_9"));
+        auto &player = f.player;
+        const QString longer = QStringLiteral("80|Film.mkv");
+        const QString shorter = QStringLiteral("81|Film.4K.mkv");
+        player.m_canonicalId = QStringLiteral("m:film");
+        player.m_req.watchKeys = {longer};
+        player.m_activeVariantKey = shorter;
+        player.savePos(100'000, 2'400'000);
+        player.m_req.watchKeys = {shorter};
+        player.m_activeVariantKey = longer;
+        player.savePos(2'400'000, 2'700'000);
+
+        const auto info = f.library.watchInfo(longer);
+        QVERIFY(info.has_value());
+        QCOMPARE(info->len, 2'700'000);
+        QCOMPARE(info->pos, 2'400'000);
+        QVERIFY(!info->watched());
+        const auto mirrored = f.library.watchInfo(shorter);
+        QVERIFY(mirrored.has_value());
+        QCOMPARE(mirrored->len, 2'400'000);
+        QVERIFY(mirrored->watched());
+        player.m_index = 0;
+        QCOMPARE(player.savedPos(0), 2'400'000);
+
+        f.library.noteWatch(shorter, 0, mirrored->len, std::nullopt, mirrored->at + 1);
+        QCOMPARE(player.savedPos(0), 0);
+    }
+
+    void ratingPromptAfterPlayback_data() {
+        QTest::addColumn<qint64>("position");
+        QTest::addColumn<int>("playedSeconds");
+        QTest::addColumn<bool>("series");
+        QTest::addColumn<bool>("shared");
+        QTest::addColumn<int>("prompts");
+        QTest::newRow("movie 90 percent") << qint64(2'160'000) << 121 << false << false << 1;
+        QTest::newRow("movie credits before 90 percent") << qint64(2'130'000) << 121 << false << false << 1;
+        QTest::newRow("series needs 90 percent or at most two minutes") << qint64(2'130'000) << 121 << true << false << 0;
+        QTest::newRow("seek to credits") << qint64(2'320'000) << 5 << false << false << 0;
+        QTest::newRow("shared password") << qint64(2'320'000) << 121 << false << true << 0;
+    }
+
+    void ratingPromptAfterPlayback() {
+        QFETCH(qint64, position);
+        QFETCH(int, playedSeconds);
+        QFETCH(bool, series);
+        QFETCH(bool, shared);
+        QFETCH(int, prompts);
+        Fixture f;
+        f.sync.setUserId(shared ? QStringLiteral("shared") : QStringLiteral("u_9"));
+        auto &player = f.player;
+        player.m_req.watchKeys = {QStringLiteral("80|Film.mkv")};
+        player.m_req.tid = series ? QStringLiteral("tmdb:tv:9") : QStringLiteral("tmdb:movie:9");
+        player.m_req.series = series;
+        QSignalSpy prompt(&player, &PlayerModel::ratePromptRequested);
+        for (int i = 0; i <= playedSeconds; ++i)
+            player.observeRatePlayback(position - (playedSeconds - i) * 1000, 1000 + i * 1000, true);
+        player.savePos(position, 2'400'000);
+        // Switching variants reuses the watch key and does not request another prompt.
+        player.m_activeVariantKey = QStringLiteral("81|Film.4K.mkv");
+        player.savePos(position, 2'400'000);
+        player.m_activeVariantKey.clear();
+        player.savePos(position, 2'400'000);
+        QCOMPARE(prompt.size(), 0);
+        player.m_closing = true;
+        player.finishClose();
+        player.finishClose();
+        QCOMPARE(prompt.size(), prompts);
+    }
+
+    void roomWatchNotesIncludeUnratedMembersAndActivityWatchers() {
+        QFile strings(QFINDTESTDATA("../resources/strings/ru.json"));
+        QVERIFY(strings.open(QIODevice::ReadOnly));
+        Strings::load(strings.readAll());
+        const auto restoreStrings = qScopeGuard([] { Strings::load({}); });
+        Fixture f;
+        Party party(f.api);
+        auto snapshot = room(1);
+        snapshot.insert("members", QJsonArray{QJsonObject{{"key", "bob-device"}, {"id", "u_20"}, {"name", "Bob"}}});
+        const QJsonObject bob{{"id", "u_20"}, {"name", "Bob"}, {"watched", true}, {"score", QJsonValue::Null}};
+        const QJsonObject watcher{{"id", "u_21"}, {"name", "Discord viewer"}, {"watched", true}, {"score", 8}};
+        const QJsonArray viewers{bob, watcher};
+        snapshot.insert("watch_activity", QJsonObject{
+            {"current", QJsonObject{{"key", key(1)}, {"viewers", viewers}}},
+            {"candidates", QJsonArray{QJsonObject{{"key", key(2)}, {"name", "Next"}, {"viewers", viewers}}}}
+        });
+        f.server.respond = [snapshot](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", "host"}}}});
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+        };
+        party.join(QStringLiteral("123456"));
+        QTRY_COMPARE(party.members().size(), 1);
+        const auto member = party.members().first().toMap();
+        QVERIFY(member.value(QStringLiteral("watched")).toBool());
+        QCOMPARE(member.value(QStringLiteral("score")).toInt(), 0);
+        const auto current = party.currentWatchNotes();
+        QVERIFY(current.contains(QStringLiteral("Bob")));
+        QVERIFY(current.contains(QStringLiteral("Discord viewer")));
+        QVERIFY(current.contains(QStringLiteral("8/10")));
+        QCOMPARE(party.queueEntries().first().toMap().value(QStringLiteral("watchNotes")).toString(), current);
+    }
+
+    void playbackControllerUsesTrimmedHostName() {
+        Fixture f;
+        Party party(f.api);
+        const auto fallback = tx(QStringLiteral("party.room_host_only"));
+        QCOMPARE(party.playbackController({}), fallback);
+        QCOMPARE(party.playbackController(QStringLiteral(" \t\n ")), fallback);
+        QCOMPARE(party.playbackController(QStringLiteral("  Анна  ")),
+                 tx(QStringLiteral("party.room_controls")) + QStringLiteral(" Анна"));
+    }
+
+    void roomCardSelectsEpisodeWithoutPreparingPlayback() {
+        Fixture f;
+        Party party(f.api);
+        const auto responses = f.server.respond;
+        QJsonArray actions;
+        f.server.respond = [&actions, responses](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path == "/api/file/mirror-urls") return json({{"error", "mirror unavailable"}}, 503);
+            if (req.path.endsWith("/123456/action")) {
+                const auto action = QJsonDocument::fromJson(req.body).object();
+                actions.append(action);
+                auto snapshot = room(2);
+                snapshot.insert("file", action.value("file"));
+                snapshot.insert("state", QJsonObject{{"playing", false}, {"seq", 1}});
+                return json({{"room", snapshot}});
+            }
+            return responses(req);
+        };
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost());
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(2));
+        QTRY_VERIFY(!f.play.loading());
+        QVERIFY(!f.play.canWatch());
+        QVERIFY(f.play.canSelectFilm());
+        QSignalSpy playback(&f.play, &PlayModel::playRequested);
+        QVERIFY(f.play.selectFilm());
+        QTRY_COMPARE(party.fileKey(), key(2));
+        QVERIFY(!party.playing());
+        QCOMPARE(playback.size(), 0);
+        QCOMPARE(actions.size(), 1);
+        const auto action = actions.at(0).toObject();
+        QCOMPARE(action.value("type").toString(), QStringLiteral("change_file"));
+        QCOMPARE(action.value("pos").toDouble(), 0.0);
+        const auto file = action.value("file").toObject();
+        QCOMPARE(file.value("key").toString(), key(2));
+        QCOMPARE(file.value("variants").toArray().at(0).toObject().value("key").toString(), key(2));
+        QVERIFY(!party.takeStartedByMe(key(2)));
+        party.startCurrentFilm();
+        QVERIFY(party.takeStartedByMe(key(2)));
+    }
+
+    void canonicalIdRequiresAcceptedAiForAnIndividualWork_data() {
+        QTest::addColumn<QString>("status");
+        QTest::addColumn<bool>("collection");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("accepted movie") << QStringLiteral("accepted") << false << QStringLiteral("m:film");
+        QTest::newRow("suggested movie") << QStringLiteral("suggested") << false << QString();
+        QTest::newRow("rejected movie") << QStringLiteral("rejected") << false << QString();
+        QTest::newRow("accepted collection") << QStringLiteral("accepted") << true << QString();
+    }
+
+    void canonicalIdRequiresAcceptedAiForAnIndividualWork() {
+        QFETCH(QString, status);
+        QFETCH(bool, collection);
+        QFETCH(QString, expected);
+        QJsonArray actions;
+        Fixture f;
+        Party party(f.api);
+        const auto responses = f.server.respond;
+        const auto path = QStringLiteral("Film.mkv");
+        f.server.respond = [&actions, responses, path, status, collection](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray files{QJsonObject{{"path", path}, {"name", path},
+                    {"size", 600000000}, {"sourceLink", link(1)}}};
+                if (collection) files.append(QJsonObject{{"path", "Other.mkv"}, {"name", "Other.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(2)}});
+                const QJsonObject ai{{"base", "Film"}, {"status", status},
+                    {"kind", collection ? "collection" : "movie"}, {"canonical_id", "m:film"}};
+                const QJsonObject magnet{{"id", 80}, {"name", "Film"}, {"statusCode", 4},
+                    {"files", files}, {"aiTitle", ai}};
+                return json({{"magnets", QJsonArray{magnet}}});
+            }
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path.endsWith("/123456/action")) {
+                actions.append(QJsonDocument::fromJson(req.body).object());
+                return json({});
+            }
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, path);
+        QTRY_VERIFY(f.play.canWatch());
+        QCOMPARE(f.play.kind(), collection ? 2 : 0);
+        f.play.play();
+        QCOMPARE(f.play.request().canonicalId.value_or(QString()), expected);
+
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost());
+        QVERIFY(f.play.selectFilm());
+        f.play.suggestFilm();
+        QTRY_COMPARE(actions.size(), 2);
+        QCOMPARE(actions.at(0).toObject().value("type").toString(), QStringLiteral("change_file"));
+        QCOMPARE(actions.at(1).toObject().value("type").toString(), QStringLiteral("suggest"));
+        for (const auto &action : actions) {
+            const auto file = action.toObject().value("file").toObject();
+            QCOMPARE(file.value("key").toString(), QStringLiteral("80|Film.mkv"));
+            QCOMPARE(file.contains("canonical_id"), !expected.isEmpty());
+            QCOMPARE(file.value("canonical_id").toString(), expected);
+        }
+    }
+
+    void hostOpeningAnAlternateReleaseKeepsCurrentRoomFile() {
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        const auto responses = f.server.respond;
+        auto snapshot = room(1);
+        auto file = snapshot.value("file").toObject();
+        file.insert("variants", QJsonArray{QJsonObject{{"key", key(1, 81)}}});
+        snapshot.insert("file", file);
+        snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 63}, {"seq", 1}});
+        f.server.respond = [snapshot, responses](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(81));
+        f.play.load(81, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost() && party.playing());
+        f.player.start(&f.play);
+        QVERIFY(f.player.isOpen());
+        QCOMPARE(f.player.activeWatchKey(), key(1, 81));
+        QCOMPARE(party.fileKey(), key(1));
+        QVERIFY(party.playing());
+    }
+
+    void hostClosesRoomFilm_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("stays closed") << QStringLiteral("closed");
+        QTest::newRow("reopens") << QStringLiteral("reopen");
+        QTest::newRow("application quits") << QStringLiteral("quit");
+    }
+
+    void hostClosesRoomFilm() {
+        QFETCH(QString, mode);
+        QStringList actions;
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        const auto responses = f.server.respond;
+        f.server.respond = [&actions, responses](const FakeServer::Request &req) {
+            if (req.path.endsWith("/123456/join")) {
+                auto snapshot = room(1);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 10}, {"rate", 1}, {"seq", 1}});
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", "host"}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                const QJsonObject event{{"event", "init"}, {"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n"};
+            }
+            if (req.path.endsWith("/123456/action")) {
+                const auto body = QJsonDocument::fromJson(req.body).object();
+                if (body.value("type") == QStringLiteral("pause")) actions << QStringLiteral("pause");
+                if (body.value("type") == QStringLiteral("change_file") && body.value("file").isNull())
+                    actions << QStringLiteral("close_file");
+                return json({});
+            }
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost() && party.playing());
+        f.player.start(&f.play);
+        QVERIFY(f.player.isOpen());
+        QElapsedTimer sinceClose;
+        sinceClose.start();
+        if (mode == QStringLiteral("quit")) {
+            QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
+            QCOMPARE(QCoreApplication::exec(), 0);
+        }
+        f.player.close();
+
+        if (mode == QStringLiteral("quit")) {
+            party.finishPlaybackOnQuit();
+            QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
+            return;
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(actions, QStringList({QStringLiteral("pause")}), 1000);
+        if (mode == QStringLiteral("reopen")) {
+            f.player.start(&f.play);
+            QTest::qWait(1600);
+            QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
+        } else {
+            QTest::qWait(1600);
+            QCOMPARE(actions, QStringList({QStringLiteral("pause")}));
+        }
+    }
+
+    void opensBeforePlaylistAndSurvivesRetryAndQualityChange() {
+        Fixture f;
+        f.postDelay = 450;
+        f.m3uDelay = 450;
+        const auto responses = f.server.respond;
+        f.server.respond = [&f, responses](const FakeServer::Request &req) {
+            if (req.path == "/api/file/variant-url")
+                return json({{"url", f.server.base() + "/quality.iso"}});
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        QCOMPARE(f.count("/api/playlist"), 0);
+        f.play.play();
+        f.player.start(&f.play);
+        QCOMPARE(f.player.queueState(), State::Loading);
+        QCOMPARE(f.player.status(), QStringLiteral("player.obraz_diska"));
+        QVERIFY(f.player.nextEntryTitle().isEmpty());
+        QVERIFY(!f.player.hasWatchKey(key(2)));
+        QTRY_COMPARE(f.count("/api/playlist"), 1);
+        f.player.retry();
+        QTRY_COMPARE(f.count("/playlist/80.m3u"), 1);
+        f.player.switchVariant(key(1, 81));
+        QTRY_COMPARE(f.player.activeVariantKey(), key(1, 81));
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        QCOMPARE(f.player.activeVariantKey(), key(1, 81));
+        QCOMPARE(f.player.nextEntryTitle(), QStringLiteral("Episode 2"));
+        QVERIFY(f.player.hasWatchKey(key(2)));
+    }
+
+    void hostSwitch_data() {
+        QTest::addColumn<bool>("duringPost");
+        QTest::newRow("POST pending") << true;
+        QTest::newRow("M3U pending") << false;
+    }
+
+    void hostSwitch() {
+        QFETCH(bool, duringPost);
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        f.postDelay = duringPost ? 1200 : 0;
+        f.m3uDelay = duringPost ? 0 : 1200;
+        f.hostEpisode = 3;
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.count(duringPost ? "/api/playlist" : "/playlist/80.m3u"), 1);
+        party.join(QStringLiteral("123456"));
+        QTRY_COMPARE(party.fileKey(), key(3));
+        QCOMPARE(f.player.queueState(), State::Loading);
+        QCOMPARE(f.player.currentWatchKey(), key(1));
+        QVERIFY(f.player.followsRoomFile());
+        QCOMPARE(party.followed(), key(1));
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        QTRY_COMPARE(f.player.currentWatchKey(), key(3));
+        QCOMPARE(f.player.index(), 2);
+        QCOMPARE(party.followed(), key(3));
+        f.player.close();
+        f.player.finishClose();
+        QCOMPARE(party.fileKey(), key(3));
+        QCOMPARE(party.followed(), key(3));
+    }
+
+    void failedQueue_data() {
+        QTest::addColumn<int>("httpStatus");
+        QTest::addColumn<int>("downloadStatus");
+        QTest::addColumn<QList<int>>("order");
+        QTest::newRow("conflict") << 409 << 200 << QList<int>{1, 2, 3};
+        QTest::newRow("server error") << 500 << 200 << QList<int>{1, 2, 3};
+        QTest::newRow("timeout") << 0 << 200 << QList<int>{1, 2, 3};
+        QTest::newRow("download error") << 200 << 502 << QList<int>{1, 2, 3};
+        QTest::newRow("truncated M3U") << 200 << 200 << QList<int>{1, 3};
+        QTest::newRow("reordered M3U") << 200 << 200 << QList<int>{1, 3, 2};
+    }
+
+    void failedQueue() {
+        QFETCH(int, httpStatus);
+        QFETCH(int, downloadStatus);
+        QFETCH(QList<int>, order);
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        f.hostEpisode = 3;
+        f.postStatus = httpStatus ? httpStatus : 200;
+        f.m3uStatus = downloadStatus;
+        f.postDelay = httpStatus ? 800 : 33000;
+        f.m3uOrder = order;
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(2));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        party.join(QStringLiteral("123456"));
+        QTRY_COMPARE(party.fileKey(), key(3));
+        QTRY_COMPARE_WITH_TIMEOUT(f.player.queueState(), State::Failed, httpStatus ? 5000 : 32000);
+        QVERIFY(f.player.isOpen());
+        QCOMPARE(f.player.status(), QStringLiteral("player.obraz_diska"));
+        QCOMPARE(f.player.queueSize(), 3);
+        QCOMPARE(f.player.watchKeys(), QStringList({key(1), key(2), key(3)}));
+        QCOMPARE(f.player.index(), 1);
+        QVERIFY(f.player.hasWatchKey(key(2)));
+        QVERIFY(!f.player.hasWatchKey(key(3)));
+        QVERIFY(!f.player.followsRoomFile());
+        QCOMPARE(party.followed(), key(1));
+        QVERIFY(f.player.prevTitle().isEmpty());
+        QVERIFY(f.player.nextEntryTitle().isEmpty());
+        f.player.playNext();
+        QCOMPARE(f.player.currentWatchKey(), key(2));
+        QFile log(PlayerLog::file());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QByteArray entries = log.readAll();
+        QVERIFY(!entries.contains("sig=private"));
+        QVERIFY(!entries.contains("token=private"));
+    }
+
+    void ignoresOldSession_data() {
+        QTest::addColumn<bool>("duringPost");
+        QTest::addColumn<bool>("closeFirst");
+        QTest::newRow("close during POST") << true << true;
+        QTest::newRow("close during M3U") << false << true;
+        QTest::newRow("new begin during POST") << true << false;
+    }
+
+    void ignoresOldSession() {
+        QFETCH(bool, duringPost);
+        QFETCH(bool, closeFirst);
+        Fixture f;
+        f.postDelay = duringPost ? 650 : 0;
+        f.m3uDelay = duringPost ? 0 : 650;
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.count(duringPost ? "/api/playlist" : "/playlist/80.m3u"), 1);
+        if (closeFirst) {
+            f.player.close();
+            f.player.finishClose();
+            QCOMPARE(f.player.queueState(), State::Idle);
+        }
+        f.play.load(81, episode(2));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        QTest::qWait(700);
+        QCOMPARE(f.player.queueState(), State::Ready);
+        QCOMPARE(f.player.currentWatchKey(), key(2, 81));
+        QCOMPARE(f.count("/playlist/80.m3u"), duringPost ? 0 : 1);
+    }
+
+    void ignoresReplyAfterDestruction() {
+        Fixture f;
+        f.m3uDelay = 650;
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        {
+            PlayerModel player;
+            player.setLibrary(&f.library);
+            player.start(&f.play);
+            QTRY_COMPARE(f.count("/playlist/80.m3u"), 1);
+        }
+        QTest::qWait(700);
+    }
+
+    void ignoresVariantReplyAfterEpisodeChange() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [&f, responses](const FakeServer::Request &req) {
+            if (req.path == "/api/file/variant-url")
+                return json({{"url", f.server.base() + "/old-variant.iso"}}, 200, 550);
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        f.player.switchVariant(key(1, 81));
+        QTRY_COMPARE(f.count("/api/file/variant-url"), 1);
+        f.player.playNext();
+        QTRY_COMPARE(f.player.activeVariantKey(), key(2));
+        QTest::qWait(600);
+        QCOMPARE(f.player.activeVariantKey(), key(2));
+        QCOMPARE(f.player.currentWatchKey(), key(2));
+    }
+
+    void renewsExpiredEpisodeUrl() {
+        Fixture f;
+        f.expired = true;
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        f.player.playNext();
+        QTRY_COMPARE(f.count("/api/file/mirror-url?"), 1);
+        QTRY_COMPARE(f.player.status(), QStringLiteral("player.obraz_diska"));
+        QCOMPARE(f.player.currentWatchKey(), key(2));
+        const auto request = std::find_if(f.server.requests.cbegin(), f.server.requests.cend(),
+            [](const FakeServer::Request &r) { return r.path.startsWith("/api/file/mirror-url?"); });
+        const QUrlQuery query(QUrl::fromEncoded(request->path));
+        QCOMPARE(query.queryItemValue("link", QUrl::FullyDecoded), link(2));
+        QCOMPARE(query.queryItemValue("name", QUrl::FullyDecoded), episode(2));
+    }
+
+    void slicesQueueAndMetadataTogether() {
+        Fixture f;
+        f.episodeCount = 240;
+        QTRY_VERIFY(f.library.item(80));
+        f.play.load(80, episode(141));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        const PlayRequest request = f.play.request();
+        QCOMPARE(request.queue.size(), 200);
+        QCOMPARE(request.startIndex, 100);
+        QCOMPARE(request.queue[request.startIndex].path, episode(141));
+        QCOMPARE(request.watchKeys.size(), request.queue.size());
+        QCOMPARE(request.presence.size(), request.queue.size());
+        QCOMPARE(request.markerQueries.size(), request.queue.size());
+        for (int i = 0; i < 200; ++i) {
+            QCOMPARE(request.queue[i].index, 40 + i);
+            QCOMPARE(request.queue[i].link.value_or(QString()), link(41 + i));
+            QCOMPARE(request.watchKeys[i], key(41 + i));
+            QVERIFY(request.presence[i].episode.has_value());
+            QCOMPARE(request.markerQueries[i].episode.value_or(0), 41 + i);
+        }
+    }
+
+    void failedQualitySelectionResumesBasePosition() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (const int id : {80, 81}) {
+                    QJsonArray files;
+                    for (int n = 1; n <= 3; ++n) {
+                        files.append(QJsonObject{{"type", "file"}, {"path", episode(n)}, {"name", episode(n)},
+                            {"size", id == 80 ? 600000000 : 1200000000}, {"sourceLink", link(n, id)}});
+                    }
+                    magnets.append(QJsonObject{{"id", id}, {"statusCode", 4}, {"files", files},
+                        {"name", id == 80 ? QStringLiteral("Series 1080p") : QStringLiteral("Series 2160p")}});
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path == "/api/file/variant-url")
+                return json({{"error", "Unavailable version"}}, 503);
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_COMPARE(f.library.versionsOf(80).size(), 2);
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        auto &player = f.player;
+        player.start(&f.play);
+        QTRY_COMPARE(player.queueState(), State::Ready);
+        player.m_req.tid = QStringLiteral("tmdb:tv:4810");
+        f.library.noteWatch(key(2, 80), 250'000, 2'400'000);
+        f.library.noteWatch(key(2, 81), 500'000, 2'400'000);
+        f.library.saveSeasonVersion(81, 1);
+
+        QVERIFY(player.selectEntry(1));
+        QCOMPARE(player.activeVariantKey(), key(2, 81));
+        QCOMPARE(player.m_time, 500'000);
+        QTRY_COMPARE(player.activeVariantKey(), key(2, 80));
+        QCOMPARE(player.m_time, 250'000);
+    }
+
+    void externalRoomVariantKeepsItsOwnProgress() {
+        Fixture f;
+        f.sync.setUserId(QStringLiteral("u_9"));
+        auto &player = f.player;
+        const QString base = QStringLiteral("80|Film.mkv");
+        const QString external = QStringLiteral("99801|Film.4K.mkv");
+        QVERIFY(!f.library.item(99801));
+        player.m_req.watchKeys = {base};
+        player.m_req.tid = QStringLiteral("magnet:80");
+        player.m_canonicalId = QStringLiteral("m:base_film");
+        player.m_activeVariantKey = external;
+        player.m_index = 0;
+        f.library.noteWatch(base, 12'000, 1'800'000);
+
+        const auto [playingKey, cid] = player.watchTarget(base, player.canMirrorWatch(base));
+        QCOMPARE(playingKey, external);
+        QVERIFY(!cid.has_value());
+        player.savePos(72'000, 2'400'000);
+        const auto info = f.library.watchInfo(external);
+        QVERIFY(info.has_value());
+        QCOMPARE(info->pos, 72'000);
+        QCOMPARE(info->len, 2'400'000);
+        QCOMPARE(f.library.watchInfo(base)->pos, 12'000);
+        QCOMPARE(player.savedPos(0), 72'000);
+    }
+
+    void canonicalFallbackReadsPlaybackMetadataAfterCid() {
+        Fixture f;
+        const QString cid = QStringLiteral("s:watch_fallback:default");
+        const QString source = QStringLiteral("90|Show.S01E01.mkv");
+        const QString target = QStringLiteral("91|Show.S01E01.mkv");
+        auto &watch = f.sync.accountStore(QStringLiteral("watch"));
+        const QStringList values{
+            QStringLiteral("65000|2400000|100|") + cid,
+            QStringLiteral("65000|2400000|100|") + cid + QStringLiteral("|63000"),
+            QStringLiteral("65000|2400000|100|") + cid + QStringLiteral("|mirror")
+        };
+        watch.put(QStringLiteral("92|Show.S01E01.mkv"),
+                  QStringLiteral("95000|2400000|200|s:other:default|") + cid);
+        for (const QString &value : values) {
+            watch.put(source, value);
+            const auto fallback = f.library.watchInfoWithFallback(target, cid);
+            QVERIFY(fallback.has_value());
+            QCOMPARE(fallback->pos, 65'000);
+            QVERIFY(!f.library.watchInfoWithFallback(QStringLiteral("91|Show.S01E02.mkv"), cid));
+        }
+    }
+
+    void unnumberedEpisodesDoNotShareProgress() {
+        Fixture f;
+        const QString cid = QStringLiteral("s:series");
+        const QString previous = QStringLiteral("90|Opening.mkv");
+        const QString next = QStringLiteral("90|Aftermath.mkv");
+        auto &watch = f.sync.accountStore(QStringLiteral("watch"));
+        watch.put(previous, QStringLiteral("65000|2400000|1|") + cid);
+        watch.put(QStringLiteral("91|Opening.mkv"), QStringLiteral("85000|2400000|2|") + cid);
+        const auto direct = f.library.watchInfoWithFallback(previous, cid);
+        QVERIFY(direct.has_value());
+        QCOMPARE(direct->pos, 65000);
+        QVERIFY(!f.library.watchInfoWithFallback(next, cid));
+        QVERIFY(!f.library.watchInfoWithFallback(QStringLiteral("92|Aftermath.mkv"), cid));
+        const QString collection = QStringLiteral("m:collection");
+        watch.put(previous, QStringLiteral("65000|2400000|1|") + collection);
+        QVERIFY(!f.library.watchInfoWithFallback(next, collection));
+    }
+
+    void qualitySwitchWithoutRoomVariantsKeepsSyncAndDoesNotResetRoom_data() {
+        QTest::addColumn<bool>("asHost");
+        QTest::newRow("host") << true;
+        QTest::newRow("guest") << false;
+    }
+
+    void qualitySwitchWithoutRoomVariantsKeepsSyncAndDoesNotResetRoom() {
+        QFETCH(bool, asHost);
+        Fixture f;
+        Party party(f.api);
+        PartySync sync(f.player, party);
+        QStringList changeFileKeys;
+        const auto responses = f.server.respond;
+        f.server.respond = [&f, &changeFileKeys, asHost, responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (const int id : {80, 81}) {
+                    QJsonArray files;
+                    for (int n = 1; n <= f.episodeCount; ++n)
+                        files.append(QJsonObject{{"type", "file"}, {"path", episode(n)}, {"name", episode(n)},
+                            {"size", id == 80 ? 600000000 : 1200000000}, {"sourceLink", link(n, id)}});
+                    magnets.append(QJsonObject{{"id", id},
+                        {"name", id == 80 ? QStringLiteral("Series 1080p") : QStringLiteral("Series 2160p")},
+                        {"statusCode", 4}, {"files", files}});
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path == "/api/file/variant-url")
+                return json({{"url", f.server.base() + "/quality.iso"}});
+            if (req.path.endsWith("/123456/join")) {
+                auto snapshot = room(1);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 45}, {"rate", 1}, {"seq", 1}});
+                return json({{"room", snapshot}, {"member", QJsonObject{{"id", asHost ? "host" : "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                auto snapshot = room(1);
+                snapshot.insert("state", QJsonObject{{"playing", true}, {"pos", 45}, {"rate", 1}, {"seq", 1}});
+                const QJsonObject event{{"event", "init"}, {"room", snapshot}, {"member", QJsonObject{{"id", asHost ? "host" : "guest"}}}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n"};
+            }
+            if (req.path.endsWith("/123456/action")) {
+                const auto body = QJsonDocument::fromJson(req.body).object();
+                if (body.value("type") == QStringLiteral("change_file"))
+                    changeFileKeys << body.value("file").toObject().value("key").toString();
+                return json({});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(80) && f.library.item(81));
+        QCOMPARE(f.library.versionsOf(80).size(), 2);
+
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.inRoom());
+        QCOMPARE(party.isHost(), asHost);
+        QCOMPARE(party.fileKey(), key(1, 80));
+        QVERIFY(party.file() && party.file()->variants.isEmpty());
+
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        changeFileKeys.clear();
+
+        // Смена качества на другую раздачу той же серии (room.file без variants):
+        // ведущий не должен слать change_file (сброс комнаты в 00:00), а плеер остаётся в фильме комнаты.
+        f.player.switchVariant(key(1, 81));
+        QTRY_COMPARE(f.player.activeVariantKey(), key(1, 81));
+        QTest::qWait(100);
+        QVERIFY(changeFileKeys.isEmpty());
+        QVERIFY(f.player.partyFilm());
+        QCOMPARE(f.player.partyGuest(), !asHost);
+    }
+
+    void canMirrorWatchRejectsUnrelatedNonTmdbMagnetsAndAllowsSharedIdentity() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonArray fileA{QJsonObject{{"type", "file"}, {"path", "Alpha.mkv"}, {"name", "Alpha.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(1, 201)}}};
+                const QJsonArray fileB{QJsonObject{{"type", "file"}, {"path", "Beta.mkv"}, {"name", "Beta.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(1, 202)}}};
+                const QJsonArray fileC{QJsonObject{{"type", "file"}, {"path", "Gamma.1080p.mkv"}, {"name", "Gamma.1080p.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(1, 203)}}};
+                const QJsonArray fileD{QJsonObject{{"type", "file"}, {"path", "Gamma.2160p.mkv"}, {"name", "Gamma.2160p.mkv"},
+                    {"size", 1200000000}, {"sourceLink", link(1, 204)}}};
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 201}, {"name", "Alpha 2025"}, {"statusCode", 4}, {"tid", "magnet:201"}, {"files", fileA}},
+                    QJsonObject{{"id", 202}, {"name", "Beta 2025"}, {"statusCode", 4}, {"tid", "magnet:202"}, {"files", fileB}},
+                    QJsonObject{{"id", 203}, {"name", "Gamma 1080p"}, {"statusCode", 4}, {"tid", "magnet:203"},
+                        {"aiTitle", QJsonObject{{"base", "Gamma"}, {"status", "accepted"}, {"canonical_id", "m:gamma"}}},
+                        {"files", fileC}},
+                    QJsonObject{{"id", 204}, {"name", "Gamma 2160p"}, {"statusCode", 4}, {"tid", "magnet:204"},
+                        {"aiTitle", QJsonObject{{"base", "Gamma"}, {"status", "accepted"}, {"canonical_id", "m:gamma"}}},
+                        {"files", fileD}},
+                    QJsonObject{{"id", 205}, {"name", "Delta 1080p"}, {"statusCode", 4}, {"files",
+                        QJsonArray{QJsonObject{{"type", "file"}, {"path", "Delta.1080p.mkv"}, {"name", "Delta.1080p.mkv"},
+                            {"size", 600000000}, {"sourceLink", link(1, 205)}}}}},
+                    QJsonObject{{"id", 206}, {"name", "Delta 2160p"}, {"statusCode", 4}, {"files",
+                        QJsonArray{QJsonObject{{"type", "file"}, {"path", "Delta.2160p.mkv"}, {"name", "Delta.2160p.mkv"},
+                            {"size", 1200000000}, {"sourceLink", link(1, 206)}}}}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(201) && f.library.item(206));
+
+        // Two unrelated non-TMDB magnets without shared cid or version group.
+        f.player.m_req.tid = QStringLiteral("magnet:201");
+        f.player.m_canonicalId.clear();
+        f.player.m_activeVariantKey = QStringLiteral("202|Beta.mkv");
+        QVERIFY(!f.player.canMirrorWatch(QStringLiteral("201|Alpha.mkv")));
+
+        // Shared accepted canonicalId allows mirroring.
+        f.player.m_req.tid = QStringLiteral("magnet:203");
+        f.player.m_canonicalId = QStringLiteral("m:gamma");
+        f.player.m_activeVariantKey = QStringLiteral("204|Gamma.2160p.mkv");
+        QVERIFY(f.player.canMirrorWatch(QStringLiteral("203|Gamma.1080p.mkv")));
+
+        // Grouped versionsOf allows mirroring even without TMDB tid / canonicalId.
+        QCOMPARE(f.library.versionsOf(205).size(), 2);
+        f.player.m_req.tid.clear();
+        f.player.m_canonicalId.clear();
+        f.player.m_activeVariantKey = QStringLiteral("206|Delta.2160p.mkv");
+        QVERIFY(f.player.canMirrorWatch(QStringLiteral("205|Delta.1080p.mkv")));
+    }
+
+    void closeBeforeNewLengthDoesNotMarkVariantWatchedWithStaleLength() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 80}, {"name", "Film Short"}, {"statusCode", 4}, {"tid", "tmdb:movie:80"},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.Short.mkv"}, {"name", "Film.Short.mkv"},
+                            {"size", 600000000}, {"sourceLink", link(1, 80)}}}}},
+                    QJsonObject{{"id", 81}, {"name", "Film Long"}, {"statusCode", 4}, {"tid", "tmdb:movie:80"},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.Long.mkv"}, {"name", "Film.Long.mkv"},
+                            {"size", 1200000000}, {"sourceLink", link(1, 81)}}}}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(80) && f.library.item(81));
+        f.sync.setUserId(QStringLiteral("u_9"));
+        auto &player = f.player;
+        const QString shorter = QStringLiteral("80|Film.Short.mkv");
+        const QString longer = QStringLiteral("81|Film.Long.mkv");
+        player.m_open = true;
+        player.m_closing = false;
+        player.m_req.magnetId = 80;
+        player.m_req.tid = QStringLiteral("tmdb:movie:80");
+        player.m_req.watchKeys = {shorter};
+        player.m_index = 0;
+        player.m_activeVariantKey = longer;
+        player.m_length = 2'400'000;
+        player.m_lengthFresh = true;
+
+        player.open(f.server.base() + QStringLiteral("/long.mkv"), 2'390'000, {});
+        QVERIFY(!player.m_lengthFresh);
+        QCOMPARE(player.length(), 2'400'000);
+        QCOMPARE(player.fileLength(), 0);
+        player.close();
+
+        const auto info = f.library.watchInfo(longer);
+        QVERIFY(info.has_value());
+        QCOMPARE(info->pos, 2'390'000);
+        QCOMPARE(info->len, 0);
+        QVERIFY(!info->watched());
+        const auto mirrored = f.library.watchInfo(shorter);
+        QVERIFY(mirrored.has_value());
+        QCOMPARE(mirrored->pos, 2'390'000);
+        QCOMPARE(mirrored->len, 0);
+        QVERIFY(!mirrored->watched());
+
+        // После прихода новой длительности savePos снова записывает актуальную длину.
+        player.m_length = 2'700'000;
+        player.m_lengthFresh = true;
+        player.savePos(2'400'000, player.fileLength());
+        const auto updated = f.library.watchInfo(longer);
+        QVERIFY(updated.has_value());
+        QCOMPARE(updated->len, 2'700'000);
+        QCOMPARE(updated->pos, 2'400'000);
+        QVERIFY(!updated->watched());
+        player.finishClose();
+    }
+};
+
+QTEST_GUILESS_MAIN(PlayerPlaylistTest)
+#include "PlayerPlaylistTest.moc"

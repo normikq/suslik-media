@@ -17,6 +17,7 @@ class TrackerSettingsModel : public QObject {
     Q_PROPERTY(QString rtUrl READ rtUrl WRITE setRtUrl NOTIFY changed)
     Q_PROPERTY(QString rtCookie READ rtCookie WRITE setRtCookie NOTIFY changed)
     Q_PROPERTY(bool kzEnabled READ kzEnabled WRITE setKzEnabled NOTIFY changed)
+    Q_PROPERTY(bool kzParty READ kzParty WRITE setKzParty NOTIFY changed)
     Q_PROPERTY(QString kzUrl READ kzUrl WRITE setKzUrl NOTIFY changed)
     Q_PROPERTY(QString kzCookie READ kzCookie WRITE setKzCookie NOTIFY changed)
     Q_PROPERTY(bool kzBusy READ kzBusy NOTIFY changed)
@@ -57,6 +58,9 @@ public:
     void setRtCookie(const QString &c);
     bool kzEnabled() const { return m_kzEnabled; }
     void setKzEnabled(bool on);
+    /// Участники «Вместе» могут искать на Kinozal через этот ПК (Kinozal::partyAllowed).
+    bool kzParty() const { return core::Kinozal::partyAllowed(); }
+    void setKzParty(bool on) { core::Kinozal::setPartyAllowed(on); emit changed(); }
     QString kzUrl() const { return m_kzUrl; }
     void setKzUrl(const QString &u) { m_kzUrl = u; emit changed(); }
     QString kzCookie() const { return m_kzCookie; }

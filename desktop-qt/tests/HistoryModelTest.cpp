@@ -50,6 +50,28 @@ private slots:
         model.applySession({});
         QVERIFY(model.items().isEmpty());
     }
+
+    void preservesCurrentCompletedAndFriendsRating() {
+        FakeServer server;
+        server.response =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+            "{\"items\":[{\"tid\":\"tmdb:tv:42\",\"completed\":true,\"rewatching\":true,"
+            "\"currentCompleted\":true,\"friendsRating\":{\"avg\":7.5,\"count\":2}}],\"hasMore\":false}";
+        ApiClient api(server.base());
+        HistoryModel model(api);
+        SessionInfo session;
+        session.authenticated = true;
+        session.user = UserProfile{u"u_123"_s};
+        model.applySession(session);
+        model.load(u"completed"_s, {});
+        QTRY_COMPARE(model.items().size(), 1);
+        const auto entry = model.items().first().toMap();
+        QCOMPARE(entry.value(u"currentCompleted"_s).toBool(), true);
+        QCOMPARE(entry.value(u"rewatching"_s).toBool(), true);
+        const auto friends = entry.value(u"friendsRating"_s).toMap();
+        QCOMPARE(friends.value(u"count"_s).toInt(), 2);
+        QCOMPARE(friends.value(u"avg"_s).toDouble(), 7.5);
+    }
 };
 
 QTEST_GUILESS_MAIN(HistoryModelTest)

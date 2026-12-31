@@ -56,7 +56,10 @@ function safeHttpsUrl(value) {
 // A readable file name (with extension) in the URL path and Content-Disposition lets browsers and
 // players pick the right container/title instead of calling every download "proxy".
 function cleanFileName(name) {
-  return String(name || "").replace(/[\\/\x00-\x1f\x7f"<>|?*:]/g, "_").replace(/^\.+/, "").trim().slice(0, 150);
+  const clean = String(name || "").replace(/[\\/\x00-\x1f\x7f"<>|?*:]/g, "_").replace(/^\.+/, "").trim().slice(0, 150);
+  // Keep valid pairs and replace lone surrogates, including a pair cut by the length limit.
+  return clean.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g,
+    part => part.length === 2 ? part : "\uFFFD");
 }
 
 function contentDisposition(name) {

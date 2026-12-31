@@ -33,6 +33,8 @@ public:
 
 signals:
     void changed();
+    void downloadAccepted(qint64 id, const QString &name);
+    void downloadStatusReceived(qint64 id, const QVariantMap &status);
 
 private:
     struct Added {

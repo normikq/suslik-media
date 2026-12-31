@@ -11,7 +11,19 @@ Sheet {
     maxWidth: 612
     onDismissed: open = false
 
-    Text { text: vp.seriesModel ? Ui.tx("player.kachestvo") : Ui.tx("library.vyberite_versiyu"); color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20 }
+    Item {
+        width: parent.width
+        height: Math.max(vpTitle.implicitHeight, vpClose.height)
+        Text {
+            id: vpTitle
+            width: parent.width - 44
+            anchors.verticalCenter: parent.verticalCenter
+            text: vp.seriesModel ? Ui.tx("player.kachestvo") : Ui.tx("library.vyberite_versiyu")
+            color: Theme.text; font.family: Theme.unbounded; font.weight: Font.Medium; font.pixelSize: 20
+            wrapMode: Text.Wrap
+        }
+        CloseCircle { id: vpClose; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; onClicked: vp.open = false }
+    }
     Text {
         width: parent.width
         topPadding: 4; bottomPadding: 14
@@ -140,9 +152,5 @@ Sheet {
                 }
             }
         }
-    }
-    Item {
-        width: parent.width; height: 16 + 38
-        OutlineButton { anchors.right: parent.right; anchors.bottom: parent.bottom; text: Ui.tx("library.zakryt"); onClicked: vp.open = false }
     }
 }

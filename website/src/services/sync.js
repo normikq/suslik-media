@@ -3,7 +3,8 @@
 const config = require("../config");
 const stats = require("./stats");
 const history = require("./history");
-const { watchIdentity } = require("./watch-titles");
+const { watchIdentity, roomFileEpisode } = require("./watch-titles");
+const { kindOf, resolveTid } = require("./titles");
 const { makeJsonWriter, readJsonFile } = require("../utils/json-writer");
 
 // ---- Синхронизация просмотра по аккаунту Discord ---------------------------------------------------------------
@@ -106,7 +107,7 @@ function touch(d, key, now) {
 }
 
 /**
- * Принять записи клиента. watchAnchors имеют те же поля, что watch, и задают только точку отсчёта истории.
+ * Принять записи клиента. watchAnchors задают точку отсчёта истории, seek отмечает явную перемотку.
  * Побеждает запись с более поздним `at` (время клиента, но не позже, чем сейчас на сервере). Старше срока — не принимаются.
  * Возвращает { watch, tracks } — сколько записей принято.
  */
@@ -148,36 +149,45 @@ function apply(owner, body, now = Date.now(), meta) {
     if (stats.canRecord(owner) && rawCid) stats.identify({ magnetId: key.slice(1), cid: rawCid });
     nt++;
   }
-  // Точка отсчёта может прийти вместе с прогрессом, накопленным за предыдущий сетевой запрос.
-  for (const it of watchAnchors) {
-    const key = typeof it?.key === "string" ? it.key : "";
-    const pos = num(it?.pos);
-    const len = num(it?.len) ?? 0;
-    const at = Math.min(num(it?.at) ?? 0, now);
-    if (!WATCH_KEY_RE.test(key) || pos === null || at <= 0 || at < oldest) continue;
-    const old = d.w.get(key);
-    if (old && old.a >= at) continue;
-    const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : old?.cid;
-    history.onWatchProgress(owner, key, old, { p: pos, l: len, a: at, c: now, cid, anchor: true });
-  }
+  // An anchor for a seek can be newer than playback already queued for upload.
+  const events = [
+    ...watchAnchors.map(it => ({ it, anchor: true })),
+    ...watch.map(it => ({ it, anchor: false }))
+  ].sort((a, b) => (num(a.it?.at) ?? 0) - (num(b.it?.at) ?? 0)
+    || Number(a.it?.mirrored === true) - Number(b.it?.mirrored === true));
   d.ci = null;
-  for (const it of watch) {
+  for (const { it, anchor } of events) {
     const key = typeof it?.key === "string" ? it.key : "";
     const m = WATCH_KEY_RE.exec(key);
     const pos = num(it?.pos);
     const len = num(it?.len) ?? 0;
     let at = num(it?.at);
-    if (!m || pos === null || at === null) continue;
+    if (!m || pos === null || at === null || anchor && at <= 0) continue;
     at = Math.min(at, now);
     if (at < oldest) continue;
     const old = d.w.get(key);
-    if (old && (old.a > at || (old.reset && old.a === at))) continue;
+    if (old && (old.a > at || ((old.reset || anchor) && old.a === at))) continue;
     const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
-    d.w.set(key, next);
+    if (typeof it.playbackPos === "number") {
+      const playbackPos = num(it.playbackPos);
+      if (playbackPos !== null && playbackPos <= pos) next.playbackPos = playbackPos;
+    }
+    if (it.mirrored === true) next.mirrored = true;
+    const dev = stats.normalizeDevice(meta?.dev);
+    if (dev) next.dev = dev;
     const identity = watchIdentity(key, next.cid);
+    if (anchor) {
+      next.anchor = true;
+      if (it.seek === true) next.seek = true;
+    } else {
+      next.tid = resolveTid(identity.tid);
+      d.w.set(key, next);
+      d.ci = null;
+    }
     history.onWatchProgress(owner, key, old, next, identity);
-    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid });
+    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid, s: identity.s, e: identity.e });
+    if (anchor) continue;
     touch(d, "m" + m[1], now);
     touch(d, "*", now);
     nw++;
@@ -248,7 +258,21 @@ function getProgress(owner, fileKey, canonicalId = null) {
   if (!d) return null;
   const out = (k, e) => ({ key: k, pos: e.p, len: e.l, at: e.a, cid: e.cid || null });
   if (fileKey && d.w.has(fileKey)) return out(fileKey, d.w.get(fileKey));
-  const hit = canonicalId ? cidIndex(d).w.get(canonicalId) : null;
+  if (!canonicalId) return null;
+  const episode = fileKey ? roomFileEpisode(fileKey, canonicalId) : null;
+  if (episode) {
+    const season = episode.season ?? 1;
+    let best;
+    for (const [key, entry] of d.w) {
+      if (entry.cid !== canonicalId || best?.at >= entry.a) continue;
+      const candidate = roomFileEpisode(key, entry.cid);
+      if (candidate?.episode === episode.episode && (candidate.season ?? 1) === season)
+        best = out(key, entry);
+    }
+    return best || null;
+  }
+  if (canonicalId.startsWith("s:") || kindOf("cid:" + canonicalId) === "tv") return null;
+  const hit = cidIndex(d).w.get(canonicalId);
   return hit ? out(hit.k, hit.e) : null;
 }
 
@@ -262,19 +286,28 @@ function lookup(owner, q = {}) {
 
 // Keep a newer zero position so already synced clients can replace their local
 // resume markers and older pushes cannot restore a position after unmarking.
-function resetWatch(owner, tid, fileKey, season, episode, at = Date.now()) {
-  const data = users.get(owner);
+function resetWatch(owner, tid, fileKey, season, episode, at = Date.now(), cid = null, len = 0) {
+  const hasFile = typeof fileKey === "string" && WATCH_KEY_RE.test(fileKey);
+  const data = users.get(owner) || (hasFile ? bucket(owner, true, at) : null);
   if (!data) return;
-  const { roomFileTid, episodeOf } = require("./watch-titles");
+  const { roomFileTid } = require("./watch-titles");
   let updated = false;
   for (const [key, value] of data.w) {
     const sameFile = key === fileKey;
     if (!sameFile && roomFileTid({ key, canonical_id: value.cid }) !== tid) continue;
     if (!sameFile && episode != null) {
-      const unit = episodeOf(key.slice(key.indexOf("|") + 1));
+      const unit = roomFileEpisode(key, value.cid, tid);
       if (unit?.episode !== episode || (unit.season ?? 1) !== (season ?? 1)) continue;
     }
     Object.assign(value, { p: 0, a: at, c: at, u: at, reset: true });
+    delete value.playbackPos;
+    delete value.mirrored;
+    delete value.dev;
+    updated = true;
+  }
+  if (hasFile && !data.w.has(fileKey)) {
+    data.w.set(fileKey, { p: 0, l: len, a: at, c: at, u: at, cid, tid, reset: true });
+    trim(data.w, MAX_WATCH);
     updated = true;
   }
   if (updated) {

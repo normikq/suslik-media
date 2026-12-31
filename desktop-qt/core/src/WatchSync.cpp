@@ -97,6 +97,8 @@ WatchSync::Sent WatchSync::request(const QString &user) {
     for (const auto &e : s.watch) {
         QJsonObject o{{QStringLiteral("key"), e.key}, {QStringLiteral("pos"), e.pos}, {QStringLiteral("len"), e.len}, {QStringLiteral("at"), e.at}};
         if (e.cid && !e.cid->isEmpty()) o.insert(QStringLiteral("cid"), *e.cid);
+        if (e.playbackPos) o.insert(QStringLiteral("playbackPos"), *e.playbackPos);
+        if (e.mirrored) o.insert(QStringLiteral("mirrored"), true);
         wa.append(o);
     }
     for (const auto &e : s.tracks) {
@@ -117,6 +119,20 @@ static std::optional<QString> nonEmpty(const QJsonObject &o, const QString &k) {
     return v.isEmpty() ? std::nullopt : std::optional<QString>(v);
 }
 
+bool WatchSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
+    QMutexLocker lock(&m_lock);
+    auto entry = m_store.watch(key);
+    if (!entry || entry->at > requestedAt) return false;
+    m_watch.remove(key);
+    if (entry->pos == 0) return false;
+    entry->pos = 0;
+    entry->at = requestedAt;
+    entry->playbackPos.reset();
+    entry->mirrored = false;
+    m_store.putWatch(*entry);
+    return true;
+}
+
 int WatchSync::onResponse(const Sent &sent, const QJsonObject &res) {
     QMutexLocker l(&m_lock);
     for (const auto &e : sent.watch)
@@ -130,8 +146,9 @@ int WatchSync::onResponse(const Sent &sent, const QJsonObject &res) {
         const WatchEntry e{optString(o, QStringLiteral("key")), optLong(o, QStringLiteral("pos"), -1), optLong(o, QStringLiteral("len"), 0),
                            optLong(o, QStringLiteral("at"), 0), nonEmpty(o, QStringLiteral("cid"))};
         if (!e.key.contains(QLatin1Char('|')) || e.pos < 0 || e.at <= 0) continue;
-        if (const auto mine = m_store.watch(e.key); mine && mine->at >= e.at) continue;
-        if (const auto *p = m_watch.get(e.key); p && p->at >= e.at) continue;
+        if (const auto mine = m_store.watch(e.key);
+            mine && (mine->at > e.at || (mine->at == e.at && (e.pos != 0 || mine->pos == 0)))) continue;
+        if (const auto *p = m_watch.get(e.key); p && (p->at > e.at || (p->at == e.at && e.pos != 0))) continue;
         m_watch.remove(e.key); // старее пришедшего: не должно уйти обратно
         m_store.putWatch(e);
         ++changed;

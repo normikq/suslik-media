@@ -12,6 +12,22 @@
 /// Перенос android/core/.../core/Model.kt — те же правила (они же на сайте и на ТВ), те же тесты.
 namespace suslik::core {
 
+struct MediaMeta {
+    QString title;
+    QString original;
+    std::optional<int> year;
+    QString kind;
+    QString edition;
+    QString source;
+    QStringList posterQueries;
+    QString poster;
+    QString titleRu;
+    std::optional<bool> animation;
+    QString lang;
+    bool authoritative() const { return source == QLatin1String("ai") || source == QLatin1String("tmdb"); }
+    bool operator==(const MediaMeta &) const = default;
+};
+
 /// Элемент дерева файлов раздачи, развёрнутого сервером (папки тоже, чтобы номера совпадали с сервером).
 struct MFile {
     int index = 0;
@@ -20,6 +36,7 @@ struct MFile {
     bool isFolder = false;
     qint64 size = 0;
     std::optional<QString> link;
+    MediaMeta meta;
     bool operator==(const MFile &) const = default;
 };
 
@@ -36,6 +53,8 @@ struct AiTitle {
     std::optional<int> year;
     std::optional<QString> edition;
     std::optional<QString> canonicalId;
+    QStringList filmLabels;
+    bool filmsPending = false;
 
     bool accepted() const { return status == QLatin1String("accepted") && !base.trimmed().isEmpty(); }
     /// «Dune (2021)»: сервер берёт результат TMDB этого года. Пусто без оригинального названия.
@@ -58,6 +77,7 @@ struct Magnet {
     bool canAiTitle = false; ///< этот пользователь добавил готовую раздачу (или админ)
 
     QString tid;
+    MediaMeta meta;
 
     bool ready() const { return statusCode == 4; }
     bool downloading() const { return statusCode < 4; }
@@ -120,6 +140,15 @@ struct Playable {
     bool operator==(const Playable &) const = default;
 };
 
+struct CachedVersionKey {
+    std::optional<std::pair<int, int>> seasons;
+    std::optional<int> part;
+    std::optional<int> year;
+    int quality = 0;
+    bool valid = false;
+    bool operator==(const CachedVersionKey &) const = default;
+};
+
 /// Всё, что нужно плитке: считается один раз на загрузку медиатеки.
 struct LibraryItem {
     Magnet m;
@@ -127,9 +156,17 @@ struct LibraryItem {
     QString baseTitle;
     QStringList posterQueries;
     QString searchText;
+    // Предвычисленные ключи группировки и сортировки (заполняются в prepareItems / withAiTitle).
+    QString groupKind;
+    QString groupEdKey;
+    QString groupFallbackKey;
+    CachedVersionKey cachedVersionKey;
     /// То же с изменённым ответом ИИ: название и запросы постера следуют за ним.
     LibraryItem withAiTitle(const std::optional<AiTitle> &ai) const;
-    bool operator==(const LibraryItem &) const = default;
+    bool operator==(const LibraryItem &other) const {
+        return m == other.m && playable == other.playable && baseTitle == other.baseTitle &&
+               posterQueries == other.posterQueries && searchText == other.searchText;
+    }
 };
 
 /// Сезон, который называет раздача, если она называет ровно один.
@@ -160,6 +197,9 @@ QString cleanCollectionFilmTitle(const QString &raw);
 QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList continueItemPosterQueries(const LibraryItem &item, const MFile &file);
+inline QString posterCacheKey(const QString &query, qint64 magnetId) {
+    return magnetId > 0 ? QStringLiteral("magnet:%1|").arg(magnetId) + query.toLower() : query.toLower();
+}
 QStringList seriesHeroQueries(const LibraryItem &item);
 QString continueItemTitle(const LibraryItem &item, const MFile &file);
 
@@ -169,7 +209,8 @@ QString cleanTitle(const QString &value);
 QString titleKey(const QString &baseTitle);
 QString formatBytes(qint64 value);
 QString statusRu(const Magnet &m);
-QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf);
+QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf,
+                  const QString &originalTitle = {});
 QString episodeLabel(const QString &base, const Season &s, const Episode &e);
 std::optional<Season> watchedSeason(const LibraryItem &item, const QString &path);
 QList<LibraryItem> prepareItems(const QList<Magnet> &list);

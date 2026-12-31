@@ -1,6 +1,8 @@
 // Перенос android/core/src/test/.../ModelTest.kt.
 #include "TestUtil.h"
 #include "suslik/core/PosterGenre.h"
+#include <QElapsedTimer>
+#include <QJsonArray>
 
 using namespace suslik::core;
 using namespace testutil;
@@ -431,6 +433,30 @@ private slots:
         QVERIFY(!parseAiTitle(&b)->kind);
     }
 
+    void parsesCollectionFilmSuggestionsAndKeepsReleaseMetadata() {
+        const auto accepted = json(R"json({"base":"Дюна","kind":"collection","status":"accepted"})json");
+        const auto pending = json(R"json({
+            "base":"Дюна","kind":"collection","status":"accepted","filmsPending":true,
+            "films":[{"base":"Дюна","year":1984},{"base":"Дюна: Часть вторая"},{"base":""}]
+        })json");
+        Magnet collection = magnet(1, S("Dune Collection"), S("Ready"), 4, 0, 0, {});
+        collection.aiTitle = parseAiTitle(&accepted);
+        collection.meta.title = S("Дюна");
+        collection.meta.kind = S("collection");
+        collection.meta.source = S("ai");
+        const auto item = prepareItems({collection}).first();
+        const auto proposal = parseAiTitle(&pending);
+        QVERIFY(proposal);
+        QVERIFY(proposal->filmsPending);
+        QCOMPARE(proposal->filmLabels, (QStringList{S("Дюна (1984)"), S("Дюна: Часть вторая")}));
+        const auto updated = item.withAiTitle(proposal);
+        QVERIFY(updated.m.meta == item.m.meta);
+        QVERIFY(updated.m.aiTitle->filmsPending);
+        auto renamed = *proposal;
+        renamed.base = S("Новое название");
+        QVERIFY(!item.withAiTitle(renamed).m.meta.authoritative());
+    }
+
     void numbersInTitlesArePreservedForPosterSearch() {
         const QString movie = S("Blade.Runner.2049.2017.2160p.mkv");
         const QString series = S("Blade.Runner.2099");
@@ -583,11 +609,102 @@ private slots:
         for (const QString &status : {S("suggested"), S("rejected"), S("none")}) {
             const LibraryItem item = prepareItems(parseLibrary(aiLibrary(status)))[1];
             const QString q = item.posterQueries.first().toLower();
-            QCOMPARE(tileTitle(item, [&](const QString &x) -> std::optional<QString> { if (x == q) return S("Русское"); return std::nullopt; }), S("Русское"));
+            const auto russian = [&](const QString &x) -> std::optional<QString> {
+                if (x == q) return S("Русское");
+                return std::nullopt;
+            };
+            const auto missing = [](const QString &) -> std::optional<QString> { return std::nullopt; };
+            QCOMPARE(tileTitle(item, russian, S("Original")), S("Русское"));
+            QCOMPARE(tileTitle(item, missing, S("Original")), S("Original"));
+            QCOMPARE(tileTitle(item, missing, S("   ")), item.baseTitle);
+            QCOMPARE(tileTitle(item, missing, S(" Original ")), S("Original"));
             QCOMPARE(tileTitle(item, [](const QString &) -> std::optional<QString> { return S(""); }), item.baseTitle);
         }
         const LibraryItem accepted = prepareItems(parseLibrary(aiLibrary(S("accepted"))))[1];
         QCOMPARE(tileTitle(accepted, [](const QString &x) -> std::optional<QString> { return x == S("тачки 2") ? S("Тачки 2 (TMDB)") : S("Другое"); }), S("Тачки 2"));
+    }
+
+    void tileTitleRespectsMetaSource() {
+        auto itemWithSource = [](const QString &source) {
+            Magnet m = magnet(1, S("Dune.2021.2160p"), S("Ready"), 4, 0, 0, {aiFile(0, S("Dune.2021.mkv"), 4000)});
+            m.meta.title = S("Dune");
+            m.meta.source = source;
+            m.meta.kind = S("movie");
+            m.meta.posterQueries = {S("Dune (2021)"), S("Dune")};
+            return prepareItems({m}).first();
+        };
+        const auto ru = [](const QString &) -> std::optional<QString> { return S("Дюна"); };
+        const auto none = [](const QString &) -> std::optional<QString> { return std::nullopt; };
+        QCOMPARE(tileTitle(itemWithSource(S("parser")), ru), S("Дюна"));
+        QCOMPARE(tileTitle(itemWithSource(S("parser")), none), S("Dune"));
+        QCOMPARE(tileTitle(itemWithSource(S("ai")), ru), S("Dune"));
+        QCOMPARE(tileTitle(itemWithSource(S("tmdb")), ru), S("Dune"));
+    }
+
+    void applyAiTitleDoesNotCollapseSeriesForParserMeta() {
+        auto seriesWithMeta = [](const QString &source) {
+            Magnet m = magnet(2, S("Show.S01.1080p"), S("Ready"), 4, 0, 0, {
+                aiFile(0, S("Show/Show.S01E01.mkv"), 500),
+                aiFile(1, S("Show/Show.S01E02.mkv"), 500)
+            });
+            m.meta.title = S("Show");
+            m.meta.kind = S("movie");
+            m.meta.source = source;
+            return m;
+        };
+        const Playable parserPlayable = buildPlayable(seriesWithMeta(S("parser")));
+        QVERIFY(parserPlayable.isSeries());
+        QCOMPARE(parserPlayable.seasons.first().items.size(), 2);
+
+        QVERIFY(buildPlayable(seriesWithMeta(S("ai"))).isMovie());
+        QVERIFY(buildPlayable(seriesWithMeta(S("tmdb"))).isMovie());
+    }
+
+    void parserMetaKindAndFileMetaDoNotOverrideClassificationOrCollectionFallbacks() {
+        Magnet bluray = magnet(10, S("Movie (2020) BDMV"), S("Ready"), 4, 0, 0, {
+            aiFile(0, S("BDMV/STREAM/00000.m2ts"), 30000000000LL),
+            aiFile(1, S("BDMV/STREAM/00001.m2ts"), 1000000000LL)
+        });
+        bluray.meta.kind = S("collection");
+        bluray.meta.source = S("parser");
+        const Playable blurayPlayable = buildPlayable(bluray);
+        QVERIFY(blurayPlayable.isMovie());
+        QVERIFY(!isCollection(blurayPlayable, &bluray));
+
+        Magnet bonus = magnet(11, S("Film (2021)"), S("Ready"), 4, 0, 0, {
+            aiFile(0, S("Film.mkv"), 5000000000LL),
+            aiFile(1, S("Доп. материалы/Интервью.mkv"), 1000000000LL)
+        });
+        bonus.meta.kind = S("collection");
+        bonus.meta.source = S("parser");
+        const Playable bonusPlayable = buildPlayable(bonus);
+        QVERIFY(bonusPlayable.isMovie());
+        QVERIFY(!isCollection(bonusPlayable, &bonus));
+
+        MFile lotrFile{1, S("01. Братство кольца (2001).mkv"), S("01. Братство кольца (2001).mkv"), false, 2000000000LL, S("https://link")};
+        lotrFile.meta.title = S("Братство кольца");
+        lotrFile.meta.year = 2001;
+        lotrFile.meta.source = S("parser");
+        const Magnet lotr = magnet(12, S("Властелин колец: Трилогия (2001-2003)"), S("Ready"), 4, 6000000000LL, 6000000000LL, {lotrFile}, false);
+        QCOMPARE(collectionFileTitle(lotr, lotrFile, S("Властелин колец")), S("Властелин колец: Братство кольца"));
+        QVERIFY(collectionFilePosterQueries(lotr, lotrFile, S("Властелин колец")).contains(S("Властелин колец: Братство кольца (2001)")));
+
+        MFile lotrTmdb = lotrFile;
+        lotrTmdb.meta.title = S("Властелин колец: Братство Кольца");
+        lotrTmdb.meta.source = S("tmdb");
+        QCOMPARE(collectionFileTitle(lotr, lotrTmdb, S("Властелин колец")), S("Властелин колец: Братство Кольца"));
+        QCOMPARE(collectionFilePosterQueries(lotr, lotrTmdb, S("Властелин колец")),
+                 (QStringList{S("Властелин колец: Братство Кольца (2001)"), S("Властелин колец: Братство Кольца")}));
+
+        MFile lotrAi = lotrTmdb;
+        lotrAi.meta.source = S("ai");
+        lotrAi.meta.posterQueries = QStringList{S("The Fellowship of the Ring (2001)"), S("Братство Кольца (2001)")};
+        QCOMPARE(collectionFilePosterQueries(lotr, lotrAi, S("Властелин колец")), lotrAi.meta.posterQueries);
+
+        MFile lotr2{2, S("02. Две крепости (2002).mkv"), S("02. Две крепости (2002).mkv"), false, 2000000000LL, S("https://link2")};
+        const Playable collPlayable = buildPlayable(magnet(13, S("Властелин колец: Трилогия"), S("Ready"), 4, 0, 0, {lotrTmdb, lotr2}));
+        QVERIFY(collPlayable.isSeries());
+        QCOMPARE(collPlayable.seasons.first().items.first().title.value(), S("Властелин колец: Братство Кольца"));
     }
 
     void smartQualityScoreAndQualityScore() {
@@ -609,6 +726,127 @@ private slots:
         QCOMPARE(smartQualityScore(S("Film.1080p.BluRay.dts.x264.mkv")), 335);
         QCOMPARE(smartQualityScore(S("Atmosphere.2020.720p.WEB.mkv")), 210);
         QCOMPARE(smartQualityScore(S("Film.1920x1080.HDRip.mkv")), 300);
+    }
+
+    void itemPartEdgeCases() {
+        auto itemWithBase = [](const QString &name, const QString &base) {
+            LibraryItem it = prepareItems({magnet(1, name, S("Ready"), 4, 1000, 1000, {MFile{0, name + S(".mkv"), name + S(".mkv"), false, 1000, S("https://host/1")}})}).first();
+            it.baseTitle = base;
+            return it;
+        };
+        QCOMPARE(itemPart(itemWithBase(S("Rocky IV (1985) 1080p"), S("Rocky"))), std::optional<int>(4));
+        QCOMPARE(itemPart(itemWithBase(S("Тачки 2 / Cars 2 (2011) BDRip"), S("Тачки"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("Тачки 2 / Cars 2 (2011) BDRip"), S("Cars"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("X-Men Days of Future Past (2014)"), S("X-Men"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("X-Men 3 (2006)"), S("X-Men"))), std::optional<int>(3));
+        QCOMPARE(itemPart(itemWithBase(S("Dune Part 2 (2024)"), S("Dune"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("Фильм Часть 3 (2020)"), S("Фильм"))), std::optional<int>(3));
+        QCOMPARE(itemPart(itemWithBase(S("Фильм 2-я часть (2020)"), S("Фильм"))), std::optional<int>(2));
+        // Parentheses & regex special chars in baseTitle
+        QCOMPARE(itemPart(itemWithBase(S("Foo (Bar) 2 1080p"), S("Foo (Bar)"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("A+B [C] IV 1080p"), S("A+B [C]"))), std::optional<int>(4));
+        QCOMPARE(itemPart(itemWithBase(S("Test.Title 2 WEB-DL"), S("Test.Title"))), std::optional<int>(2));
+        // Boundary checks
+        QCOMPARE(itemPart(itemWithBase(S("MyRocky IV (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("Rocky 123 (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("Rocky IVX (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("Rocky IIa (1985)"), S("Rocky"))), std::nullopt);
+        QCOMPARE(itemPart(itemWithBase(S("MyRocky Rocky 2 (1979)"), S("Rocky"))), std::optional<int>(2));
+        QCOMPARE(itemPart(itemWithBase(S("rocky iv 1080p"), S("Rocky"))), std::optional<int>(4));
+        QCOMPARE(itemPart(itemWithBase(S("Rocky"), S("Rocky"))), std::nullopt);
+    }
+
+    void parseLibraryCachedMetaFields() {
+        QJsonObject meta;
+        meta.insert(S("title"), S("Унесённые призраками"));
+        meta.insert(S("title_ru"), S("Унесённые призраками"));
+        meta.insert(S("original"), S("Spirited Away"));
+        meta.insert(S("year"), 2001);
+        meta.insert(S("kind"), S("movie"));
+        meta.insert(S("source"), S("tmdb"));
+        meta.insert(S("poster"), S("/api/poster/img/w500/spirited.jpg"));
+        meta.insert(S("animation"), true);
+        meta.insert(S("lang"), S("ja"));
+        QJsonObject m;
+        m.insert(S("id"), 42);
+        m.insert(S("name"), S("Spirited.Away.2001.1080p"));
+        m.insert(S("status"), S("Ready"));
+        m.insert(S("statusCode"), 4);
+        m.insert(S("meta"), meta);
+        QJsonObject root;
+        root.insert(S("magnets"), QJsonArray{m});
+        const QList<Magnet> parsed = parseLibrary(root);
+        QCOMPARE(parsed.size(), 1);
+        QCOMPARE(parsed[0].meta.poster, S("/api/poster/img/w500/spirited.jpg"));
+        QCOMPARE(parsed[0].meta.titleRu, S("Унесённые призраками"));
+        QCOMPARE(parsed[0].meta.animation, std::optional<bool>(true));
+        QCOMPARE(parsed[0].meta.lang, S("ja"));
+    }
+
+    void benchmark500Releases() {
+        QList<Magnet> list;
+        list.reserve(500);
+        for (int i = 1; i <= 500; ++i) {
+            const int film = i % 100;
+            const int year = 2000 + (film % 25);
+            const char *res = (i % 5 == 0) ? "2160p REMUX" : (i % 5 == 1) ? "1080p BluRay" : (i % 5 == 2) ? "1080p WEB-DL" : (i % 5 == 3) ? "720p" : "480p";
+            const QString name = QStringLiteral("Film %1 (%2) %3").arg(film).arg(year).arg(QLatin1String(res));
+            const qint64 sz = qint64(i % 5 + 1) * 5000000000LL;
+            list << magnet(i, name, S("Ready"), 4, sz, sz, {MFile{0, name + S(".mkv"), name + S(".mkv"), false, sz, S("https://host/%1").arg(i)}});
+        }
+        QElapsedTimer timer;
+        timer.start();
+        const QList<LibraryItem> prepared = prepareItems(list);
+        const qint64 t1 = timer.nsecsElapsed();
+        const auto [shown, versions] = groupVersions(prepared, {}, VersionGrouping::AllMovieEditions);
+        const qint64 t2 = timer.nsecsElapsed();
+        int sortedCount = 0;
+        for (auto it = versions.constBegin(); it != versions.constEnd(); ++it)
+            sortedCount += int(sortVersions(it.value()).size());
+        const qint64 t3 = timer.nsecsElapsed();
+        qInfo("Desktop Core 500 releases: prepare=%.2fms group=%.2fms sort=%.2fms total=%.2fms (shown=%lld groups=%lld sorted=%d)",
+              t1 / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, t3 / 1e6,
+              qlonglong(shown.size()), qlonglong(versions.size()), sortedCount);
+        QCOMPARE(shown.size(), 100);
+        // Verify single-pass category grouping equivalence with per-category grouping
+        auto catOf = [](const LibraryItem &it) { return it.playable.isMovie() ? 1 : 2; };
+        QList<LibraryItem> byCat[3];
+        for (const auto &it : prepared) byCat[catOf(it)] << it;
+        int oldCounts[3] = {};
+        for (int k = 1; k < 3; ++k) oldCounts[k] = int(groupVersions(byCat[k], {}, VersionGrouping::AllMovieEditions).first.size());
+        QHash<qint64, qint64> roots;
+        for (auto it = versions.constBegin(); it != versions.constEnd(); ++it)
+            for (const auto &ver : it.value()) roots.insert(ver.m.id, it.key());
+        QSet<qint64> seen[3];
+        int newCounts[3] = {};
+        for (const auto &it : prepared) {
+            const int c = catOf(it);
+            const qint64 r = roots.value(it.m.id, it.m.id);
+            if (!seen[c].contains(r)) { seen[c].insert(r); ++newCounts[c]; }
+        }
+        QCOMPARE(newCounts[1], oldCounts[1]);
+        QCOMPARE(newCounts[2], oldCounts[2]);
+    }
+
+    void collectionParityAndEnglishTileTitle() {
+        const Magnet col = magnet(101, S("Jumanji: Кинотрилогия"), S("Ready"), 4, 4000000000LL, 4000000000LL, {
+            aiFile(0, S("Jumanji (1995)/01.mkv"), 2000000000LL),
+            aiFile(1, S("Jumanji - Welcome to the Jungle (2017)/02.mkv"), 2000000000LL)
+        });
+        const LibraryItem colItem = prepareItems({col}).first();
+        QVERIFY(isCollection(colItem.playable, &colItem.m));
+        QCOMPARE(collectionKind(3, S("Джуманджи: Кинотрилогия")), CollectionKind::Trilogy);
+
+        Magnet enCol = col;
+        enCol.name = S("Jumanji: Trilogy");
+        const LibraryItem enItem = prepareItems({enCol}).first();
+        QCOMPARE(tileTitle(enItem, [](const QString &) -> std::optional<QString> { return S("Джуманджи"); }), S("Джуманджи"));
+
+        Magnet ruCol = col;
+        ruCol.id = 102;
+        ruCol.name = S("Джуманджи: Кинотрилогия");
+        const LibraryItem ruItem = prepareItems({ruCol}).first();
+        QCOMPARE(tileTitle(ruItem, [](const QString &) -> std::optional<QString> { return S("Джуманджи: Зов джунглей"); }), ruItem.baseTitle);
     }
 };
 

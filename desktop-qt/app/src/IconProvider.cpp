@@ -121,6 +121,57 @@ void paintUi(Pen2D &d, const QString &name, double w, double h, bool filled) {
         poly({0.22, 0.38, 0.5, 0.65, 0.78, 0.38}, false, false, 1.8 * k);
     } else if (name == QLatin1String("play")) {
         poly({0.18, 0.08, 0.92, 0.5, 0.18, 0.92}, true, true);
+    } else if (name == QLatin1String("lock")) {
+        rrect(w * 0.13, h * 0.46, w * 0.74, h * 0.44, 1.6 * k, 1.4 * k);
+        QPainterPath shackle;
+        shackle.moveTo(w * 0.29, h * 0.46);
+        shackle.lineTo(w * 0.29, h * 0.32);
+        shackle.cubicTo(w * 0.29, h * 0.07, w * 0.71, h * 0.07, w * 0.71, h * 0.32);
+        shackle.lineTo(w * 0.71, h * 0.46);
+        d.stroke(shackle, 1.4 * k);
+        d.line(w * 0.5, h * 0.64, w * 0.5, h * 0.72, 1.4 * k);
+    } else if (name == QLatin1String("eye") || name == QLatin1String("eyeOff")) {
+        QPainterPath eye;
+        eye.moveTo(w * 0.06, h * 0.5);
+        eye.cubicTo(w * 0.30, h * 0.08, w * 0.70, h * 0.08, w * 0.94, h * 0.5);
+        eye.cubicTo(w * 0.70, h * 0.92, w * 0.30, h * 0.92, w * 0.06, h * 0.5);
+        d.stroke(eye, 1.3 * k);
+        d.circle(w * 0.5, h * 0.5, w * 0.145, false, 1.3 * k);
+        if (name == QLatin1String("eyeOff"))
+            d.line(w * 0.15, h * 0.10, w * 0.85, h * 0.90, 1.5 * k);
+    } else if (name == QLatin1String("discord")) {
+        QPainterPath mark;
+        mark.moveTo(6, 4);
+        mark.quadTo(8, 3, 10, 3);
+        mark.lineTo(11, 5);
+        mark.quadTo(14, 4.5, 17, 5);
+        mark.lineTo(18, 3);
+        mark.quadTo(20, 3, 22, 4);
+        mark.cubicTo(25, 8, 27, 15, 26, 19);
+        mark.quadTo(22, 22, 19, 22);
+        mark.lineTo(17.5, 19.5);
+        mark.quadTo(14, 21, 10.5, 19.5);
+        mark.lineTo(9, 22);
+        mark.quadTo(6, 22, 2, 19);
+        mark.cubicTo(1, 15, 3, 8, 6, 4);
+        mark.closeSubpath();
+        mark.addEllipse(QRectF(7.5, 10.5, 4.5, 5));
+        mark.addEllipse(QRectF(16, 10.5, 4.5, 5));
+        QTransform t;
+        t.scale(w / 28, h / 26);
+        d.fill(t.map(mark));
+    } else if (name == QLatin1String("bell")) {
+        QPainterPath bell = path();
+        bell.moveTo(w * 0.1, h * 0.73);
+        bell.quadTo(w * 0.22, h * 0.65, w * 0.22, h * 0.44);
+        bell.cubicTo(w * 0.22, 0, w * 0.78, 0, w * 0.78, h * 0.44);
+        bell.quadTo(w * 0.78, h * 0.65, w * 0.9, h * 0.73);
+        bell.quadTo(w * 0.91, h * 0.8, w * 0.84, h * 0.8);
+        bell.lineTo(w * 0.16, h * 0.8);
+        bell.quadTo(w * 0.09, h * 0.8, w * 0.1, h * 0.73);
+        bell.closeSubpath();
+        d.fill(bell);
+        d.circle(w * 0.5, h * 0.89, w * 0.09, true);
     } else if (name == QLatin1String("sparkles")) {
         poly({0.40, 0.10, 0.48, 0.36, 0.73, 0.44, 0.48, 0.52,
               0.40, 0.78, 0.32, 0.52, 0.07, 0.44, 0.32, 0.36}, true, true);

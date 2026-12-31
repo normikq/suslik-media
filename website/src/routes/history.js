@@ -14,15 +14,22 @@ const write = [requireLogin, requireDiscord, userMutationLimiter];
 router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req, res) => {
   const { filter = "all", q } = req.query;
   if (!["all", "completed", "in_progress"].includes(filter)) return badRequest(res);
+  const pagination = page(req.query, 30);
+  if (!pagination) return badRequest(res);
+  const { limit, offset } = pagination;
   const items = history.all(req.user.id)
     .map(({ episodes, ...item }) => {
       const current = item.e == null ? item : episodes?.[`S${item.s ?? 1}E${item.e}`];
-      return { ...item, currentCompleted: Boolean(current?.completed && !current.rewatching) };
+      return { ...item, currentCompleted: Boolean(item.manualTitleAt || (current?.completed && !current.rewatching)) };
     })
     .filter(item => filter === "all" || item.currentCompleted === (filter === "completed"))
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt || a.tid.localeCompare(b.tid))
-    .map(item => ({ ...metadata(item.tid), ...item, myRating: ratings.get(req.user.id, item.tid)?.s ?? null, serverRating: ratings.serverRating(item.tid) }));
-  const { limit, offset } = page(req.query, 30);
+    .map(item => ({
+      ...metadata(item.tid), ...item,
+      myRating: ratings.get(req.user.id, item.tid)?.s ?? null,
+      serverRating: ratings.serverRating(item.tid),
+      friendsRating: ratings.serverRating(item.tid, false, req.user.id)
+    }));
   const filtered = yearFilter(req, find(items, q), item => item.lastWatchedAt);
   if (!filtered) return badRequest(res);
   res.set("Cache-Control", "private, no-store").json({
@@ -37,9 +44,10 @@ router.post("/api/history/:tid/watched", ...write, parseTid, (req, res) => {
     || (cid != null && (typeof cid !== "string" || !TID_RE.test("cid:" + cid)))
     || (magnetId != null && !/^\d{1,20}$/.test(String(magnetId)))
     || (title != null && (typeof title !== "string" || title.length > 300))) return badRequest(res);
-  snapshot(req.tid, { name: title, kind: e != null ? "tv" : null });
-  const watched = history.markWatched(req.user.id, req.tid, { completed, s, e, cid, magnetId });
-  res.json({ ok: true, watched });
+  const tid = history.reconcileCollectionHistory(req.user.id, req.tid);
+  snapshot(tid, { name: title, kind: e != null ? "tv" : null });
+  const { watched, progressReset } = history.markWatchedWithMeta(req.user.id, tid, { completed, s, e, cid, magnetId });
+  res.json({ ok: true, watched, progressReset });
 });
 
 router.delete("/api/history/:tid", ...write, parseTid, (req, res) => {

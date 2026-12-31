@@ -72,8 +72,8 @@ android {
         applicationId = "ru.suslikovanora.media"
         minSdk = 24
         targetSdk = 35
-        versionCode = 86
-        versionName = "2.8.5"
+        versionCode = 94
+        versionName = "2.9.3"
         buildConfigField("boolean", "DIAG", "false")
         buildConfigField("String", "SITE_URL", "\"$siteUrl\"")
         manifestPlaceholders["appLabel"] = "Suslik Media — медиатека"
@@ -124,5 +124,6 @@ dependencies {
     implementation("androidx.media3:media3-database:$media3")
     implementation("androidx.media3:media3-ui:$media3")
 
+    testImplementation("org.json:json:20240303")
     testImplementation(kotlin("test")) // plain JVM tests of the app's own rules (app/src/test)
 }

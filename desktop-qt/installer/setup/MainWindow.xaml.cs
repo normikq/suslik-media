@@ -19,7 +19,10 @@ namespace SuslikSetup
 {
     public partial class MainWindow : Window
     {
-        static readonly Color Accent = Color.FromRgb(0x5A, 0xB0, 0xFF);
+        static Color Accent => (Color)Application.Current.FindResource("AccentColor");
+        static Color Ink(string key) => ((SolidColorBrush)Application.Current.FindResource(key)).Color;
+        static readonly Color StepFill = Color.FromRgb(0x68, 0x58, 0xA7);
+        static readonly Color StepEdge = Color.FromRgb(0x43, 0x44, 0x59);
         static readonly IEasingFunction Ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
         readonly bool uninstall;
@@ -43,8 +46,8 @@ namespace SuslikSetup
             Loaded += (_, __) => { if (!preview) StartAmbient(); };
 
             var names = uninstall
-                ? new[] { ("Подтверждение", "Что удалить"), ("Удаление", "Удаление файлов"), ("Завершение", "Всё убрано") }
-                : new[] { ("Добро пожаловать", "Подготовка к установке"), ("Выбор папки", "Куда установить"), ("Установка", "Копирование файлов"), ("Завершение", "Готово к запуску") };
+                ? new[] { ("Подтверждение", "Приложение и данные"), ("Удаление", "Очистка файлов"), ("Завершение", "Итог удаления") }
+                : new[] { ("Начало", "О приложении"), ("Выбор папки", "Место установки"), ("Установка", "Файлы и видеодвижок"), ("Завершение", "Итог установки") };
             for (int i = 0; i < names.Length; i++)
             {
                 var s = new StepView(i + 1, names[i].Item1, names[i].Item2, i < names.Length - 1);
@@ -64,16 +67,19 @@ namespace SuslikSetup
             var installed = Product.InstalledVersion;
             var version = Product.Version;
             wasInstalled = installed != null;
-            if (installed != null)
-            {
-                WelcomeTitle.Text = "С возвращением!";
-                WelcomeLead.Text = installed == version || string.IsNullOrEmpty(version)
-                    ? $"Suslik Media {installed} уже установлена — её можно переустановить."
-                    : $"Мастер обновит Suslik Media {installed} до версии {version}.";
-            }
+            if (wasInstalled) SetWelcomeCopy(installed, version);
             if (!string.IsNullOrEmpty(version) && version != "0.0.0") FooterNote.Text = $"Версия {version}";
             FolderBox.Text = Product.InstalledFolder ?? Product.DefaultFolder;
             Show(PageWelcome, 0, animate: false);
+        }
+
+        void SetWelcomeCopy(string installed, string version)
+        {
+            bool reinstall = installed == version || string.IsNullOrEmpty(version) || version == "0.0.0";
+            WelcomeTitle.Text = reinstall ? "Переустановка" : "Обновление";
+            WelcomeLead.Text = reinstall
+                ? $"Мастер переустановит Suslik Media {installed}."
+                : $"Обновим Suslik Media с {installed} до {version}.";
         }
 
         void PrepareUninstall()
@@ -89,7 +95,7 @@ namespace SuslikSetup
             CancelButton.IsDefault = true;
             Task.Run(() => Product.DataSize()).ContinueWith(t =>
             {
-                if (t.Result > 0) WipeDetails.Text += $" Сейчас занимают {Product.Mb(t.Result)}.";
+                if (t.Result > 0) WipeDetails.Text += $" Занимают {Product.Mb(t.Result)}.";
             }, TaskScheduler.FromCurrentSynchronizationContext());
             Show(PageUninstall, 0, animate: false);
         }
@@ -143,7 +149,7 @@ namespace SuslikSetup
             else if (page == PageWelcome) { NextText.Text = "Далее"; NextArrow.Visibility = Visibility.Visible; }
             else if (finished)
             {
-                NextText.Text = retryMpv ? "Повторить" : failed ? "Закрыть" : "Готово";
+                NextText.Text = retryMpv ? "Повторить загрузку" : failed ? "Закрыть" : "Готово";
                 NextArrow.Visibility = Visibility.Collapsed;
                 NextButton.Style = (Style)FindResource("PrimaryButton");
                 NextButton.IsDefault = true;
@@ -226,9 +232,9 @@ namespace SuslikSetup
             FreeText.Text = free >= 0 ? Product.Mb(free) : "—";
             FreeText.Foreground = free >= 0 && free < need ? (Brush)FindResource("Bad") : (Brush)FindResource("Text");
             FolderNote.Text = (mpvNeeded
-                    ? "Видеодвижок mpv (≈ 120 МБ) скачается с нашего сервера во время установки."
-                    : "Видеодвижок mpv уже скачан — скачиваться не будет.")
-                + " Приложение ставится только для вас, права администратора не нужны.";
+                    ? $"Установщик скачает видеодвижок mpv (около {Product.Mb(mpvSize)})."
+                    : "Установщик использует уже загруженный видеодвижок mpv.")
+                + " Suslik Media будет доступна в вашей учётной записи Windows.";
             NextButton.IsEnabled = ValidFolder(FolderBox.Text.Trim());
         }
 
@@ -240,8 +246,8 @@ namespace SuslikSetup
         void WipeCheck_Changed(object sender, RoutedEventArgs e)
         {
             WipeHint.Text = WipeCheck.IsChecked == true
-                ? "Будет удалено всё: потом придётся заново войти, а прогресс просмотра на этом компьютере пропадёт."
-                : "Без галочки всё это останется: после повторной установки библиотека, вход и прогресс будут на месте.";
+                ? "После повторной установки потребуется войти заново. Локальный прогресс просмотра будет удалён."
+                : "Данные на этом компьютере сохранятся для повторной установки.";
             WipeHint.Foreground = (Brush)FindResource(WipeCheck.IsChecked == true ? "Bad" : "Muted");
         }
 
@@ -253,12 +259,12 @@ namespace SuslikSetup
             installFolder = folder;
             cts = new CancellationTokenSource();
             ProgressTitle.Text = "Установка";
-            ProgressLead.Text = "Копирование файлов.";
+            ProgressLead.Text = "Копируем файлы приложения.";
             var files = AddTask("Файлы приложения");
             var mpv = AddTask("Видеодвижок mpv");
             files.Set(TaskState.Working, "");
             var mpvNeeded = !Mpv.Ready(folder);
-            mpv.Set(mpvNeeded ? TaskState.Waiting : TaskState.Done, mpvNeeded ? "скачается после файлов" : "уже есть — пропущено");
+            mpv.Set(mpvNeeded ? TaskState.Waiting : TaskState.Done, mpvNeeded ? "Ожидает загрузки" : "Уже загружен");
             Show(PageProgress, 2);
             StartShimmer();
 
@@ -272,7 +278,7 @@ namespace SuslikSetup
             var throttle = new Throttle(Dispatcher);
             Task.Run(() => Work.Install(folder,
                 (f, action) => throttle.Post(() => { filesPart = f; Overall(action); }),
-                MpvProgress(mpv, files, f => { mpvPart = f; ProgressLead.Text = "Скачиваем видеодвижок mpv с нашего сервера."; Overall("Загрузка видеодвижка mpv…"); }, throttle),
+                MpvProgress(mpv, files, f => { mpvPart = f; ProgressLead.Text = "Скачиваем mpv для воспроизведения видео."; Overall("Загружаем видеодвижок…"); }, throttle),
                 cts.Token)).ContinueWith(t =>
             {
                 throttle.Flush();
@@ -284,12 +290,12 @@ namespace SuslikSetup
                     if (r.MpvError != null) { MpvFailed(r.MpvError); return; }
                     SetProgress(1, "");
                     if (update) { try { Product.Launch(folder); } catch { } Close(); return; }
-                    Finish(true, "Готово!", wasInstalled ? "Suslik Media обновлена." : "Suslik Media установлена и готова к работе.", null);
+                    Finish(true, wasInstalled ? "Обновление завершено" : "Установка завершена", "Теперь можно запустить Suslik Media.", null);
                 }
                 else
                 {
                     files.Set(TaskState.Failed, "");
-                    Finish(false, "Не получилось", r.Error ?? "Установка не завершилась.", $"Подробности — в журнале установки: {App.Log}");
+                    Finish(false, "Установка прервана", r.Error ?? "Мастер не смог установить Suslik Media.", $"Журнал установки: {App.Log}");
                 }
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
@@ -305,9 +311,9 @@ namespace SuslikSetup
                         mpv.Set(TaskState.Working, total > 0 ? $"{(int)(f * 100)}% · {Product.Mb(done)} из {Product.Mb(total)}" : Product.Mb(done));
                         overall(f);
                         break;
-                    case Work.MpvState.Done: mpv.Set(TaskState.Done, "скачан"); overall(1); break;
+                    case Work.MpvState.Done: mpv.Set(TaskState.Done, "Загружен"); overall(1); break;
                     case Work.MpvState.Skipped: files?.Set(TaskState.Done, ""); break;
-                    case Work.MpvState.Failed: mpv.Set(TaskState.Failed, "не скачан"); break;
+                    case Work.MpvState.Failed: mpv.Set(TaskState.Failed, "Загрузка прервана"); break;
                 }
             }, important: state != Work.MpvState.Loading);
 
@@ -315,9 +321,9 @@ namespace SuslikSetup
         void MpvFailed(string error)
         {
             retryMpv = true;
-            Finish(false, "Видеодвижок не скачан", error,
-                "Suslik Media установлена, но без видеодвижка mpv фильмы не откроются. " +
-                "Нажмите «Повторить», когда сервер станет доступен, или просто запустите установщик ещё раз позже.", warn: true);
+            Finish(false, "Не удалось скачать видеодвижок",
+                "Suslik Media уже установлена. Для воспроизведения видео нужен mpv.",
+                $"{error} Можно повторить загрузку сейчас или скачать mpv позже при запуске приложения.", warn: true);
         }
 
         void RetryMpv()
@@ -329,8 +335,8 @@ namespace SuslikSetup
             busy = true;
             cts = new CancellationTokenSource();
             Tasks.Children.Clear();
-            ProgressTitle.Text = "Видеодвижок";
-            ProgressLead.Text = "Скачиваем видеодвижок mpv с нашего сервера.";
+            ProgressTitle.Text = "Загрузка видеодвижка";
+            ProgressLead.Text = "Скачиваем mpv для воспроизведения видео.";
             var mpv = AddTask("Видеодвижок mpv");
             mpv.Set(TaskState.Working, "");
             SetProgress(0, "Подключение к серверу…");
@@ -340,7 +346,7 @@ namespace SuslikSetup
                 {
                     // Быстрый отказ сервера не должен мелькать: показываем ход хотя бы долю секунды.
                     var started = DateTime.UtcNow;
-                    var error = Work.InstallMpv(folder, MpvProgress(mpv, null, f => SetProgress(f, "Загрузка видеодвижка mpv…"), throttle), cts.Token);
+                    var error = Work.InstallMpv(folder, MpvProgress(mpv, null, f => SetProgress(f, "Загружаем видеодвижок…"), throttle), cts.Token);
                     var left = TimeSpan.FromMilliseconds(900) - (DateTime.UtcNow - started);
                     if (left > TimeSpan.Zero) Thread.Sleep(left);
                     return error;
@@ -353,7 +359,7 @@ namespace SuslikSetup
                     if (error != null) { MpvFailed(error); return; }
                     SetProgress(1, "");
                     if (update) { try { Product.Launch(folder); } catch { } Close(); return; }
-                    Finish(true, "Готово!", "Видеодвижок mpv скачан. Suslik Media готова к работе.", null);
+                    Finish(true, "Видеодвижок готов", "Теперь можно запустить Suslik Media и смотреть видео.", null);
                 }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
@@ -364,7 +370,7 @@ namespace SuslikSetup
             busy = true;
             var wipe = WipeCheck.IsChecked == true;
             ProgressTitle.Text = "Удаление";
-            ProgressLead.Text = "Убираем Suslik Media с компьютера.";
+            ProgressLead.Text = "Удаляем файлы Suslik Media.";
             var files = AddTask("Файлы приложения");
             var data = wipe ? AddTask("Данные и кэш") : null;
             files.Set(TaskState.Working, "");
@@ -386,12 +392,12 @@ namespace SuslikSetup
                     files.Set(TaskState.Done, "");
                     data?.Set(TaskState.Done, "");
                     SetProgress(1, "");
-                    Finish(true, "Suslik Media удалена", wipe ? "Все данные и кэш тоже удалены." : "Настройки и прогресс сохранены на случай повторной установки.", null);
+                    Finish(true, "Suslik Media удалена", wipe ? "Данные приложения и кэш удалены с этого компьютера." : "Локальные данные сохранены для повторной установки.", null);
                 }
                 else
                 {
                     files.Set(TaskState.Failed, "");
-                    Finish(false, "Не получилось", "Удаление не завершилось.", $"Подробности — в журнале: {App.Log}");
+                    Finish(false, "Удаление прервано", "Мастер не смог удалить Suslik Media.", $"Журнал удаления: {App.Log}");
                 }
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
@@ -422,29 +428,27 @@ namespace SuslikSetup
             DoneNote.Text = note ?? "";
             DoneNote.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
             LaunchCheck.Visibility = (ok || warn) && !uninstall ? Visibility.Visible : Visibility.Collapsed;
-            if (warn)
-            {
-                DoneC1.Color = Color.FromRgb(0xFF, 0xD2, 0x8A);
-                DoneC2.Color = Color.FromRgb(0xF5, 0xA6, 0x3C);
-                DoneGlow.Fill = new SolidColorBrush(Color.FromRgb(0xF5, 0xA6, 0x3C));
-                DoneMark.Data = Geometry.Parse("M48,28 L48,52 M48,66 L48,66.5");
-                DoneMark.Stroke = new SolidColorBrush(Color.FromRgb(0x24, 0x14, 0x02));
-            }
-            else if (!ok)
-            {
-                DoneC1.Color = Color.FromRgb(0xFF, 0x9C, 0x90);
-                DoneC2.Color = Color.FromRgb(0xF0, 0x64, 0x5A);
-                DoneGlow.Fill = new SolidColorBrush(Color.FromRgb(0xF0, 0x64, 0x5A));
-                DoneMark.Data = Geometry.Parse("M34,34 L62,62 M62,34 L34,62");
-                DoneMark.Stroke = new SolidColorBrush(Color.FromRgb(0x1F, 0x08, 0x06));
-            }
+            (int Size, Color Light, Color Dark, string Mark, Color MarkColor) badge = warn
+                ? (48, Color.FromRgb(0xFF, 0xDA, 0x86), Color.FromRgb(0xE2, 0xA5, 0x43),
+                   "M16,6 L16,19 M16,24 L16,25", Color.FromRgb(0x35, 0x22, 0x0B))
+                : ok
+                    ? (72, Color.FromRgb(0x78, 0x66, 0xBE), Color.FromRgb(0x55, 0x47, 0x8F),
+                       "M4,16 L12,24 L28,8", Ink("Text"))
+                    : (56, Color.FromRgb(0xBA, 0x55, 0x60), Color.FromRgb(0x93, 0x39, 0x46),
+                       "M7,7 L25,25 M25,7 L7,25", Ink("Text"));
+            DoneBadge.Width = DoneBadge.Height = badge.Size;
+            DoneCircle.Margin = new Thickness(warn ? 3 : 5);
+            DoneC1.Color = badge.Light;
+            DoneC2.Color = badge.Dark;
+            DoneOutline.Stroke = new SolidColorBrush(badge.Light);
+            DoneMark.Data = Geometry.Parse(badge.Mark);
+            DoneMark.Stroke = new SolidColorBrush(badge.MarkColor);
+            DoneGlyph.Width = DoneGlyph.Height = warn ? 20 : 28;
             Show(PageDone, steps.Count - 1);
             if (ok) for (int i = 0; i < steps.Count; i++) steps[i].SetState(StepState.Done, true);
-            // Значок «выпрыгивает» с лёгкой пружиной, свечение мягко пульсирует
-            var pop = new DoubleAnimation(0.4, 1, TimeSpan.FromMilliseconds(620)) { BeginTime = TimeSpan.FromMilliseconds(150), EasingFunction = new BackEase { Amplitude = 0.45, EasingMode = EasingMode.EaseOut } };
+            var pop = new DoubleAnimation(0.65, 1, TimeSpan.FromMilliseconds(440)) { BeginTime = TimeSpan.FromMilliseconds(150), EasingFunction = Ease };
             DoneScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
             DoneScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
-            DoneGlow.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 0.6, TimeSpan.FromSeconds(1.8)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
             var len = 10.0; // в толщинах линии
             DoneMark.StrokeDashArray = new DoubleCollection { len, len };
             DoneMark.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(len, 0, TimeSpan.FromMilliseconds(520)) { BeginTime = TimeSpan.FromMilliseconds(420), EasingFunction = Ease });
@@ -496,6 +500,8 @@ namespace SuslikSetup
             }
 
             var install = new MainWindow(false) { preview = true, Left = -20000, ShowActivated = false };
+            install.SetWelcomeCopy("3.2.6", "3.2.7");
+            install.FolderBox.Text = @"C:\Apps\Suslik Media Qt";
             install.Show();
             Snap(install, "1-welcome");
             install.Show(install.PageFolder, 1, animate: false);
@@ -507,10 +513,10 @@ namespace SuslikSetup
             install.UpdateLayout();
             install.BarFill.Width = install.PageProgress.ActualWidth * 0.72;
             install.PercentText.Text = "72%";
-            install.ActionText.Text = "Загрузка видеодвижка mpv…";
-            install.ProgressLead.Text = "Скачиваем видеодвижок mpv с нашего сервера.";
+            install.ActionText.Text = "Загружаем видеодвижок…";
+            install.ProgressLead.Text = "Скачиваем mpv для воспроизведения видео.";
             Snap(install, "3-progress");
-            install.Finish(true, "Готово!", "Suslik Media установлена и готова к работе.", null);
+            install.Finish(true, "Установка завершена", "Теперь можно запустить Suslik Media.", null);
             install.DoneScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             install.DoneScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             install.DoneScale.ScaleX = install.DoneScale.ScaleY = 1;
@@ -521,7 +527,7 @@ namespace SuslikSetup
 
             var noMpv = new MainWindow(false) { preview = true, Left = -20000, ShowActivated = false };
             noMpv.Show();
-            noMpv.MpvFailed("Сервер видеодвижка недоступен. Проверьте интернет или попробуйте позже.");
+            noMpv.MpvFailed("Сервер загрузки недоступен. Проверьте подключение к интернету.");
             noMpv.DoneScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             noMpv.DoneScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             noMpv.DoneScale.ScaleX = noMpv.DoneScale.ScaleY = 1;
@@ -568,22 +574,22 @@ namespace SuslikSetup
             readonly Path check;
             readonly Border line;
             readonly DropShadowEffect glow = new DropShadowEffect { Color = Accent, BlurRadius = 18, ShadowDepth = 0, Opacity = 0 };
-            readonly SolidColorBrush edge = new SolidColorBrush(Color.FromRgb(0x3A, 0x46, 0x5C));
-            readonly SolidColorBrush fill = new SolidColorBrush(Color.FromArgb(0, 0x5A, 0xB0, 0xFF));
-            readonly SolidColorBrush lineBrush = new SolidColorBrush(Color.FromRgb(0x26, 0x31, 0x45));
-            readonly SolidColorBrush titleBrush = new SolidColorBrush(Color.FromRgb(0x9A, 0xA6, 0xBA));
+            readonly SolidColorBrush edge = new SolidColorBrush(StepEdge);
+            readonly SolidColorBrush fill = new SolidColorBrush(Colors.Transparent);
+            readonly SolidColorBrush lineBrush = new SolidColorBrush(Ink("Line2"));
+            readonly SolidColorBrush titleBrush = new SolidColorBrush(Ink("Sub"));
 
             public StepView(int n, string titleText, string subText, bool hasLine)
             {
                 var row = new Grid();
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
                 row.ColumnDefinitions.Add(new ColumnDefinition());
-                var badge = new Grid { Width = 44, Height = 44, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
-                circle = new Border { CornerRadius = new CornerRadius(22), BorderThickness = new Thickness(2), BorderBrush = edge, Background = fill, Effect = glow };
+                var badge = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
+                circle = new Border { CornerRadius = new CornerRadius(21), BorderThickness = new Thickness(2), BorderBrush = edge, Background = fill, Effect = glow };
                 number = new TextBlock { Text = n.ToString(), FontSize = 18, Foreground = titleBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 check = new Path
                 {
-                    Data = Geometry.Parse("M0,6 L5,11 L14,1"), Stroke = new SolidColorBrush(Color.FromRgb(0x06, 0x12, 0x1F)), StrokeThickness = 2.6,
+                    Data = Geometry.Parse("M0,6 L5,11 L14,1"), Stroke = new SolidColorBrush(Ink("Text")), StrokeThickness = 2.6,
                     StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0
                 };
@@ -594,35 +600,35 @@ namespace SuslikSetup
 
                 var text = new StackPanel { Margin = new Thickness(6, 1, 0, 0) };
                 title = new TextBlock { Text = titleText, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = titleBrush };
-                sub = new TextBlock { Text = subText, FontSize = 14.5, Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0x89, 0x9F)), Margin = new Thickness(0, 5, 0, 0) };
+                sub = new TextBlock { Text = subText, FontSize = 14.5, Foreground = new SolidColorBrush(Ink("Muted")), Margin = new Thickness(0, 5, 0, 0) };
                 text.Children.Add(title);
                 text.Children.Add(sub);
                 Grid.SetColumn(text, 1);
                 row.Children.Add(text);
                 Root.Children.Add(row);
 
-                line = new Border { Width = 2, Height = hasLine ? 46 : 0, Background = lineBrush, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(21, 4, 0, 4), CornerRadius = new CornerRadius(1) };
+                line = new Border { Width = 2, Height = hasLine ? 44 : 0, Background = lineBrush, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(20, 6, 0, 6), CornerRadius = new CornerRadius(1) };
                 Root.Children.Add(line);
             }
 
             public void SetState(StepState s, bool animate)
             {
                 var d = TimeSpan.FromMilliseconds(animate ? 360 : 0);
-                Color edgeTo = s == StepState.Pending ? Color.FromRgb(0x3A, 0x46, 0x5C) : Accent;
-                Color fillTo = s == StepState.Done ? Accent : Color.FromArgb(s == StepState.Active ? (byte)0x22 : (byte)0, 0x5A, 0xB0, 0xFF);
-                Color titleTo = s == StepState.Pending ? Color.FromRgb(0x9A, 0xA6, 0xBA) : Color.FromRgb(0xEE, 0xF2, 0xF8);
+                Color edgeTo = s == StepState.Pending ? StepEdge : Accent;
+                Color fillTo = s == StepState.Done ? StepFill : s == StepState.Active ? Color.FromRgb(0x2A, 0x25, 0x41) : Colors.Transparent;
+                Color titleTo = s == StepState.Pending ? Ink("Sub") : Ink("Text");
                 edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(edgeTo, d) { EasingFunction = Ease });
                 fill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(fillTo, d) { EasingFunction = Ease });
                 titleBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(titleTo, d) { EasingFunction = Ease });
-                lineBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(s == StepState.Done ? Color.FromArgb(0xAA, 0x5A, 0xB0, 0xFF) : Color.FromRgb(0x26, 0x31, 0x45), d));
+                lineBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(s == StepState.Done ? StepFill : Ink("Line2"), d));
                 number.BeginAnimation(OpacityProperty, new DoubleAnimation(s == StepState.Done ? 0 : 1, d));
                 check.BeginAnimation(OpacityProperty, new DoubleAnimation(s == StepState.Done ? 1 : 0, d));
-                number.Foreground = s == StepState.Active ? new SolidColorBrush(Color.FromRgb(0x8C, 0xCB, 0xFF)) : titleBrush;
+                number.Foreground = s == StepState.Active ? new SolidColorBrush(Ink("AccentHi")) : titleBrush;
                 if (s == StepState.Active)
                     // Активный шаг мягко «дышит» свечением
-                    glow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.45, 0.9, TimeSpan.FromSeconds(1.6)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
+                    glow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.18, 0.42, TimeSpan.FromSeconds(1.6)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() });
                 else
-                    glow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(s == StepState.Done ? 0.35 : 0, d));
+                    glow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(s == StepState.Done ? 0.08 : 0, d));
             }
         }
 
@@ -642,10 +648,10 @@ namespace SuslikSetup
                 Root.ColumnDefinitions.Add(new ColumnDefinition());
                 Root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 Root.Children.Add(icon);
-                var t = new TextBlock { Text = title, FontSize = 16, Foreground = new SolidColorBrush(Color.FromRgb(0xEE, 0xF2, 0xF8)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
+                var t = new TextBlock { Text = title, FontSize = 16, Foreground = new SolidColorBrush(Ink("Text")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
                 Grid.SetColumn(t, 1);
                 Root.Children.Add(t);
-                status = new TextBlock { FontSize = 14, Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0x89, 0x9F)), VerticalAlignment = VerticalAlignment.Center };
+                status = new TextBlock { FontSize = 14, Foreground = new SolidColorBrush(Ink("Muted")), VerticalAlignment = VerticalAlignment.Center };
                 Grid.SetColumn(status, 2);
                 Root.Children.Add(status);
             }
@@ -659,7 +665,7 @@ namespace SuslikSetup
                 switch (s)
                 {
                     case TaskState.Waiting:
-                        icon.Children.Add(new Ellipse { Width = 10, Height = 10, Fill = new SolidColorBrush(Color.FromRgb(0x3A, 0x46, 0x5C)) });
+                        icon.Children.Add(new Ellipse { Width = 10, Height = 10, Fill = new SolidColorBrush(StepEdge) });
                         break;
                     case TaskState.Working:
                         var arc = new Path
@@ -670,16 +676,16 @@ namespace SuslikSetup
                         };
                         var spin = new RotateTransform();
                         arc.RenderTransform = spin;
-                        icon.Children.Add(new Ellipse { Stroke = new SolidColorBrush(Color.FromRgb(0x1E, 0x2A, 0x40)), StrokeThickness = 2.6 });
+                        icon.Children.Add(new Ellipse { Stroke = new SolidColorBrush(Ink("Line2")), StrokeThickness = 2.6 });
                         icon.Children.Add(arc);
                         spin.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromSeconds(0.9)) { RepeatBehavior = RepeatBehavior.Forever });
                         break;
                     case TaskState.Done:
                         var done = new Grid { RenderTransformOrigin = new Point(0.5, 0.5) };
-                        done.Children.Add(new Ellipse { Fill = new SolidColorBrush(Accent), Effect = new DropShadowEffect { Color = Accent, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.6 } });
+                        done.Children.Add(new Ellipse { Fill = new SolidColorBrush(StepFill) });
                         done.Children.Add(new Path
                         {
-                            Data = Geometry.Parse("M7.5,13.5 L11.5,17.5 L19,9.5"), Stroke = new SolidColorBrush(Color.FromRgb(0x06, 0x12, 0x1F)), StrokeThickness = 2.4,
+                            Data = Geometry.Parse("M7.5,13.5 L11.5,17.5 L19,9.5"), Stroke = new SolidColorBrush(Ink("Text")), StrokeThickness = 2.4,
                             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round
                         });
                         var pop = new ScaleTransform(0.5, 0.5);

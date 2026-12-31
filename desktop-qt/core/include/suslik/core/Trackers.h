@@ -96,6 +96,9 @@ public:
     static void setCookie(const QString &c);
     static QString cookieSource();
     static void setCookieSource(const QString &type);
+    /// Участники комнаты «Вместе» (Discord Activity) могут искать на Kinozal и брать раздачи через этот ПК.
+    static bool partyAllowed();
+    static void setPartyAllowed(bool on);
     static bool isReady() { return enabled() && !cookie().trimmed().isEmpty(); }
 
     // ---- разбор ----

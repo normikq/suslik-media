@@ -49,7 +49,7 @@ test("posters: a network failure is not remembered as «no poster»", async t =>
   axios.get = async () => {
     calls++;
     if (!online && calls === 1) throw new Error("ETIMEDOUT");
-    return { data: { results: online ? [{ media_type: "movie", poster_path: "/abc.jpg", title: "Film" }] : [] } };
+    return { data: { results: online ? [{ media_type: "movie", poster_path: "/abc.jpg", title: "Film", release_date: "2024-01-01" }] : [] } };
   };
   await assert.rejects(searchPoster("Some Film 2024"), err => err.status === 502);
   online = true;

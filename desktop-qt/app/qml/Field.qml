@@ -5,7 +5,9 @@ Rectangle {
     id: f
     property alias text: input.text
     property string placeholder
+    property color placeholderColor: "#6B7280"
     property bool password: false
+    property bool revealed: false
     property string icon
     property int trailingSpace: 0
     property alias input: input
@@ -20,19 +22,21 @@ Rectangle {
     Icon { id: ic; visible: f.icon !== ""; name: f.icon; size: 16; color: Theme.muted; x: 14; anchors.verticalCenter: parent.verticalCenter }
     TextInput {
         id: input
+        Accessible.name: f.placeholder
         anchors { left: ic.visible ? ic.right : parent.left; leftMargin: ic.visible ? 10 : 14; right: parent.right; rightMargin: 14 + f.trailingSpace; verticalCenter: parent.verticalCenter }
         color: Theme.text
         selectionColor: Theme.accent
         selectedTextColor: "white"
         font.family: Theme.onest; font.pixelSize: 15
-        echoMode: f.password ? TextInput.Password : TextInput.Normal
+        echoMode: f.password && !f.revealed ? TextInput.Password : TextInput.Normal
+        inputMethodHints: f.password ? Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase : Qt.ImhNone
         clip: true
         selectByMouse: true
         onAccepted: f.accepted()
         Text {
             visible: input.text.length === 0
             text: f.placeholder
-            color: "#6B7280"
+            color: f.placeholderColor
             font: input.font
             anchors.verticalCenter: parent.verticalCenter
         }

@@ -32,7 +32,7 @@ PartyState st(bool playing, double pos, double rate, qint64 anchor, qint64 seq, 
 }
 
 struct FakePlayer : SyncPlayer {
-    qint64 t = 0, e = 0, stamp = 0;
+    qint64 t = 0, e = 0, stamp = 0, minRoom = 0;
     bool isBusy = false, isPaused = true, isRunning = true;
     float rate = 1.f;
     QList<qint64> seeks;
@@ -47,6 +47,7 @@ struct FakePlayer : SyncPlayer {
     void applyPaused(bool p) override { isPaused = p; }
     void seekTo(qint64 ms) override { seeks << ms; t = ms; e = ms; ++stamp; }
     void setRate(float r) override { rates << r; }
+    qint64 minRoomMs() const override { return minRoom; }
     void userSeek(qint64 ms) { t = ms; e = ms; ++stamp; }
     void play(qint64 ms) { if (!isPaused && isRunning) { t += ms; e += ms; } }
 };
@@ -83,6 +84,49 @@ const QString KEY = S("42|a.mkv");
 class PartyTest : public QObject {
     Q_OBJECT
 private slots:
+    void roomSelectionTracksActivityEvents() {
+        const auto init = PartyProtocol::parseEvent(S(R"({
+            "event":"init","room":{"poll":{"ends_at":5000},"spin":null}
+        })"));
+        QVERIFY(init);
+        auto selection = PartyRoom().reduce(*init);
+        QVERIFY(selection.pollActive);
+        QVERIFY(!selection.spinActive);
+
+        const auto clear = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"poll":null,"spin":null}
+        })"));
+        QVERIFY(clear);
+        selection = selection.reduce(*clear);
+        QVERIFY(!selection.pollActive);
+
+        const auto poll = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"candidates":[{"key":"57|Film.mkv"}],"poll":{"ends_at":6000}}
+        })"));
+        QVERIFY(poll);
+        selection = selection.reduce(*poll);
+        QVERIFY(selection.pollActive);
+        const auto result = PartyProtocol::parseEvent(S(R"({"event":"poll_result","data":{"key":null}})"));
+        QVERIFY(result);
+        selection = selection.reduce(*result);
+        QVERIFY(!selection.pollActive);
+        QCOMPARE(selection.watchActivity.candidates.size(), 1);
+
+        const auto spin = PartyProtocol::parseEvent(S(R"({
+            "event":"activity_changed","data":{"spin":{"key":"57|Film.mkv","ends_at":8000}}
+        })"));
+        QVERIFY(spin);
+        selection = selection.reduce(*spin);
+        QVERIFY(selection.spinActive);
+        const auto cancelled = PartyProtocol::parseEvent(S(R"({"event":"spin_cancelled","data":{}})"));
+        QVERIFY(cancelled);
+        QVERIFY(!selection.reduce(*cancelled).spinActive);
+        const auto spinResult = PartyProtocol::parseEvent(S(R"({"event":"poll_result","data":{"roulette":true}})"));
+        QVERIFY(spinResult);
+        QVERIFY(!selection.reduce(*spinResult).spinActive);
+        QCOMPARE(selection.watchActivity.candidates.size(), 1);
+    }
+
     void roomWatchActivityDoesNotChangePlaybackState() {
         auto snapshot = room();
         const auto activity = testutil::json(R"json({
@@ -91,9 +135,26 @@ private slots:
             "candidates":[{"key":"57|Film.mkv","name":"Film","viewers":[{"name":"Alice","score":7}]}]
         })json");
         snapshot.insert(S("watch_activity"), activity);
+        snapshot.insert(S("candidates"), testutil::json(R"({"items":[{"key":"57|Film.mkv","by_name":"Alice","by":"u_alice"}]})").value(S("items")));
         const auto entered = PartyRoom{}.merge(PartyProtocol::parseRoom(snapshot));
         QCOMPARE(entered.watchActivity.current.viewers.first().score, 9);
         QCOMPARE(entered.watchActivity.candidates.first().viewers.first().score, 7);
+        QCOMPARE(entered.watchActivity.candidates.first().addedBy, S("Alice"));
+        QCOMPARE(entered.watchActivity.candidates.first().authorId, S("u_alice"));
+        const auto queue = PartyProtocol::parseEvent(S(R"json({
+            "event":"activity_changed","data":{"candidates":[{"key":"58|Next.mkv","name":"Next","by_name":"Bob","by":"shared","by_key":"bob-device"}]}
+        })json"));
+        QVERIFY(queue);
+        const auto updated = entered.reduce(*queue);
+        QCOMPARE(updated.watchActivity.current.viewers.first().score, 9);
+        const auto ratings = PartyProtocol::parseEvent(S(R"json({
+            "event":"watch_activity","data":{"candidates":[{"key":"58|Next.mkv","name":"Next","viewers":[]}]}
+        })json"));
+        QVERIFY(ratings);
+        const auto candidate = updated.reduce(*ratings).watchActivity.candidates.first();
+        QCOMPARE(candidate.addedBy, S("Bob"));
+        QCOMPARE(candidate.authorId, S("shared"));
+        QCOMPARE(candidate.authorKey, S("bob-device"));
         const auto update = PartyProtocol::parseEvent(S(R"json({
             "event":"watch_activity",
             "data":{"current":{"key":"42|Season 1/e01.mkv","viewers":[]},"candidates":[]}
@@ -302,18 +363,34 @@ private slots:
         const auto file = PartyProtocol::changeFile(PartyFileRef{S("42|a.mkv"), S("A")}).value(S("file")).toObject();
         QCOMPARE(qint64(file.value(S("ad_id")).toDouble()), 42);
         QCOMPARE(PartyProtocol::eventsPath(S("x"), S("pc_1")), S("/api/rooms/x/events?client_id=pc_1"));
-        // Запрос Discord Activity к ПК: поиск на RuTracker и добавление найденного
+        // Запрос Discord Activity к ПК: поиск на RuTracker / Kinozal и добавление найденного
         const auto rq = PartyProtocol::remoteRequestOf(S(R"(data: {"event":"rutracker_request","data":{"request_id":"rq_1","kind":"search","query":" Dune ","by":"Алиса"}})"));
         QVERIFY(rq);
+        QCOMPARE(rq->tracker, S("rutracker"));
         QCOMPARE(rq->query, S("Dune"));
         QCOMPARE(rq->by, S("Алиса"));
         const auto add = PartyProtocol::remoteRequestOf(S(R"(data: {"event":"rutracker_request","data":{"request_id":"rq_2","kind":"add","topic_id":"6123456","target":"9703bd8de4eb8d02"}})"));
         QVERIFY(add);
+        QCOMPARE(add->tracker, S("rutracker"));
         QCOMPARE(add->topicId, S("6123456"));
+        const auto kzRq = PartyProtocol::remoteRequestOf(S(R"(data: {"event":"kinozal_request","data":{"request_id":"rq_kz1","kind":"search","query":" Matrix ","by":"Боб"}})"));
+        QVERIFY(kzRq);
+        QCOMPARE(kzRq->tracker, S("kinozal"));
+        QCOMPARE(kzRq->query, S("Matrix"));
+        QCOMPARE(kzRq->by, S("Боб"));
+        const auto kzAdd = PartyProtocol::remoteRequestOf(S(R"(data: {"event":"kinozal_request","data":{"request_id":"rq_kz2","kind":"add","topic_id":"2051234","target":"9703bd8de4eb8d02","title":"Матрица","confirm_upload":true}})"));
+        QVERIFY(kzAdd && kzAdd->confirmUpload);
+        QVERIFY(!add->confirmUpload);
+        QVERIFY(kzAdd);
+        QCOMPARE(kzAdd->tracker, S("kinozal"));
+        QCOMPARE(kzAdd->topicId, S("2051234"));
+        QCOMPARE(kzAdd->title, S("Матрица"));
+        QVERIFY(!PartyProtocol::remoteRequestOf(S(R"(data: {"event":"kinozal_request","data":{"request_id":"rq_kz3","kind":"add","topic_id":"1"}})")));
         QVERIFY(!PartyProtocol::remoteRequestOf(S(R"(data: {"event":"rutracker_request","data":{"request_id":"rq_3","kind":"add","topic_id":"1"}})")));
         QVERIFY(!PartyProtocol::remoteRequestOf(S(R"(data: {"event":"rutracker_request","data":{"kind":"search","query":"x"}})")));
         QVERIFY(!PartyProtocol::remoteRequestOf(S(R"(data: {"event":"state_changed","data":{}})")));
         QVERIFY(!PartyProtocol::parseEventLine(S(R"(data: {"event":"rutracker_request","data":{"request_id":"rq_1","kind":"search","query":"x"}})")));
+        QVERIFY(!PartyProtocol::parseEventLine(S(R"(data: {"event":"kinozal_request","data":{"request_id":"rq_kz1","kind":"search","query":"x"}})")));
         QCOMPARE(PartyProtocol::remoteReplyPath(S("842190")), S("/api/rooms/842190/rutracker/reply"));
     }
 
@@ -706,6 +783,18 @@ private slots:
         QCOMPARE(ref(S("30|a.mkv")).resolveIndex(keys, QString()), -1);
     }
 
+    void seriesCanonicalMatchRequiresEpisodeNumbers() {
+        const QString cid = S("s:show_s1:default");
+        PartyFileRef unnumbered{S("10|Show/First.mkv"), S("Show"), cid};
+        QVERIFY(unnumbered.matches(unnumbered.key, cid));
+        QVERIFY(!unnumbered.matches(S("20|Show/Second.mkv"), cid));
+        QVERIFY(!unnumbered.matches(S("20|Show/S01E01.mkv"), cid));
+
+        const PartyFileRef numbered{S("10|Show/S01E01.mkv"), S("Show"), cid};
+        QVERIFY(numbered.matches(S("20|Show.WEB/S01E01.mkv"), cid));
+        QVERIFY(!numbered.matches(S("20|Show.WEB/S01E02.mkv"), cid));
+    }
+
     void canonicalContextAndVariants() {
         PartyVariant v1{S("101|Dune.2021.2160p.Remux.mkv"), S("4K Remux"), S("4K"), S("TrueHD Atmos"), 48.2, 0, 505, {S("dv"), S("hdr")}};
         PartyVariant v2{S("102|Dune.2021.1080p.BDRip.mkv"), S("1080p BDRip"), S("1080p"), S("AC3 5.1"), 8.1, 0, 335, {}};
@@ -789,6 +878,51 @@ private slots:
         QCOMPARE(vProbed.quality, S("4K"));
         QVERIFY(vProbed.label.startsWith(S("4K")));
         QCOMPARE(vProbed.score, 400);
+    }
+
+    void negativeShiftBeforeStartPausesWithoutSeekLoop() {
+        FakeLink link(false);
+        FakePlayer p;
+        PartySyncEngine eng(link);
+
+        // Комната на 35с, гость переключился на версию на 96с короче (minRoom = 96000)
+        link.s = st(true, 35.0, 1.0, 1000, 1);
+        link.target = 35000;
+        p.minRoom = 96000;
+        p.t = 131000; // 35с локально + 96с сдвиг
+        p.e = 131000;
+        p.isPaused = false;
+
+        eng.tick(p, KEY, 1000);
+        QCOMPARE(p.seeks, QList<qint64>{96000});
+        QVERIFY(p.isPaused);
+        QVERIFY(!link.buffering.contains(true));
+
+        // Следующие тики (и с новым seq, и без него) не должны снова перематывать или вешать комнату в buffering
+        link.s = st(true, 36.0, 1.0, 2000, 2);
+        link.target = 36000;
+        eng.tick(p, KEY, 2000);
+        eng.tick(p, KEY, 6000);
+        QCOMPARE(p.seeks.size(), 1);
+        QVERIFY(p.isPaused);
+        QVERIFY(!link.buffering.contains(true));
+
+        // Комната дошла до 96.2с (начало файла гостя): гость снимается с паузы без лишней перемотки
+        link.target = 96200;
+        eng.tick(p, KEY, 7000);
+        QVERIFY(!p.isPaused);
+        QCOMPARE(p.seeks.size(), 1);
+
+        // Сброс сдвига до 0 во время ожидания начала файла: гость снимается с паузы и мотается на место комнаты
+        link.target = 50000;
+        eng.tick(p, KEY, 8000);
+        QVERIFY(p.isPaused);
+        p.minRoom = 0;
+        p.t = 0;
+        p.e = 0;
+        eng.tick(p, KEY, 9000);
+        QVERIFY(!p.isPaused);
+        QCOMPARE(p.seeks.last(), 50000);
     }
 };
 

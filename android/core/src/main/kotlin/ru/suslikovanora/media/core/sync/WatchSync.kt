@@ -10,7 +10,15 @@ import org.json.JSONObject
  */
 
 /** Прогресс файла: ключ "magnetId|path" ([ru.suslikovanora.media.core.watchKey]), как в "watch" приложений. */
-data class WatchEntry(val key: String, val pos: Long, val len: Long, val at: Long, val cid: String? = null)
+data class WatchEntry(
+    val key: String,
+    val pos: Long,
+    val len: Long,
+    val at: Long,
+    val cid: String? = null,
+    val playbackPos: Long? = null,
+    val mirrored: Boolean = false
+)
 
 /**
  * Выбор дорожек фильма или сериала: ключ [filmKey] ("m<magnetId>") или [ANY] (последний выбор вообще).
@@ -141,6 +149,8 @@ class WatchSync(private val store: SyncStore) {
                 w.forEach {
                     val obj = JSONObject().put("key", it.key).put("pos", it.pos).put("len", it.len).put("at", it.at)
                     if (it.cid != null) obj.put("cid", it.cid)
+                    if (it.playbackPos != null) obj.put("playbackPos", it.playbackPos)
+                    if (it.mirrored) obj.put("mirrored", true)
                     put(obj)
                 }
             })
@@ -168,8 +178,8 @@ class WatchSync(private val store: SyncStore) {
                 val e = WatchEntry(o.optString("key"), o.optLong("pos", -1), o.optLong("len", 0), o.optLong("at", 0), cid)
                 if ('|' !in e.key || e.pos < 0 || e.at <= 0) continue
                 val mine = store.watch(e.key)
-                if (mine != null && mine.at >= e.at) continue
-                if (pendingWatch[e.key]?.let { it.at >= e.at } == true) continue
+                if (mine != null && (mine.at > e.at || mine.at == e.at && (e.pos != 0L || mine.pos == 0L))) continue
+                if (pendingWatch[e.key]?.let { it.at > e.at || it.at == e.at && e.pos != 0L } == true) continue
                 pendingWatch.remove(e.key) // старее пришедшего: не должно уйти обратно
                 store.putWatch(e); changed++
             }

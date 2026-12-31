@@ -84,7 +84,7 @@ const mirrorUrlLimiter = rateLimit({
 
 const searchLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 15,
+  limit: 30,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   handler: (req, res, next, options) => res.status(options.statusCode).json({ error: "Слишком много поисковых запросов. Подождите минуту." })

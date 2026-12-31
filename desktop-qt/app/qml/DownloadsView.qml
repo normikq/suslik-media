@@ -225,12 +225,15 @@ Item {
                         onClicked: view.downloads.retry(row.job.id)
                     }
                     OutlineButton {
-                        visible: !view.downloads.legacy
+                        visible: row.job.canCancel
                         enabled_: !row.job.busy
                         text: Ui.tx("library.otmenit")
                         onClicked: {
                             confirm.downloadId = row.job.id
                             confirm.title = row.job.title
+                            confirm.detail = row.job.ownerKnown
+                                ? Ui.tx(row.job.canManage ? "downloads.cancel_detail" : "downloads.cancel_personal_detail")
+                                : ""
                             confirm.open = true
                         }
                     }
@@ -244,6 +247,7 @@ Item {
         maxWidth: 445
         property var downloadId
         property string title
+        property string detail
         onDismissed: open = false
         Column {
             width: parent.width
@@ -256,7 +260,8 @@ Item {
             }
             Text {
                 width: parent.width
-                text: Ui.tx("downloads.cancel_detail")
+                visible: text !== ""
+                text: confirm.detail
                 wrapMode: Text.Wrap
                 color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13
             }

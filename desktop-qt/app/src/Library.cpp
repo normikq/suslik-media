@@ -19,9 +19,18 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QMetaObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPointer>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QThreadPool>
 #include <QUrl>
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace suslik::app {
 
@@ -31,9 +40,32 @@ constexpr qint64 DAY = 86400000LL;
 constexpr qint64 POSTER_CAP = 100LL << 20;
 constexpr qint64 POSTER_UNUSED_DAYS = 30;
 constexpr qint64 HERO_TTL_DAYS = 14;
+constexpr int HERO_DETAILS_VERSION = 2;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
+
+QString collectionHeroQuery(const MFile &file) {
+    const QString base = file.name.isEmpty() ? QFileInfo(file.path).fileName() : file.name;
+    const bool hasLetter = std::any_of(base.cbegin(), base.cend(), [](QChar c) { return c.isLetter(); });
+    return (hasLetter || file.path.isEmpty()) ? base : file.path;
+}
+
+QStringList collectionHeroQueries(const MFile &file) {
+    if (file.meta.source == QLatin1String("ai") && !file.meta.posterQueries.isEmpty()) return file.meta.posterQueries;
+    return {collectionHeroQuery(file)};
+}
+
+QString collectionHeroKey(const QString &query, int season, qint64 magnetId = 0) {
+    const QString key = S("part|%1|").arg(season) + query.toLower();
+    return magnetId > 0 ? S("magnet:%1|").arg(magnetId) + key : key;
+}
+
+QString collectionHeroKey(const MFile &file, int season, qint64 magnetId) {
+    const auto queries = collectionHeroQueries(file);
+    return collectionHeroKey(file.meta.source == QLatin1String("ai")
+        ? file.path + QChar(0x1f) + queries.join(QChar(0x1f)) : queries.first(), season, magnetId);
+}
 
 bool isTransient(const ApiResult &r) {
     return r.code == 502 || r.code == 503 || r.code == 504 ||
@@ -96,13 +128,18 @@ QStringList nameTags(const LibraryItem &item) {
 Library::Library(ApiClient &api, CloudSync &sync, QObject *parent)
     : QObject(parent), m_api(api), m_sync(sync), m_libraryEtag(Store::of(S("library_etag"))), m_posterIndex(Store::of(S("posters"))),
       m_animIndex(Store::of(S("poster_anim"))), m_titleIndex(Store::of(S("poster_title"))), m_mediaIndex(Store::of(S("media_info"))),
-      m_episodes(Store::of(S("last_episode"))), m_watch(Store::of(S("watch"))), m_hidden(Store::of(S("continue_hidden"))),
       m_profileStore(Store::of(S("profile_cache"))), m_heroIndex(Store::of(S("hero_cache"))) {
     m_status = tx(S("library.nazhmite_obnovit_chtoby_zagruz"));
     m_profileName = tx(S("profile.user"));
     m_profileNote = tx(S("profile.checking"));
     m_pollTimer.setInterval(2000);
     connect(&m_pollTimer, &QTimer::timeout, this, &Library::pollDeviceAuth);
+    m_eventsReconnect.setSingleShot(true);
+    connect(&m_eventsReconnect, &QTimer::timeout, this, &Library::openEvents);
+}
+
+Library::~Library() {
+    stopEvents();
 }
 
 void Library::bump() {
@@ -133,7 +170,89 @@ void Library::setStatus(const QString &s, int kind) {
 void Library::setAuth(int a) {
     if (m_auth == a) return;
     m_auth = a;
+    if (m_auth == 1) openEvents();
+    else {
+        stopEvents();
+        m_eventsRev = 0;
+    }
     emit authenticatedChanged();
+}
+
+void Library::openEvents() {
+    if (m_auth != 1) return;
+    stopEvents();
+    const int gen = ++m_eventsGen;
+    QNetworkRequest req = m_api.request(S("/api/library/events"));
+    req.setRawHeader("Accept", "text/event-stream");
+    req.setRawHeader("Accept-Encoding", "identity");
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_api.network()->get(req);
+    m_eventsStream = reply;
+    m_eventsBuf.clear();
+    auto status = [reply] { return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(); };
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply, gen, status] {
+        if (gen != m_eventsGen) return;
+        if (status() < 200 || status() > 299) return;
+        m_eventsFailures = 0;
+        m_eventsBuf += reply->readAll();
+        if (m_eventsBuf.size() > 64 * 1024) {
+            reply->abort();
+            return;
+        }
+        int nl;
+        while ((nl = m_eventsBuf.indexOf('\n')) >= 0) {
+            const QByteArray line = m_eventsBuf.left(nl).trimmed();
+            m_eventsBuf.remove(0, nl + 1);
+            if (!line.startsWith("data:")) continue;
+            const QJsonDocument doc = QJsonDocument::fromJson(line.mid(5).trimmed());
+            if (!doc.isObject()) continue;
+            const QJsonObject obj = doc.object();
+            const QString ev = obj.value(S("event")).toString();
+            const qint64 rev = obj.value(S("rev")).toInteger();
+            if (ev == QLatin1String("init")) {
+                if (rev > 0) {
+                    const bool missed = m_eventsRev > 0 && rev != m_eventsRev;
+                    m_eventsRev = rev;
+                    if (missed) refresh();
+                }
+            } else if (ev == QLatin1String("library_changed")) {
+                if (rev <= 0 || rev > m_eventsRev) {
+                    if (rev > 0) m_eventsRev = rev;
+                    refresh();
+                }
+            }
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, status] {
+        reply->deleteLater();
+        if (m_eventsStream == reply) m_eventsStream = nullptr;
+        if (gen != m_eventsGen || m_auth != 1) return;
+        const int code = status();
+        // 401/403 — сессия не действует, 404 — старый сервер без потока обновлений медиатеки
+        if (code == 401 || code == 403 || code == 404) return;
+        scheduleEventsReconnect();
+    });
+}
+
+void Library::stopEvents() {
+    ++m_eventsGen;
+    m_eventsReconnect.stop();
+    m_eventsBuf.clear();
+    if (m_eventsStream) {
+        QNetworkReply *r = m_eventsStream;
+        m_eventsStream = nullptr;
+        r->disconnect(this);
+        r->abort();
+        r->deleteLater();
+    }
+}
+
+void Library::scheduleEventsReconnect() {
+    if (m_auth != 1 || m_eventsReconnect.isActive()) return;
+    const int step = std::min(m_eventsFailures, 4);
+    ++m_eventsFailures;
+    m_eventsReconnect.start(2000 << step); // 2, 4, 8, 16, 32 с
 }
 
 const LibraryItem *Library::item(qint64 id) const {
@@ -147,7 +266,7 @@ static QString seasonKey(qint64 id, int number) {
 }
 
 qint64 Library::seasonVersion(const SeasonOptions &season, qint64 fallback) const {
-    auto &ui = core::Store::of(S("player_ui"));
+    auto &ui = m_sync.accountStore(S("player_ui"));
     for (const auto id : season.ids) {
         const auto saved = ui.get(seasonKey(id, season.number));
         if (saved && season.sources.contains(saved->toLongLong())) return saved->toLongLong();
@@ -159,7 +278,7 @@ void Library::saveSeasonVersion(qint64 id, int number) {
     const auto seasons = seriesSeasons(versionsOf(id));
     for (const auto &s : seasons) {
         if (s.number != number || !s.sources.contains(id)) continue;
-        auto &ui = core::Store::of(S("player_ui"));
+        auto &ui = m_sync.accountStore(S("player_ui"));
         const auto value = QString::number(id);
         bool changed = false;
         for (const auto source : s.ids) {
@@ -177,8 +296,7 @@ QList<LibraryItem> Library::versionsOf(qint64 magnetId) const {
     return versionsOf(magnetId, VersionGrouping::SameEdition);
 }
 
-QList<LibraryItem> Library::versionsOf(qint64 magnetId, VersionGrouping grouping) const {
-    if (magnetId <= 0 || m_items.isEmpty()) return {};
+const Library::VersionGroups &Library::ensureVersionGroups(VersionGrouping grouping) const {
     auto &groups = grouping == VersionGrouping::SameEdition ? m_sameEditionGroups : m_allMovieEditionGroups;
     if (!groups) {
         groups.emplace();
@@ -188,8 +306,14 @@ QList<LibraryItem> Library::versionsOf(qint64 magnetId, VersionGrouping grouping
                 groups->roots.insert(ver.m.id, it.key());
         }
     }
-    if (const auto root = groups->roots.constFind(magnetId); root != groups->roots.cend()) {
-        return groups->versions.value(*root);
+    return *groups;
+}
+
+QList<LibraryItem> Library::versionsOf(qint64 magnetId, VersionGrouping grouping) const {
+    if (magnetId <= 0 || m_items.isEmpty()) return {};
+    const auto &groups = ensureVersionGroups(grouping);
+    if (const auto root = groups.roots.constFind(magnetId); root != groups.roots.cend()) {
+        return groups.versions.value(*root);
     }
     if (const LibraryItem *single = item(magnetId)) return {*single};
     return {};
@@ -203,10 +327,54 @@ std::optional<core::PartyVariant> Library::serverProfile(qint64 magnetId) const 
 
 void Library::publish(const QList<Magnet> &list) {
     QList<Magnet> library;
-    m_voiceOvers.clear();
-    for (const Magnet &m : list) (isVoiceOverOnly(m) ? m_voiceOvers : library) << m;
-    m_items = prepareItems(library);
+    QList<Magnet> voiceOvers;
+    for (const Magnet &m : list) (isVoiceOverOnly(m) ? voiceOvers : library) << m;
+    publishPrepared(prepareItems(library), std::move(voiceOvers));
+}
+
+void Library::publishPrepared(QList<LibraryItem> updated, QList<Magnet> voiceOvers) {
+    m_voiceOvers = std::move(voiceOvers);
+    QHash<qint64, const LibraryItem *> previous;
+    for (const auto &item : std::as_const(m_items)) previous.insert(item.m.id, &item);
+    for (const auto &item : std::as_const(updated)) {
+        const auto *old = previous.value(item.m.id);
+        if (old && (old->m.tid != item.m.tid || old->posterQueries != item.posterQueries))
+            invalidatePosters(item.m.id, old->posterQueries + item.posterQueries);
+    }
+    m_items = std::move(updated);
+    m_hasLibrary = true;
+    seedFromMeta(m_items);
     bump();
+}
+
+void Library::seedFromMeta(const QList<LibraryItem> &items) {
+    ++m_quiet;
+    for (const auto &item : items) {
+        if (!item.m.ready() || item.posterQueries.isEmpty()) continue;
+        const auto &meta = item.m.meta;
+        const QString title = !meta.titleRu.isEmpty() ? meta.titleRu
+                              : meta.authoritative() ? meta.title : QString();
+        if (meta.poster.isEmpty() && !meta.animation.has_value() && title.isEmpty()) continue;
+        const QString key = posterCacheKey(item.posterQueries.first(), item.m.id);
+        if (meta.poster.startsWith(QLatin1String("/api/poster/img/")) && !m_posters.contains(key)) {
+            Poster p{meta.poster, meta.year ? std::optional<QString>(QString::number(*meta.year)) : std::nullopt};
+            m_posters.insert(key, p);
+            m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + p.path
+                                  + QLatin1Char('|') + p.year.value_or(QString()));
+        }
+        if (meta.animation.has_value() && !m_genres.contains(key)) {
+            const bool anim = *meta.animation;
+            const QString code = anim ? (meta.lang.isEmpty() ? S("1|") : S("1|") + meta.lang) : S("0");
+            const auto genre = posterGenre(code);
+            m_genres.insert(key, genre);
+            m_animIndex.put(key, QString::number(now()) + QLatin1Char('|') + code);
+        }
+        if (!title.isEmpty() && !m_ruTitles.contains(key)) {
+            m_ruTitles.insert(key, title);
+            m_titleIndex.put(key, QString::number(now()) + QLatin1Char('|') + title);
+        }
+    }
+    --m_quiet;
 }
 
 // ---- запуск ----
@@ -224,14 +392,39 @@ void Library::restoreSnapshot() {
             if (!u->isShared()) m_sync.setUserId(u->id);
         }
     }
-    if (!m_items.isEmpty()) return;
-    QFile f(AppDir::file(S("library.json")));
-    if (!f.open(QIODevice::ReadOnly)) return;
-    const auto doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject()) return;
-    publish(parseLibrary(doc.object()));
-    classifyAnimation(true);
-    setStatus(tx(S("library.pokazana_sohranennaya_kopiya_o")), 0);
+    if (m_hasLibrary || m_restoringSnapshot) return;
+    const QString snapshotPath = AppDir::file(S("library.json"));
+    if (!QFileInfo::exists(snapshotPath)) return;
+    m_restoringSnapshot = true;
+    const quint64 gen = m_loadGeneration;
+    QPointer<Library> self(this);
+    QThreadPool::globalInstance()->start([self, snapshotPath, gen] {
+        QFile f(snapshotPath);
+        const auto doc = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()) : QJsonDocument();
+        f.close();
+        const bool valid = doc.object().value(S("magnets")).isArray();
+        const QList<Magnet> list = valid ? parseLibrary(doc.object()) : QList<Magnet>();
+        QList<Magnet> library;
+        QList<Magnet> voiceOvers;
+        for (const Magnet &m : list) (isVoiceOverOnly(m) ? voiceOvers : library) << m;
+        QList<LibraryItem> prepared = prepareItems(library);
+        if (!self) return;
+        QMetaObject::invokeMethod(self, [self, gen, valid, prepared = std::move(prepared),
+                                         voiceOvers = std::move(voiceOvers)]() mutable {
+            if (!self || gen != self->m_loadGeneration) return;
+            self->m_restoringSnapshot = false;
+            if (self->m_auth != 0 && valid && !self->m_hasLibrary) {
+                self->publishPrepared(std::move(prepared), std::move(voiceOvers));
+                self->classifyAnimation(true);
+                if (!self->m_waitingForSnapshot)
+                    self->setStatus(tx(S("library.pokazana_sohranennaya_kopiya_o")), 0);
+            }
+            if (!std::exchange(self->m_waitingForSnapshot, false)) return;
+            if (self->m_auth == 0) self->finishRefresh();
+            else if (self->m_hasLibrary) self->finishNotModified();
+            else self->loadLibrary(); // 304, но снимок прочитать не удалось — повторяем без ETag.
+        }, Qt::QueuedConnection);
+    });
 }
 
 void Library::applyProfile(const std::optional<UserProfile> &u) {
@@ -251,18 +444,27 @@ void Library::applyProfile(const std::optional<UserProfile> &u) {
         m_avatar = av.startsWith(QLatin1Char('/')) ? S("image://suslik") + av : av;
     }
     if (u && !u->id.isEmpty()) {
-        QJsonObject o{{S("id"), u->id}, {S("name"), u->name}, {S("role"), u->role}};
+        QJsonObject o{{S("id"), u->id}, {S("name"), u->name}, {S("role"), u->role},
+                      {S("ratings_private"), u->ratingsPrivate}};
         if (u->avatarUrl && !u->avatarUrl->isEmpty()) o.insert(S("avatar"), *u->avatarUrl);
         m_profileStore.put(S("user"), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)));
     }
     emit profileChanged();
 }
 
+void Library::updateRatingsPrivate(const QString &userId, bool value) {
+    auto profile = QJsonDocument::fromJson(m_profileStore.get(S("user")).value_or(QString()).toUtf8()).object();
+    if (profile.value(S("id")).toString() != userId) return;
+    profile.insert(S("ratings_private"), value);
+    m_profileStore.put(S("user"), QString::fromUtf8(QJsonDocument(profile).toJson(QJsonDocument::Compact)));
+    ++m_privacyGeneration;
+}
+
 // Профиль ставится ДО authenticated: смена флага закрывает экран входа.
 void Library::checkSession(std::function<void(std::optional<bool>)> done) {
     const int initialAuth = m_auth;
     const quint64 generation = ++m_sessionGeneration;
-    getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth, generation](const ApiResult &r) {
+    getWithRetry(m_api, S(SessionInfo::PATH), std::nullopt, [this, done, initialAuth, generation, privacyGeneration = m_privacyGeneration](const ApiResult &r) {
         if (m_auth != initialAuth || generation != m_sessionGeneration) { done(false); return; }
         if (!r.ok() || !r.json.value(S("authenticated")).isBool()) {
             // Если профиль уже подняли из кэша — не стираем его при временном сетевом сбое
@@ -271,7 +473,12 @@ void Library::checkSession(std::function<void(std::optional<bool>)> done) {
             done(std::nullopt);
             return;
         }
-        const SessionInfo s = SessionInfo::parse(r.json);
+        SessionInfo s = SessionInfo::parse(r.json);
+        if (s.user && privacyGeneration != m_privacyGeneration) {
+            const auto cached = QJsonDocument::fromJson(m_profileStore.get(S("user")).value_or(QString()).toUtf8()).object();
+            if (cached.value(S("id")).toString() == s.user->id)
+                s.user->ratingsPrivate = cached.value(S("ratings_private")).toBool();
+        }
         // приложение Discord нашего сервера (активность «Смотрит»): запоминаем между запусками
         if (s.discordClientId) Store::of(QStringLiteral("settings")).put(QStringLiteral("discord_client_id"), s.discordClientId->trimmed());
         applyProfile(s.authenticated ? s.user : std::nullopt);
@@ -344,10 +551,12 @@ void Library::cancelDeviceAuth() {
 
 void Library::logout() {
     ++m_sessionGeneration;
+    ++m_loadGeneration;
     emit sessionChanged(SessionInfo{});
     m_api.post(S("/api/logout"), {}, [](const ApiResult &) {});
     m_api.setDeviceToken(std::nullopt);
     m_items.clear();
+    m_hasLibrary = false;
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
     m_voiceOvers.clear();
@@ -356,95 +565,149 @@ void Library::logout() {
     m_sync.setUserId(std::nullopt);
     cancelDeviceAuth();
     QFile::remove(AppDir::file(S("library.json")));
+    m_libraryEtag.put(S("etag"), std::nullopt);
+    m_restoringSnapshot = false;
+    m_waitingForSnapshot = false;
+    m_loading = false;
+    m_refreshQueued = false;
+    m_refreshWaiters.clear();
+    m_queuedRefreshWaiters.clear();
     setAuth(0);
+    emit statusChanged();
     bump();
 }
 
 void Library::refreshThen(std::function<void()> done) {
+    if (m_loading) {
+        m_queuedRefreshWaiters.push_back(std::move(done));
+        m_refreshQueued = true;
+        return;
+    }
     m_refreshWaiters.push_back(std::move(done));
     refresh();
 }
 
 void Library::refresh() {
-    if (m_loading) return;
+    if (m_loading) {
+        m_refreshQueued = true;
+        return;
+    }
     if (m_auth == -1) {
-        const bool hasSnapshot = !m_items.isEmpty();
+        const bool hasSnapshot = m_hasLibrary || m_restoringSnapshot;
+        const bool hasCreds = (m_api.deviceToken().has_value() && !m_api.deviceToken()->isEmpty()) || !m_api.cookieHeader().isEmpty();
+        const bool startLibraryNow = hasSnapshot || hasCreds;
         if (!hasSnapshot) {
             m_loading = true;
             m_profileNote = tx(S("profile.checking"));
             emit profileChanged();
             setStatus(m_profileNote, 0);
         }
-        // Если есть сохранённый снимок — не ждём /api/session последовательно: проверяем сессию и обновляем
-        // медиатеку параллельно (при истёкшей сессии /api/library вернёт 401 и откроет экран входа).
-        if (hasSnapshot) loadLibrary();
-        checkSession([this, hasSnapshot](std::optional<bool> ok) {
-            if (!hasSnapshot) {
-                m_loading = false;
-                if (ok.value_or(false) || (!ok && !m_items.isEmpty())) loadLibrary();
-                else {
-                    emit statusChanged();
-                    notifyRefreshWaiters();
-                }
-            } else if (ok == false) {
-                m_loading = false;
-                notifyRefreshWaiters();
-            }
+        // Если есть сохранённый снимок или токен/cookie — не ждём /api/session последовательно: проверяем сессию
+        // и обновляем медиатеку параллельно (при истёкшей сессии /api/library вернёт 401 и откроет экран входа).
+        if (startLibraryNow) loadLibrary();
+        checkSession([this, startLibraryNow, gen = m_loadGeneration](std::optional<bool> ok) {
+            if (gen != m_loadGeneration || startLibraryNow) return;
+            if (ok.value_or(false) || (!ok && m_hasLibrary)) loadLibrary();
+            else finishRefresh();
         });
         return;
     }
     loadLibrary();
 }
 
-void Library::notifyRefreshWaiters() {
+void Library::finishRefresh() {
+    m_loading = false;
     auto waiters = std::move(m_refreshWaiters);
     m_refreshWaiters.clear();
+    const bool queued = std::exchange(m_refreshQueued, false) && m_auth != 0;
+    if (queued) m_refreshWaiters.swap(m_queuedRefreshWaiters);
+    m_queuedRefreshWaiters.clear();
+    const quint64 gen = m_loadGeneration;
+    emit statusChanged();
     for (auto &f : waiters) f();
+    if (queued && gen == m_loadGeneration && !m_loading && m_auth != 0) loadLibrary();
+}
+
+void Library::finishNotModified() {
+    setStatus(tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(m_items.size())}}), 1);
+    scheduleClassifyAnimation();
+    m_tagsRound = 0;
+    refreshTags(0);
+    finishRefresh();
 }
 
 void Library::loadLibrary() {
     m_loading = true;
     setStatus(tx(S("library.zagruzka_torrentov_i_faylov")), 0);
     // Не изменилось с прошлой загрузки (тот же ETag): крошечный 304 вместо всего списка.
-    const std::optional<QString> known = m_items.isEmpty() ? std::nullopt : m_libraryEtag.get(S("etag"));
-    getWithRetry(m_api, S("/api/library"), known, [this](const ApiResult &r) {
-        m_loading = false;
-        // кто ждал свежего списка — после этого ответа (как бы он ни кончился)
-        struct Notify {
-            Library *l;
-            ~Notify() { l->notifyRefreshWaiters(); }
-        } notify{this};
-        if (m_auth == 0) return;
+    const auto known = m_hasLibrary || m_restoringSnapshot ? m_libraryEtag.get(S("etag")) : std::nullopt;
+    getWithRetry(m_api, S("/api/library"), known, [this, gen = m_loadGeneration, known](const ApiResult &r) {
+        if (gen != m_loadGeneration) return;
+        if (m_auth == 0) {
+            finishRefresh();
+            return;
+        }
         if (!r.ok()) {
             if (r.error.kind == ApiError::Kind::Http && r.error.code == 401) setAuth(0);
             setStatus(ApiClient::describe(r.error), 2);
+            finishRefresh();
             return;
         }
         if (r.code == 304) {
-            setStatus(tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(m_items.size())}}), 1);
-            // медиатека с диска та же — жанры (мультфильмы) и отметки всё равно поднять: без этого после
-            // перезапуска мультфильмы узнавались только по названию
-            scheduleClassifyAnimation();
-            m_tagsRound = 0;
-            refreshTags(0);
+            if (m_hasLibrary) finishNotModified();
+            else if (m_restoringSnapshot) m_waitingForSnapshot = true;
+            else if (known) loadLibrary();
+            else {
+                setStatus(tx(S("api.oshibka_servera")), 2);
+                finishRefresh();
+            }
             return;
         }
-        const QList<Magnet> list = parseLibrary(r.json);
-        m_aiReadyAt = aiTitleReadyAt(r.json);
-        publish(list);
-        AudioDesk::cleanupPending(*this); // озвучки, не привязанные в прошлый раз
-        cleanUp(); // что оставили фильмы, ушедшие из медиатеки (постеры, прогресс, запас…)
-        QFile f(AppDir::file(S("library.json")));
-        if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(r.json).toJson(QJsonDocument::Compact));
-        const bool stale = r.json.value(S("stale")).toBool();
-        m_libraryEtag.put(S("etag"), stale ? std::nullopt : r.etag);
-        setStatus(stale ? tx(S("library.alldebrid_ne_otvetil_pokazana"), {{"size", QString::number(list.size())}})
-                        : tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(list.size())}}),
-                  stale ? 0 : 1);
-        // В фоне: категории (жанр TMDB), отметки DV/HDR/DTS.
-        scheduleClassifyAnimation();
-        m_tagsRound = 0;
-        refreshTags(0);
+        const QJsonObject json = r.json;
+        const bool stale = json.value(S("stale")).toBool();
+        const std::optional<QString> etag = r.etag;
+        const qint64 readyAt = aiTitleReadyAt(json);
+        const QString snapshotPath = AppDir::file(S("library.json"));
+        m_libraryEtag.put(S("etag"), std::nullopt);
+        QPointer<Library> self(this);
+        QThreadPool::globalInstance()->start([self, gen, json, stale, etag, readyAt, snapshotPath] {
+            const QList<Magnet> list = parseLibrary(json);
+            const int total = int(list.size());
+            QList<Magnet> library;
+            QList<Magnet> voiceOvers;
+            for (const Magnet &m : list) (isVoiceOverOnly(m) ? voiceOvers : library) << m;
+            QList<LibraryItem> prepared = prepareItems(library);
+            auto snapshot = std::make_shared<QSaveFile>(snapshotPath);
+            if (snapshot->open(QIODevice::WriteOnly)) {
+                const auto bytes = QJsonDocument(json).toJson(QJsonDocument::Compact);
+                if (snapshot->write(bytes) != bytes.size()) snapshot->cancelWriting();
+            }
+            if (!self) return;
+            QMetaObject::invokeMethod(self, [self, gen, stale, etag, readyAt, total, snapshot,
+                                             prepared = std::move(prepared),
+                                             voiceOvers = std::move(voiceOvers)]() mutable {
+                if (!self || gen != self->m_loadGeneration) return;
+                if (self->m_auth == 0) {
+                    self->finishRefresh();
+                    return;
+                }
+                self->m_aiReadyAt = readyAt;
+                self->publishPrepared(std::move(prepared), std::move(voiceOvers));
+                AudioDesk::cleanupPending(*self); // озвучки, не привязанные в прошлый раз
+                self->cleanUp(); // что оставили фильмы, ушедшие из медиатеки (постеры, прогресс, запас…)
+                // Запись временного файла была в фоне, замена снимка — только для текущей сессии.
+                if (snapshot->isOpen() && snapshot->commit() && !stale)
+                    self->m_libraryEtag.put(S("etag"), etag);
+                self->setStatus(stale ? tx(S("library.alldebrid_ne_otvetil_pokazana"), {{"size", QString::number(total)}})
+                                      : tx(S("library.zagruzheno_size_torrent_ov"), {{"size", QString::number(total)}}),
+                                stale ? 0 : 1);
+                // В фоне: категории (жанр TMDB), отметки DV/HDR/DTS.
+                self->scheduleClassifyAnimation();
+                self->m_tagsRound = 0;
+                self->refreshTags(0);
+                self->finishRefresh();
+            }, Qt::QueuedConnection);
+        });
     });
 }
 
@@ -471,9 +734,9 @@ void Library::cleanUp() {
     for (const QString &p : gonePaths)
         if (!keptPaths.contains(p)) QFile::remove(posterFile(p));
     prune(m_mediaIndex, keepsKey);
-    prune(m_watch, keepsKey);
-    prune(m_episodes, keepsKey);
-    prune(m_hidden, keepsKey);
+    prune(m_sync.accountStore(S("watch")), keepsKey);
+    prune(m_sync.accountStore(S("last_episode")), keepsKey);
+    prune(m_sync.accountStore(S("continue_hidden")), keepsKey);
     prunePosterFiles();
 }
 
@@ -558,12 +821,21 @@ void Library::remove(qint64 id) {
     const QString path = S("/api/magnets/%1/%2").arg(id).arg(it->m.downloading() ? S("cancel") : S("delete"));
     m_api.post(path, {}, [this, id](const ApiResult &r) {
         if (!r.ok()) { emit actionFailed(ApiClient::describe(r.error)); return; }
-        m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
+        noteMagnetRemoved(id);
+    });
+}
+
+void Library::noteMagnetRemoved(qint64 id) {
+    if (id <= 0) return;
+    const auto oldSize = m_items.size();
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [id](const LibraryItem &i) { return i.m.id == id; }), m_items.end());
+    const bool removed = m_items.size() != oldSize;
+    if (removed) {
         m_sameEditionGroups.reset();
         m_allMovieEditionGroups.reset();
-        emit magnetRemoved(id);
-        bump();
-    });
+    }
+    emit magnetRemoved(id);
+    if (removed) bump();
 }
 
 // ---- ИИ ----
@@ -572,9 +844,29 @@ void Library::setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const 
     for (auto &i : m_items) {
         const auto a = answers.constFind(i.m.id);
         if (a == answers.cend()) continue;
+        const QString oldTid = i.m.tid;
+        const QStringList oldQueries = i.posterQueries;
         i = i.withAiTitle(*a);
         const auto tid = tids.constFind(i.m.id);
         if (tid != tids.cend()) i.m.tid = *tid;
+        if (tid != tids.cend() || i.m.tid != oldTid || i.posterQueries != oldQueries) {
+            invalidatePosters(i.m.id, oldQueries + i.posterQueries);
+            if (isTmdbTid(oldTid)) {
+                const QString heroPrefix = S("id:") + oldTid + S("|");
+                for (auto it = m_heroes.begin(); it != m_heroes.end(); ) {
+                    if (it.key().startsWith(heroPrefix)) {
+                        m_heroIndex.put(it.key(), std::nullopt);
+                        it = m_heroes.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                for (auto it = m_heroAsked.begin(); it != m_heroAsked.end(); ) {
+                    if (it->startsWith(heroPrefix)) it = m_heroAsked.erase(it);
+                    else ++it;
+                }
+            }
+        }
     }
     bump();
 }
@@ -613,7 +905,8 @@ void Library::askAi(const QList<qint64> &ids) {
         setAi(answers);
         int found = 0;
         for (const auto &i : m_items)
-            if (answers.contains(i.m.id) && i.m.aiTitle && i.m.aiTitle->status == QLatin1String("suggested")) ++found;
+            if (answers.contains(i.m.id) && i.m.aiTitle
+                && (i.m.aiTitle->status == QLatin1String("suggested") || i.m.aiTitle->filmsPending)) ++found;
         setStatus(found > 0 ? tx(S("library.ai_gotovo")) : tx(S("library.ai_ne_smog")), 1);
         emit aiPanelRequested(got, found == 0 ? tx(S("library.ai_ne_smog")) : QString());
     });
@@ -624,7 +917,8 @@ void Library::saveAi(const QHash<qint64, bool> &decisions) {
     for (auto it = decisions.cbegin(); it != decisions.cend(); ++it) {
         const LibraryItem *i = item(it.key());
         if (!i || !i->m.aiTitle) continue;
-        if (i->m.aiTitle->status == (it.value() ? QLatin1String("accepted") : QLatin1String("rejected"))) continue;
+        if (!i->m.aiTitle->filmsPending
+            && i->m.aiTitle->status == (it.value() ? QLatin1String("accepted") : QLatin1String("rejected"))) continue;
         todo.append(QJsonObject{{S("id"), it.key()}, {S("accept"), it.value()}});
     }
     for (int from = 0; from < todo.size(); from += AI_IDS_PER_CALL) {
@@ -634,15 +928,19 @@ void Library::saveAi(const QHash<qint64, bool> &decisions) {
             if (!r.ok()) { setStatus(ApiClient::describe(r.error), 2); return; }
             QHash<qint64, std::optional<AiTitle>> done;
             QHash<qint64, QString> tids;
+            bool collectionChanged = false;
             for (const auto &v : r.json.value(S("results")).toArray()) {
                 const QJsonObject o = v.toObject();
                 const qint64 id = o.value(S("id")).toInteger();
                 const QJsonObject ai = o.value(S("aiTitle")).toObject();
-                done.insert(id, parseAiTitle(o.value(S("aiTitle")).isObject() ? &ai : nullptr));
+                const auto result = parseAiTitle(o.value(S("aiTitle")).isObject() ? &ai : nullptr);
+                collectionChanged |= result && result->kind == QLatin1String("collection");
+                done.insert(id, result);
                 const QString tid = o.value(S("tid")).toString();
                 if (!tid.isEmpty()) tids.insert(id, tid);
             }
             setAi(done, tids);
+            if (collectionChanged) refresh();
         });
     }
 }
@@ -658,6 +956,7 @@ QString aiLabel(const AiTitle &ai) {
     if (ai.year) orig << QString::number(*ai.year);
     const QString title = S("«") + ai.base + S("»") + (orig.isEmpty() ? QString() : S(" (") + orig.join(S(", ")) + S(")")) +
                           (kind.isEmpty() ? QString() : S(" · ") + kind);
+    if (!ai.filmLabels.isEmpty()) return title + QLatin1Char('\n') + ai.filmLabels.join(QLatin1Char('\n'));
     return ai.season ? tx(S("library.ai_sezon"), {{"title", title}, {"season", QString::number(*ai.season)}}) : title;
 }
 } // namespace
@@ -686,7 +985,7 @@ void Library::saveAiDecisions(const QVariantMap &decisions) {
 
 // ---- категории и подписи ----
 bool Library::isAnime(const LibraryItem &item) const {
-    const auto genre = itemGenre(item, m_genres);
+    const auto genre = itemGenre(item, m_genres, item.m.id);
     if (genre == PosterGenre::Anime) return true;
     if (genre == PosterGenre::Cartoon) return false;
     const QString text = (item.m.name + QLatin1Char(' ') + item.baseTitle).toLower();
@@ -697,7 +996,7 @@ bool Library::isAnime(const LibraryItem &item) const {
 
 bool Library::isCartoon(const LibraryItem &item) const {
     if (cartoonRe().match(item.m.name).hasMatch() || cartoonRe().match(item.baseTitle).hasMatch()) return true;
-    return itemGenre(item, m_genres) != PosterGenre::Other;
+    return itemGenre(item, m_genres, item.m.id) != PosterGenre::Other;
 }
 
 Category Library::category(const LibraryItem &item) const {
@@ -724,11 +1023,20 @@ QString Library::typeLabel(const LibraryItem &item) const {
     }
 }
 
-QString Library::titleOf(const LibraryItem &item) const {
-    return tileTitle(item, [this](const QString &q) -> std::optional<QString> {
-        const auto it = m_ruTitles.constFind(q);
+QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) const {
+    return tileTitle(item, [this, &item](const QString &q) -> std::optional<QString> {
+        const auto it = m_ruTitles.constFind(posterCacheKey(q, item.m.id));
         return it == m_ruTitles.cend() ? std::nullopt : std::optional<QString>(*it);
-    });
+    }, originalTitle);
+}
+
+QString Library::playbackTitleOf(const LibraryItem &item) {
+    if ((item.m.meta.authoritative() && !item.m.meta.title.isEmpty()) || item.m.acceptedAi() || isCollection(item.playable, &item.m)) return titleOf(item);
+    const auto hero = heroFor(item);
+    if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
+    if (isTmdbTid(item.m.tid))
+        return hero && !hero->originalTitle.isEmpty() ? hero->originalTitle : item.baseTitle;
+    return titleOf(item, hero ? hero->originalTitle : QString());
 }
 
 QStringList Library::tagsOf(const LibraryItem &item) const {
@@ -738,17 +1046,40 @@ QStringList Library::tagsOf(const LibraryItem &item) const {
 
 QVariantMap Library::categoryCounts(bool mine) const {
     // Считаются плитки, а не раздачи: версии одного фильма — одна плитка (так же группирует LibraryPage).
-    QList<LibraryItem> by[6];
-    for (const auto &i : m_items)
-        if (i.m.ready() && (!mine || i.m.mine)) by[int(category(i))] << i;
+    // Переиспользуем общий кэш групп AllMovieEditions и считаем категории за один проход.
+    const auto &groups = ensureVersionGroups(VersionGrouping::AllMovieEditions);
+    QSet<qint64> seen[6];
+    int counts[6] = {};
+    for (const auto &i : m_items) {
+        if (!i.m.ready() || (mine && !i.m.mine)) continue;
+        const int cat = int(category(i));
+        const qint64 root = groups.roots.value(i.m.id, i.m.id);
+        if (seen[cat].contains(root)) continue;
+        seen[cat].insert(root);
+        ++counts[cat];
+    }
     QVariantMap out;
-    for (int k = 1; k < 6; ++k)
-        out.insert(QString::number(k), int(groupVersions(by[k], [this](const LibraryItem &i) { return posterPathOf(i); },
-                                                        VersionGrouping::AllMovieEditions).first.size()));
+    for (int k = 1; k < 6; ++k) out.insert(QString::number(k), counts[k]);
     return out;
 }
 
 // ---- постеры, названия, жанры ----
+void Library::invalidatePosters(qint64 magnetId, QStringList queries) {
+    ++m_posterRevision[magnetId];
+    m_classifyTodo.removeIf([magnetId](const auto &request) { return request.first == magnetId; });
+    queries.removeDuplicates();
+    for (const auto &query : queries) {
+        const auto key = posterCacheKey(query, magnetId);
+        m_posters.remove(key);
+        m_posterAsked.remove(key);
+        m_genres.remove(key);
+        m_ruTitles.remove(key);
+        m_posterIndex.put(key, std::nullopt);
+        m_animIndex.put(key, std::nullopt);
+        m_titleIndex.put(key, std::nullopt);
+    }
+}
+
 void Library::noteTitle(const QString &key, const QString &t) {
     if (t.isEmpty()) {
         if (m_ruTitles.remove(key)) bump();
@@ -801,16 +1132,17 @@ void Library::recordPoster(const QString &key, Poster poster) {
 
 std::optional<QString> Library::posterPathOf(const LibraryItem &item) const {
     for (const QString &q : item.posterQueries) {
-        const auto it = m_posters.constFind(q.toLower());
+        const auto it = m_posters.constFind(posterCacheKey(q, item.m.id));
         if (it != m_posters.cend()) return it->path;
     }
     return std::nullopt;
 }
 
 QString Library::yearOf(const LibraryItem &item) const {
+    if (item.m.meta.year) return QString::number(*item.m.meta.year);
     if (!isCollection(item.playable, &item.m)) {
         for (const QString &q : item.posterQueries) {
-            const auto poster = m_posters.constFind(q.toLower());
+            const auto poster = m_posters.constFind(posterCacheKey(q, item.m.id));
             if (poster == m_posters.cend()) continue;
             if (poster->year && !poster->year->isEmpty()) return *poster->year;
             break;
@@ -820,11 +1152,11 @@ QString Library::yearOf(const LibraryItem &item) const {
     return year ? QString::number(*year) : QString();
 }
 
-QString Library::posterPath(const QStringList &queries) {
+QString Library::posterPath(const QStringList &queries, qint64 magnetId) {
     for (const QString &q : queries) {
-        const QString key = q.toLower();
+        const QString key = posterCacheKey(q, magnetId);
         if (const auto it = m_posters.constFind(key); it != m_posters.cend()) {
-            if (!it->year && !m_posterAsked.contains(key)) lookupPoster(q);
+            if (!it->year && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
             return it->path;
         }
         const auto stored = m_posterIndex.get(key);
@@ -834,13 +1166,13 @@ QString Library::posterPath(const QStringList &queries) {
             if (now() - at < (poster.path.isEmpty() ? 3 : 30) * DAY) {
                 if (!poster.path.isEmpty()) {
                     m_posters.insert(key, poster);
-                    if (!poster.year && !m_posterAsked.contains(key)) lookupPoster(q);
+                    if (!poster.year && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
                     return poster.path;
                 }
                 continue; // у этого запроса постера нет: следующий
             }
         }
-        if (!m_posterAsked.contains(key)) lookupPoster(q);
+        if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId);
         break; // ответа ждём по порядку: следующий запрос — только если у этого постера нет
     }
     return {};
@@ -867,10 +1199,18 @@ void Library::lookupWatchTitle(qint64 magnetId, const QString &query, bool serie
     });
 }
 
-void Library::lookupPoster(const QString &query) {
-    const QString key = query.toLower();
+static QString posterLookupUrl(const QString &query, qint64 magnetId) {
+    QString url = S("/api/poster?q=") + formEncode(query);
+    if (magnetId > 0) url += S("&magnetId=") + QString::number(magnetId);
+    return url;
+}
+
+void Library::lookupPoster(const QString &query, qint64 magnetId) {
+    const QString key = posterCacheKey(query, magnetId);
     m_posterAsked.insert(key);
-    getWithRetry(m_api, S("/api/poster?q=") + formEncode(query), std::nullopt, [this, key](const ApiResult &r) {
+    const auto revision = m_posterRevision.value(magnetId);
+    getWithRetry(m_api, posterLookupUrl(query, magnetId), std::nullopt, [this, key, magnetId, revision](const ApiResult &r) {
+        if (revision != m_posterRevision.value(magnetId)) return;
         if (!r.ok()) { m_posterAsked.remove(key); return; }
         const QString p = r.json.value(S("poster")).toString();
         const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
@@ -928,13 +1268,15 @@ void Library::scheduleClassifyAnimation() {
 }
 
 void Library::classifyAnimation(bool cacheOnly) {
-    QStringList todo, legacy;
+    QList<QPair<qint64, QString>> todo, legacy;
     for (const auto &item : m_items) {
         if (!item.m.ready()) continue;
         bool genreKnown = isCartoon(item) || isAnime(item);
-        bool posterKnown = false, titleFresh = false;
+        bool posterKnown = false;
+        const auto &meta = item.m.meta;
+        bool titleFresh = meta.authoritative() && !meta.title.isEmpty();
         for (const QString &q : item.posterQueries) {
-            const QString key = q.toLower();
+            const QString key = posterCacheKey(q, item.m.id);
             if (titleKnown(key)) titleFresh = true;
             if (const auto v = m_animIndex.get(key)) {
                 const auto code = after(*v, QLatin1Char('|'));
@@ -942,7 +1284,7 @@ void Library::classifyAnimation(bool cacheOnly) {
                 m_genres.insert(key, posterGenre(code));
                 // Старый кеш не знает язык. Обновляем именно тот запрос, где нашли анимацию.
                 if (code == QLatin1String("1") || age >= (code == QLatin1String("1|") ? 3 : 60) * DAY)
-                    legacy << q;
+                    legacy.append({item.m.id, q});
                 genreKnown = true;
             }
             if (const auto p = m_posterIndex.get(key)) {
@@ -953,42 +1295,64 @@ void Library::classifyAnimation(bool cacheOnly) {
                 }
             }
         }
-        if ((!genreKnown || !posterKnown || !titleFresh) && !item.posterQueries.isEmpty()) todo << item.posterQueries.first();
+        if ((!genreKnown || !posterKnown || !titleFresh) && !item.posterQueries.isEmpty())
+            todo.append({item.m.id, item.posterQueries.first()});
     }
     bump();
     if (cacheOnly) return;
     todo = legacy + todo;
-    todo.removeDuplicates();
-    m_classifyTodo = todo.mid(0, 80);
+    m_classifyTodo.clear();
+    QSet<QString> queued;
+    for (const auto &request : todo) {
+        const QString key = posterCacheKey(request.second, request.first);
+        if (queued.contains(key)) continue;
+        queued.insert(key);
+        m_classifyTodo.append(request);
+        if (m_classifyTodo.size() >= 80) break;
+    }
     if (m_classifyRunning) return; // идущая цепочка возьмёт новый список
     m_classifyRunning = true;
-    // по одному запросу раз в 120 мс, без спешки
+    m_classifyBumpAt = now();
+    constexpr int MAX_CLASSIFY_INFLIGHT = 4;
+    // Небольшой пул из 3–4 параллельных запросов после загрузки видимого экрана, обновление UI раз в ~2 с и в конце.
     auto step = std::make_shared<std::function<void()>>();
     *step = [this, weak = std::weak_ptr<std::function<void()>>(step)] {
-        if (m_classifyTodo.isEmpty() || m_auth != 1) {
-            m_classifyRunning = false;
-            if (m_quietDirty) { m_quietDirty = false; bump(); }
-            return;
-        }
         const auto step = weak.lock();
         if (!step) { m_classifyRunning = false; return; }
-        const QString q = m_classifyTodo.takeFirst();
-        const QString key = q.toLower();
-        m_api.get(S("/api/poster?q=") + formEncode(q), [this, key, step](const ApiResult &r) {
-            if (r.ok()) {
-                // ответы копятся: страницы медиатеки пересчитываются раз в 12 ответов (~1,5 с) и в конце цепочки,
-                // а не после каждого
-                ++m_quiet;
-                const QString p = r.json.value(S("poster")).toString();
-                if (p.startsWith(QLatin1String("/api/poster/img/")))
-                    recordPoster(key, {p, r.json.value(S("year")).toVariant().toString()});
-                recordAnimation(key, r.json);
-                recordTitle(key, r.json);
-                --m_quiet;
-            }
-            if (m_quietDirty && (++m_classifyDone % 12 == 0 || m_classifyTodo.isEmpty())) { m_quietDirty = false; bump(); }
-            QTimer::singleShot(120, this, [step] { (*step)(); });
-        });
+        while (m_classifyInflight < MAX_CLASSIFY_INFLIGHT && !m_classifyTodo.isEmpty() && m_auth == 1) {
+            const auto [magnetId, q] = m_classifyTodo.takeFirst();
+            const QString key = posterCacheKey(q, magnetId);
+            const auto revision = m_posterRevision.value(magnetId);
+            ++m_classifyInflight;
+            m_api.get(posterLookupUrl(q, magnetId), [this, key, magnetId, revision, step](const ApiResult &r) {
+                --m_classifyInflight;
+                if (r.ok() && revision == m_posterRevision.value(magnetId)) {
+                    ++m_quiet;
+                    const QString p = r.json.value(S("poster")).toString();
+                    if (p.startsWith(QLatin1String("/api/poster/img/")))
+                        recordPoster(key, {p, r.json.value(S("year")).toVariant().toString()});
+                    recordAnimation(key, r.json);
+                    recordTitle(key, r.json);
+                    --m_quiet;
+                }
+                const bool done = m_classifyTodo.isEmpty() && m_classifyInflight == 0;
+                const qint64 t = now();
+                if (m_quietDirty && (done || t - m_classifyBumpAt >= 2000)) {
+                    m_quietDirty = false;
+                    m_classifyBumpAt = t;
+                    bump();
+                }
+                if (done || m_auth != 1) {
+                    if (m_classifyInflight == 0) m_classifyRunning = false;
+                    return;
+                }
+                (*step)();
+            });
+        }
+        if (m_classifyInflight == 0 && (m_classifyTodo.isEmpty() || m_auth != 1)) {
+            m_classifyRunning = false;
+            if (m_quietDirty) { m_quietDirty = false; m_classifyBumpAt = now(); bump(); }
+        }
     };
     m_classifyStep = step; // держит цепочку живой
     (*step)();
@@ -1026,14 +1390,22 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     const bool series = item.playable.isSeries() && !collection;
     const QString tid = !collection && !collectionFile && isTmdbTid(item.m.tid) ? item.m.tid : QString();
     const QStringList queries = !tid.isEmpty() ? QStringList{} : series ? seriesHeroQueries(item)
-        : collectionFile ? continueItemPosterQueries(item, *collectionFile) : item.posterQueries;
+        : collectionFile ? collectionHeroQueries(*collectionFile)
+        : item.posterQueries;
     if (queries.isEmpty() && tid.isEmpty()) return std::nullopt;
     const int heroSeason = tid.isEmpty() || tid.startsWith(QLatin1String("tmdb:tv:")) ? season : 0;
     // Keep exact metadata separate from text lookups for same-named releases.
     const QString key = !tid.isEmpty() ? S("id:") + tid + S("|s") + QString::number(heroSeason)
-        : QString::number(series) + S("|") + QString::number(season) + S("|") + queries.join(QChar(0x1f)).toLower();
+        : collectionFile ? collectionHeroKey(*collectionFile, season, item.m.id)
+        : QString::number(series) + S("|") + QString::number(season) + S("|")
+            + queries.join(QChar(0x1f)).toLower();
     if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
-    if (const auto stored = m_heroIndex.get(key)) {
+    auto stored = m_heroIndex.get(key);
+    const bool aiFilm = collectionFile && collectionFile->meta.source == QLatin1String("ai");
+    const qint64 lookupMagnet = aiFilm ? 0 : item.m.id;
+    const bool legacyPart = !stored && collectionFile && !aiFilm && item.m.id > 0;
+    if (legacyPart) stored = m_heroIndex.get(collectionHeroKey(queries.first(), season));
+    if (stored) {
         const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
         if (now() - at < HERO_TTL_DAYS * DAY) {
             const QJsonObject j = QJsonDocument::fromJson(after(*stored, QLatin1Char('|')).toUtf8()).object();
@@ -1044,18 +1416,131 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.overview = j.value(S("overview")).toString();
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
+            h.russianTitle = j.value(S("title_ru")).toString().trimmed();
+            h.originalTitle = j.value(S("original")).toString().trimmed();
             h.rating = j.value(S("rating")).toDouble();
-            if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty() || h.rating > 0) {
+            h.details = j.value(S("details")).toObject().toVariantMap();
+            if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty()
+                || !h.russianTitle.isEmpty() || !h.originalTitle.isEmpty() || h.rating > 0) {
                 m_heroes.insert(key, h);
+                // Keep the existing artwork visible while upgrading an older cached record.
+                const auto details = j.value(S("details")).toObject();
+                const bool complete = j.contains(S("title_ru")) && j.contains(S("original"))
+                    && details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
+                    && details.value(S("cast")).isString() && details.value(S("country")).isString()
+                    && details.value(S("directors")).isString();
+                if ((legacyPart || !complete) && !m_heroAsked.contains(key)) {
+                    m_heroAsked.insert(key);
+                    requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, lookupMagnet);
+                }
                 return h;
             }
         }
     }
     if (!m_heroAsked.contains(key)) {
         m_heroAsked.insert(key);
-        requestHero(queries, heroSeason, series, key, 0, tid);
+        requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, lookupMagnet);
     }
     return std::nullopt;
+}
+
+QString Library::collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero) {
+    if (file.meta.authoritative() && !file.meta.title.isEmpty()) return file.meta.title;
+    if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
+    if (hero && !hero->originalTitle.isEmpty()) return hero->originalTitle;
+    return collectionFileTitle(item.m, file, item.baseTitle);
+}
+
+QVariantList Library::roomChoices() const {
+    QVariantList choices;
+    for (const auto &entry : m_items) {
+        if (!entry.m.ready()) continue;
+        const bool collection = isCollection(entry.playable, &entry.m);
+        const auto *ai = entry.m.acceptedAi();
+        const QString canonical = ai && ai->canonicalId ? *ai->canonicalId : entry.m.tid;
+        const QString poster = collection ? QString() : posterPathOf(entry).value_or(QString());
+        const int year = collection ? 0 : yearOf(entry).toInt();
+        auto append = [&](const MFile &file, const QString &name) {
+            if (file.path.isEmpty()) return;
+            std::optional<Hero> hero;
+            if (collection) {
+                const auto hit = m_heroes.constFind(collectionHeroKey(file, 0, entry.m.id));
+                if (hit != m_heroes.cend()) hero = *hit;
+            }
+            const QString choiceName = collection ? collectionTitle(entry, file, hero) : name;
+            QVariantMap choice{{S("key"), watchKey(entry.m.id, file)}, {S("name"), choiceName}, {S("file"), file.name}};
+            if (!collection && !canonical.isEmpty()) choice.insert(S("canonical_id"), canonical);
+            QString filePoster = poster;
+            int fileYear = year;
+            if (collection) {
+                if (hero) {
+                    filePoster = hero->poster;
+                    fileYear = hero->year.toInt();
+                }
+                if (file.meta.year && (file.meta.source == QLatin1String("ai") || fileYear <= 0))
+                    fileYear = *file.meta.year;
+                for (const auto &query : continueItemPosterQueries(entry, file)) {
+                    if (!filePoster.isEmpty() && fileYear > 0) break;
+                    auto cached = m_posters.constFind(posterCacheKey(query, entry.m.id));
+                    if (cached == m_posters.cend()) cached = m_posters.constFind(query.toLower());
+                    if (cached == m_posters.cend()) continue;
+                    if (filePoster.isEmpty()) filePoster = cached->path;
+                    if (fileYear <= 0) fileYear = cached->year.value_or(QString()).toInt();
+                    break;
+                }
+            }
+            if (filePoster.startsWith(QLatin1String("/api/poster/img/"))) choice.insert(S("poster"), filePoster);
+            if (fileYear > 0) choice.insert(S("year"), fileYear);
+            choices << choice;
+        };
+        if (entry.playable.isMovie()) append(entry.playable.file, entry.baseTitle);
+        for (const auto &season : entry.playable.seasons)
+            for (const auto &episode : season.items) {
+                const QString number = S("S%1E%2").arg(episode.season).arg(episode.episode);
+                append(episode.file, episode.title.value_or(entry.baseTitle + S(" · ") + number));
+            }
+    }
+    return choices;
+}
+
+QVariantMap Library::roomFilm(const QString &key) {
+    const auto *entry = item(key.section(u'|', 0, 0).toLongLong());
+    if (!entry) return {};
+    const auto path = key.section(u'|', 1);
+    const MFile *file = nullptr;
+    for (const auto &f : entry->m.files)
+        if (f.path == path) { file = &f; break; }
+    const bool collection = isCollection(entry->playable, &entry->m);
+    int season = 0;
+    if (file && entry->playable.isSeries() && !collection) {
+        for (const auto &candidate : entry->playable.seasons) {
+            if (std::ranges::any_of(candidate.items, [&](const Episode &episode) { return episode.file.path == path; })) {
+                season = candidate.season;
+                break;
+            }
+        }
+    }
+    const auto hero = heroFor(*entry, season, collection ? file : nullptr);
+    QVariantMap data;
+    if (hero) {
+        data = hero->details;
+        data[S("year")] = hero->year;
+        data[S("rating")] = hero->rating;
+        data[S("overview")] = hero->overview;
+        data[S("backdrop")] = hero->backdrop;
+        data[S("poster")] = hero->poster;
+    }
+    if (data.value(S("poster")).toString().isEmpty()) data[S("poster")] = posterPath(entry->posterQueries, entry->m.id);
+    if (auto w = watchInfo(key); w && w->len > 0) data[S("duration")] = w->len;
+    if (auto profile = serverProfile(entry->m.id)) {
+        data[S("audio")] = profile->audio;
+        data[S("quality")] = profile->quality;
+    }
+    if (file) {
+        data[S("filename")] = file->name;
+        data[S("subs")] = subtitlesFor(entry->m, *file).size();
+    }
+    return data;
 }
 
 QString Library::backdropFor(qint64 magnetId) {
@@ -1066,21 +1551,23 @@ QString Library::backdropFor(qint64 magnetId) {
 }
 
 void Library::requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
-                          const QString &tid) {
+                          const QString &tid, bool collectionPart, qint64 magnetId) {
     if (tid.isEmpty() && index >= queries.size()) return;
     const QString q = tid.isEmpty() ? queries[index] : QString();
     const QString identity = tid.isEmpty() ? S("&q=") + formEncode(q) : S("&tid=") + formEncode(tid);
-    const QString url = S("/api/poster?hero=1") + identity + (season > 0 ? S("&season=%1").arg(season) : QString());
-    getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid](const ApiResult &r) {
+    const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString())
+        + (collectionPart ? S("&part=1") : QString())
+        + (tid.isEmpty() && magnetId > 0 ? S("&magnetId=%1").arg(magnetId) : QString());
+    getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid, collectionPart, magnetId](const ApiResult &r) {
         const auto tryNextQuery = [&] {
-            if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid);
+            if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid, collectionPart, magnetId);
         };
         if (!r.ok() || (!tid.isEmpty() && r.json.value(S("tid")).toString() != tid)
                     || (tid.isEmpty() && series && r.json.value(S("type")).toString() != S("tv"))) {
             tryNextQuery();
             return;
         }
-        if (tid.isEmpty()) recordAnimation(q.toLower(), r.json);
+        if (tid.isEmpty() && !collectionPart) recordAnimation(posterCacheKey(q, magnetId), r.json);
         auto img = [&](const char *k) {
             const QString v = r.json.value(S(k)).toString();
             return v.startsWith(QLatin1String("/api/poster/img/")) ? v : QString();
@@ -1092,15 +1579,21 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         h.overview = r.json.value(S("overview")).toString();
         h.year = r.json.value(S("year")).toVariant().toString();
         h.rating = r.json.value(S("rating")).toDouble();
+        for (const auto field : {"cast", "country", "directors", "creators", "runtime", "genres", "details_version"})
+            h.details.insert(S(field), r.json.value(S(field)).toVariant());
         h.title = r.json.value(S("title")).toString();
-        if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty() && h.rating <= 0) {
+        h.russianTitle = r.json.value(S("title_ru")).toString().trimmed();
+        h.originalTitle = r.json.value(S("original")).toString().trimmed();
+        if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty()
+            && h.russianTitle.isEmpty() && h.originalTitle.isEmpty() && h.rating <= 0) {
             tryNextQuery();
             return;
         }
-        if (tid.isEmpty() && !r.json.value(S("title_ru")).toString().trimmed().isEmpty()) recordTitle(q.toLower(), r.json);
+        if (tid.isEmpty() && !collectionPart && !h.russianTitle.isEmpty()) recordTitle(posterCacheKey(q, magnetId), r.json);
         m_heroes.insert(key, h);
-        const QJsonObject saved{{S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
-                                {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating}};
+        const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
+                                {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},
+                                {S("title_ru"), h.russianTitle}, {S("original"), h.originalTitle}};
         m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
         emit heroReady();
     });
@@ -1195,23 +1688,25 @@ static std::optional<WatchInfo> parseWatchInfoVal(const std::optional<QString> &
 }
 
 std::optional<WatchInfo> Library::watchInfo(const QString &key) const {
-    return parseWatchInfoVal(m_watch.get(key));
+    return parseWatchInfoVal(m_sync.accountStore(S("watch")).get(key));
 }
 
 std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, const std::optional<QString> &cid) const {
-    if (const auto direct = parseWatchInfoVal(m_watch.get(key))) return direct;
+    if (const auto direct = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(key))) return direct;
 
     const qsizetype bar = key.indexOf(QLatin1Char('|'));
     const qint64 magId = bar > 0 ? key.left(bar).toLongLong() : 0;
     const QString path = bar >= 0 ? key.mid(bar + 1) : QString();
     const auto targetEp = path.isEmpty() ? std::nullopt : core::episodePair(path);
+    const LibraryItem *target = magId > 0 ? item(magId) : nullptr;
 
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
-    if (!effCid && magId > 0) {
-        if (const LibraryItem *it = item(magId)) {
-            if (const auto ai = it->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
-        }
+    if (!effCid && target) {
+        if (const auto ai = target->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
     }
+    // У сериала без распознанного номера серии подходит только прогресс самого файла.
+    if (!targetEp && ((target && target->playable.isSeries()) || (effCid && effCid->startsWith(QLatin1String("s:")))))
+        return std::nullopt;
 
     std::optional<WatchInfo> best;
     // 1. Поиск среди других версий (groupVersions) того же фильма/сериала
@@ -1221,14 +1716,14 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
             if (ver.m.id == magId) continue;
             if (ver.playable.isMovie()) {
                 if (targetEp) continue;
-                const auto w = parseWatchInfoVal(m_watch.get(watchKey(ver.m.id, ver.playable.file)));
+                const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, ver.playable.file)));
                 if (w && (!best || w->at > best->at)) best = w;
             } else if (targetEp) {
                 for (const auto &s : ver.playable.seasons) {
                     if (s.season != targetEp->first) continue;
                     for (const auto &e : s.items) {
                         if (e.episode == targetEp->second) {
-                            const auto w = parseWatchInfoVal(m_watch.get(watchKey(ver.m.id, e.file)));
+                            const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, e.file)));
                             if (w && (!best || w->at > best->at)) best = w;
                         }
                     }
@@ -1237,12 +1732,14 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
         }
     }
 
-    // 2. Поиск по canonicalId (cid) в m_watch (в т.ч. пришедшее с других устройств)
+    // 2. Поиск по canonicalId (cid), включая прогресс с других устройств
     if (effCid && !effCid->isEmpty()) {
-        const QString cidSuffix = QLatin1Char('|') + *effCid;
-        const QHash<QString, QString> all = m_watch.all();
+        const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
+        const QHash<QString, QString> all = m_sync.accountStore(S("watch")).all();
         for (auto it = all.cbegin(); it != all.cend(); ++it) {
-            if (it.key() == key || !it.value().endsWith(cidSuffix)) continue;
+            if (it.key() == key) continue;
+            // Соседний файл в раздаче — другая серия или часть сборника.
+            if (!sameMagPrefix.isEmpty() && it.key().startsWith(sameMagPrefix)) continue;
             const QStringList p = it.value().split(QLatin1Char('|'));
             if (p.size() < 4 || p[3] != *effCid) continue;
             const QString kPath = after(it.key(), QLatin1Char('|'));
@@ -1257,8 +1754,51 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     return best;
 }
 
-void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid) {
-    const qint64 at = QDateTime::currentMSecsSinceEpoch();
+void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QString &fileKey,
+                                 const QString &lastFileKey, int season, int episode, qint64 requestedAt) {
+    const qint64 lastMagnet = before(lastFileKey, QLatin1Char('|')).toLongLong();
+    const auto *selected = item(magnetId > 0 ? magnetId : lastMagnet);
+    const bool collection = selected && isCollection(selected->playable, &selected->m);
+    QSet<qint64> magnets;
+    QSet<QString> cids;
+    if (!collection) {
+        if (magnetId > 0) magnets.insert(magnetId);
+        if (lastMagnet > 0) magnets.insert(lastMagnet);
+        for (const auto &version : versionsOf(magnetId > 0 ? magnetId : lastMagnet)) magnets.insert(version.m.id);
+        for (const auto &entry : m_items)
+            if (!tid.isEmpty() && entry.m.tid == tid && !isCollection(entry.playable, &entry.m))
+                magnets.insert(entry.m.id);
+        for (const qint64 id : magnets) {
+            if (const auto *entry = item(id)) {
+                if (const auto ai = entry->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty())
+                    cids.insert(*ai->canonicalId);
+            }
+        }
+        if (tid.startsWith(S("cid:"))) cids.insert(tid.mid(4));
+    }
+
+    bool changed = false;
+    const auto entries = m_sync.accountStore(S("watch")).all();
+    for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+        const QString &key = it.key();
+        const qint64 id = before(key, QLatin1Char('|')).toLongLong();
+        if (key != fileKey && key != lastFileKey) {
+            if (!magnets.contains(id) && !cids.contains(it.value().section(QLatin1Char('|'), 3, 3))) continue;
+            const auto *entry = item(id);
+            if (entry && isCollection(entry->playable, &entry->m)) continue;
+            const auto ai = entry ? entry->m.acceptedAi() : nullptr;
+            const auto path = after(key, QLatin1Char('|'));
+            if (episode >= 0 && core::episodePair(path, ai ? ai->season.value_or(1) : 1) != std::pair{season, episode})
+                continue;
+        }
+        changed |= m_sync.resetLocalWatch(key, requestedAt);
+    }
+    if (changed) bump();
+}
+
+void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid, qint64 atMs,
+                        std::optional<qint64> playbackPos, bool mirrored) {
+    const qint64 at = atMs > 0 ? atMs : QDateTime::currentMSecsSinceEpoch();
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
     if (!effCid) {
         const qint64 magId = before(key, QLatin1Char('|')).toLongLong();
@@ -1268,12 +1808,7 @@ void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::o
             }
         }
     }
-    const qint64 safeLen = std::max<qint64>(len, 0);
-    const QString val = (effCid && !effCid->isEmpty())
-                            ? QStringLiteral("%1|%2|%3|%4").arg(pos).arg(safeLen).arg(at).arg(*effCid)
-                            : QStringLiteral("%1|%2|%3").arg(pos).arg(safeLen).arg(at);
-    m_watch.put(key, val);
-    m_sync.noteWatch(key, pos, safeLen, at, effCid);
+    m_sync.noteWatch(key, pos, std::max<qint64>(len, 0), at, effCid, playbackPos, mirrored);
 }
 
 std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m) const {
@@ -1281,7 +1816,7 @@ std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m)
     for (const MFile &f : m.files) {
         if (f.isFolder) continue;
         const auto w = watchInfo(watchKey(m.id, f));
-        if (!w) continue;
+        if (!w || w->pos == 0) continue;
         if (!best || w->at > best->second.at) best = std::make_pair(f, *w);
     }
     return best;
@@ -1289,7 +1824,7 @@ std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m)
 
 QSet<qint64> Library::watchedSince(qint64 since) const {
     QSet<qint64> ids;
-    const QHash<QString, QString> all = m_watch.all();
+    const QHash<QString, QString> all = m_sync.accountStore(S("watch")).all();
     for (auto it = all.cbegin(); it != all.cend(); ++it) {
         // ключ «magnetId|путь», значение «pos|len|at»
         const qsizetype bar = it.key().indexOf(QLatin1Char('|'));
@@ -1301,16 +1836,16 @@ QSet<qint64> Library::watchedSince(qint64 since) const {
     return ids;
 }
 
-qint64 Library::continueHiddenAt(qint64 id) const { return m_hidden.get(QString::number(id)).value_or(QString()).toLongLong(); }
+qint64 Library::continueHiddenAt(qint64 id) const { return m_sync.accountStore(S("continue_hidden")).get(QString::number(id)).value_or(QString()).toLongLong(); }
 
 void Library::hideContinue(const QVariantList &ids) {
     const QString t = QString::number(now());
-    for (const auto &v : ids) m_hidden.put(QString::number(v.toLongLong()), t);
+    for (const auto &v : ids) m_sync.accountStore(S("continue_hidden")).put(QString::number(v.toLongLong()), t);
     bump();
 }
 
-std::optional<QString> Library::lastEpisode(qint64 id) const { return m_episodes.get(QString::number(id)); }
-void Library::saveEpisode(qint64 id, const QString &path) { m_episodes.put(QString::number(id), path); }
+std::optional<QString> Library::lastEpisode(qint64 id) const { return m_sync.accountStore(S("last_episode")).get(QString::number(id)); }
+void Library::saveEpisode(qint64 id, const QString &path) { m_sync.accountStore(S("last_episode")).put(QString::number(id), path); }
 
 bool Library::hasFile(qint64 magnetId, const QString &path) const {
     for (const LibraryItem &it : m_items) {

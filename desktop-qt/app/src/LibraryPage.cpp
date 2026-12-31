@@ -1,5 +1,6 @@
 #include "LibraryPage.h"
 
+#include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
 
@@ -40,12 +41,12 @@ std::optional<MFile> nextEpisode(const Playable &p, const MFile &file) {
     return std::nullopt;
 }
 
-QString filmSub(const LibraryItem &item, const MFile &file) {
+QString filmSub(const LibraryItem &item, const MFile &file, QString title = {}) {
     const auto films = collectionFilms(item);
     int idx = -1;
     for (int i = 0; i < films.size(); ++i)
         if (films[i].file.path == file.path) idx = i;
-    const QString title = collectionFileTitle(item.m, file, item.baseTitle);
+    if (title.isEmpty()) title = collectionFileTitle(item.m, file, item.baseTitle);
     return films.size() > 1 && idx >= 0 ? tx(S("library.film_p"), {{"p", QString::number(idx + 1)}}) + S(" · ") + title : title;
 }
 
@@ -254,7 +255,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     QVariantMap t;
     t[S("id")] = m.id;
     t[S("title")] = m_lib->titleOf(item);
-    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries);
+    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries, m.id);
     const QString year = m_lib->yearOf(item);
     const QString type = m_lib->typeLabel(item);
     t[S("subtitle")] = year.isEmpty() ? type : year + S(" • ") + type;
@@ -276,9 +277,12 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     t[S("favorite")] = isFav;
     t[S("ownMine")] = m.mine;
     t[S("ownFavorite")] = m.favorite;
-    t[S("versions")] = versions.size() > 1 ? versionsWord(int(versions.size())) : QString();
-    const auto options = item.playable.isSeries() && !isCollection(item.playable, &m)
+    const bool series = item.playable.isSeries() && !isCollection(item.playable, &m);
+    const auto options = series
         ? seriesSeasons(m_lib->versionsOf(m.id)) : QList<SeasonOptions>{};
+    auto versionCount = series ? qsizetype(0) : versions.size();
+    for (const auto &season : options) versionCount = std::max(versionCount, season.ids.size());
+    if (versionCount > 1) t[S("releaseBadge")] = versionsWord(int(versionCount));
     const auto target = seriesTarget(m.id, options);
     const auto *selected = target.first ? m_lib->item(target.first) : nullptr;
     const auto &source = selected ? *selected : item;
@@ -321,7 +325,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
         const Magnet &g = v.m;
         if (g.canAiTitle && (!g.aiTitle || g.aiTitle->stale)) aiAsk << g.id;
         if (g.aiTitle && (g.canAiTitle || g.aiTitle->status == QLatin1String("suggested") || g.aiTitle->accepted())) aiKnown << g.id;
-        if (g.canAiTitle && g.aiTitle && g.aiTitle->status == QLatin1String("suggested")) ++waiting;
+        if (g.canAiTitle && g.aiTitle && (g.aiTitle->status == QLatin1String("suggested") || g.aiTitle->filmsPending)) ++waiting;
     }
     if (!aiAsk.isEmpty()) {
         const qint64 left = m_lib->aiReadyAt() - QDateTime::currentMSecsSinceEpoch();
@@ -488,14 +492,20 @@ void LibraryPage::rebuild() {
             const auto &item = *entry.item;
             const auto hero = m_lib->heroFor(item, entry.heroSeason, entry.collection ? &entry.target : nullptr);
             auto &e = entry.map;
-            e[S("poster")] = m_lib->posterPath(continueItemPosterQueries(item, entry.target));
+            e[S("poster")] = entry.collection && hero && !hero->poster.isEmpty()
+                ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, entry.target), entry.collection ? 0 : item.m.id);
             e[S("backdrop")] = hero ? hero->backdrop : QString();
             e[S("logo")] = hero ? hero->logo : QString();
             e[S("overview")] = hero ? hero->overview : QString();
             e[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
             e[S("title")] = entry.collection
-                ? (hero && !hero->title.isEmpty() ? hero->title : continueItemTitle(item, entry.target))
+                ? Library::collectionTitle(item, entry.target, hero)
                 : m_lib->titleOf(item);
+            if (entry.collection && hero) {
+                const QString next = tx(S("library.dalshe"));
+                const QString prefix = e.value(S("sub")).toString().startsWith(next) ? next : QString();
+                e[S("sub")] = prefix + filmSub(item, entry.target, e.value(S("title")).toString());
+            }
             auto chips = e.value(S("chips")).toStringList();
             if (hero && !hero->year.isEmpty()) chips.prepend(hero->year);
             else if (!entry.collection) {
@@ -561,7 +571,7 @@ void LibraryPage::open(qint64 id) {
     }
     const auto vs = m_versionsOf.value(id);
     if (vs.size() > 1) {
-        auto &ui = core::Store::of(S("player_ui"));
+        auto &ui = m_lib->sync().accountStore(S("player_ui"));
         qint64 preferredId = -1;
         QString savedMag;
         for (const auto &v : vs) {
@@ -748,7 +758,7 @@ void LibraryPage::chooseVersion(qint64 id) {
     const LibraryItem *item = m_lib->item(id);
     if (!item) return;
     const auto vs = m_lib->versionsOf(id, VersionGrouping::AllMovieEditions);
-    auto &ui = core::Store::of(S("player_ui"));
+    auto &ui = m_lib->sync().accountStore(S("player_ui"));
     const QString mag = QString::number(id);
     ui.put(S("vmagnet:m") + mag, mag);
     if (!vs.isEmpty()) {

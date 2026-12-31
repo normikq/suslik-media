@@ -17,6 +17,7 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #endif
 
@@ -34,23 +35,121 @@ void refreshFrame(QWindow *window) {
 #endif
 } // namespace
 
+#ifdef Q_OS_WIN
+struct WindowMode::SizeMoveHook {
+    // Qt не передаёт синхронные WM_MOVING и WM_SIZING глобальному фильтру.
+    static LRESULT CALLBACK dispatch(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam,
+                                     UINT_PTR, DWORD_PTR data) {
+        auto *mode = reinterpret_cast<WindowMode *>(data);
+        switch (message) {
+        case WM_ENTERSIZEMOVE:
+            mode->stopSizeMoveTimer();
+            mode->m_inSizeMove = true;
+            mode->m_sizeMovePumpClock.start();
+            SetTimer(hwnd, kSizeMoveTimerId, 16, nullptr);
+            break;
+        case WM_MOVING:
+        case WM_SIZING: {
+            const bool constrain = message == WM_SIZING && mode->m_mini;
+            if (constrain) {
+                auto &rect = *reinterpret_cast<RECT *>(lParam);
+                const double aspect = mode->m_aspect;
+                if (wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM) {
+                    rect.right = rect.left + std::lround((rect.bottom - rect.top) * aspect);
+                } else {
+                    const long height = std::lround((rect.right - rect.left) / aspect);
+                    if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT) rect.top = rect.bottom - height;
+                    else rect.bottom = rect.top + height;
+                }
+            }
+            QPointer<WindowMode> alive(mode);
+            const LRESULT result = constrain ? TRUE : DefSubclassProc(hwnd, message, wParam, lParam);
+            if (alive && mode->m_inSizeMove && mode->m_hwnd == reinterpret_cast<quintptr>(hwnd))
+                mode->pumpSizeMove();
+            return result;
+        }
+        case WM_TIMER:
+            if (wParam != kSizeMoveTimerId) break;
+            if (mode->m_inSizeMove) mode->pumpSizeMove();
+            return 0;
+        case WM_EXITSIZEMOVE:
+            mode->stopSizeMoveTimer();
+            if (auto *window = qobject_cast<QQuickWindow *>(mode->m_w.data())) window->update();
+            emit mode->frameRefreshRequested();
+            break;
+        case WM_NCDESTROY:
+            mode->setNativeWindow(0);
+            break;
+        }
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+};
+#endif
+
 WindowMode::WindowMode(QObject *parent) : QObject(parent) {
     if (QCoreApplication::instance()) QCoreApplication::instance()->installNativeEventFilter(this);
 }
 
 WindowMode::~WindowMode() {
+    setNativeWindow(0);
     if (QCoreApplication::instance()) QCoreApplication::instance()->removeNativeEventFilter(this);
 }
 
+void WindowMode::setNativeWindow(quintptr hwnd) {
+    if (m_hwnd == hwnd) return;
+    stopSizeMoveTimer();
+#ifdef Q_OS_WIN
+    const auto id = reinterpret_cast<UINT_PTR>(this);
+    if (m_hwnd) RemoveWindowSubclass(reinterpret_cast<HWND>(m_hwnd), SizeMoveHook::dispatch, id);
+    if (hwnd && !SetWindowSubclass(reinterpret_cast<HWND>(hwnd), SizeMoveHook::dispatch, id, id))
+        qWarning("Could not install the Windows move/resize hook");
+#endif
+    m_hwnd = hwnd;
+}
+
+void WindowMode::stopSizeMoveTimer() {
+#ifdef Q_OS_WIN
+    if (m_inSizeMove && m_hwnd) {
+        KillTimer(reinterpret_cast<HWND>(m_hwnd), kSizeMoveTimerId);
+    }
+#endif
+    m_inSizeMove = false;
+    m_lastSizeMovePumpMs = -1000;
+}
+
+void WindowMode::pumpSizeMove() {
+#ifdef Q_OS_WIN
+    if (m_pumpingSizeMove) return;
+    const qint64 now = m_sizeMovePumpClock.elapsed();
+    if (now - m_lastSizeMovePumpMs < 14) return;
+    QPointer<QQuickWindow> window(qobject_cast<QQuickWindow *>(m_w.data()));
+    if (!window) return;
+    QPointer<WindowMode> mode(this);
+    const quintptr hwnd = m_hwnd;
+    m_pumpingSizeMove = true;
+    m_lastSizeMovePumpMs = now;
+    // 1. Доставляем отложенные item->update() от потока mpv (QueuedConnection) до синхронизации сцены.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    // 2. Синхронно доставляем UpdateRequest: в модальном цикле Win32 поток WM_MOUSEMOVE/WM_MOVING
+    //    не даёт сработать низкоприоритетному таймеру QWindow::requestUpdate(), и без этого кадры замирают.
+    if (mode && window && m_inSizeMove && m_hwnd == hwnd) {
+        QEvent req(QEvent::UpdateRequest);
+        QCoreApplication::sendEvent(window, &req);
+    }
+    if (mode) m_pumpingSizeMove = false;
+#endif
+}
+
 void WindowMode::setWindow(QWindow *w) {
+    setNativeWindow(0);
     if (m_w) {
         m_w->removeEventFilter(this);
         disconnect(m_w, nullptr, this, nullptr); // сигналы прежнего окна — тоже
     }
     m_w = w;
-    m_hwnd = w && w->handle() ? quintptr(w->winId()) : 0;
     if (!w) return;
     w->installEventFilter(this);
+    if (w->handle()) setNativeWindow(quintptr(w->winId()));
 #ifdef Q_OS_WIN
     const QSize initialSize = w->size();
     TitleBar::style(w);
@@ -69,7 +168,8 @@ void WindowMode::setWindow(QWindow *w) {
 bool WindowMode::eventFilter(QObject *obj, QEvent *ev) {
     if (obj == m_w && ev->type() == QEvent::PlatformSurface) {
         const auto t = static_cast<QPlatformSurfaceEvent *>(ev)->surfaceEventType();
-        m_hwnd = t == QPlatformSurfaceEvent::SurfaceCreated && m_w->handle() ? quintptr(m_w->winId()) : 0;
+        if (t == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) setNativeWindow(0);
+        else if (t == QPlatformSurfaceEvent::SurfaceCreated) setNativeWindow(quintptr(m_w->winId()));
     }
     return QObject::eventFilter(obj, ev);
 }
@@ -210,22 +310,11 @@ bool WindowMode::nativeEventFilter(const QByteArray &type, void *message, qintpt
     default:
         break;
     }
-    if (msg->message == WM_DPICHANGED) scheduleState();
-    if (!m_mini || msg->message != WM_SIZING) return false;
-    auto *r = reinterpret_cast<RECT *>(msg->lParam);
-    const int edge = int(msg->wParam);
-    const double a = m_aspect;
-    long w = r->right - r->left, h = r->bottom - r->top;
-    if (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) {
-        w = std::lround(h * a); // тянут по высоте — ширина следом, вправо
-        r->right = r->left + w;
-    } else {
-        h = std::lround(w / a); // по ширине или за угол — высота следом
-        if (edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) r->top = r->bottom - h;
-        else r->bottom = r->top + h;
+    if (msg->message == WM_DPICHANGED) {
+        scheduleState();
+        QTimer::singleShot(0, this, &WindowMode::frameRefreshRequested);
     }
-    if (result) *result = TRUE;
-    return true;
+    return false;
 #else
     Q_UNUSED(type)
     Q_UNUSED(message)
@@ -404,6 +493,7 @@ void WindowMode::fitMini(double aspect) {
 
 void WindowMode::startMove(qreal grabY) {
     if (!m_w) return;
+    if (m_mini && m_anim) m_anim->stop();
     // Развёрнутое окно системное перемещение не двигает: сначала обычный размер, окно встаёт под курсор
     // на ту же долю ширины, за которую его взяли, и уже тогда едет (как у системного заголовка)
     if (grabY >= 0 && !m_mini && !m_full && (m_w->windowStates() & Qt::WindowMaximized)) {

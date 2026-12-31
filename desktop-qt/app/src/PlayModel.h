@@ -18,6 +18,7 @@ class PlayModel : public QObject {
     /// 0 — фильм, 1 — сериал, 2 — сборник.
     Q_PROPERTY(int kind READ kind NOTIFY changed)
     Q_PROPERTY(QString heading READ heading NOTIFY changed)
+    Q_PROPERTY(QString currentWatchKey READ currentWatchKey NOTIFY changed)
     Q_PROPERTY(QString tid READ tid NOTIFY changed)
     Q_PROPERTY(bool standalone READ standalone NOTIFY changed)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY changed)
@@ -39,11 +40,13 @@ class PlayModel : public QObject {
     Q_PROPERTY(QString episodeValue READ episodeValue NOTIFY changed)
     /// «С 1:02:15» (пусто — места нет: смотреть с начала).
     Q_PROPERTY(QString resumeLabel READ resumeLabel NOTIFY changed)
+    Q_PROPERTY(QString resumeTime READ resumeTime NOTIFY changed)
     Q_PROPERTY(double resumeFraction READ resumeFraction NOTIFY changed)
     Q_PROPERTY(bool fromStart READ fromStart WRITE setFromStart NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool loading READ loading NOTIFY changed)
     Q_PROPERTY(bool canWatch READ canWatch NOTIFY changed)
+    Q_PROPERTY(bool canSelectFilm READ canSelectFilm NOTIFY changed)
     Q_PROPERTY(bool mine READ mine NOTIFY changed)
     Q_PROPERTY(bool favorite READ favorite NOTIFY changed)
     Q_PROPERTY(bool hasMultipleVersions READ hasMultipleVersions NOTIFY changed)
@@ -83,12 +86,14 @@ public:
     void setEpisodeIndex(int i);
     QString episodeValue() const;
     QString resumeLabel() const;
+    QString resumeTime() const;
     double resumeFraction() const;
     bool fromStart() const { return m_fromStart; }
     void setFromStart(bool v) { if (m_fromStart != v) { m_fromStart = v; emit changed(); } }
     QString status() const;
     bool loading() const { return m_loading; }
     bool canWatch() const { return !m_loading && m_mirror.has_value(); }
+    bool canSelectFilm() const;
     bool mine() const;
     bool favorite() const;
     bool hasMultipleVersions() const;
@@ -105,6 +110,9 @@ public:
     Q_INVOKABLE void play();
     /// Гость комнаты «Вместе»: включить с места комнаты (мс), без выбора.
     Q_INVOKABLE void playAt(qint64 startMs);
+    Q_INVOKABLE bool selectFilm();
+    Q_INVOKABLE void suggestFilm();
+    Q_INVOKABLE bool watchTogether(qint64 magnetId, const QString &path);
 
     const PlayRequest &request() const { return m_request; }
 
@@ -113,10 +121,16 @@ signals:
     void playRequested();
 
 private:
+    void setSource(qint64 magnetId, const QString &path);
     const core::LibraryItem *item() const;
     core::MFile currentFile() const;
+    QString currentWatchKey() const;
+    QList<core::PartyVariant> partyVariants(const core::MFile &file) const;
+    core::PartyFileRef roomFile(const core::MFile &file) const;
+    QString roomTitle(const core::MFile &file) const;
     QList<core::Episode> filmList() const;
-    std::pair<QString, QString> filmInfo(const core::Episode &ep, int index) const;
+    struct FilmInfo { QString title, details, poster; };
+    FilmInfo filmInfo(const core::Episode &ep, int index) const;
     QList<core::MFile> queueFiles() const;
     Presence presenceOf(const core::MFile &f) const;
     std::optional<MarkerQuery> markerQueryOf(const core::MFile &f) const;
@@ -135,7 +149,7 @@ private:
     bool m_fromStart = false;
     bool m_loading = true;
     QString m_status;
-    std::optional<QString> m_mirror, m_playlist;
+    std::optional<QString> m_mirror;
     QStringList m_subs, m_audio;
     QHash<QString, QString> m_sidePaths;
     int m_gen = 0;

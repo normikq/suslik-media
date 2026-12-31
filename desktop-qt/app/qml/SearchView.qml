@@ -187,27 +187,31 @@ Item {
 
                 // ---- по названию: трекеры ----
                 Row {
+                    id: searchRow
                     visible: !s.aiMode
                     width: parent.width
                     spacing: 10
                     Field {
                         id: queryField
-                        width: parent.width - findBtn.width - trackersBtn.width - 18
+                        width: searchRow.width - findBtn.width - trackersBtn.width - 2 * searchRow.spacing
                         placeholder: Ui.tx("search.nazvanie_filma_ili_seriala")
                         onAccepted: s.run(text)
                     }
                     LampButton {
                         id: findBtn
                         height: 44
+                        hoverUp: 1
                         text: s.busy ? Ui.tx("search.ischem") : Ui.tx("search.nayti")
                         enabled_: !s.busy
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        Accessible.onPressAction: if (enabled_) clicked()
                         onClicked: s.run(queryField.text)
                     }
-                    // «Трекеры»: рамка цвета акцента, когда RuTracker с ПК готов
                     Btn {
                         id: trackersBtn
                         height: 44
-                        hoverUp: 1.02
+                        hoverUp: 1
                         width: trRow.width + 24
                         Rectangle {
                             anchors.fill: parent
@@ -238,28 +242,24 @@ Item {
                     width: parent.width
                     topPadding: 12
                     spacing: 6
+                    Label {
+                        height: 24
+                        verticalAlignment: Text.AlignVCenter
+                        text: Ui.tx("search.sources")
+                    }
                     Pill { visible: s.ruSearching; text: Ui.tx("search.rutracker_searching"); fg: Theme.muted; bg: "#161A24"; edge: Theme.line }
                     Pill { visible: s.kzSearching; text: Ui.tx("search.kinozal_searching"); fg: Theme.muted; bg: "#161A24"; edge: Theme.line }
                     Repeater {
                         model: s.providers
                         delegate: Pill {
                             text: modelData.text
+                            icon: modelData.ok ? "check" : "close"
                             fg: modelData.ok ? Theme.ok : Theme.bad
                             bg: modelData.ok ? "#0F1F19" : "#241211"
                             edge: modelData.ok ? "#27533F" : "#6A3330"
                         }
                     }
                 }
-                Text {
-                    visible: !s.aiMode && s.status !== ""
-                    width: parent.width
-                    topPadding: 10
-                    text: s.status
-                    color: s.statusOk ? Theme.ok : Theme.bad
-                    wrapMode: Text.WordWrap
-                    font.family: Theme.onest; font.pixelSize: 14
-                }
-
                 Text {
                     visible: !s.aiMode && v.alternativeFor > 0
                     width: parent.width
@@ -268,86 +268,97 @@ Item {
                     color: Theme.muted; font.family: Theme.onest; font.pixelSize: 13
                     wrapMode: Text.Wrap
                 }
-                // строка 1: что искать, только с сидами, только RU, уточнение
-                Item { visible: !s.aiMode && s.hitCount > 0; width: 1; height: 12 }
-                Item {
-                    id: row1
-                    visible: !s.aiMode && s.hitCount > 0
+            }
+
+            Panel {
+                visible: !s.aiMode && (s.status !== "" || s.hitCount > 0)
+                width: parent.width
+                spacing: 10
+
+                Column {
                     width: parent.width
-                    // поле «Уточнить» — справа от переключателей, а если там тесно (меньше 220) — строкой ниже
-                    readonly property bool wrap: chipsRow.width + 8 + 220 > width
-                    height: wrap ? chipsRow.height + 8 + refineField.height : Math.max(chipsRow.height, refineField.height)
-                    Row {
-                        id: chipsRow
-                        y: row1.wrap ? 0 : (row1.height - height) / 2
-                        spacing: 8
-                        Repeater {
-                            model: [["video", "search.filmy_i_serialy"], ["movie", "search.tolko_filmy"], ["cartoon", "search.tolko_multfilmy"],
-                                    ["series", "search.tolko_serialy"], ["all", "search.vse"]]
-                            delegate: Chip { text: Ui.tx(modelData[1]); on: s.kind === modelData[0]; onClicked: s.kind = modelData[0] }
-                        }
-                        Chip { text: Ui.tx("search.tolko_s_sidami"); on: s.onlySeeded; onClicked: s.onlySeeded = !s.onlySeeded }
-                        Chip { text: Ui.tx("search.only_ru"); on: s.onlyRu; onClicked: s.onlyRu = !s.onlyRu }
+                    spacing: 4
+                    Text {
+                        visible: s.status !== ""
+                        width: parent.width
+                        text: s.status
+                        color: s.statusOk ? Theme.ok : Theme.bad
+                        wrapMode: Text.WordWrap
+                        font.family: Theme.onest; font.pixelSize: 14
                     }
-                    Field {
-                        id: refineField
-                        x: row1.wrap ? 0 : chipsRow.width + 8
-                        y: row1.wrap ? chipsRow.height + 8 : 0
-                        width: row1.wrap ? row1.width : row1.width - x
-                        placeholder: Ui.tx("search.utochnit_p_p_rus")
-                        input.onTextEdited: s.refine = text
+                    Label { visible: s.hitCount > 0; text: Ui.tx("search.content_type") }
+                    Flow {
+                        visible: s.hitCount > 0
+                        width: parent.width
+                        spacing: 7
+                        Repeater {
+                            model: [["all", "search.all_content"], ["video", "search.filmy_i_serialy"], ["movie", "search.tolko_filmy"],
+                                    ["series", "search.tolko_serialy"], ["cartoon", "search.tolko_multfilmy"]]
+                            delegate: FilterChip { text: Ui.tx(modelData[1]); on: s.kind === modelData[0]; onClicked: s.kind = modelData[0] }
+                        }
+                        FilterChip { text: Ui.tx("search.only_ru"); on: s.onlyRu; onClicked: s.onlyRu = !s.onlyRu }
+                        FilterChip { text: Ui.tx("search.tolko_s_sidami"); on: s.onlySeeded; onClicked: s.onlySeeded = !s.onlySeeded }
                     }
                 }
-
-                // строка 2: набор, качество, сортировка (не помещается — сортировка ниже)
-                Item { visible: !s.aiMode && s.hitCount > 0; width: 1; height: 10 }
-                Item {
-                    id: row2
-                    visible: !s.aiMode && s.hitCount > 0
+                Field {
+                    visible: s.hitCount > 0
                     width: parent.width
-                    readonly property bool wrap: presetRow.width + sortRow.width + 16 > width
-                    height: wrap ? presetRow.height + 8 + sortRow.height : Math.max(presetRow.height, sortRow.height)
-                    Row {
-                        id: presetRow
-                        spacing: 8
+                    height: 38
+                    radius: 8
+                    icon: "search"
+                    placeholder: Ui.tx("search.utochnit_p_p_rus")
+                    input.font.pixelSize: 14
+                    input.onTextEdited: s.refine = text
+                }
+                Flow {
+                    visible: s.hitCount > 0
+                    width: parent.width
+                    spacing: 16
+                    Column {
+                        spacing: 4
                         Label { text: Ui.tx("search.preset") }
-                        Repeater {
-                            model: s.presets
-                            delegate: Chip { anchors.verticalCenter: parent.verticalCenter; text: modelData.title; on: s.preset === modelData.value; onClicked: s.preset = modelData.value }
-                        }
-                        Item { width: 8; height: 1 }
-                        Label { text: Ui.tx("search.quality") }
-                        Chip { anchors.verticalCenter: parent.verticalCenter; text: Ui.tx("search.any_quality"); on: s.resolution === -1; onClicked: s.resolution = -1 }
-                        // Resolution: UHD_4K = 0, FHD_1080P = 1, HD_720P = 2
-                        Repeater {
-                            model: [[0, "4K"], [1, "1080p"], [2, "720p"]]
-                            delegate: Chip {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: modelData[1]
-                                on: s.resolution === modelData[0]
-                                onClicked: s.resolution = s.resolution === modelData[0] ? -1 : modelData[0]
+                        Row {
+                            spacing: 7
+                            Repeater {
+                                model: s.presets
+                                delegate: FilterChip { text: modelData.title; on: s.preset === modelData.value; onClicked: s.preset = modelData.value }
                             }
                         }
                     }
-                    Row {
-                        id: sortRow
-                        anchors.right: parent.right
-                        y: row2.wrap ? presetRow.height + 8 : 0
-                        spacing: 8
+                    Column {
+                        spacing: 4
+                        Label { text: Ui.tx("search.quality") }
+                        Row {
+                            spacing: 7
+                            FilterChip { text: Ui.tx("search.any_quality"); on: s.resolution === -1; onClicked: s.resolution = -1 }
+                            // Resolution: UHD_4K = 0, FHD_1080P = 1, HD_720P = 2
+                            Repeater {
+                                model: [[0, "4K"], [1, "1080p"], [2, "720p"]]
+                                delegate: FilterChip {
+                                    text: modelData[1]
+                                    on: s.resolution === modelData[0]
+                                    onClicked: s.resolution = s.resolution === modelData[0] ? -1 : modelData[0]
+                                }
+                            }
+                        }
+                    }
+                    Column {
+                        spacing: 4
                         Label { text: Ui.tx("search.sort") }
-                        // SearchSort: DEFAULT = 0, SIZE_ASC = 1, SEEDS_DESC = 3
-                        Repeater {
-                            model: [[0, "search.sort_default"], [1, "search.sort_size_asc"], [3, "search.sort_seeds_desc"]]
-                            delegate: Chip { anchors.verticalCenter: parent.verticalCenter; text: Ui.tx(modelData[1]); on: s.sort === modelData[0]; onClicked: s.sort = modelData[0] }
+                        Row {
+                            spacing: 7
+                            // SearchSort: DEFAULT = 0, SIZE_ASC = 1, SEEDS_DESC = 3
+                            Repeater {
+                                model: [[0, "search.sort_default"], [1, "search.sort_size_asc"], [3, "search.sort_seeds_desc"]]
+                                delegate: FilterChip { text: Ui.tx(modelData[1]); on: s.sort === modelData[0]; onClicked: s.sort = modelData[0] }
+                            }
                         }
                     }
                 }
-                Text {
-                    visible: !s.aiMode && s.hitCount !== s.shownCount
-                    topPadding: 8
+                Label {
+                    visible: s.hitCount !== s.shownCount
                     text: Ui.tx("search.skryto_filtrami_p", { p: s.hitCount - s.shownCount })
-                    color: Theme.muted
-                    font.family: Theme.onest; font.pixelSize: 13
+                    color: Theme.dim
                 }
             }
             Item { width: 1; height: 10 }
@@ -531,22 +542,62 @@ Item {
     }
 
     component Label: Text {
-        anchors.verticalCenter: parent.verticalCenter
         color: Theme.muted
         font.family: Theme.onest; font.pixelSize: 13
     }
 
+    component FilterChip: Btn {
+        id: chip
+        property alias text: caption.text
+        property bool on: false
+        implicitWidth: caption.implicitWidth + 16
+        implicitHeight: 26
+        hoverUp: 1
+        Accessible.role: Accessible.Button
+        Accessible.name: caption.text
+        Accessible.checkable: true
+        Accessible.checked: on
+        Accessible.onPressAction: clicked()
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 6
+            color: chip.on ? Theme.accentSoft : chip.hovered ? Theme.glassFillHover : Theme.film
+            border.color: chip.on ? Theme.accentEdge : chip.hovered ? Theme.line2 : Theme.line
+        }
+        Text {
+            id: caption
+            anchors.centerIn: parent
+            color: chip.on ? Theme.accentHover : Theme.text
+            font.family: Theme.onest; font.pixelSize: 12
+        }
+    }
+
     /// Ответ трекера: «✓ Rutor · 12» или «✕ TPB: ошибка».
     component Pill: Rectangle {
+        id: pill
         property alias text: pillText.text
+        property string icon
         property color fg
         property color bg
         property color edge
-        width: pillText.implicitWidth + 20; height: pillText.implicitHeight + 8
+        width: pillRow.implicitWidth + 18; height: 24
         radius: height / 2
         color: bg
         border.color: edge
-        Text { id: pillText; anchors.centerIn: parent; color: parent.fg; font.family: Theme.onest; font.pixelSize: 12 }
+        Row {
+            id: pillRow
+            anchors.centerIn: parent
+            spacing: 4
+            Icon {
+                visible: pill.icon !== ""
+                name: pill.icon
+                size: 12
+                color: pill.fg
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text { id: pillText; color: pill.fg; font.family: Theme.onest; font.pixelSize: 12 }
+        }
     }
 
     /// Значок раздачи (качество, кодек, HDR, рип, озвучка, битрейт с точкой).

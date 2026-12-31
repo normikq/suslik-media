@@ -57,6 +57,18 @@ private slots:
         QCOMPARE(since(sync.request(S("u_2"))), 0); // другой аккаунт — снова всё
     }
 
+    void serverResetWinsAtTheSameTimestamp() {
+        MemStore store;
+        const auto key = S("1|a.mkv");
+        store.putWatch({key, 45000, 100000, 500});
+        WatchSync sync(store);
+        const auto sent = sync.request(S("u_1"));
+        const auto response = json(R"({"now":500,"watch":[{"key":"1|a.mkv","pos":0,"len":100000,"at":500}]})");
+        QCOMPARE(sync.onResponse(sent, response), 1);
+        QCOMPARE(store.watch(key)->pos, 0);
+        QCOMPARE(sync.onResponse(sync.request(S("u_1")), response), 0);
+    }
+
     void newerRemoteWinsOlderIsIgnored() {
         MemStore store;
         store.c = S("u_1|10");

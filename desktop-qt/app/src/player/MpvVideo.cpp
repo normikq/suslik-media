@@ -7,6 +7,8 @@
 #include <QOpenGLFunctions>
 #include <QQuickOpenGLUtils>
 #include <QQuickWindow>
+#include <atomic>
+#include <memory>
 
 namespace suslik::app {
 
@@ -38,15 +40,19 @@ public:
             m_ctx = nullptr;
             return;
         }
-        // Уведомление о готовности кадра из потока mpv — запрашиваем перерисовку в GUI-потоке.
+        // Уведомление о готовности кадра из потока mpv — запрашиваем перерисовку в GUI-потоке с коалесингом.
+        m_updatePending->store(false, std::memory_order_release);
         a->render_context_set_update_callback(m_ctx, [](void *p) {
             auto *self = static_cast<MpvRenderer *>(p);
             // Сам элемент из потока mpv не трогаем (GUI-поток может удалять его прямо сейчас): событие — приложению,
             // жив ли элемент, проверяется уже в GUI-потоке.
             if (!self || !qApp) return;
+            if (self->m_updatePending->exchange(true, std::memory_order_acq_rel)) return;
             QPointer<MpvVideo> item = self->m_item;
-            QMetaObject::invokeMethod(qApp, [item] {
+            std::shared_ptr<std::atomic<bool>> pending = self->m_updatePending;
+            QMetaObject::invokeMethod(qApp, [item, pending] {
                 if (item) item->update();
+                else pending->store(false, std::memory_order_release);
             }, Qt::QueuedConnection);
         }, this);
     }
@@ -67,10 +73,19 @@ public:
         auto *v = static_cast<MpvVideo *>(item);
         // Кадр показан (swap окна) — сообщить mpv: точнее расчёт времени кадров и пропусков.
         // frameSwapped — в потоке отрисовки, как и этот объект; связь прямая, рвётся в деструкторе.
-        if (!m_swapConn && item && item->window())
-            m_swapConn = QObject::connect(item->window(), &QQuickWindow::frameSwapped, [this] {
-                if (m_ctx && m_rendered) { m_rendered = false; mpv::api()->render_context_report_swap(m_ctx); }
-            });
+        QQuickWindow *win = item ? item->window() : nullptr;
+        if (win != m_boundWindow) {
+            QObject::disconnect(m_swapConn);
+            m_boundWindow = win;
+            if (win) {
+                m_swapConn = QObject::connect(win, &QQuickWindow::frameSwapped, [this] {
+                    if (m_ctx && m_rendered) { m_rendered = false; mpv::api()->render_context_report_swap(m_ctx); }
+                });
+            }
+        }
+        if (v && v->takeForceUpdate()) {
+            m_updatePending->store(false, std::memory_order_release);
+        }
         if (!v || !v->engine()) return;
         mpv::Handle h = v->engine()->current();
         if (!h || (m_ctx && m_h.get() == h.get())) return;
@@ -98,6 +113,7 @@ public:
             }
             return;
         }
+        m_updatePending->store(false, std::memory_order_release);
         const mpv::Api *a = mpv::api();
         a->render_context_update(m_ctx);
         QOpenGLFramebufferObject *fbo = framebufferObject();
@@ -124,8 +140,10 @@ public:
 private:
     mpv::Handle m_h;
     QPointer<MpvVideo> m_item;
+    QPointer<QQuickWindow> m_boundWindow;
     mpv_render_context *m_ctx = nullptr;
     QMetaObject::Connection m_swapConn;
+    std::shared_ptr<std::atomic<bool>> m_updatePending = std::make_shared<std::atomic<bool>>(false);
     bool m_rendered = false; // кадр mpv нарисован в этом проходе — после swap сообщить report_swap
 };
 
@@ -140,6 +158,22 @@ void MpvVideo::setEngine(MpvEngine *e) {
     m_engine = e;
     emit engineChanged();
     update();
+}
+
+void MpvVideo::requestFrame() {
+    m_forceUpdate.store(true, std::memory_order_release);
+    update();
+}
+
+void MpvVideo::itemChange(ItemChange change, const ItemChangeData &value) {
+    QQuickFramebufferObject::itemChange(change, value);
+    if (change != ItemSceneChange) return;
+    QObject::disconnect(m_screenConn);
+    if (value.window) {
+        m_screenConn = connect(value.window, &QQuickWindow::screenChanged, this, [this] {
+            requestFrame();
+        });
+    }
 }
 
 QQuickFramebufferObject::Renderer *MpvVideo::createRenderer() const {

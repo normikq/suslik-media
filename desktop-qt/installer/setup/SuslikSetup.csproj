@@ -34,6 +34,8 @@
   <ItemGroup>
     <Resource Include="$(SmRes)fonts\onest_regular.ttf;$(SmRes)fonts\onest_medium.ttf;$(SmRes)fonts\onest_semibold.ttf" Link="fonts\%(Filename)%(Extension)" />
     <Resource Include="$(SmRes)icons\icon-256.png" Link="img\icon.png" />
+    <Resource Include="$(SmRes)icons\brand-mark.png" Link="img\brand-mark.png" />
+    <Resource Include="installer-library.jpg" Link="img\installer-library.jpg" />
     <EmbeddedResource Include="$(SmRes)libmpv.properties" LogicalName="libmpv.properties" />
     <!-- Адрес сайта с путём (-p:SiteUrl=https://домен[/путь], из секрета SITE_URL): в репозитории его нет. SiteHost — только домен, как раньше. -->
     <AssemblyMetadata Include="SiteUrl" Value="$(SiteUrl)" />
