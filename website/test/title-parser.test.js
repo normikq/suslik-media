@@ -417,6 +417,36 @@ test("форматы Кинозала, Rutor и год в начале двуя�
   assert.equal(n2.title, "След");
   assert.equal(n2.year, 2026);
 
+  // Сборники Джуманджи и Форсаж: одно английское слово, цифра в конце, 10./11. в папке и «2 Fast 2 Furious»
+  const j1 = parse("Jumanji/Джуманджи.Jumanji.1995.4K.Remastered.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(j1.title, "Джуманджи");
+  assert.equal(j1.enTitle, "Jumanji");
+  assert.equal(j1.year, 1995);
+
+  const f2 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/02.Двойной форсаж.2.Fast.2.Furious.2003.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f2.title, "Двойной форсаж");
+  assert.equal(f2.enTitle, "2 Fast 2 Furious");
+  assert.equal(f2.partNumber, 2);
+  assert.equal(f2.year, 2003);
+
+  const f6 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/06.Форсаж.6.Furious.6.2013.Extended.Cut.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f6.title, "Форсаж 6");
+  assert.equal(f6.enTitle, "Furious 6");
+  assert.equal(f6.partNumber, 6);
+  assert.equal(f6.year, 2013);
+
+  const f9 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/10.Форсаж.9.F9.2021.Theatrical.Cut.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f9.title, "Форсаж 9");
+  assert.equal(f9.enTitle, "F9");
+  assert.equal(f9.partNumber, 10);
+  assert.equal(f9.year, 2021);
+
+  const f10 = parse("Форсаж.Антология.The.Fast.and.the.Furious.Anthology/11.Форсаж.10.Fast.X.2023.BDRip-HEVC.1080p.mkv", { collectionPart: true });
+  assert.equal(f10.title, "Форсаж 10");
+  assert.equal(f10.enTitle, "Fast X");
+  assert.equal(f10.partNumber, 11);
+  assert.equal(f10.year, 2023);
+
   // Локальная библиотека: «Русское (ГОД. English).mkv»
   for (const [file, ru, en, year] of [
     ["Солдат (1998. Soldier).mkv", "Солдат", "Soldier", 1998],

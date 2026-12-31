@@ -122,7 +122,7 @@ function bilingualTitles(title) {
       return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
     }
   }
-  const mixed = /^([^\p{Script=Latin}]*\p{Script=Cyrillic}(?:\s+\d+)?)\s+(\p{Script=Latin}(?:[^\p{Script=Cyrillic}]*\s+)+\p{Script=Latin}[^\p{Script=Cyrillic}]*)$/u.exec(title);
+  const mixed = /^([^\p{Script=Latin}]*\p{Script=Cyrillic}(?:\s+\d+)?)\s+(\p{Script=Latin}(?:[^\p{Script=Cyrillic}]*\s+)+[\p{Script=Latin}\p{N}][^\p{Script=Cyrillic}]*)$/u.exec(title);
   if (mixed && !cyrillic.test(mixed[2])) {
     let [, ruTitle, enTitle] = mixed;
     const sequel = /^([IVXLCDM]+) (.+ \1)$/u.exec(enTitle);
@@ -130,6 +130,17 @@ function bilingualTitles(title) {
       ruTitle += " " + sequel[1];
       enTitle = sequel[2];
     }
+    // Keep the leading sequel digit on English titles like "2 Fast 2 Furious".
+    const moved = /^(.+?)\s+(\d+)$/.exec(ruTitle);
+    if (moved && !new RegExp(`\\s${moved[2]}$`).test(enTitle) && new RegExp(`^\\p{Script=Latin}+\\s+${moved[2]}\\s+`, "u").test(enTitle)) {
+      ruTitle = moved[1];
+      enTitle = `${moved[2]} ${enTitle}`;
+    }
+    return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
+  }
+  const mixedSingle = /^([^\p{Script=Latin}:]*\p{Script=Cyrillic}(?:\s+\d+)?)\s+([A-Za-z][A-Za-z0-9'’-]{4,}|[A-Z]{1,3}\d+)$/u.exec(title);
+  if (mixedSingle && !cyrillic.test(mixedSingle[2]) && !/^[IVXLCDM]+$/u.test(mixedSingle[2])) {
+    const [, ruTitle, enTitle] = mixedSingle;
     return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
   }
   return { title, ruTitle: cyrillic.test(title) ? title : null, enTitle: !cyrillic.test(title) && latin.test(title) ? title : null };
@@ -145,8 +156,11 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   // Keep bare numbers and numeric title prefixes such as 12.Monkeys and 9-я рота.
   const part = prefix?.groups;
   const spacedDash = part && /(?:\s+[–—-]\s*|\s*[–—-]\s+)/.test(part.separator);
+  const hasParentFolder = splitPathSegments(input).length >= 2;
+  const twoDigitDotInFolder = hasParentFolder && /^\d{2}$/.test(part?.number || "") && part?.separator === "."
+    && /^\p{Script=Cyrillic}/u.test(name.slice(prefix?.[0]?.length || 0));
   const numbered = part && (part.label || spacedDash || /^0\d$/.test(part.number)
-    || /[._]\s+$/.test(part.separator) || /\)\s*$/.test(part.separator));
+    || twoDigitDotInFolder || /[._]\s+$/.test(part.separator) || /\)\s*$/.test(part.separator));
   const partNumber = numbered && !/^\d{1,2}[ ._-]+(?:19|20)\d{2}$/.test(name) ? Number(part.number) : null;
   if (partNumber !== null) name = name.slice(prefix[0].length);
   // Keep the remaining title first, including numeric titles like 12 Monkeys.
