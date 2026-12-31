@@ -2,7 +2,16 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
+const { mkdtempSync, rmSync } = require("node:fs");
 const http = require("http");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+
+const dataDir = mkdtempSync(join(tmpdir(), "suslik-library-events-test-"));
+process.env.DATA_DIR = dataDir;
+// Keep the directory available to debounced writers until the test process exits.
+process.once("exit", () => rmSync(dataDir, { recursive: true, force: true }));
+
 const {
   libraryChanged,
   noteMagnetReady,
