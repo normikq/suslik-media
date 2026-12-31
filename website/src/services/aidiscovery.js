@@ -387,8 +387,7 @@ async function callModel(query, fresh, taste, exclude, now = Date.now(), opts = 
     if (!allCalls.length) {
       const { text: raw, reason } = readCandidate(body);
       const parsed = parseJsonText(raw);
-      const list = Array.isArray(parsed) ? parsed : parsed?.items;
-      const isExplicitEmpty = Array.isArray(list) && list.length === 0;
+      const isExplicitEmpty = Array.isArray(parsed?.items) && parsed.items.length === 0;
       const hasValidItems = parseItems(parsed, now).length > 0;
       if (reason || isExplicitEmpty || hasValidItems) {
         return finish(parsed, reason);
@@ -467,18 +466,40 @@ function findToolCandidate(it, candidateByTid, candidateByKey) {
       if (exact && (!origKey || !exactOrig || exactOrig === origKey || origKey === titleKey)) {
         return exact;
       }
-      // Gemini может вернуть английское название вместо оригинала на нелатинском письме.
-      // В этом случае используем только однозначное совпадение прокатного названия, года и типа.
-      const latin = /\p{Script=Latin}/u;
-      if (exact && latin.test(origKey) && /\p{L}/u.test(exactOrig) && !latin.test(exactOrig)) {
-        const matches = [...candidateByTid.values()].filter(cand =>
-          cand.year === it.year && cand.kind === it.kind && norm(cand.title) === titleKey
-        );
-        if (matches.length === 1 && matches[0].tid === exact.tid) return exact;
-      }
     }
   }
   return null;
+}
+
+function findTranslatedToolCandidate(it, candidateByTid) {
+  const titleKey = norm(it.title);
+  const latin = /\p{Script=Latin}/u;
+  if (!candidateByTid?.size || titleKey.length < 3 || !latin.test(it.original)) return null;
+  const matches = [...candidateByTid.values()].filter(cand =>
+    cand.year === it.year && cand.kind === it.kind && norm(cand.title) === titleKey
+  );
+  if (matches.length !== 1) return null;
+  const [cand] = matches;
+  return /\p{L}/u.test(cand.original) && !latin.test(cand.original) ? cand : null;
+}
+
+function enrichFromTool(item, candidate) {
+  const year = Number.isInteger(candidate.year) && Math.abs(candidate.year - item.year) <= 1
+    ? candidate.year
+    : item.year;
+  return {
+    ...item,
+    year,
+    tid: candidate.tid,
+    poster: typeof candidate.poster === "string"
+      ? candidate.poster.replace(/^\/api\/poster\/img\/w\d+\//, "/api/poster/img/w342/")
+      : null,
+    lang: typeof candidate.lang === "string" && candidate.lang ? candidate.lang : null,
+    rating: Number(candidate.rating) > 0 ? candidate.rating : null,
+    overview: typeof candidate.overview === "string" && candidate.overview ? candidate.overview : null,
+    tmdbTitle: typeof candidate.title === "string" && candidate.title ? candidate.title : null,
+    genres: item.genres.length ? item.genres : (Array.isArray(candidate.genres) ? candidate.genres.slice(0, 3) : [])
+  };
 }
 
 /** Постер, рейтинг и описание из TMDB по «Original (год)» (или сразу из результатов инструментов TMDB);
@@ -488,24 +509,7 @@ async function enrich(it, lookup, refLookup, ctx = {}) {
   const { now = Date.now(), candidateByTid, candidateByKey } = ctx;
   const { _toolTid, ...cleanItem } = it;
   const toolCand = findToolCandidate(it, candidateByTid, candidateByKey);
-  if (toolCand) {
-    const year = Number.isInteger(toolCand.year) && Math.abs(toolCand.year - cleanItem.year) <= 1
-      ? toolCand.year
-      : cleanItem.year;
-    return {
-      ...cleanItem,
-      year,
-      tid: toolCand.tid,
-      poster: typeof toolCand.poster === "string"
-        ? toolCand.poster.replace(/^\/api\/poster\/img\/w\d+\//, "/api/poster/img/w342/")
-        : null,
-      lang: typeof toolCand.lang === "string" && toolCand.lang ? toolCand.lang : null,
-      rating: Number(toolCand.rating) > 0 ? toolCand.rating : null,
-      overview: typeof toolCand.overview === "string" && toolCand.overview ? toolCand.overview : null,
-      tmdbTitle: typeof toolCand.title === "string" && toolCand.title ? toolCand.title : null,
-      genres: cleanItem.genres.length ? cleanItem.genres : (Array.isArray(toolCand.genres) ? toolCand.genres.slice(0, 3) : [])
-    };
-  }
+  if (toolCand) return enrichFromTool(cleanItem, toolCand);
 
   const q = `${cleanItem.original} (${cleanItem.year})`;
   const type = cleanItem.kind === "series" ? "tv" : "movie";
@@ -531,6 +535,13 @@ async function enrich(it, lookup, refLookup, ctx = {}) {
   const poster = p && typeof p.poster === "string" ? p.poster.replace(/^\/api\/poster\/img\/w\d+\//, "/api/poster/img/w342/") : null;
   const finalTid = hasTid ? tid
     : ref?.media_type === type && Number.isSafeInteger(ref.id) ? `tmdb:${type}:${ref.id}` : null;
+
+  // Gemini иногда даёт английское название вместо оригинала на нелатинском письме.
+  // Совпадение прокатного названия слабее результата обычного поиска.
+  if (!finalTid && !poster) {
+    const translated = findTranslatedToolCandidate(cleanItem, candidateByTid);
+    if (translated) return enrichFromTool(cleanItem, translated);
+  }
 
   // Мягкая верификация свежих релизов: если TMDB ответил без ошибки, но не подтвердил фильм последних 2 лет — отбрасываем.
   const currentYear = new Date(now).getUTCFullYear();

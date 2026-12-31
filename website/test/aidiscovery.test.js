@@ -628,6 +628,17 @@ test("раунд с tools принимает JSON-массив без повто
   assert.deepEqual(out.items.map(item => item.original), ["The Thing"]);
 });
 
+test("раунд с tools повторяет запрос со схемой после пустого массива без обёртки", async () => {
+  const first = gemini([]);
+  first.body.candidates[0].content.parts[0].text = "[]";
+  replies.push(first, gemini([THING]));
+
+  const out = await ai.discover("атмосферный ужас", OWNER, NOW, { lookup });
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].body.generationConfig.responseSchema);
+  assert.deepEqual(out.items.map(item => item.original), ["The Thing"]);
+});
+
 test("раунд 0 возвращает свободный текст вместо JSON -> fallback withSchema возвращает подборку", async () => {
   assert.match(ai.PROMPT, /\{"items":\[\{"title":/);
   replies.push(
@@ -762,7 +773,7 @@ test("ответ инструмента-массива нормализуетс�
   assert.equal(out.items[0].tid, "tmdb:movie:55502");
 });
 
-test("совпадение прокатного названия и года связывает английское название с корейским оригиналом", async () => {
+test("совпадение прокатного названия и года помогает, когда поиск по английскому названию ничего не нашёл", async () => {
   const candidate = {
     tid: "tmdb:movie:44402",
     title: "Новая история",
@@ -773,7 +784,12 @@ test("совпадение прокатного названия и года с�
     poster: "/api/poster/img/w342/story.jpg"
   };
   const recommendation = { ...THING, title: candidate.title, original: "A New Story", year: candidate.year };
-  for (const ambiguous of [false, true]) {
+  const scenarios = [
+    { ambiguous: false, lookupTid: "tmdb:movie:44404", expectedTids: ["tmdb:movie:44404"] },
+    { ambiguous: false, lookupTid: null, expectedTids: [candidate.tid] },
+    { ambiguous: true, lookupTid: null, expectedTids: [] }
+  ];
+  for (const [index, { ambiguous, lookupTid, expectedTids }] of scenarios.entries()) {
     const first = gemini([]);
     first.body.candidates[0].content.parts = [{ functionCall: { name: "discover_tmdb", args: { kind: "movie" } } }];
     replies.push(first, gemini([recommendation]));
@@ -782,14 +798,17 @@ test("совпадение прокатного названия и года с�
       : [candidate];
     const posterQueries = [];
 
-    const out = await ai.discover("новые корейские фильмы", OWNER, NOW + (ambiguous ? 6000 : 0), {
+    const out = await ai.discover("новые корейские фильмы", OWNER, NOW + index * 6000, {
       fresh: true,
-      lookup: async query => { posterQueries.push(query); return null; },
+      lookup: async query => {
+        posterQueries.push(query);
+        return lookupTid ? { tid: lookupTid, type: "movie" } : null;
+      },
       executeTool: async () => ({ candidates })
     });
 
-    assert.deepEqual(out.items.map(item => item.tid), ambiguous ? [] : [candidate.tid]);
-    assert.deepEqual(posterQueries, ambiguous ? ["A New Story (2026)"] : []);
+    assert.deepEqual(out.items.map(item => item.tid), expectedTids);
+    assert.deepEqual(posterQueries, ["A New Story (2026)"]);
   }
 });
 
