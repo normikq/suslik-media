@@ -248,10 +248,29 @@ private slots:
 
     void activeVariantUsesActualLengthAfterSwitch() {
         Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonObject ai{{"base", "Film"}, {"status", "accepted"}, {"canonical_id", "m:film"}};
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 80}, {"name", "Film 1080p"}, {"statusCode", 4}, {"tid", "magnet:80"}, {"aiTitle", ai},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.mkv"}, {"name", "Film.mkv"},
+                            {"size", 600000000}, {"sourceLink", link(1, 80)}}}}},
+                    QJsonObject{{"id", 81}, {"name", "Film 4K"}, {"statusCode", 4}, {"tid", "magnet:81"}, {"aiTitle", ai},
+                        {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Film.4K.mkv"}, {"name", "Film.4K.mkv"},
+                            {"size", 1200000000}, {"sourceLink", link(1, 81)}}}}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(80) && f.library.item(81));
         f.sync.setUserId(QStringLiteral("u_9"));
         auto &player = f.player;
         const QString longer = QStringLiteral("80|Film.mkv");
         const QString shorter = QStringLiteral("81|Film.4K.mkv");
+        player.m_canonicalId = QStringLiteral("m:film");
         player.m_req.watchKeys = {longer};
         player.m_activeVariantKey = shorter;
         player.savePos(100'000, 2'400'000);
@@ -914,6 +933,62 @@ private slots:
         QVERIFY(changeFileKeys.isEmpty());
         QVERIFY(f.player.partyFilm());
         QCOMPARE(f.player.partyGuest(), !asHost);
+    }
+
+    void canMirrorWatchRejectsUnrelatedNonTmdbMagnetsAndAllowsSharedIdentity() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonArray fileA{QJsonObject{{"type", "file"}, {"path", "Alpha.mkv"}, {"name", "Alpha.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(1, 201)}}};
+                const QJsonArray fileB{QJsonObject{{"type", "file"}, {"path", "Beta.mkv"}, {"name", "Beta.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(1, 202)}}};
+                const QJsonArray fileC{QJsonObject{{"type", "file"}, {"path", "Gamma.1080p.mkv"}, {"name", "Gamma.1080p.mkv"},
+                    {"size", 600000000}, {"sourceLink", link(1, 203)}}};
+                const QJsonArray fileD{QJsonObject{{"type", "file"}, {"path", "Gamma.2160p.mkv"}, {"name", "Gamma.2160p.mkv"},
+                    {"size", 1200000000}, {"sourceLink", link(1, 204)}}};
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 201}, {"name", "Alpha 2025"}, {"statusCode", 4}, {"tid", "magnet:201"}, {"files", fileA}},
+                    QJsonObject{{"id", 202}, {"name", "Beta 2025"}, {"statusCode", 4}, {"tid", "magnet:202"}, {"files", fileB}},
+                    QJsonObject{{"id", 203}, {"name", "Gamma 1080p"}, {"statusCode", 4}, {"tid", "magnet:203"},
+                        {"aiTitle", QJsonObject{{"base", "Gamma"}, {"status", "accepted"}, {"canonical_id", "m:gamma"}}},
+                        {"files", fileC}},
+                    QJsonObject{{"id", 204}, {"name", "Gamma 2160p"}, {"statusCode", 4}, {"tid", "magnet:204"},
+                        {"aiTitle", QJsonObject{{"base", "Gamma"}, {"status", "accepted"}, {"canonical_id", "m:gamma"}}},
+                        {"files", fileD}},
+                    QJsonObject{{"id", 205}, {"name", "Delta 1080p"}, {"statusCode", 4}, {"files",
+                        QJsonArray{QJsonObject{{"type", "file"}, {"path", "Delta.1080p.mkv"}, {"name", "Delta.1080p.mkv"},
+                            {"size", 600000000}, {"sourceLink", link(1, 205)}}}}},
+                    QJsonObject{{"id", 206}, {"name", "Delta 2160p"}, {"statusCode", 4}, {"files",
+                        QJsonArray{QJsonObject{{"type", "file"}, {"path", "Delta.2160p.mkv"}, {"name", "Delta.2160p.mkv"},
+                            {"size", 1200000000}, {"sourceLink", link(1, 206)}}}}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(201) && f.library.item(206));
+
+        // Two unrelated non-TMDB magnets without shared cid or version group.
+        f.player.m_req.tid = QStringLiteral("magnet:201");
+        f.player.m_canonicalId.clear();
+        f.player.m_activeVariantKey = QStringLiteral("202|Beta.mkv");
+        QVERIFY(!f.player.canMirrorWatch(QStringLiteral("201|Alpha.mkv")));
+
+        // Shared accepted canonicalId allows mirroring.
+        f.player.m_req.tid = QStringLiteral("magnet:203");
+        f.player.m_canonicalId = QStringLiteral("m:gamma");
+        f.player.m_activeVariantKey = QStringLiteral("204|Gamma.2160p.mkv");
+        QVERIFY(f.player.canMirrorWatch(QStringLiteral("203|Gamma.1080p.mkv")));
+
+        // Grouped versionsOf allows mirroring even without TMDB tid / canonicalId.
+        QCOMPARE(f.library.versionsOf(205).size(), 2);
+        f.player.m_req.tid.clear();
+        f.player.m_canonicalId.clear();
+        f.player.m_activeVariantKey = QStringLiteral("206|Delta.2160p.mkv");
+        QVERIFY(f.player.canMirrorWatch(QStringLiteral("205|Delta.1080p.mkv")));
     }
 };
 

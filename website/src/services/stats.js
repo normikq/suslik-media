@@ -238,8 +238,12 @@ function closeOtherUnitSessions(uid, fileKey, titleId, episode, nextAtMs, dev, e
   return closedNewer;
 }
 
+function isFreshAnchor(session) {
+  return Boolean(session.isAnchor) && session.watchedSec === 0 && session.ts === session.prevAtMs;
+}
+
 function saveSession(session) {
-  const { prevAtMs, receivedAt, lastProgress, ...event } = session;
+  const { prevAtMs, receivedAt, lastProgress, isAnchor, ...event } = session;
   if (event.watchedSec > 0) enqueue(event);
 }
 
@@ -311,14 +315,14 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
       type: "watch", uid, fileKey, tid, ...episode,
       ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
       lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
-      watchedSec: 0, maxPosSec: posSec, durSec,
+      watchedSec: 0, maxPosSec: posSec, durSec, isAnchor: true,
       ...trackMeta(tracks, fileKey, magnetId), dev, tz: normalizeTz(meta.tz)
     });
     recordUnitProgress(uid, dev, unitKey, next.a, posSec, receivedAt);
     return;
   }
   if (session && (next.a - session.prevAtMs > 1800_000 || resolveTid(session.tid) !== titleId
-    || receivedAt - session.receivedAt >= 900_000)) {
+    || receivedAt - session.receivedAt >= (isFreshAnchor(session) ? 1800_000 : 900_000))) {
     recordUnitProgress(uid, dev, unitKeyFor(resolveTid(session.tid), session, fileKey), session.prevAtMs, session.maxPosSec, session.receivedAt);
     saveSession(session);
     session = null;
@@ -359,7 +363,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     session.maxPosSec = posSec;
   }
   Object.assign(session, trackMeta(tracks, fileKey, magnetId), {
-    prevAtMs: next.a, endTs: next.a, receivedAt,
+    prevAtMs: next.a, endTs: next.a, receivedAt, isAnchor: false,
     lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
     durSec: durSec ?? session.durSec, dev,
     tz: normalizeTz(meta.tz)
@@ -400,7 +404,7 @@ function setRoomHooks(hooks) {
 
 function expireSessions(now = Date.now()) {
   for (const [key, session] of sessions) {
-    if (now - session.receivedAt < 900_000) continue;
+    if (now - session.receivedAt < (isFreshAnchor(session) ? 1800_000 : 900_000)) continue;
     saveSession(session);
     sessions.delete(key);
   }

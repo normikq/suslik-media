@@ -2087,11 +2087,22 @@ QString PlayerModel::watchKey(int i) const {
 }
 
 bool PlayerModel::canMirrorWatch(const QString &key) const {
-    if (m_activeVariantKey.isEmpty() || m_activeVariantKey == key) return false;
-    if (!Library::isTmdbTid(m_req.tid)) return true;
+    if (!m_lib || m_activeVariantKey.isEmpty() || m_activeVariantKey == key) return false;
     const auto activeId = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();
     const auto *active = m_lib->item(activeId);
-    return active && active->m.tid == m_req.tid;
+    if (!active) return false;
+    if (Library::isTmdbTid(m_req.tid)) return active->m.tid == m_req.tid;
+    if (!m_req.tid.isEmpty() && !active->m.tid.isEmpty() && m_req.tid == active->m.tid) return true;
+    const auto *activeAi = active->m.acceptedAi();
+    const QString activeCid = activeAi ? activeAi->canonicalId.value_or(QString()) : QString();
+    if (!m_canonicalId.isEmpty() && !activeCid.isEmpty() && m_canonicalId == activeCid) return true;
+    const auto keyMagId = key.section(QLatin1Char('|'), 0, 0).toLongLong();
+    if (keyMagId > 0) {
+        for (const auto &ver : m_lib->versionsOf(keyMagId)) {
+            if (ver.m.id == activeId) return true;
+        }
+    }
+    return false;
 }
 
 void PlayerModel::syncWatchAnchor(qint64 t) {

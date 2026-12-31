@@ -757,3 +757,31 @@ test("9. ограничение watchedSec vs wallDeltaSec и новые про�
   assert.equal(durReport.durMismatches.length, 1);
   assert.deepEqual(durReport.durMismatches[0].durRange, [1401, 1492]);
 });
+
+test("10. audit-stats.js не даёт ложные mirrorCandidates для разных канонических tid", async () => {
+  const t0 = Date.UTC(2048, 0, 15, 12, 0, 0);
+  const diffCanonicalFile = path.join(config.STATS_DIR, "audit-diff-canonical.jsonl");
+  fs.writeFileSync(diffCanonicalFile, [
+    makeWatch("u_1001", "tmdb:movie:6010", t0, 600, {
+      fileKey: "6010|Movie.One.1080p.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    }),
+    makeWatch("u_1001", "tmdb:movie:6011", t0 + 1000, 600, {
+      fileKey: "6011|Movie.Two.1080p.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    })
+  ].map(e => JSON.stringify(e)).join("\n") + "\n");
+  const diffReport = await auditFile(diffCanonicalFile);
+  assert.equal(diffReport.mirrorCandidates.length, 0);
+  assert.equal(diffReport.hasAnomalies, false);
+
+  const magnetFile = path.join(config.STATS_DIR, "audit-magnet-mirror.jsonl");
+  fs.writeFileSync(magnetFile, [
+    makeWatch("u_1002", "magnet:6020", t0, 600, {
+      fileKey: "6020|Release.1080p.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    }),
+    makeWatch("u_1002", "magnet:6021", t0 + 1000, 600, {
+      fileKey: "6021|Release.2160p.mkv", maxPosSec: 602, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+    })
+  ].map(e => JSON.stringify(e)).join("\n") + "\n");
+  const magnetReport = await auditFile(magnetFile);
+  assert.equal(magnetReport.mirrorCandidates.length, 1);
+});

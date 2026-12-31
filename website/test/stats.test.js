@@ -1659,3 +1659,127 @@ test("название серии с годом одинаково распоз�
   assert.equal(sync.lookup(uid, { key: source, cid }).progress.pos, 0);
   assert.equal(sync.lookup(uid, { key: other, cid }).progress.pos, 400_000);
 });
+
+test("просмотр на скорости 2× сохраняет единый totalWatchedSec в recap.aggregate", () => {
+  const tid = "tmdb:movie:97001";
+  const start = Date.UTC(2026, 4, 10, 12, 0, 0);
+  const fast = watch(tid, start, 3600, {
+    endTs: start + 1_800_000,
+    fileKey: "97001|Fast2x.mkv",
+    dev: "desktop-qt",
+    tz: "UTC"
+  });
+  const agg = recap.aggregate([fast], U, 2026, "UTC");
+  assert.equal(agg.totalWatchedSec, 3600);
+  assert.equal(agg.titles[0].watchedSec, 3600);
+  assert.equal(agg.devices[0].watchedSec, 3600);
+  assert.equal(agg.hours[12], 3600);
+  assert.equal(agg.months[4], 3600);
+});
+
+test("перекрытие Sparse + Dense разных тайтлов не размазывает плотный просмотр", () => {
+  const start = Date.UTC(2026, 5, 1, 10, 0, 0);
+  const sparse = watch("tmdb:movie:97002", start, 30, {
+    endTs: start + 3_600_000,
+    fileKey: "97002|Sparse.mkv",
+    dev: "android",
+    tz: "UTC"
+  });
+  const dense = watch("tmdb:movie:97003", start, 600, {
+    endTs: start + 600_000,
+    fileKey: "97003|Dense.mkv",
+    dev: "desktop-qt",
+    tz: "UTC"
+  });
+  const sameHour = recap.aggregate([sparse, dense], U, 2026, "UTC");
+  assert.equal(sameHour.totalWatchedSec, 625);
+  assert.equal(sameHour.hours[10], 625);
+  assert.equal(sameHour.hours[11], 0);
+  assert.equal(sameHour.months[5], 625);
+
+  const crossStart = Date.UTC(2026, 5, 2, 10, 50, 0);
+  const sparseCross = watch("tmdb:movie:97002", crossStart, 30, {
+    endTs: crossStart + 3_600_000,
+    fileKey: "97002|Sparse.mkv",
+    dev: "android",
+    tz: "UTC"
+  });
+  const denseCross = watch("tmdb:movie:97003", crossStart, 600, {
+    endTs: crossStart + 600_000,
+    fileKey: "97003|Dense.mkv",
+    dev: "desktop-qt",
+    tz: "UTC"
+  });
+  const crossHour = recap.aggregate([sparseCross, denseCross], U, 2026, "UTC");
+  assert.equal(crossHour.totalWatchedSec, 625);
+  assert.equal(crossHour.hours[10], 600);
+  assert.equal(crossHour.hours[11], 25);
+  assert.equal(crossHour.months[5], 625);
+});
+
+test("границы года и 15→16 декабря пропорционально обрезают watch-события", () => {
+  const nyStart = Date.UTC(2025, 11, 31, 23, 50, 0);
+  const nyEnd = Date.UTC(2026, 0, 1, 1, 0, 0);
+  const nyWatch = watch("tmdb:movie:97004", nyStart, 4200, {
+    endTs: nyEnd,
+    fileKey: "97004|NewYear.mkv",
+    dev: "desktop-qt",
+    tz: "UTC"
+  });
+  const r2025 = recap.aggregate([nyWatch], U, 2025, "UTC");
+  const r2026 = recap.aggregate([nyWatch], U, 2026, "UTC");
+  assert.equal(r2025.totalWatchedSec, 0); // 31 декабря вне окна Recap 2025 (1 янв – 15 дек)
+  assert.equal(r2026.totalWatchedSec, 3600);
+  assert.equal(r2026.months[0], 3600);
+  assert.equal(r2026.titles[0].watchedSec, 3600);
+
+  const winStart = Date.UTC(2026, 11, 15, 23, 30, 0);
+  const winEnd = Date.UTC(2026, 11, 16, 0, 30, 0);
+  const winWatch = watch("tmdb:movie:97005", winStart, 3600, {
+    endTs: winEnd,
+    fileKey: "97005|Cutoff.mkv",
+    dev: "desktop-qt",
+    tz: "UTC"
+  });
+  const rCutoff = recap.aggregate([winWatch], U, 2026, "UTC");
+  const monthSum = rCutoff.months.reduce((a, b) => a + b, 0);
+  assert.equal(rCutoff.totalWatchedSec, 1800);
+  assert.equal(monthSum, rCutoff.totalWatchedSec);
+  assert.equal(rCutoff.titles[0].watchedSec, 1800);
+  assert.equal(rCutoff.devices[0].watchedSec, 1800);
+  assert.equal(rCutoff.hours[23], 1800);
+});
+
+test("ratingsSummary не включает оценку от 20 декабря в Recap того же года", async () => {
+  const ratings = require("../src/services/ratings");
+  const uid = "u_97006";
+  const year = 2026;
+  ratings.set(uid, "tmdb:movie:97006", 9, Date.UTC(year, 5, 10, 12));
+  ratings.set(uid, "tmdb:movie:97007", 3, Date.UTC(year, 11, 20, 12));
+  const result = await recap.getRecap(uid, year, "UTC");
+  assert.deepEqual(result.ratingsSummary, { count: 1, average: 9 });
+});
+
+test("watchAnchor переживает задержку 16 мин до первого watch-тика, обычная сессия закрывается через 15 мин", () => {
+  stats.flushStatsSync();
+  const year = 2053;
+  const t0 = Date.UTC(year, 2, 1, 12, 0, 0);
+  const uid = "u_97008";
+  const anchorKey = "97008|DelayedAnchor.mkv";
+  const regularKey = "97009|RegularSession.mkv";
+  sync.apply(uid, { watchAnchors: [{ key: anchorKey, pos: 0, len: 3_600_000, at: t0 }] }, t0);
+  sync.apply(uid, { watch: [{ key: regularKey, pos: 0, len: 3_600_000, at: t0 }] }, t0);
+  sync.apply(uid, { watch: [{ key: regularKey, pos: 60_000, len: 3_600_000, at: t0 + 60_000 }] }, t0 + 60_000);
+  assert.equal(stats.health().activeWatchSessions, 2);
+
+  // Через 16 мин обычная сессия (простой >= 15 мин) закрывается, а чистый anchor ещё ждёт (до 30 мин).
+  stats.expireSessions(t0 + 960_000);
+  assert.equal(stats.health().activeWatchSessions, 1);
+
+  sync.apply(uid, { watch: [{ key: anchorKey, pos: 960_000, len: 3_600_000, at: t0 + 960_000 }] }, t0 + 960_000);
+  stats.flushStatsSync();
+
+  const evs = events(year).filter(e => e.uid === uid);
+  assert.equal(evs.find(e => e.fileKey === anchorKey)?.watchedSec, 960);
+  assert.equal(evs.find(e => e.fileKey === regularKey)?.watchedSec, 60);
+});
