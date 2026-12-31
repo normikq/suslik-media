@@ -46,7 +46,7 @@ test("Activity keeps collection film details when a fallback query finds the pos
     return responses[requests.length - 1];
   });
 
-  assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&v=2&q=" + encodeURIComponent(q)));
+  assert.deepEqual(requests, part.queries.map(q => "api/poster?part=1&v=3&q=" + encodeURIComponent(q)));
   assert.deepEqual(result, {
     tid: "tmdb:movie:841", type: "movie", title: "Дюна (1984)", title_ru: "Дюна", original: "Dune",
     year: "1984", runtime: 137, poster: "/api/poster/img/w500/dune.jpg"
@@ -74,9 +74,9 @@ test("Activity tries the scoped file when accepted collection queries have no po
   });
   assert.equal(result, found);
   assert.deepEqual(requests, [
-    "api/poster?part=1&v=2&q=Thor%20(2011)",
-    "api/poster?part=1&v=2&q=" + encodeURIComponent("Тор (2011)"),
-    "api/poster?part=1&v=2&q=" + encodeURIComponent(file) + "&magnetId=42"
+    "api/poster?part=1&v=3&q=Thor%20(2011)",
+    "api/poster?part=1&v=3&q=" + encodeURIComponent("Тор (2011)"),
+    "api/poster?part=1&v=3&q=" + encodeURIComponent(file) + "&magnetId=42"
   ]);
 });
 

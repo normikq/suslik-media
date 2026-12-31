@@ -1,6 +1,6 @@
 "use strict";
 
-const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, withQueryYear } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, numberedBilingualFilm, withQueryYear } = require("./title-parser");
 const { titles, resolveTid } = require("./titles");
 const { cachedPoster, cachedCollectionPart } = require("./posters");
 
@@ -93,15 +93,16 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year, magnetI
 
 function resolvePart(path, ai, releaseName = null, magnetId = null) {
   const parsed = parseMediaName(path, { collectionPart: true });
-  const member = collectionMemberTitles(parsed.title) || parsed;
+  const bilingual = numberedBilingualFilm(path, parsed.year, releaseName);
+  const member = bilingual ? { ...bilingual, title: bilingual.ruTitle } : collectionMemberTitles(parsed.title) || parsed;
   const aiBase = collectionMemberTitles(ai?.base);
   const aiOriginal = collectionMemberTitles(ai?.original);
   const base = aiBase?.title || ai?.base;
   const originalTitle = aiOriginal?.enTitle || aiOriginal?.title || ai?.original;
   const partYear = ai?.year || parsed.year;
   const posterQueries = buildPosterQueries({
-    candidates: [originalTitle, base, aiBase?.enTitle, aiOriginal?.ruTitle],
-    parsedQueries: ai ? [] : collectionMemberQueries(parsed.queries),
+    candidates: [bilingual?.enTitle, bilingual?.ruTitle, originalTitle, base, aiBase?.enTitle, aiOriginal?.ruTitle],
+    parsedQueries: ai || bilingual ? [] : collectionMemberQueries(parsed.queries),
     year: partYear
   });
   const cached = cachedCollectionPart(path, parsed, posterQueries, {

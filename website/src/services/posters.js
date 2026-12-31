@@ -5,7 +5,7 @@ const path = require("path");
 const axios = require("axios");
 const config = require("../config");
 const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
-const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, numberedBilingualFilm, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -472,6 +472,8 @@ function collectionQueries(query, parsed = parseMediaName(query, { collectionPar
     ? parseMediaName(filePath, { collectionPart: true })
     : parsed;
   const year = effectiveParsed.year || parsed.year;
+  const bilingual = numberedBilingualFilm(filePath || query, year, releaseName);
+  if (bilingual) return [bilingual.enTitle, bilingual.ruTitle].map(name => withQueryYear(name, year));
   const preferEffective = effectiveParsed !== parsed && (
     (!/\p{L}/u.test(parsed.title) && /\p{L}/u.test(effectiveParsed.title))
     || (isBasename && parsed.partNumber === null && effectiveParsed.partNumber !== null)

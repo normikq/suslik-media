@@ -1184,6 +1184,57 @@ test("collection posters use individual titles from branded files and accepted A
   assert.deepEqual(sequel.posterQueries, ["Captain America: The Winter Soldier (2014)"]);
 });
 
+test("numbered bilingual collection files resolve single-word English titles before AI alternatives", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolvePart } = require("../src/services/title-resolver");
+  const library = require("../src/services/library");
+  const name = "Marvel Cinematic Universe Collection";
+  const films = [
+    { number: "04", title: "Тор", original: "Thor", year: 2011 },
+    { number: "12", title: "Человек-муравей", original: "Ant-Man", year: 2015 },
+    { number: "26", title: "Вечные", original: "Eternals", year: 2021 },
+    { number: "36", title: "Громовержцы", original: "Thunderbolts", year: 2025 }
+  ].map(film => {
+    const basename = `${film.number}.${film.title}.${film.original}.${film.year}.BDRip-HEVC.1080p.mkv`;
+    return { ...film, name: basename, path: `${name}/${basename}`, type: "file", size: 2_000_000_000 };
+  });
+  const id = 9410;
+  t.mock.method(library, "watchMagnet", magnetId => Number(magnetId) === id ? { id, name, files: films } : null);
+  t.mock.method(axios, "get", async (url, { params } = {}) => {
+    if (url.endsWith("/search/multi")) {
+      const film = films.find(item => params.query === item.original);
+      assert.ok(film, `Unexpected search: ${params.query}`);
+      return { data: { results: [{
+        id: 9400 + Number(film.number), media_type: "movie", title: film.title, original_title: film.original,
+        release_date: `${film.year}-01-01`, poster_path: `/scene-${film.number}.jpg`
+      }] } };
+    }
+    if (url.endsWith("/translations")) {
+      const film = films.find(item => url.endsWith(`/${9400 + Number(item.number)}/translations`));
+      return { data: { translations: [{ iso_639_1: "ru", data: { title: film.title } }] } };
+    }
+    return { data: {} };
+  });
+  for (const film of films) {
+    const expected = [`${film.original} (${film.year})`, `${film.title} (${film.year})`];
+    const parsedMeta = resolvePart(film.path, null, name, id);
+    assert.equal(parsedMeta.title, film.title);
+    assert.deepEqual(parsedMeta.posterQueries, expected);
+    const aiMeta = resolvePart(film.path, {
+      base: film.title, original: `${film.title} ${film.original}`, year: film.year
+    }, name, id);
+    assert.deepEqual(aiMeta.posterQueries.slice(0, 2), expected);
+
+    const byName = await searchPoster(film.name, { collectionPart: true, magnetId: id });
+    const byAi = await searchPoster(aiMeta.posterQueries[0], { collectionPart: true });
+    assert.equal(byName.poster, `/api/poster/img/w500/scene-${film.number}.jpg`);
+    assert.equal(byAi.poster, byName.poster);
+    assert.equal(resolvePart(film.path, null, name, id).source, "tmdb");
+  }
+  const outsideCollection = resolvePart("12.Человек-муравей.Ant-Man.2015.1080p.mkv", null);
+  assert.notEqual(outsideCollection.posterQueries[0], "Ant-Man (2015)");
+});
+
 test("parser resolves collection parts without AI (sequel numbers, franchise+year, franchise prefix, non-English in English)", async t => {
   const { searchPoster } = require("../src/services/posters");
   const { resolvePart } = require("../src/services/title-resolver");

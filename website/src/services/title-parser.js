@@ -194,6 +194,18 @@ function collectionMemberQueries(names) {
   });
 }
 
+function numberedBilingualFilm(path, year, releaseName) {
+  if (!year) return null;
+  const segments = splitPathSegments(String(path || "").normalize("NFKC"));
+  if (![releaseName, ...segments.slice(0, -1)].some(name => COLLECTION.test(name || ""))) return null;
+  // Numbered collection files can contain a Russian title followed by one
+  // English word, with dots marking every boundary and the year at the end.
+  const file = segments.at(-1)?.replace(VIDEO_EXT, "") || "";
+  const match = /^\d{2}[._](\p{Script=Cyrillic}[\p{Script=Cyrillic}\p{M}’'*-]*(?:[._]\p{Script=Cyrillic}[\p{Script=Cyrillic}\p{M}’'*-]*)*)[._]([A-Za-z][A-Za-z\d’'*-]*)[._]((?:19|20)\d{2})(?=[\s._[(\-]|$)/u.exec(file);
+  if (!match || Number(match[3]) !== year || ROMAN_NUMERAL.test(match[2])) return null;
+  return { ruTitle: cleanTitle(match[1]), enTitle: match[2] };
+}
+
 function parseMediaName(raw, { collectionPart = false, currentYear = new Date().getUTCFullYear() } = {}) {
   const input = String(raw || "").normalize("NFKC").replace(/([km])bit\/s\b/gi, "$1bps").trim();
   const segments = splitPathSegments(input);
@@ -474,4 +486,4 @@ function withQueryYear(title, year) {
   return year ? `${title} (${year})` : title;
 }
 
-module.exports = { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, stripMidPartNumber, withQueryYear, latinToCyrillic };
+module.exports = { parseMediaName, parseEdition, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, numberedBilingualFilm, stripMidPartNumber, withQueryYear, latinToCyrillic };

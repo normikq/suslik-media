@@ -625,7 +625,7 @@
     if (part.fileQuery) queries.push(part.fileQuery);
     for (var entry of queries) {
       try {
-        var data = await request('api/poster?part=1&v=2&q=' + encodeURIComponent(entry.query)
+        var data = await request('api/poster?part=1&v=3&q=' + encodeURIComponent(entry.query)
           + (entry.magnetId ? '&magnetId=' + entry.magnetId : ''));
         if (data.poster) {
           if (!match || !data.tid || data.tid !== match.tid) return data;
