@@ -15,10 +15,12 @@ const { posterQueryVariants } = require("../../poster-query");
 const POSTER_HIT_TTL_MS = 7 * 24 * 3600 * 1000;
 const POSTER_MISS_TTL_MS = 24 * 3600 * 1000;
 const AVATAR_TTL_MS = 24 * 3600 * 1000;
-const FILM_DETAILS_VERSION = 2;
+const FILM_DETAILS_VERSION = 3;
+const POSTER_MATCHER_VERSION = 2;
 const posterLookupCache = new Map(); // query -> { at, body, ref }
 const collectionResultCache = new Map(); // ordered queries -> { at, body, ref, matchedKey }
 const heroCache = new Map(); // query|season -> { at, body }
+const movieCollectionCache = new Map(); // tmdbMovieId -> { at, collectionId }
 const lookupTtl = entry => entry?.ref || entry?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
 const POSTER_SIZES = new Set(["w185", "w342", "w500", "w1280"]);
 const posterInflight = new Map();
@@ -185,6 +187,9 @@ async function addBannerExtras(body, match, rawQuery, hero = true) {
 const countryNames = new Intl.DisplayNames(["ru"], { type: "region", fallback: "none" });
 
 function applyFilmDetails(body, details, type) {
+  if (type === "movie" && Number(details?.id) > 0 && "belongs_to_collection" in (details || {})) {
+    rememberMovieCollection(details.id, details.belongs_to_collection?.id ?? null);
+  }
   const ov = typeof details?.overview === "string" ? details.overview.trim() : "";
   if (ov) body.overview = ov.slice(0, 600);
   // Карточка фильма в Discord Activity: жанры по-русски и длительность (у сериала — серии)
@@ -307,6 +312,7 @@ async function searchPoster(rawQuery, opts = {}) {
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, collection: isCollectionMatch = false, ...context } = posterIdentity(rawQuery, opts);
+  const collectionContextId = isCollectionMatch ? context.magnetId : null;
   const query = fileName || rawQuery;
   const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
   const linkReleaseNames = (tid, names) => {
@@ -371,7 +377,7 @@ async function searchPoster(rawQuery, opts = {}) {
     const queries = [...new Set([...expanded.map(name => withQueryYear(name, year)), rawQuery, ...fallbacks.map(name => withQueryYear(name, year))])];
     let unverified;
     for (const candidate of queries) {
-      base = await searchBase(candidate, known?.kind || expectedKind || type);
+      base = await searchBase(candidate, known?.kind || expectedKind || type, false, { collectionMagnetId: collectionContextId });
       if (base.ref && (hasKnownId ? matchesKnownId(base.ref) : canLink(base))) break;
       if (base.ref && !unverified) unverified = base;
     }
@@ -587,7 +593,7 @@ async function searchCollectionPart(query, { hero, magnetId }) {
   for (const name of queries) {
     let base;
     try {
-      base = await searchBase(name, "movie", true);
+      base = await searchBase(name, "movie", true, { collectionMagnetId: magnetId, excludePath: partContext?.filePath || null });
     } catch (error) {
       if (!(error.status >= 500)) throw error;
       // Recheck freshness and query priority after the upstream request fails.
@@ -669,7 +675,75 @@ function fetchPosterTranslations({ media_type, id }) {
   }).then(response => response.data).catch(() => null);
 }
 
-async function searchBase(rawQuery, type, part = false) {
+function rememberMovieCollection(movieId, collectionId) {
+  const id = Number(movieId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const cid = Number(collectionId);
+  movieCollectionCache.set(id, { at: Date.now(), collectionId: Number.isInteger(cid) && cid > 0 ? cid : null });
+  if (movieCollectionCache.size > 3000) movieCollectionCache.delete(movieCollectionCache.keys().next().value);
+}
+
+async function fetchMovieCollectionId(movieId) {
+  const id = Number(movieId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const hit = movieCollectionCache.get(id);
+  if (hit && Date.now() - hit.at < POSTER_HIT_TTL_MS) return hit.collectionId;
+  if (!config.TMDB_API_KEY) return null;
+  const data = await axios.get(`https://api.themoviedb.org/3/movie/${id}`, {
+    params: { api_key: config.TMDB_API_KEY }, timeout: 5000
+  }).then(r => r.data).catch(() => null);
+  if (!data || Number(data.id) !== id) return null;
+  const cid = Number(data.belongs_to_collection?.id) || null;
+  rememberMovieCollection(id, cid);
+  return cid;
+}
+
+async function preferredCollectionIdFor(magnetId, excludePath = null) {
+  if (!magnetId) return null;
+  const magnet = require("./library").watchMagnet(magnetId);
+  if (!magnet) return null;
+  const ai = require("./aititle").resultFor(magnet.id, { link: false });
+  const { collectionVideos } = require("./watch-titles");
+  const videos = collectionVideos(magnet, ai?.status === "accepted" ? ai : null);
+  if (videos.length < 2) return null;
+  const siblingIds = [];
+  const seen = new Set();
+  for (const file of videos) {
+    if (excludePath && file.path === excludePath) continue;
+    const queries = collectionQueries(file.path, undefined, { releaseName: magnet.name, filePath: file.path });
+    const cached = cachedCollectionQueries(queries);
+    const id = cached?.ref?.media_type === "movie" ? Number(cached.ref.id) : 0;
+    if (id > 0 && !seen.has(id)) {
+      seen.add(id);
+      siblingIds.push(id);
+    }
+    if (siblingIds.length >= 4) break;
+  }
+  if (!siblingIds.length) return null;
+  const cids = await Promise.all(siblingIds.map(fetchMovieCollectionId));
+  const counts = new Map();
+  for (const cid of cids) {
+    if (!cid) continue;
+    counts.set(cid, (counts.get(cid) || 0) + 1);
+  }
+  if (!counts.size) return null;
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length > 1 && ranked[0][1] === ranked[1][1]) return null;
+  return ranked[0][0];
+}
+
+function preferFeatureOverObscureDoc(items) {
+  if (items.length < 2) return items;
+  const isDoc = x => Array.isArray(x.genre_ids) && x.genre_ids.includes(99);
+  const top = items[0];
+  if (!isDoc(top)) return items;
+  const topVotes = tmdbStat(top, "vote_count");
+  const better = items.find(x => !isDoc(x) && tmdbStat(x, "vote_count") >= Math.max(50, topVotes * 10));
+  if (!better) return items;
+  return [better, ...items.filter(x => x !== better)];
+}
+
+async function searchBase(rawQuery, type, part = false, { collectionMagnetId = null, excludePath = null } = {}) {
   const query = typeof rawQuery === "string" ? rawQuery.trim().slice(0, 160) : "";
   if (!query) {
     const err = new Error("Не указано название.");
@@ -684,7 +758,8 @@ async function searchBase(rawQuery, type, part = false) {
 
   const ck = lookupKey(query, type, part);
   const hit = posterLookupCache.get(ck);
-  const freshHit = hit && Date.now() - hit.at < lookupTtl(hit);
+  const staleCollectionMatch = Boolean(collectionMagnetId && hit?.ref?.media_type === "movie" && hit.matcherVersion !== POSTER_MATCHER_VERSION);
+  const freshHit = hit && Date.now() - hit.at < lookupTtl(hit) && !staleCollectionMatch;
   if (freshHit && !hit.translationPending) {
     posterLookupCache.delete(ck);
     posterLookupCache.set(ck, hit);
@@ -739,26 +814,50 @@ async function searchBase(rawQuery, type, part = false) {
       }
       return false;
     };
-    const pick = (results, query, defaultType) => {
-      if (!part) return pickTmdb(results, { query, year, defaultType, needPoster: true });
+    const pickCandidates = (results, query, defaultType) => {
+      if (!part) {
+        const list = tmdbCandidates(results, { query, year, defaultType, needPoster: true });
+        return year ? list.filter(x => yearOfTmdb(x) === year).length >= 2 ? list.filter(x => yearOfTmdb(x) === year) : list : list;
+      }
       const name = normalize(query);
       const candidates = tmdbCandidates(results, { query, year, defaultType });
-      const pickTitle = group => group.find(match =>
-        [match.title, match.original_title].some(value => normalize(value) === name)
-      ) || group.find(match =>
-        [match.title, match.original_title].some(value => matchesCollectionTitle(normalize(value), name))
-      );
+      const filterTitle = group => {
+        const exact = group.filter(match => [match.title, match.original_title].some(value => normalize(value) === name));
+        if (exact.length) return exact;
+        return group.filter(match => [match.title, match.original_title].some(value => matchesCollectionTitle(normalize(value), name)));
+      };
       const direct = year
-        ? pickTitle(candidates.filter(match => yearOfTmdb(match) === year))
-          || pickTitle(candidates.filter(match => yearOfTmdb(match) !== year))
-        : pickTitle(candidates);
-      if (direct) return direct;
+        ? filterTitle(candidates.filter(match => yearOfTmdb(match) === year))
+        : filterTitle(candidates);
+      if (direct.length) return direct;
+      if (year) {
+        const near = filterTitle(candidates.filter(match => yearOfTmdb(match) !== year));
+        if (near.length) return near;
+      }
       if (year && /\p{Script=Latin}/u.test(query) && !/\p{Script=Cyrillic}/u.test(query)) {
-        return candidates.find(match => yearOfTmdb(match) === year
+        return candidates.filter(match => yearOfTmdb(match) === year
           && match.original_language && match.original_language !== "en"
           && match.original_title && !/\p{Script=Latin}/u.test(match.original_title));
       }
-      return undefined;
+      return [];
+    };
+    let preferredCidPromise = null;
+    const resolveAmbiguous = async list => {
+      if (list.length === 0) return null;
+      if (list.length === 1) return list[0];
+      const topYear = year ? yearOfTmdb(list[0]) : 0;
+      const sameTier = topYear ? list.filter(x => yearOfTmdb(x) === topYear) : list;
+      if (collectionMagnetId && sameTier.length >= 2) {
+        if (!preferredCidPromise) preferredCidPromise = preferredCollectionIdFor(collectionMagnetId, excludePath);
+        const preferredCid = await preferredCidPromise;
+        if (preferredCid) {
+          const probe = sameTier.slice(0, 4).filter(x => x.media_type === "movie");
+          const cids = await Promise.all(probe.map(x => fetchMovieCollectionId(x.id)));
+          const hitIdx = cids.findIndex(cid => cid === preferredCid);
+          if (hitIdx !== -1) return probe[hitIdx];
+        }
+      }
+      return preferFeatureOverObscureDoc(sameTier)[0] || list[0];
     };
     const language = part ? { language: "ru-RU" } : {};
 
@@ -772,7 +871,7 @@ async function searchBase(rawQuery, type, part = false) {
           });
           const results = response.data?.results;
           const eligible = type && Array.isArray(results) ? results.filter(item => item?.media_type === type) : results;
-          const match = pick(eligible, q);
+          const match = await resolveAmbiguous(pickCandidates(eligible, q));
           if (match) return match;
         } catch {
           failed++;
@@ -787,7 +886,7 @@ async function searchBase(rawQuery, type, part = false) {
             params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, ...language, ...(year ? { [yearParam]: year } : {}) },
             timeout: 5000
           });
-          const match = pick(response.data?.results, variants[0], endpoint);
+          const match = await resolveAmbiguous(pickCandidates(response.data?.results, variants[0], endpoint));
           if (match) return match;
         } catch {
           failed++;
@@ -843,7 +942,11 @@ async function searchBase(rawQuery, type, part = false) {
 
     const translationPending = Boolean(part && ref && trFailed);
     if (!fallbackFailed && (!trFailed || translationPending)) {
-      const entry = { at: matchedAt, body, ref, ...(translationPending ? { translationPending } : {}) };
+      const entry = {
+        at: matchedAt, body, ref,
+        ...(collectionMagnetId ? { matcherVersion: POSTER_MATCHER_VERSION } : {}),
+        ...(translationPending ? { translationPending } : {})
+      };
       savePosterLookup(posterLookupCache, ck, entry);
       if (part) reconcileCollectionCache(ck, entry);
     } else if (part && ref) {

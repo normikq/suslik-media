@@ -1465,3 +1465,98 @@ for (const { label, query, search, collectionPart, results, expected } of [
     assert.equal(match.poster, "/api/poster/img/w500/" + expected + ".jpg");
   });
 }
+
+test("collection homonym of the same year is disambiguated by sibling TMDB collection and documentary fallback", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const library = require("../src/services/library");
+  const id = 949921999;
+  const folder = "Форсаж Коллекция";
+  const part1 = "1 Форсаж 2001г. BDRip 1080p.mkv";
+  const part2 = "2 Двойной форсаж 2003г.BDRip 1080p.mkv";
+  const part3 = "3 Тройной форсаж Токийский Дрифт 2006г. BDRip 1080p.mkv";
+  const files = [part1, part2, part3].map(file => ({ name: file, path: folder + "/" + file, type: "file", size: 2_000_000_000 }));
+  treeCache.set(id, files);
+  t.mock.method(axios, "post", async () => ({ status: 200, data: { data: { magnets: [{ id, filename: folder, statusCode: 4 }] } } }));
+  const [magnet] = (await library.buildLibrary()).magnets;
+  t.mock.method(library, "watchMagnet", queryId => Number(queryId) === id ? magnet : null);
+
+  const documentary = {
+    id: 88001, media_type: "movie", title: "Форсаж", original_title: "Форсаж",
+    original_language: "ru", release_date: "2001-01-01", vote_count: 4, genre_ids: [99], poster_path: "/doc.jpg"
+  };
+  const feature = {
+    id: 9799, media_type: "movie", title: "Форсаж", original_title: "The Fast and the Furious",
+    original_language: "en", release_date: "2001-06-22", vote_count: 9500, genre_ids: [28, 80, 53], poster_path: "/fast1.jpg"
+  };
+  const sequel2 = {
+    id: 584, media_type: "movie", title: "Двойной форсаж", original_title: "2 Fast 2 Furious",
+    original_language: "en", release_date: "2003-06-06", vote_count: 7200, genre_ids: [28, 80, 53], poster_path: "/fast2.jpg"
+  };
+  const sequel3 = {
+    id: 9615, media_type: "movie", title: "Тройной форсаж: Токийский дрифт", original_title: "The Fast and the Furious: Tokyo Drift",
+    original_language: "en", release_date: "2006-06-03", vote_count: 6800, genre_ids: [28, 80, 53], poster_path: "/fast3.jpg"
+  };
+  const detailsById = {
+    88001: { id: 88001, title: "Форсаж", runtime: 51, genres: [{ id: 99, name: "документальный" }], belongs_to_collection: null, credits: { cast: [], crew: [] } },
+    9799: { id: 9799, title: "Форсаж", runtime: 106, genres: [{ id: 28, name: "боевик" }], belongs_to_collection: { id: 9485, name: "The Fast and the Furious Collection" }, credits: { cast: [], crew: [] } },
+    584: { id: 584, title: "Двойной форсаж", runtime: 107, genres: [{ id: 28, name: "боевик" }], belongs_to_collection: { id: 9485, name: "The Fast and the Furious Collection" }, credits: { cast: [], crew: [] } },
+    9615: { id: 9615, title: "Тройной форсаж: Токийский дрифт", runtime: 104, genres: [{ id: 28, name: "боевик" }], belongs_to_collection: { id: 9485, name: "The Fast and the Furious Collection" }, credits: { cast: [], crew: [] } }
+  };
+
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (params.query === "Форсаж") return { data: { results: [documentary, feature] } };
+      if (params.query === "Двойной форсаж") return { data: { results: [sequel2] } };
+      if (params.query === "Тройной форсаж Токийский Дрифт") return { data: { results: [sequel3] } };
+      return { data: { results: [] } };
+    }
+    const detail = /\/3\/movie\/(\d+)$/.exec(url);
+    if (detail) return { data: detailsById[detail[1]] || {} };
+    if (url.endsWith("/translations")) {
+      const m = /\/3\/movie\/(\d+)\/translations$/.exec(url);
+      const t = detailsById[m?.[1]]?.title || "";
+      return { data: { translations: t ? [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: t } }] : [] } };
+    }
+    return { data: {} };
+  });
+
+  // Resolve siblings first so they populate the collection consensus (TMDB collection 9485).
+  const p2 = await searchPoster(part2, { collectionPart: true, magnetId: id });
+  const p3 = await searchPoster(part3, { collectionPart: true, magnetId: id });
+  assert.equal(p2.poster, "/api/poster/img/w500/fast2.jpg");
+  assert.equal(p3.poster, "/api/poster/img/w500/fast3.jpg");
+
+  // Part 1 and the collection hero must pick the feature film over the same-year Russian documentary.
+  const p1 = await searchPoster(part1, { collectionPart: true, magnetId: id, hero: true });
+  assert.equal(p1.poster, "/api/poster/img/w500/fast1.jpg");
+  assert.equal(p1.tid, "tmdb:movie:9799");
+  assert.equal(p1.runtime, 106);
+
+  const mainCard = await searchPoster("Форсаж (2001)", { magnetId: id, hero: true });
+  assert.equal(mainCard.poster, "/api/poster/img/w500/fast1.jpg");
+  assert.equal(mainCard.tid, "tmdb:movie:9799");
+  assert.equal(mainCard.details_version, 3);
+});
+
+test("same-year obscure Russian documentary loses to high-vote feature film even without sibling collection", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const documentary = {
+    id: 77001, media_type: "movie", title: "Анонимный тест", original_title: "Анонимный тест",
+    original_language: "ru", release_date: "2005-01-01", vote_count: 3, genre_ids: [99], poster_path: "/doc-solo.jpg"
+  };
+  const feature = {
+    id: 77002, media_type: "movie", title: "Анонимный тест", original_title: "Anonymous Feature",
+    original_language: "en", release_date: "2005-06-01", vote_count: 4200, genre_ids: [28, 12], poster_path: "/feat-solo.jpg"
+  };
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url) && params.query === "Анонимный тест") {
+      return { data: { results: [documentary, feature] } };
+    }
+    if (url.endsWith("/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Анонимный тест" } }] } };
+    }
+    return { data: {} };
+  });
+  const res = await searchPoster("Анонимный тест (2005)");
+  assert.equal(res.poster, "/api/poster/img/w500/feat-solo.jpg");
+});

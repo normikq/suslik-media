@@ -69,10 +69,10 @@ private slots:
         movie.m.tid = QStringLiteral("tmdb:movie:42");
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("id:tmdb:movie:42|s0"),
             QString::number(QDateTime::currentMSecsSinceEpoch()) +
-            QStringLiteral(R"(|{"title":"Film","title_ru":"  ","original":" Film OV ","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","genres":["Drama"],"details_version":2}})"));
+            QStringLiteral(R"(|{"title":"Film","title_ru":"  ","original":" Film OV ","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","genres":["Drama"],"details_version":3}})"));
         FakeServer server;
         server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                          R"({"tid":"tmdb:movie:42","title":"Film","title_ru":"Film RU","original":"Film OV","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":2})";
+                          R"({"tid":"tmdb:movie:42","title":"Film","title_ru":"Film RU","original":"Film OV","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":3})";
         ApiClient api(server.base());
         CloudSync sync(api);
         {
@@ -167,7 +167,7 @@ private slots:
         const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("part|0|dune.1984.mkv"),
             stamp + QStringLiteral(R"({"poster":"/api/poster/img/w500/cached.jpg","title_ru":"Cached","original":"Dune",
-                "details":{"cast":"","country":"","directors":"","details_version":2}})"));
+                "details":{"cast":"","country":"","directors":"","details_version":3}})"));
 
         FakeServer server;
         server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
@@ -212,7 +212,7 @@ private slots:
         auto &heroes = Store::of(QStringLiteral("hero_cache"));
         for (int season = 0; season <= 2; ++season) {
             heroes.put(QStringLiteral("id:tmdb:tv:871|s%1").arg(season), stamp +
-                QStringLiteral(R"({"title":"Series","year":"%1","details":{"cast":"","country":"","directors":"","details_version":2}})")
+                QStringLiteral(R"({"title":"Series","year":"%1","details":{"cast":"","country":"","directors":"","details_version":3}})")
                     .arg(2020 + season));
         }
         const QString poster = QStringLiteral("/api/poster/img/w500/series.jpg");
@@ -267,7 +267,7 @@ private slots:
         const QString poster = QStringLiteral("/api/poster/img/w500/dune.jpg");
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("magnet:51|part|0|dune.mkv"),
             QString::number(QDateTime::currentMSecsSinceEpoch()) +
-                QStringLiteral(R"(|{"poster":"%1","year":"2021","details":{"cast":"","country":"","directors":"","details_version":2}})")
+                QStringLiteral(R"(|{"poster":"%1","year":"2021","details":{"cast":"","country":"","directors":"","details_version":3}})")
                     .arg(poster));
         FakeServer server;
         server.respond = [libraryJson](const FakeServer::Request &req) {

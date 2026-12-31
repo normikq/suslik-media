@@ -40,7 +40,7 @@ constexpr qint64 DAY = 86400000LL;
 constexpr qint64 POSTER_CAP = 100LL << 20;
 constexpr qint64 POSTER_UNUSED_DAYS = 30;
 constexpr qint64 HERO_TTL_DAYS = 14;
-constexpr int HERO_DETAILS_VERSION = 2;
+constexpr int HERO_DETAILS_VERSION = 3;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
