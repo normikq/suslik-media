@@ -20,7 +20,7 @@ const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require
 const vm = require("vm");
 const {
   parseCustomId, catalogKeys, catalogTiles, libraryRoomSig,
-  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow, fetchCollectionPart
+  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow, fetchCollectionPart, scheduleCollectionPartRetry, isFreshPosterEntry
 } = require("../public/activity/activity");
 const searchcore = require("../public/searchcore");
 const model = require("../public/activity/model");
@@ -2443,4 +2443,36 @@ test("Activity: опрос комнаты повторяет загрузку т
 
   assert.equal(activity.libraryCalls, 3);
   assert.equal(activity.appEl.querySelectorAll(".tile").length, 0);
+});
+
+
+test("provisional collection part schedules a render without a sibling response", () => {
+  const part = { provisional: true, loading: false, retryAt: 0 };
+  const renders = [];
+  const timers = [];
+  const schedule = (fn, delay) => timers.push({ fn, delay });
+  const render = () => renders.push(part.retryAt);
+  scheduleCollectionPartRetry(part, render, schedule, () => 100, 5000);
+  assert.equal(part.retryAt, 5100);
+  assert.equal(timers[0].delay, 5000);
+  timers[0].fn();
+  assert.deepEqual(renders, [5100]);
+
+  scheduleCollectionPartRetry(part, render, schedule, () => 6000, 5000);
+  part.retryAt = 0; // A confirmed sibling triggered an immediate retry first.
+  timers[1].fn();
+  assert.deepEqual(renders, [5100]);
+
+  scheduleCollectionPartRetry(part, render, schedule, () => 12000, 5000);
+  part.provisional = false;
+  timers[2].fn();
+  assert.deepEqual(renders, [5100]);
+});
+
+test("Activity reload rejects poster entries from older matcher versions", () => {
+  const entry = { at: 1000, p: "/api/poster/img/w500/old.jpg", m: {} };
+  assert.equal(isFreshPosterEntry(entry, 5000), false);
+  assert.equal(isFreshPosterEntry({ ...entry, v: 2 }, 5000), false);
+  assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, 5000), true);
+  assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, entry.at + 30 * 864e5), false);
 });

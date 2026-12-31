@@ -167,12 +167,21 @@ function legacyCollectionHistory(fileKey, tid) {
     || !/^\d{1,20}$/.test(fileKey.slice(0, split)) || !fileKey.slice(split + 1)) return null;
   const part = collectionPart(fileKey.slice(split + 1));
   if (!part.rawKey || tid === part.rawKey || !legacyCollectionPartIds(part).includes(tid)) return null;
-  return { tid: resolveTid(part.rawKey), title: part.title, year: part.year };
+  return { tid: resolveTid(collectionPartKey(fileKey.slice(0, split), part.rawKey)), title: part.title, year: part.year };
 }
 
-function identifyCollectionPart(path) {
+function scopedCollectionPartKey(magnetId, rawKey) {
+  return magnetId && rawKey ? rawTid("collection " + magnetId + " " + rawKey, true) : rawKey;
+}
+
+function collectionPartKey(magnetId, rawKey) {
+  const scoped = scopedCollectionPartKey(magnetId, rawKey);
+  return titles.aliases[scoped] ? scoped : rawKey;
+}
+
+function identifyCollectionPart(path, magnetId) {
   const { title, year, rawKey } = collectionPart(path);
-  return identify({ name: title, year, rawKey, kind: "movie" });
+  return identify({ name: title, year, rawKey: collectionPartKey(magnetId, rawKey), kind: "movie" });
 }
 
 function releaseKind(magnet, ai) {
@@ -207,7 +216,7 @@ function watchIdentity(fileKey, cid) {
   const episodeName = episode ? file.replace(/[ ._-]+(?:S[0-9]+E[0-9]+|[0-9]+x[0-9]+|E[0-9]+)[ ._-].*$/i, "") : file;
   const name = collection ? file : magnet?.name || episodeName;
   const tid = collection
-    ? identifyCollectionPart(path)
+    ? identifyCollectionPart(path, magnetId)
     : identify({ magnetId, cid: releaseCid, name, kind, skipRaw: Boolean(ai) });
   const finalKind = kindOf(resolveTid(tid)) || kind || "movie";
   const isMovie = collection || finalKind === "movie";
@@ -231,7 +240,7 @@ function identifyRoomFile(file) {
   const ai = result?.status === "accepted" ? result : null;
   if (collectionOf(magnet, ai)) {
     const filePath = split >= 0 ? key.slice(split + 1) : file.name || "";
-    return identifyCollectionPart(filePath);
+    return identifyCollectionPart(filePath, magnetId);
   }
   const releaseCid = releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id;
   const path = split >= 0 ? key.slice(split + 1) : "";
@@ -250,7 +259,8 @@ function roomFileTid(file) {
   const ai = result?.status === "accepted" ? result : null;
   if (collectionOf(magnet, ai)) {
     const separator = file.key?.indexOf("|") ?? -1;
-    return resolveTid(collectionPart(separator >= 0 ? file.key.slice(separator + 1) : file.name || "").rawKey);
+    const part = collectionPart(separator >= 0 ? file.key.slice(separator + 1) : file.name || "");
+    return resolveTid(collectionPartKey(magnetId, part.rawKey));
   }
   const supplied = "cid:" + (releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id || "");
   const cid = TID_RE.test(supplied) ? resolveTid(supplied) : null;
@@ -321,7 +331,7 @@ function posterIdentity(query, opts) {
     }
     return variants.filter(Boolean).flatMap(title => parseMediaName(title).queries.map(q => rawTid(q, true)));
   }).filter(Boolean));
-  return { fileName: part.keyName, filePath: file.path, releaseName: magnet.name, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie", titleKeys: partTitleKeys, collection: true };
+  return { fileName: part.keyName, filePath: file.path, releaseName: magnet.name, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie", titleKeys: partTitleKeys, collection: true, collectionMagnetId: magnet.id };
 }
 
 let locationCache;
@@ -353,7 +363,7 @@ async function libraryLocations() {
     add(magnet.tid || "magnet:" + magnet.id, location, paths, ai);
     if (collectionOf(magnet, ai)) {
       for (const { path } of videos) {
-        add(collectionPart(path).rawKey, { ...location, targetPath: path }, new Set([path]));
+        add(collectionPartKey(magnet.id, collectionPart(path).rawKey), { ...location, targetPath: path }, new Set([path]));
       }
     }
   }
@@ -366,7 +376,7 @@ async function libraryLocations() {
     // Older history entries can still carry the title key that discarded the year.
     const part = path && collectionPart(path);
     const datedPart = part && legacyCollectionPartIds(part).some(id => resolveTid(id) === resolved)
-      ? byTid.get(resolveTid(part.rawKey)) : null;
+      ? byTid.get(resolveTid(collectionPartKey(fileKey.slice(0, split), part.rawKey))) : null;
     const matches = datedPart || byTid.get(resolved) || (path === "" && exact ? [exact] : []);
     if (!matches.length) return { inLibrary: false, magnetId: null, targetPath: null };
     const previous = path ? roomFileEpisode(fileKey, null, resolved) : null;
@@ -386,4 +396,4 @@ async function libraryLocations() {
   return locate;
 }
 
-module.exports = { videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, legacyCollectionHistory, posterIdentity, libraryLocations, identifyRoomFile, roomFileTid, roomFileEpisode };
+module.exports = { scopedCollectionPartKey, videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, legacyCollectionHistory, posterIdentity, libraryLocations, identifyRoomFile, roomFileTid, roomFileEpisode };

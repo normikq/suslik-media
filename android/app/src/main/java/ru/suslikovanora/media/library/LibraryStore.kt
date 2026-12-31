@@ -306,7 +306,8 @@ class LibraryStore(context: Context) {
             if (meta.poster == null && meta.animation == null && title == null) continue
             val key = posterCacheKey(q, item.m)
             meta.poster?.takeIf { it.startsWith("/api/poster/img/") }?.let { url ->
-                if (!posterPaths.containsKey(key)) {
+                val refreshCollection = meta.kind == "collection" && posterPaths[key] != url
+                if (!posterPaths.containsKey(key) || refreshCollection) {
                     posterEdit.putString(key, "$now|$url"); writePosters = true
                     posterMemory[key] = url
                     if (notePoster(key, url, bump = false)) postersChanged = true
@@ -791,12 +792,16 @@ class LibraryStore(context: Context) {
             val j = posterGate.withPermit {
                 Api.get(posterLookupPath(query, magnet))
             }
-            if (j.has("animation")) recordAnimation(key, j)
-            recordTitle(key, j)
-            url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
-            posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${url.orEmpty()}").apply()
-            posterMemory[key] = url
-            url?.let { notePoster(key, it) }
+            if (!j.optBoolean("lookupUnavailable") && !j.optBoolean("provisional")) {
+                if (j.has("animation")) recordAnimation(key, j)
+                recordTitle(key, j)
+                url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
+                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${url.orEmpty()}").apply()
+                posterMemory[key] = url
+                url?.let { notePoster(key, it) }
+            } else {
+                url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -821,14 +826,18 @@ class LibraryStore(context: Context) {
     private val heroes = java.util.concurrent.ConcurrentHashMap<String, CachedHero>()
     private val heroRefreshAfter = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val heroCacheSchema = 1
+    private val minHeroDetailsVersion = 4
+    private val minPosterMatcherVersion = 3
 
     private fun parseHero(json: JSONObject): HeroInfo? {
         fun image(key: String) = (json.opt(key) as? String)?.takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it }
         fun text(key: String) = (json.opt(key) as? String)?.ifBlank { null }
         val details = ru.suslikovanora.media.core.PosterDetails.parse(json)
+        val hasCurrentServerVersion = json.optInt("details_version") >= minHeroDetailsVersion &&
+            (!json.has("matcher_version") || json.optInt("matcher_version") >= minPosterMatcherVersion)
         val info = HeroInfo(image("backdrop"), image("logo"), text("overview"), text("year") ?: (json.opt("year") as? Number)?.toString(),
             json.optDouble("rating", 0.0).takeIf { it.isFinite() && it > 0.0 }, text("title"), details,
-            json.optInt("_android_hero_schema") == heroCacheSchema,
+            json.optInt("_android_hero_schema") == heroCacheSchema && hasCurrentServerVersion,
             image("poster"), text("title_ru") ?: text("original"))
         return info.takeIf {
             it.backdrop != null || it.logo != null || it.overview != null || it.title != null || it.rating != null ||
@@ -899,12 +908,23 @@ class LibraryStore(context: Context) {
                         (if (collectionPart) "&part=1" else if (season > 0) "&season=$season" else "") +
                         magnet?.let { "&magnetId=${it.id}" }.orEmpty())
                 }
-                if (!collectionPart && json.has("animation")) recordAnimation(posterCacheKey(q, magnet), json)
-                json.put("_android_hero_schema", heroCacheSchema)
+                val provisional = json.optBoolean("lookupUnavailable") || json.optBoolean("provisional")
+                if (!collectionPart && !provisional && json.has("animation")) recordAnimation(posterCacheKey(q, magnet), json)
+                if (!collectionPart && !provisional && magnet != null) {
+                    json.optString("poster").takeIf { it.startsWith("/api/poster/img/") }?.let { posterUrl ->
+                        val pKey = posterCacheKey(q, magnet)
+                        posterPrefs.edit().putString(pKey, "${System.currentTimeMillis()}|$posterUrl").apply()
+                        synchronized(posterMemory) { posterMemory[pKey] = posterUrl }
+                        notePoster(pKey, posterUrl)
+                    }
+                }
                 val info = parseHero(json) ?: continue
-                val at = System.currentTimeMillis()
-                heroes[key] = CachedHero(at, info)
-                heroPrefs.edit().putString(key, "$at|$json").apply()
+                if (!provisional) {
+                    json.put("_android_hero_schema", heroCacheSchema)
+                    val at = System.currentTimeMillis()
+                    heroes[key] = CachedHero(at, info)
+                    heroPrefs.edit().putString(key, "$at|$json").apply()
+                }
                 return info
             } catch (e: CancellationException) {
                 heroRefreshAfter.remove(key)

@@ -40,7 +40,8 @@ constexpr qint64 DAY = 86400000LL;
 constexpr qint64 POSTER_CAP = 100LL << 20;
 constexpr qint64 POSTER_UNUSED_DAYS = 30;
 constexpr qint64 HERO_TTL_DAYS = 14;
-constexpr int HERO_DETAILS_VERSION = 3;
+constexpr int HERO_DETAILS_VERSION = 4;
+constexpr int POSTER_MATCHER_VERSION = 3;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
@@ -61,10 +62,15 @@ QString collectionHeroKey(const QString &query, int season, qint64 magnetId = 0)
     return magnetId > 0 ? S("magnet:%1|").arg(magnetId) + key : key;
 }
 
+QString heroQueryKey(const QStringList &queries) {
+    if (queries.size() == 1) return queries.first();
+    return S("queries:") + QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(queries)).toJson(QJsonDocument::Compact));
+}
+
 QString collectionHeroKey(const MFile &file, int season, qint64 magnetId) {
     const auto queries = collectionHeroQueries(file);
     return collectionHeroKey(file.meta.source == QLatin1String("ai")
-        ? file.path + QChar(0x1f) + queries.join(QChar(0x1f)) : queries.first(), season, magnetId);
+        ? heroQueryKey(QStringList{file.path} + queries) : queries.first(), season, magnetId);
 }
 
 bool isTransient(const ApiResult &r) {
@@ -1114,8 +1120,14 @@ void Library::recordAnimation(const QString &key, const QJsonObject &j) {
 
 Library::Poster Library::cachedPoster(const QString &stored) {
     const QString data = after(stored, QLatin1Char('|'));
-    if (!data.contains(QLatin1Char('|'))) return {data, std::nullopt};
-    return {before(data, QLatin1Char('|')), after(data, QLatin1Char('|'))};
+    if (!data.contains(QLatin1Char('|'))) return {data, std::nullopt, 0};
+    const QString path = before(data, QLatin1Char('|'));
+    const QString tail = after(data, QLatin1Char('|'));
+    if (!tail.contains(QLatin1Char('|'))) return {path, tail, 0};
+    const QString year = before(tail, QLatin1Char('|'));
+    const QString ver = after(tail, QLatin1Char('|'));
+    const int matcherVersion = ver.startsWith(QLatin1Char('v')) ? ver.mid(1).toInt() : 0;
+    return {path, year, matcherVersion};
 }
 
 void Library::recordPoster(const QString &key, Poster poster) {
@@ -1124,8 +1136,9 @@ void Library::recordPoster(const QString &key, Poster poster) {
         poster.path = previous.path;
         poster.year = previous.year.value_or(QString());
     }
+    const QString verSuffix = poster.matcherVersion > 0 ? S("|v") + QString::number(poster.matcherVersion) : QString();
     m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + poster.path
-                          + QLatin1Char('|') + poster.year.value_or(QString()));
+                          + QLatin1Char('|') + poster.year.value_or(QString()) + verSuffix);
     if (!poster.path.isEmpty()) m_posters.insert(key, poster);
     if (previous.path != poster.path || previous.year != poster.year || poster.path.isEmpty()) bump();
 }
@@ -1156,7 +1169,7 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId) {
     for (const QString &q : queries) {
         const QString key = posterCacheKey(q, magnetId);
         if (const auto it = m_posters.constFind(key); it != m_posters.cend()) {
-            if (!it->year && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
+            if ((!it->year || it->matcherVersion < POSTER_MATCHER_VERSION) && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
             return it->path;
         }
         const auto stored = m_posterIndex.get(key);
@@ -1166,7 +1179,7 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId) {
             if (now() - at < (poster.path.isEmpty() ? 3 : 30) * DAY) {
                 if (!poster.path.isEmpty()) {
                     m_posters.insert(key, poster);
-                    if (!poster.year && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
+                    if ((!poster.year || poster.matcherVersion < POSTER_MATCHER_VERSION) && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
                     return poster.path;
                 }
                 continue; // у этого запроса постера нет: следующий
@@ -1214,9 +1227,20 @@ void Library::lookupPoster(const QString &query, qint64 magnetId) {
         if (!r.ok()) { m_posterAsked.remove(key); return; }
         const QString p = r.json.value(S("poster")).toString();
         const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
+        const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
+        if (provisional) {
+            m_posterAsked.remove(key);
+            if (!path.isEmpty() && !m_posters.contains(key)) {
+                m_posters.insert(key, {path, r.json.value(S("year")).toVariant().toString(), 0});
+                bump();
+            }
+            return;
+        }
+        const int serverVer = r.json.value(S("matcher_version")).toInt();
+        const int matcherVersion = serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION;
         recordAnimation(key, r.json);
         recordTitle(key, r.json);
-        recordPoster(key, {path, r.json.value(S("year")).toVariant().toString()});
+        recordPoster(key, {path, r.json.value(S("year")).toVariant().toString(), matcherVersion});
     });
 }
 
@@ -1329,10 +1353,15 @@ void Library::classifyAnimation(bool cacheOnly) {
                 if (r.ok() && revision == m_posterRevision.value(magnetId)) {
                     ++m_quiet;
                     const QString p = r.json.value(S("poster")).toString();
-                    if (p.startsWith(QLatin1String("/api/poster/img/")))
-                        recordPoster(key, {p, r.json.value(S("year")).toVariant().toString()});
-                    recordAnimation(key, r.json);
-                    recordTitle(key, r.json);
+                    const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
+                    if (!provisional) {
+                        const int serverVer = r.json.value(S("matcher_version")).toInt();
+                        const int matcherVersion = serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION;
+                        if (p.startsWith(QLatin1String("/api/poster/img/")))
+                            recordPoster(key, {p, r.json.value(S("year")).toVariant().toString(), matcherVersion});
+                        recordAnimation(key, r.json);
+                        recordTitle(key, r.json);
+                    }
                     --m_quiet;
                 }
                 const bool done = m_classifyTodo.isEmpty() && m_classifyInflight == 0;
@@ -1398,7 +1427,7 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     const QString key = !tid.isEmpty() ? S("id:") + tid + S("|s") + QString::number(heroSeason)
         : collectionFile ? collectionHeroKey(*collectionFile, season, item.m.id)
         : QString::number(series) + S("|") + QString::number(season) + S("|")
-            + queries.join(QChar(0x1f)).toLower();
+            + heroQueryKey(queries).toLower();
     if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend()) return *hit;
     auto stored = m_heroIndex.get(key);
     const bool aiFilm = collectionFile && collectionFile->meta.source == QLatin1String("ai");
@@ -1422,13 +1451,13 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.details = j.value(S("details")).toObject().toVariantMap();
             if (!h.backdrop.isEmpty() || !h.logo.isEmpty() || !h.overview.isEmpty() || !h.title.isEmpty() || !h.poster.isEmpty()
                 || !h.russianTitle.isEmpty() || !h.originalTitle.isEmpty() || h.rating > 0) {
-                m_heroes.insert(key, h);
                 // Keep the existing artwork visible while upgrading an older cached record.
                 const auto details = j.value(S("details")).toObject();
                 const bool complete = j.contains(S("title_ru")) && j.contains(S("original"))
                     && details.value(S("details_version")).toInt() >= HERO_DETAILS_VERSION
                     && details.value(S("cast")).isString() && details.value(S("country")).isString()
                     && details.value(S("directors")).isString();
+                m_heroes.insert(key, h);
                 if ((legacyPart || !complete) && !m_heroAsked.contains(key)) {
                     m_heroAsked.insert(key);
                     requestHero(queries, heroSeason, series, key, 0, tid, collectionFile != nullptr, lookupMagnet);
@@ -1567,6 +1596,15 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
             tryNextQuery();
             return;
         }
+        const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
+        if (provisional) {
+            QTimer::singleShot(1000, this, [this, key] {
+                m_heroAsked.remove(key);
+                m_heroes.remove(key);
+                emit heroReady();
+            });
+            return;
+        }
         if (tid.isEmpty() && !collectionPart) recordAnimation(posterCacheKey(q, magnetId), r.json);
         auto img = [&](const char *k) {
             const QString v = r.json.value(S(k)).toString();
@@ -1590,6 +1628,10 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
             return;
         }
         if (tid.isEmpty() && !collectionPart && !h.russianTitle.isEmpty()) recordTitle(posterCacheKey(q, magnetId), r.json);
+        if (tid.isEmpty() && !collectionPart && magnetId > 0 && !q.isEmpty() && !h.poster.isEmpty()) {
+            const int serverVer = r.json.value(S("matcher_version")).toInt();
+            recordPoster(posterCacheKey(q, magnetId), {h.poster, h.year, serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION});
+        }
         m_heroes.insert(key, h);
         const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
                                 {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},

@@ -1535,7 +1535,7 @@ test("collection homonym of the same year is disambiguated by sibling TMDB colle
   const mainCard = await searchPoster("Форсаж (2001)", { magnetId: id, hero: true });
   assert.equal(mainCard.poster, "/api/poster/img/w500/fast1.jpg");
   assert.equal(mainCard.tid, "tmdb:movie:9799");
-  assert.equal(mainCard.details_version, 3);
+  assert.equal(mainCard.details_version, 4);
 });
 
 test("same-year obscure Russian documentary loses to high-vote feature film even without sibling collection", async t => {
@@ -1559,4 +1559,489 @@ test("same-year obscure Russian documentary loses to high-vote feature film even
   });
   const res = await searchPoster("Анонимный тест (2005)");
   assert.equal(res.poster, "/api/poster/img/w500/feat-solo.jpg");
+});
+
+test("homonym disambiguation works without genre_ids/vote_count in both cold-start and warm-sibling orders, keeping main card and magnetId separate", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolveTid } = require("../src/services/titles");
+  const library = require("../src/services/library");
+  const { execFileSync } = require("node:child_process");
+
+  const makeCollection = (id, folder) => {
+    const part1 = "1 Форсаж 2001г. BDRip 1080p.mkv";
+    const part2 = "2 Двойной форсаж 2003г.BDRip 1080p.mkv";
+    const part3 = "3 Тройной форсаж Токийский Дрифт 2006г. BDRip 1080p.mkv";
+    const files = [part1, part2, part3].map(file => ({ name: file, path: folder + "/" + file, type: "file", size: 2_000_000_000 }));
+    return { id, folder, part1, part2, part3, files, magnet: { id, name: folder, statusCode: 4, files } };
+  };
+
+  // Cold-start order: Part 1 BEFORE siblings, ZERO genre_ids and ZERO vote_count on candidates.
+  const cold = makeCollection(949922001, "Форсаж Коллекция");
+  const warm = makeCollection(949922002, "Форсаж Коллекция");
+  const byId = new Map([[cold.id, cold.magnet], [warm.id, warm.magnet]]);
+  t.mock.method(library, "watchMagnet", queryId => byId.get(Number(queryId)) || null);
+
+  const docNoMeta = {
+    id: 88001, media_type: "movie", title: "Форсаж", original_title: "Форсаж",
+    original_language: "ru", release_date: "2001-01-01", poster_path: "/tiXtmh7lPheqk0DHwAqLHNuc5b2.jpg"
+  };
+  const featNoMeta = {
+    id: 9799, media_type: "movie", title: "Форсаж", original_title: "The Fast and the Furious",
+    original_language: "en", release_date: "2001-06-22", poster_path: "/fast1-nometa.jpg"
+  };
+  const seq2NoMeta = {
+    id: 584, media_type: "movie", title: "Двойной форсаж", original_title: "2 Fast 2 Furious",
+    original_language: "en", release_date: "2003-06-06", poster_path: "/fast2-nometa.jpg"
+  };
+  const seq3NoMeta = {
+    id: 9615, media_type: "movie", title: "Тройной форсаж: Токийский дрифт", original_title: "The Fast and the Furious: Tokyo Drift",
+    original_language: "en", release_date: "2006-06-03", poster_path: "/fast3-nometa.jpg"
+  };
+  const detailsById = {
+    88001: { id: 88001, title: "Форсаж", runtime: 51, genres: [{ id: 99, name: "документальный" }], belongs_to_collection: null, credits: { cast: [], crew: [] } },
+    9799: { id: 9799, title: "Форсаж", runtime: 106, genres: [{ id: 28, name: "боевик" }], belongs_to_collection: { id: 9485, name: "F&F" }, credits: { cast: [], crew: [] } },
+    584: { id: 584, title: "Двойной форсаж", runtime: 107, genres: [{ id: 28, name: "боевик" }], belongs_to_collection: { id: 9485, name: "F&F" }, credits: { cast: [], crew: [] } },
+    9615: { id: 9615, title: "Тройной форсаж: Токийский дрифт", runtime: 104, genres: [{ id: 28, name: "боевик" }], belongs_to_collection: { id: 9485, name: "F&F" }, credits: { cast: [], crew: [] } }
+  };
+
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (params.query === "Форсаж") return { data: { results: [docNoMeta, featNoMeta] } };
+      if (params.query === "Двойной форсаж") return { data: { results: [seq2NoMeta] } };
+      if (params.query === "Тройной форсаж Токийский Дрифт") return { data: { results: [seq3NoMeta] } };
+      return { data: { results: [] } };
+    }
+    const detail = /\/3\/movie\/(\d+)$/.exec(url);
+    if (detail) return { data: detailsById[detail[1]] || {} };
+    if (url.endsWith("/translations")) {
+      const m = /\/3\/movie\/(\d+)\/translations$/.exec(url);
+      const title = detailsById[m?.[1]]?.title || "";
+      return { data: { translations: title ? [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title } }] : [] } };
+    }
+    return { data: {} };
+  });
+
+  // Order A: Part 1 requested BEFORE siblings -> reversible provisional (no documentary locked in).
+  const firstCold = await searchPoster(cold.part1, { collectionPart: true, magnetId: cold.id, hero: true });
+  assert.equal(firstCold.lookupUnavailable, true);
+  assert.equal(firstCold.provisional, true);
+  assert.equal(firstCold.poster, null);
+  assert.equal(firstCold.tid, null);
+
+  // Now resolve siblings 2 and 3.
+  const c2 = await searchPoster(cold.part2, { collectionPart: true, magnetId: cold.id });
+  const c3 = await searchPoster(cold.part3, { collectionPart: true, magnetId: cold.id });
+  assert.equal(c2.poster, "/api/poster/img/w500/fast2-nometa.jpg");
+  assert.equal(c3.poster, "/api/poster/img/w500/fast3-nometa.jpg");
+
+  // Re-request Part 1 immediately after siblings resolved -> must replace provisional with 9799!
+  const retried = await searchPoster(cold.part1, { collectionPart: true, magnetId: cold.id, hero: true });
+  assert.equal(retried.tid, "tmdb:movie:9799");
+  assert.equal(retried.poster, "/api/poster/img/w500/fast1-nometa.jpg");
+  assert.equal(retried.runtime, 106);
+  assert.equal(retried.provisional, undefined);
+  assert.equal(retried.lookupUnavailable, undefined);
+
+  // Main collection card must also use sibling context without binding magnet:<id> -> tid!
+  const coldMain = await searchPoster("Форсаж (2001)", { magnetId: cold.id, hero: true });
+  assert.equal(coldMain.tid, "tmdb:movie:9799");
+  assert.equal(coldMain.poster, "/api/poster/img/w500/fast1-nometa.jpg");
+  assert.equal(coldMain.runtime, 106);
+  assert.equal(coldMain.details_version, 4);
+  assert.equal(resolveTid("magnet:" + cold.id), "magnet:" + cold.id);
+
+  // Order B: Siblings BEFORE Part 1 and main card.
+  assert.equal((await searchPoster(warm.part2, { collectionPart: true, magnetId: warm.id })).poster, "/api/poster/img/w500/fast2-nometa.jpg");
+  assert.equal((await searchPoster(warm.part3, { collectionPart: true, magnetId: warm.id })).poster, "/api/poster/img/w500/fast3-nometa.jpg");
+  const warmP1 = await searchPoster(warm.part1, { collectionPart: true, magnetId: warm.id, hero: true });
+  const warmMain = await searchPoster("Форсаж (2001)", { magnetId: warm.id, hero: true });
+  assert.equal(warmP1.tid, "tmdb:movie:9799");
+  assert.equal(warmMain.tid, "tmdb:movie:9799");
+  assert.equal(resolveTid("magnet:" + warm.id), "magnet:" + warm.id);
+  // Sanity: child_process imported cleanly if needed below.
+  assert.equal(typeof execFileSync, "function");
+});
+
+test("two collections with identical query string stay isolated sequentially and in parallel", async t => {
+  const { searchPoster, cachedPoster, cachedCollectionPart } = require("../src/services/posters");
+  const library = require("../src/services/library");
+  const { parseMediaName } = require("../src/services/title-parser");
+
+  const makeCol = (id, folder, sequelFile) => {
+    const part1 = "01. Echo (2001).mkv";
+    const files = [part1, sequelFile].map(name => ({ name, path: folder + "/" + name, type: "file", size: 2_000_000_000 }));
+    return { id, folder, part1, sequelFile, magnet: { id, name: folder, statusCode: 4, files } };
+  };
+  const colA = makeCol(951001, "Alpha Collection", "02. Alpha Sequel (2003).mkv");
+  const colB = makeCol(951002, "Beta Collection", "02. Beta Sequel (2003).mkv");
+  const colC = makeCol(951003, "Alpha Parallel", "02. Alpha Sequel (2003).mkv");
+  const colD = makeCol(951004, "Beta Parallel", "02. Beta Sequel (2003).mkv");
+  const byId = new Map([colA, colB, colC, colD].map(c => [c.id, c.magnet]));
+  t.mock.method(library, "watchMagnet", id => byId.get(Number(id)) || null);
+
+  const echoA = { id: 6101, media_type: "movie", title: "Echo", original_title: "Echo", release_date: "2001-01-01", poster_path: "/echoA.jpg" };
+  const echoB = { id: 6102, media_type: "movie", title: "Echo", original_title: "Echo", release_date: "2001-06-01", poster_path: "/echoB.jpg" };
+  const seqA = { id: 6111, media_type: "movie", title: "Alpha Sequel", original_title: "Alpha Sequel", release_date: "2003-01-01", poster_path: "/seqA.jpg" };
+  const seqB = { id: 6112, media_type: "movie", title: "Beta Sequel", original_title: "Beta Sequel", release_date: "2003-01-01", poster_path: "/seqB.jpg" };
+  const details = {
+    6101: { id: 6101, title: "Echo", runtime: 95, belongs_to_collection: { id: 7001 } },
+    6102: { id: 6102, title: "Echo", runtime: 120, belongs_to_collection: { id: 7002 } },
+    6111: { id: 6111, title: "Alpha Sequel", runtime: 100, belongs_to_collection: { id: 7001 } },
+    6112: { id: 6112, title: "Beta Sequel", runtime: 105, belongs_to_collection: { id: 7002 } }
+  };
+
+  let barrierCount = 0;
+  let releaseBarrier;
+  const barrier = new Promise(resolve => { releaseBarrier = resolve; });
+  let useBarrier = false;
+
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (params.query === "Echo") {
+        if (useBarrier) {
+          if (++barrierCount >= 2) releaseBarrier();
+          await barrier;
+        }
+        return { data: { results: [echoA, echoB] } };
+      }
+      if (params.query === "Alpha Sequel") return { data: { results: [seqA] } };
+      if (params.query === "Beta Sequel") return { data: { results: [seqB] } };
+      return { data: { results: [] } };
+    }
+    const detail = /\/3\/movie\/(\d+)$/.exec(url);
+    if (detail) return { data: details[detail[1]] || {} };
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    return { data: {} };
+  });
+
+  // Resolve siblings for all four collections first.
+  for (const c of [colA, colB, colC, colD]) {
+    await searchPoster(c.sequelFile, { collectionPart: true, magnetId: c.id });
+  }
+
+  // Sequential A -> B (both part and main card).
+  const resA = await searchPoster(colA.part1, { collectionPart: true, magnetId: colA.id, hero: true });
+  const resB = await searchPoster(colB.part1, { collectionPart: true, magnetId: colB.id, hero: true });
+  assert.equal(resA.tid, "tmdb:movie:6101");
+  assert.equal(resB.tid, "tmdb:movie:6102");
+
+  // Repeat through the warm lookup cache before checking the persisted title aliases.
+  for (const collection of [colA, colB]) {
+    await searchPoster(collection.part1, { collectionPart: true, magnetId: collection.id, hero: true });
+  }
+  const { roomFileTid, watchIdentity, identifyRoomFile } = require("../src/services/watch-titles");
+  const { resolveTid } = require("../src/services/titles");
+  for (const [collection, expected] of [[colA, resA.tid], [colB, resB.tid]]) {
+    const key = collection.id + "|" + collection.folder + "/" + collection.part1;
+    const roomFile = { key, ad_id: collection.id };
+    assert.equal(roomFileTid(roomFile), expected);
+    assert.equal(resolveTid(identifyRoomFile(roomFile)), expected);
+    assert.equal(resolveTid(watchIdentity(key).tid), expected);
+  }
+  assert.equal(resolveTid(rawTid("Echo (2001)", true)), rawTid("Echo (2001)", true));
+
+  // Reverse order B -> A main card.
+  const mainB = await searchPoster("Echo (2001)", { magnetId: colB.id, hero: true });
+  const mainA = await searchPoster("Echo (2001)", { magnetId: colA.id, hero: true });
+  assert.equal(mainB.tid, "tmdb:movie:6102");
+  assert.equal(mainA.tid, "tmdb:movie:6101");
+
+  // Scoped cache readers stay isolated too.
+  assert.equal(cachedPoster("Echo (2001)", "movie", { collectionMagnetId: colA.id }).poster, "/api/poster/img/w500/echoA.jpg");
+  assert.equal(cachedPoster("Echo (2001)", "movie", { collectionMagnetId: colB.id }).poster, "/api/poster/img/w500/echoB.jpg");
+  const parsed = parseMediaName(colA.part1, { collectionPart: true });
+  assert.equal(cachedCollectionPart(colA.part1, parsed, [], { collectionMagnetId: colA.id }).poster, "/api/poster/img/w500/echoA.jpg");
+  assert.equal(cachedCollectionPart(colB.part1, parsed, [], { collectionMagnetId: colB.id }).poster, "/api/poster/img/w500/echoB.jpg");
+
+  // Parallel overlapping requests must not coalesce across collections.
+  useBarrier = true;
+  const [resC, resD] = await Promise.all([
+    searchPoster(colC.part1, { collectionPart: true, magnetId: colC.id, hero: true }),
+    searchPoster(colD.part1, { collectionPart: true, magnetId: colD.id, hero: true })
+  ]);
+  assert.equal(resC.tid, "tmdb:movie:6101");
+  assert.equal(resD.tid, "tmdb:movie:6102");
+});
+
+test("fresh process ignores stale doc entries seeded in lookup, collection, and hero disk caches across restart and outage", async () => {
+  const { execFile } = require("node:child_process");
+  const { promisify } = require("node:util");
+  const execFileAsync = promisify(execFile);
+  const os = require("node:os");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const websiteDir = path.resolve(__dirname, "..");
+
+  const staleDocBody = {
+    poster: "/api/poster/img/w500/tiXtmh7lPheqk0DHwAqLHNuc5b2.jpg",
+    title: "Форсаж",
+    title_ru: "Форсаж",
+    original: "Форсаж",
+    year: "2001",
+    type: "movie"
+  };
+  const staleDocRef = { id: 88001, media_type: "movie", original_language: "ru", animation: false };
+  const now = Date.now();
+  const partKey = "part\0форсаж (2001)";
+  const colResultKey = JSON.stringify([partKey]);
+  const mainKey = "movie\0форсаж (2001)";
+
+  const cases = [
+    { name: "posterLookupCache-legacy", cache: { lookup: [[partKey, { at: now, body: staleDocBody, ref: staleDocRef }], [mainKey, { at: now, body: staleDocBody, ref: staleDocRef }]], collection: [], hero: [] } },
+    { name: "posterLookupCache-v2", cache: { lookup: [[partKey, { at: now, matcherVersion: 2, body: staleDocBody, ref: staleDocRef }], [mainKey, { at: now, matcherVersion: 2, body: staleDocBody, ref: staleDocRef }]], collection: [], hero: [] } },
+    { name: "collectionResultCache-legacy", cache: { lookup: [], collection: [[colResultKey, { at: now, body: staleDocBody, ref: staleDocRef, matchedKey: partKey }]], hero: [] } },
+    { name: "heroCache-v3", cache: { lookup: [], collection: [], hero: [[partKey + "\0tmdb:movie:88001", { at: now, body: { ...staleDocBody, runtime: 51, cast: "", directors: "Наталия Гугуева", country: "Россия", details_version: 3 } }]] } }
+  ];
+
+  const worker = String.raw`
+    const assert = require("node:assert/strict");
+    const axios = require("axios");
+    const posters = require("./src/services/posters");
+    const { resolveRelease, resolvePart } = require("./src/services/title-resolver");
+    const library = require("./src/services/library");
+    const id = 949921844;
+    const folder = "Форсаж Коллекция";
+    const part1 = "1 Форсаж 2001г. BDRip 1080p.mkv";
+    const part2 = "2 Двойной форсаж 2003г.BDRip 1080p.mkv";
+    const files = [part1, part2].map(name => ({ name, path: folder + "/" + name, type: "file", size: 2e9 }));
+    library.watchMagnet = q => Number(q) === id ? { id, name: folder, statusCode: 4, files } : null;
+
+    (async () => {
+      const phase = process.env.PHASE;
+      if (phase === "first") {
+        // 1. /api/library metadata readers must NOT serve stale documentary.
+        assert.equal(resolvePart(files[0].path, null, folder, id).source, "parser");
+        assert.equal(resolveRelease({ name: folder, tid: "magnet:" + id, collection: true, kind: "movie", year: 2001, magnetId: id }).poster, undefined);
+        assert.equal(posters.cachedPoster("Форсаж (2001)", "movie", { collectionMagnetId: id }), null);
+
+        // 2. TMDB outage must NOT resurrect stale documentary.
+        axios.get = async () => { throw new Error("TMDB down"); };
+        await assert.rejects(posters.searchPoster(part1, { collectionPart: true, magnetId: id }));
+
+        // 3. Recovery resolves sibling then picks 9799 for part 1 and main card.
+        axios.get = async (url, { params }) => {
+          if (/\/search\/(?:multi|movie)$/.test(url)) {
+            if (params.query === "Форсаж") return { data: { results: [
+              { id: 88001, media_type: "movie", title: "Форсаж", original_title: "Форсаж", release_date: "2001-01-01", poster_path: "/tiXtmh7lPheqk0DHwAqLHNuc5b2.jpg" },
+              { id: 9799, media_type: "movie", title: "Форсаж", original_title: "The Fast and the Furious", release_date: "2001-06-22", poster_path: "/fast1.jpg" }
+            ] } };
+            if (params.query === "Двойной форсаж") return { data: { results: [
+              { id: 584, media_type: "movie", title: "Двойной форсаж", original_title: "2 Fast 2 Furious", release_date: "2003-06-06", poster_path: "/fast2.jpg" }
+            ] } };
+            return { data: { results: [] } };
+          }
+          if (url.endsWith("/movie/88001")) return { data: { id: 88001, runtime: 51, belongs_to_collection: null } };
+          if (url.endsWith("/movie/9799")) return { data: { id: 9799, runtime: 106, belongs_to_collection: { id: 9485 } } };
+          if (url.endsWith("/movie/584")) return { data: { id: 584, runtime: 107, belongs_to_collection: { id: 9485 } } };
+          if (url.endsWith("/translations")) return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Форсаж" } }] } };
+          return { data: {} };
+        };
+        await posters.searchPoster(part2, { collectionPart: true, magnetId: id });
+        const fixed = await posters.searchPoster(part1, { collectionPart: true, magnetId: id, hero: true });
+        assert.equal(fixed.tid, "tmdb:movie:9799");
+        assert.equal(fixed.runtime, 106);
+        const fixedMain = await posters.searchPoster("Форсаж (2001)", { magnetId: id, hero: true });
+        assert.equal(fixedMain.tid, "tmdb:movie:9799");
+        assert.equal(fixedMain.runtime, 106);
+        // Wait for the 5s debounced disk writer to persist the corrected cache.
+        await new Promise(resolve => setTimeout(resolve, 5200));
+      } else {
+        // After restart: stale doc must NOT come back even during outage; confirmed 9799 + runtime 106 survive restart.
+        assert.equal(posters.cachedPoster("Форсаж (2001)", "movie", { collectionMagnetId: id })?.poster, "/api/poster/img/w500/fast1.jpg");
+        axios.get = async () => { throw new Error("TMDB down"); };
+        const afterRestart = await posters.searchPoster(part1, { collectionPart: true, magnetId: id, hero: true });
+        assert.equal(afterRestart.tid, "tmdb:movie:9799");
+        assert.equal(afterRestart.poster, "/api/poster/img/w500/fast1.jpg");
+        assert.equal(afterRestart.runtime, 106);
+      }
+      process.exit(0);
+    })().catch(err => { console.error(err); process.exit(1); });
+  `;
+
+  await Promise.all(cases.map(async testCase => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "suslik-disk-" + testCase.name + "-"));
+    try {
+      fs.writeFileSync(path.join(dir, "poster-lookup-cache.json"), JSON.stringify(testCase.cache));
+      await execFileAsync(process.execPath, ["-e", worker], {
+        cwd: websiteDir,
+        env: { ...process.env, DATA_DIR: dir, TMDB_API_KEY: "test-tmdb-key", PHASE: "first" }
+      });
+      const saved = JSON.parse(fs.readFileSync(path.join(dir, "poster-lookup-cache.json"), "utf8"));
+      assert.equal(JSON.stringify(saved).includes("tiXtmh7lPheqk0DHwAqLHNuc5b2.jpg"), false, `${testCase.name}: stale doc must not remain in disk cache`);
+      assert.equal(JSON.stringify(saved).includes("/fast1.jpg"), true, `${testCase.name}: corrected match must be persisted`);
+      await execFileAsync(process.execPath, ["-e", worker], {
+        cwd: websiteDir,
+        env: { ...process.env, DATA_DIR: dir, TMDB_API_KEY: "test-tmdb-key", PHASE: "second" }
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+});
+
+test("negative cases: explicit documentary, missing genre/year, franchise tie, duplicate sibling, erroneous sibling, mixed collection, details outage, ambiguous neighbor, manual and AI bindings", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const library = require("../src/services/library");
+  const aititle = require("../src/services/aititle");
+  const titles = require("../src/services/titles");
+
+  const doc = (id, title = "DocTest", lang = "ru") => ({
+    id, media_type: "movie", title, original_title: title,
+    original_language: lang, release_date: "2001-01-01", vote_count: 3, genre_ids: [99], poster_path: `/doc-${id}.jpg`
+  });
+  const featNoGenre = (id, title = "DocTest") => ({
+    id, media_type: "movie", title, original_title: title,
+    original_language: "en", release_date: "2001-06-01", vote_count: 9000, poster_path: `/feat-${id}.jpg`
+  });
+  const featWithGenre = (id, title = "DocTest") => ({
+    id, media_type: "movie", title, original_title: title,
+    original_language: "en", release_date: "2001-06-01", vote_count: 9000, genre_ids: [28], poster_path: `/featg-${id}.jpg`
+  });
+
+  // 1. Intentional documentary query keeps documentary.
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) return { data: { results: [doc(101, "Реальная документалка"), featWithGenre(102, "Реальная документалка")] } };
+    return { data: {} };
+  });
+  assert.equal((await searchPoster("Реальная документалка документальный (2001)")).poster, "/api/poster/img/w500/doc-101.jpg");
+
+  // 2. Candidate without genre_ids does NOT replace Russian documentary via heuristic.
+  const m2 = t.mock.method(axios, "get", async url => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) return { data: { results: [doc(201, "БезЖанра"), featNoGenre(202, "БезЖанра")] } };
+    return { data: {} };
+  });
+  assert.equal((await searchPoster("БезЖанра (2001)")).poster, "/api/poster/img/w500/doc-201.jpg");
+  m2.mock.restore();
+
+  // 3. Query without year does NOT replace Russian documentary via heuristic.
+  const m3 = t.mock.method(axios, "get", async url => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) return { data: { results: [doc(301, "БезГода"), featWithGenre(302, "БезГода")] } };
+    return { data: {} };
+  });
+  assert.equal((await searchPoster("БезГода")).poster, "/api/poster/img/w500/doc-301.jpg");
+  m3.mock.restore();
+
+  // 4-9. Collection voting edge cases.
+  const makeCol = (id, files) => ({
+    id, name: `Edge ${id} Collection`, statusCode: 4,
+    files: files.map(name => ({ name, path: name, type: "file", size: 2_000_000_000 }))
+  });
+  const tieCol = makeCol(960101, ["01. EdgeFilm (2001).mkv", "02. SibA (2002).mkv", "03. SibB (2003).mkv"]);
+  const dupCol = makeCol(960102, ["01. EdgeFilm (2001).mkv", "02. SibA (2002) 1080p.mkv", "03. SibA (2002) 2160p.mkv", "04. SibB (2003).mkv"]);
+  const errCol = makeCol(960103, ["01. EdgeFilm (2001).mkv", "02. SibA1 (2002).mkv", "03. SibA2 (2003).mkv", "04. ErrSib (2004).mkv"]);
+  const mixedCol = makeCol(960104, ["01. EdgeFilm (2001).mkv", "02. Unrelated (2002).mkv"]);
+  const outageCol = makeCol(960105, ["01. EdgeFilm (2001).mkv", "02. SibOutage (2002).mkv"]);
+  const ambigCol = makeCol(960106, ["01. EdgeFilm (2001).mkv", "02. AmbigSib (2002).mkv"]);
+  const aiCol = makeCol(960107, ["01. EdgeFilm (2001).mkv", "02. SibA1 (2002).mkv"]);
+  const magnets = new Map([tieCol, dupCol, errCol, mixedCol, outageCol, ambigCol, aiCol].map(m => [m.id, m]));
+  t.mock.method(library, "watchMagnet", id => magnets.get(Number(id)) || null);
+  t.mock.method(aititle, "resultFor", id => Number(id) === aiCol.id
+    ? { status: "accepted", kind: "collection", films: [{ path: "01. EdgeFilm (2001).mkv", base: "EdgeFilm", original: "EdgeFilm", year: 2001 }] }
+    : null);
+
+  let detailsFail = false;
+  const edgeDetails = {
+    7101: { id: 7101, belongs_to_collection: { id: 8001 } },
+    7102: { id: 7102, belongs_to_collection: { id: 8002 } },
+    7201: { id: 7201, belongs_to_collection: { id: 8001 } },
+    7202: { id: 7202, belongs_to_collection: { id: 8001 } },
+    7203: { id: 7203, belongs_to_collection: { id: 8002 } },
+    7204: { id: 7204, belongs_to_collection: { id: 9999 } },
+    7205: { id: 7205, belongs_to_collection: { id: 8001 } }
+  };
+  const mCol = t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      const q = params.query;
+      if (q === "EdgeFilm") return { data: { results: [
+        { id: 7101, media_type: "movie", title: "EdgeFilm", original_title: "EdgeFilm", release_date: "2001-01-01", poster_path: "/e1.jpg" },
+        { id: 7102, media_type: "movie", title: "EdgeFilm", original_title: "EdgeFilm", release_date: "2001-05-01", poster_path: "/e2.jpg" }
+      ] } };
+      if (q === "SibA" || q === "SibA1") return { data: { results: [{ id: 7201, media_type: "movie", title: q, original_title: q, release_date: "2002-01-01", poster_path: "/a1.jpg" }] } };
+      if (q === "SibOutage") return { data: { results: [{ id: 7205, media_type: "movie", title: q, original_title: q, release_date: "2002-01-01", poster_path: "/o1.jpg" }] } };
+      if (q === "SibA2") return { data: { results: [{ id: 7202, media_type: "movie", title: q, original_title: q, release_date: "2003-01-01", poster_path: "/a2.jpg" }] } };
+      if (q === "SibB") return { data: { results: [{ id: 7203, media_type: "movie", title: q, original_title: q, release_date: "2003-01-01", poster_path: "/b1.jpg" }] } };
+      if (q === "ErrSib" || q === "Unrelated") return { data: { results: [{ id: 7204, media_type: "movie", title: q, original_title: q, release_date: "2002-01-01", poster_path: "/u1.jpg" }] } };
+      if (q === "AmbigSib") return { data: { results: [
+        { id: 7201, media_type: "movie", title: "AmbigSib", original_title: "AmbigSib", release_date: "2002-01-01", poster_path: "/a1.jpg" },
+        { id: 7203, media_type: "movie", title: "AmbigSib", original_title: "AmbigSib", release_date: "2002-05-01", poster_path: "/b1.jpg" }
+      ] } };
+      return { data: { results: [] } };
+    }
+    const detail = /\/3\/movie\/(\d+)$/.exec(url);
+    if (detail) {
+      if (detailsFail) throw new Error("TMDB details down");
+      return { data: edgeDetails[detail[1]] || {} };
+    }
+    return { data: {} };
+  });
+
+  // 4. Tie between franchises (8001 vs 8002) -> provisional, no forced pick.
+  await searchPoster("02. SibA (2002).mkv", { collectionPart: true, magnetId: tieCol.id });
+  await searchPoster("03. SibB (2003).mkv", { collectionPart: true, magnetId: tieCol.id });
+  const tieRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: tieCol.id });
+  assert.equal(tieRes.provisional, true);
+  assert.equal(tieRes.poster, null);
+
+  // 5. Duplicate of the same TMDB movie counts as 1 vote -> still a tie with SibB!
+  await searchPoster("02. SibA (2002) 1080p.mkv", { collectionPart: true, magnetId: dupCol.id });
+  await searchPoster("03. SibA (2002) 2160p.mkv", { collectionPart: true, magnetId: dupCol.id });
+  await searchPoster("04. SibB (2003).mkv", { collectionPart: true, magnetId: dupCol.id });
+  const dupRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: dupCol.id });
+  assert.equal(dupRes.provisional, true);
+  assert.equal(dupRes.poster, null);
+
+  // 6. One erroneous sibling (9999) among two confident siblings (8001) -> 8001 wins!
+  await searchPoster("02. SibA1 (2002).mkv", { collectionPart: true, magnetId: errCol.id });
+  await searchPoster("03. SibA2 (2003).mkv", { collectionPart: true, magnetId: errCol.id });
+  await searchPoster("04. ErrSib (2004).mkv", { collectionPart: true, magnetId: errCol.id });
+  const errRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: errCol.id });
+  assert.equal(errRes.tid, "tmdb:movie:7101");
+  assert.equal(errRes.provisional, undefined);
+
+  // 7. Mixed collection (sibling in 9999 matches neither candidate) -> provisional, no wrong pick.
+  await searchPoster("02. Unrelated (2002).mkv", { collectionPart: true, magnetId: mixedCol.id });
+  const mixedRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: mixedCol.id });
+  assert.equal(mixedRes.provisional, true);
+  assert.equal(mixedRes.poster, null);
+
+  // 8. TMDB details unavailable -> provisional, recovers when TMDB details return.
+  detailsFail = true;
+  await searchPoster("02. SibOutage (2002).mkv", { collectionPart: true, magnetId: outageCol.id });
+  const downRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: outageCol.id });
+  assert.equal(downRes.provisional, true);
+  assert.equal(downRes.poster, null);
+  detailsFail = false;
+  const recoveredRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: outageCol.id });
+  assert.equal(recoveredRes.tid, "tmdb:movie:7101");
+
+  // 9. Ambiguous single neighbor casts 0 votes -> target remains provisional.
+  const ambigSib = await searchPoster("02. AmbigSib (2002).mkv", { collectionPart: true, magnetId: ambigCol.id });
+  assert.equal(ambigSib.provisional, true);
+  const ambigTarget = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: ambigCol.id });
+  assert.equal(ambigTarget.provisional, true);
+
+  // 10. Accepted AI film binding on a collection part disables sibling override.
+  await searchPoster("02. SibA1 (2002).mkv", { collectionPart: true, magnetId: aiCol.id });
+  const aiRes = await searchPoster("01. EdgeFilm (2001).mkv", { collectionPart: true, magnetId: aiCol.id });
+  assert.equal(aiRes.tid, "tmdb:movie:7101"); // not provisional via sibling override -> standalone match path
+  assert.equal(aiRes.provisional, undefined);
+  mCol.mock.restore();
+
+  // 11. Manual/confirmed binding on a standalone release is preserved over search results.
+  const manualId = 960199;
+  magnets.set(manualId, {
+    id: manualId, name: "ManualFilm (2001)", statusCode: 4,
+    files: [{ name: "ManualFilm.2001.mkv", path: "ManualFilm.2001.mkv", type: "file", size: 2_000_000_000 }]
+  });
+  titles.linkAlias("magnet:" + manualId, "tmdb:movie:5555");
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/movie/5555")) return { data: { id: 5555, title: "Manual Choice", release_date: "2001-01-01", poster_path: "/manual.jpg", runtime: 99 } };
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (/\/search\//.test(url)) return { data: { results: [{ id: 9999, media_type: "movie", title: "Wrong Film", release_date: "2001-01-01", poster_path: "/wrong.jpg" }] } };
+    return { data: {} };
+  });
+  const manualRes = await searchPoster("ManualFilm (2001)", { magnetId: manualId, type: "movie", hero: true });
+  assert.equal(manualRes.tid, "tmdb:movie:5555");
+  assert.equal(manualRes.poster, "/api/poster/img/w500/manual.jpg");
 });

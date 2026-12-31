@@ -238,6 +238,7 @@ private:
     struct Poster {
         QString path;
         std::optional<QString> year; // nullopt у записей старого кеша
+        int matcherVersion = 0;      // 0 у записей старого кеша
     };
     static Poster cachedPoster(const QString &stored);
     void recordPoster(const QString &key, Poster poster);

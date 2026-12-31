@@ -46,16 +46,18 @@ const legacyDetails = (body, runtime) => ({
   at,
   body: { ...body, runtime, details_version: 2, cast: "Actor", country: "France", directors: "Director" }
 });
+const matcherVersion = 3;
 fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
   lookup: [
-    [harborKey, { at, body: harbor, ref: { id: 11, media_type: "movie" } }],
-    [bayKey, { at, body: bay, ref: { id: 22, media_type: "movie" } }],
-    ["fargo", { at, body: { ...harbor, type: "movie" }, ref: { id: 33, media_type: "movie" } }],
+    [harborKey, { at, matcherVersion, body: harbor, ref: { id: 11, media_type: "movie" } }],
+    [bayKey, { at, matcherVersion, body: bay, ref: { id: 22, media_type: "movie" } }],
+    ["fargo", { at, matcherVersion, body: { ...harbor, type: "movie" }, ref: { id: 33, media_type: "movie" } }],
     ["dune", { at, body: { ...bay, type: "tv" } }],
     ["legacy", { at, body: harbor }]
   ],
   collection: [[matrixQueries, {
     at: Date.now() - 25 * 60 * 60 * 1000,
+    matcherVersion,
     body: { title: "The Matrix", year: "1999", poster: "/api/poster/img/w500/matrix.jpg" },
     ref: { id: 603, media_type: "movie" },
     matchedKey: matrixKey

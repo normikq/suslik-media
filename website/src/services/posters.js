@@ -14,14 +14,29 @@ const { posterQueryVariants } = require("../../poster-query");
 // после перезапуска сервера или через сутки не нужно заново ходить в TMDB по тем же фильмам.
 const POSTER_HIT_TTL_MS = 7 * 24 * 3600 * 1000;
 const POSTER_MISS_TTL_MS = 24 * 3600 * 1000;
+const PROVISIONAL_TTL_MS = 60 * 1000;
 const AVATAR_TTL_MS = 24 * 3600 * 1000;
-const FILM_DETAILS_VERSION = 3;
-const POSTER_MATCHER_VERSION = 2;
-const posterLookupCache = new Map(); // query -> { at, body, ref }
-const collectionResultCache = new Map(); // ordered queries -> { at, body, ref, matchedKey }
+const FILM_DETAILS_VERSION = 4;
+const POSTER_MATCHER_VERSION = 3;
+const posterLookupCache = new Map(); // query -> { at, body, ref, matcherVersion, provisional? }
+const collectionResultCache = new Map(); // ordered queries -> { at, body, ref, matchedKey, matcherVersion }
 const heroCache = new Map(); // query|season -> { at, body }
 const movieCollectionCache = new Map(); // tmdbMovieId -> { at, collectionId }
-const lookupTtl = entry => entry?.ref || entry?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+const lookupTtl = entry => entry?.provisional ? PROVISIONAL_TTL_MS : (entry?.ref || entry?.body?.poster ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS);
+const isMatcherVersioned = (entry, key = "") => Boolean(
+  entry?.ref?.media_type === "movie"
+  || entry?.body?.type === "movie"
+  || key.startsWith("part\0")
+  || key.startsWith("col:")
+  || entry?.matcherVersion !== undefined
+);
+function isValidLookupEntry(entry, { now = Date.now(), key = "", allowProvisional = false } = {}) {
+  if (!entry || !entry.body) return false;
+  if (!allowProvisional && entry.provisional) return false;
+  if (now - Number(entry.at || 0) >= lookupTtl(entry)) return false;
+  if (isMatcherVersioned(entry, key) && entry.matcherVersion !== POSTER_MATCHER_VERSION) return false;
+  return true;
+}
 const POSTER_SIZES = new Set(["w185", "w342", "w500", "w1280"]);
 const posterInflight = new Map();
 const avatarInflight = new Map();
@@ -35,14 +50,13 @@ function loadPosterDiskCache() {
     const now = Date.now();
     if (Array.isArray(saved?.lookup)) {
       for (const [k, v] of saved.lookup) {
-        if (!k || !v || !v.body) continue;
-        const ttl = lookupTtl(v);
-        if (now - Number(v.at || 0) < ttl) posterLookupCache.set(k, v);
+        if (!k || !isValidLookupEntry(v, { now, key: k, allowProvisional: false })) continue;
+        posterLookupCache.set(k, v);
       }
     }
     if (Array.isArray(saved?.collection)) {
       for (const [k, v] of saved.collection) {
-        if (k && v?.body && v.ref && v.matchedKey && now - Number(v.at || 0) < POSTER_HIT_TTL_MS) {
+        if (k && v?.ref && v.matchedKey && isValidLookupEntry(v, { now, key: v.matchedKey, allowProvisional: false })) {
           collectionResultCache.set(k, v);
         }
       }
@@ -64,14 +78,13 @@ const savePosterDiskCache = makeJsonWriter(
     const now = Date.now();
     const lookup = [];
     for (const [k, v] of posterLookupCache) {
-      const ttl = lookupTtl(v);
-      if (now - Number(v?.at || 0) < ttl) lookup.push([k, v]);
+      if (isValidLookupEntry(v, { now, key: k, allowProvisional: false })) lookup.push([k, v]);
     }
     const hero = [];
     for (const [k, v] of heroCache) {
-      if (now - Number(v?.at || 0) < POSTER_HIT_TTL_MS) hero.push([k, v]);
+      if (hasFilmDetails(v?.body) && now - Number(v?.at || 0) < POSTER_HIT_TTL_MS) hero.push([k, v]);
     }
-    const collection = [...collectionResultCache].filter(([, v]) => now - v.at < POSTER_HIT_TTL_MS);
+    const collection = [...collectionResultCache].filter(([, v]) => v?.ref && v.matchedKey && isValidLookupEntry(v, { now, key: v.matchedKey, allowProvisional: false }));
     return { lookup, hero, collection };
   },
   5000
@@ -311,8 +324,20 @@ async function searchPoster(rawQuery, opts = {}) {
   if (opts.collectionPart) return searchCollectionPart(rawQuery, { hero: Boolean(opts.hero), magnetId: opts.magnetId });
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
-  const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, collection: isCollectionMatch = false, ...context } = posterIdentity(rawQuery, opts);
-  const collectionContextId = isCollectionMatch ? context.magnetId : null;
+  const {
+    fileName,
+    filePath = null,
+    expectedYear,
+    expectedKind,
+    titleKeys,
+    releaseNames = [],
+    accepted,
+    releaseName,
+    collection: isCollectionMatch = false,
+    collectionMagnetId = null,
+    ...context
+  } = posterIdentity(rawQuery, opts);
+  const collectionContextId = isCollectionMatch ? collectionMagnetId : null;
   const query = fileName || rawQuery;
   const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
   const linkReleaseNames = (tid, names) => {
@@ -376,12 +401,24 @@ async function searchPoster(rawQuery, opts = {}) {
       : [];
     const queries = [...new Set([...expanded.map(name => withQueryYear(name, year)), rawQuery, ...fallbacks.map(name => withQueryYear(name, year))])];
     let unverified;
+    let sawProvisional = false;
     for (const candidate of queries) {
-      base = await searchBase(candidate, known?.kind || expectedKind || type, false, { collectionMagnetId: collectionContextId });
+      base = await searchBase(candidate, known?.kind || expectedKind || type, false, {
+        collectionMagnetId: collectionContextId,
+        excludePath: filePath,
+        releaseName
+      });
+      if (base.provisional) {
+        sawProvisional = true;
+        if (!base.ref && isCollectionMatch) break;
+        if (base.ref && (hasKnownId ? matchesKnownId(base.ref) : canLink(base))) break;
+        continue;
+      }
       if (base.ref && (hasKnownId ? matchesKnownId(base.ref) : canLink(base))) break;
       if (base.ref && !unverified) unverified = base;
     }
     if (!aiIsCurrent()) return unavailable();
+    if (sawProvisional && (!base?.ref || base.provisional)) return provisionalPoster();
     if (hasKnownId && !matchesKnownId(base.ref)) return await knownPoster();
     if (isCollectionMatch && expectedYear && !canLink(base)) {
       base = { body: posterBody(null, ""), ref: null };
@@ -402,7 +439,9 @@ async function searchPoster(rawQuery, opts = {}) {
       ? upsertTitleFromTmdb(query, null, base.body, base.ref, safeContext)
       : fallbackTid();
   if (base.ref && safeContext.magnetId) linkReleaseNames(tid, [base.body.title, base.body.original, base.body.title_ru]);
-  const result = body => aiIsCurrent() ? { ...body, tid: resolveTid(tid) } : unavailable();
+  const result = body => aiIsCurrent()
+    ? { ...body, tid: resolveTid(tid), ...(!body.lookupUnavailable && !body.provisional ? { matcher_version: POSTER_MATCHER_VERSION } : {}) }
+    : unavailable();
   if (!opts.hero || !base.ref) return result(base.body);
   const season = heroSeason(base.ref.media_type, opts.season);
   const key = season ? `${base.ck}|s${season}` : base.ck;
@@ -472,9 +511,10 @@ function collectionQueries(query, parsed = parseMediaName(query, { collectionPar
   return [...new Set([...base, ...midNumberFallbacks, ...prefixedFallbacks, ...decimalFallbacks])];
 }
 
-function lookupKey(query, type, part) {
+function lookupKey(query, type, part, collectionMagnetId = null) {
+  const scope = collectionMagnetId ? `col:${collectionMagnetId}\0` : "";
   const prefix = part ? "part\0" : type ? type + "\0" : "";
-  return prefix + query.trim().slice(0, 160).toLowerCase();
+  return scope + prefix + query.trim().slice(0, 160).toLowerCase();
 }
 
 function savePosterLookup(cache, key, entry) {
@@ -492,6 +532,7 @@ function samePosterMeta(a, b) {
 }
 
 function reconcileCollectionCache(key, entry, { saveMatch = true } = {}) {
+  if (entry?.provisional) return;
   let changed = false;
   for (const [resultKey, saved] of collectionResultCache) {
     let keys;
@@ -517,61 +558,84 @@ function reconcileCollectionCache(key, entry, { saveMatch = true } = {}) {
   }
 }
 
-function collectionResultKey(queries) {
-  return JSON.stringify(queries.map(name => lookupKey(name, "movie", true)));
+function collectionResultKey(queries, collectionMagnetId = null) {
+  return JSON.stringify(queries.map(name => lookupKey(name, "movie", true, collectionMagnetId)));
 }
 
-function cachedPoster(queries, type = null) {
+function cachedPoster(queries, type = null, { collectionMagnetId = null } = {}) {
   const now = Date.now();
   const list = Array.isArray(queries) ? queries : [queries];
   for (const raw of list) {
     if (typeof raw !== "string" || !raw.trim()) continue;
+    const keys = [];
+    if (collectionMagnetId) {
+      const scopedType = type || "movie";
+      keys.push(lookupKey(raw, scopedType, false, collectionMagnetId));
+      if (!type) keys.push(lookupKey(raw, null, false, collectionMagnetId));
+    }
     const typedKey = lookupKey(raw, type, false);
-    const keys = type ? [typedKey, lookupKey(raw, null, false)] : [typedKey];
+    keys.push(typedKey);
+    if (type) keys.push(lookupKey(raw, null, false));
+    else if (collectionMagnetId) keys.push(lookupKey(raw, "movie", false));
     for (const key of keys) {
       const entry = posterLookupCache.get(key);
+      if (!isValidLookupEntry(entry, { now, key, allowProvisional: false })) continue;
+      if (collectionMagnetId && !key.startsWith("col:") && entry.contextDependent) continue;
       const entryType = entry?.ref?.media_type || entry?.body?.type;
-      if (key !== typedKey && entryType && entryType !== type) continue;
-      if (entry?.body && now - Number(entry.at || 0) < lookupTtl(entry) && (entry.ref || entry.body.poster)) {
-        return entry.body;
-      }
+      if (type && entryType && entryType !== type) continue;
+      if (entry.ref || entry.body.poster) return entry.body;
     }
   }
   return null;
 }
 
 function cachedCollectionPart(query, parsed, extraQueries = [], context = {}) {
+  const collectionMagnetId = context.collectionMagnetId || null;
   const partQueries = collectionQueries(query, parsed, context);
   const extras = (extraQueries || []).filter(Boolean);
-  if (!extras.length) return cachedCollectionQueries(partQueries)?.body ?? null;
+  if (!extras.length) return cachedCollectionQueries(partQueries, undefined, { collectionMagnetId })?.body ?? null;
   const combined = [...new Set([...extras, ...partQueries])];
-  return cachedCollectionQueries(combined)?.body
-    ?? cachedCollectionQueries(collectionQueries(extras[0]))?.body
-    ?? cachedCollectionQueries(partQueries)?.body
+  return cachedCollectionQueries(combined, undefined, { collectionMagnetId })?.body
+    ?? cachedCollectionQueries(collectionQueries(extras[0]), undefined, { collectionMagnetId })?.body
+    ?? cachedCollectionQueries(partQueries, undefined, { collectionMagnetId })?.body
     ?? null;
 }
 
-function cachedCollectionQueries(queries, resultKey = collectionResultKey(queries)) {
+function cachedCollectionQueries(queries, resultKey, { collectionMagnetId = null, strictScope = false } = {}) {
+  const effectiveResultKey = resultKey || collectionResultKey(queries, collectionMagnetId);
   const now = Date.now();
-  const saved = collectionResultCache.get(resultKey);
-  let confirmed = saved?.ref && now - saved.at < POSTER_HIT_TTL_MS ? saved : null;
-  if (confirmed) {
-    const current = posterLookupCache.get(confirmed.matchedKey);
-    if (current && !current.ref && now - current.at < lookupTtl(current) && current.at >= confirmed.at) {
-      confirmed = null;
+  const readFrom = (scopeId, rKey) => {
+    const saved = collectionResultCache.get(rKey);
+    let confirmed = saved?.ref && saved.matchedKey && isValidLookupEntry(saved, { now, key: saved.matchedKey, allowProvisional: false })
+      && (!scopeId || saved.matchedKey.startsWith(`col:${scopeId}\0`) || !saved.contextDependent)
+      ? saved
+      : null;
+    if (confirmed) {
+      const current = posterLookupCache.get(confirmed.matchedKey);
+      if (current && !current.ref && isValidLookupEntry(current, { now, key: confirmed.matchedKey, allowProvisional: false }) && current.at >= confirmed.at) {
+        confirmed = null;
+      }
     }
-  }
-  for (const name of queries) {
-    const key = lookupKey(name, "movie", true);
-    const lookup = posterLookupCache.get(key);
-    const fresh = Boolean(lookup && now - lookup.at < lookupTtl(lookup));
-    // Banner and details caches can be refreshed without revalidating the search match.
-    if (fresh && lookup.ref) return { key, body: lookup.body, ref: lookup.ref };
-    if (confirmed?.matchedKey === key) return { key, body: confirmed.body, ref: confirmed.ref };
-    // Without a confirmed result for these ordered queries, require a fresh miss before proceeding.
-    if (!confirmed && !fresh) return null;
-  }
-  return null;
+    for (const name of queries) {
+      const key = lookupKey(name, "movie", true, scopeId);
+      const lookup = posterLookupCache.get(key);
+      const fresh = isValidLookupEntry(lookup, { now, key, allowProvisional: false });
+      // Banner and details caches can be refreshed without revalidating the search match.
+      if (fresh && lookup.ref) return { key, body: lookup.body, ref: lookup.ref };
+      if (confirmed?.matchedKey === key) return { key, body: confirmed.body, ref: confirmed.ref };
+      // Without a confirmed result for these ordered queries, require a fresh miss before proceeding.
+      if (!confirmed && !fresh) return null;
+    }
+    return null;
+  };
+  const scoped = readFrom(collectionMagnetId, effectiveResultKey);
+  if (scoped || !collectionMagnetId || strictScope) return scoped;
+  // Unscoped entries are only eligible as fallback when they did not depend on another collection's context.
+  const unscoped = readFrom(null, collectionResultKey(queries, null));
+  if (!unscoped) return null;
+  const entry = posterLookupCache.get(unscoped.key);
+  if (entry?.contextDependent) return null;
+  return unscoped;
 }
 
 function collectionDetailsKey(key, hero, tid) {
@@ -582,22 +646,39 @@ function collectionPosterBody(body, details) {
   return { ...details, title: body.title, title_ru: body.title_ru, original: body.original };
 }
 
+// Older clients can cache any response that includes artwork or a TMDB ID.
+function provisionalPoster() {
+  return { ...posterBody(null), tid: null, lookupUnavailable: true, provisional: true };
+}
+
 async function searchCollectionPart(query, { hero, magnetId }) {
   const partContext = magnetId ? posterIdentity(query, { magnetId }) : null;
+  let collectionMagnetId = magnetId || null;
+  if (collectionMagnetId && partContext?.filePath) {
+    const ai = require("./aititle").resultFor(collectionMagnetId, { link: false });
+    if (ai?.status === "accepted" && !ai.filmsPending && Array.isArray(ai.films)
+      && ai.films.some(film => film?.path === partContext.filePath)) {
+      collectionMagnetId = null;
+    }
+  }
   const queries = collectionQueries(query, undefined, {
     releaseName: partContext?.releaseName || null,
     filePath: partContext?.filePath || null
   });
-  const resultKey = collectionResultKey(queries);
-  const previous = cachedCollectionQueries(queries, resultKey)?.body;
+  const resultKey = collectionResultKey(queries, collectionMagnetId);
+  const previous = cachedCollectionQueries(queries, resultKey, { collectionMagnetId })?.body;
   for (const name of queries) {
     let base;
     try {
-      base = await searchBase(name, "movie", true, { collectionMagnetId: magnetId, excludePath: partContext?.filePath || null });
+      base = await searchBase(name, "movie", true, {
+        collectionMagnetId,
+        excludePath: partContext?.filePath || null,
+        releaseName: partContext?.releaseName || null
+      });
     } catch (error) {
       if (!(error.status >= 500)) throw error;
       // Recheck freshness and query priority after the upstream request fails.
-      const cached = cachedCollectionQueries(queries, resultKey);
+      const cached = cachedCollectionQueries(queries, resultKey, { collectionMagnetId });
       if (!cached) throw error;
       const tid = `tmdb:${cached.ref.media_type}:${cached.ref.id}`;
       const details = heroCache.get(collectionDetailsKey(cached.key, hero, tid));
@@ -607,9 +688,10 @@ async function searchCollectionPart(query, { hero, magnetId }) {
       }
       return { ...cached.body, tid, lookupUnavailable: true };
     }
+    if (base.provisional) return provisionalPoster();
     if (!base.ref) continue;
     const match = posterLookupCache.get(base.ck);
-    if (queries.length > 1) {
+    if (queries.length > 1 && !base.contextDependent) {
       const confirmed = collectionResultCache.get(resultKey);
       if (match?.body === base.body) {
         // A newly confirmed preferred match supersedes any previous fallback.
@@ -619,6 +701,22 @@ async function searchCollectionPart(query, { hero, magnetId }) {
       } else if (confirmed && confirmed.matchedKey !== base.ck) {
         collectionResultCache.delete(resultKey);
         savePosterDiskCache();
+      }
+      if (collectionMagnetId) {
+        const unscopedResultKey = collectionResultKey(queries, null);
+        const unscopedKey = lookupKey(name, "movie", true, null);
+        const unscopedMatch = posterLookupCache.get(unscopedKey);
+        if (unscopedMatch && !unscopedMatch.contextDependent && unscopedMatch.body === base.body) {
+          const unscopedConfirmed = collectionResultCache.get(unscopedResultKey);
+          if (unscopedConfirmed?.body !== base.body) {
+            savePosterLookup(collectionResultCache, unscopedResultKey, { ...unscopedMatch, matchedKey: unscopedKey });
+          }
+        }
+      }
+    } else if (queries.length > 1) {
+      const confirmed = collectionResultCache.get(resultKey);
+      if (match?.body === base.body && confirmed?.body !== base.body) {
+        savePosterLookup(collectionResultCache, resultKey, { ...match, matchedKey: base.ck });
       }
     }
     const tid = `tmdb:${base.ref.media_type}:${base.ref.id}`;
@@ -631,15 +729,21 @@ async function searchCollectionPart(query, { hero, magnetId }) {
     const matchedYear = Number(base.body.year);
     if (partContext?.rawKey && base.ref.media_type === "movie"
       && (!partContext.expectedYear || !matchedYear || Math.abs(matchedYear - partContext.expectedYear) <= 1)) {
-      upsertTitleFromTmdb(partContext.fileName || query, null, body, base.ref, { rawKey: partContext.rawKey });
+      const { scopedCollectionPartKey } = require("./watch-titles");
+      const rawKey = base.contextDependent
+        ? scopedCollectionPartKey(collectionMagnetId, partContext.rawKey)
+        : partContext.rawKey;
+      upsertTitleFromTmdb(partContext.fileName || query, null, body, base.ref, { rawKey });
     }
-    const cached = cachedCollectionQueries(queries, resultKey)?.body;
+    const cached = cachedCollectionQueries(queries, resultKey, { collectionMagnetId })?.body;
     if (cached !== previous) require("./library").libraryChanged({ metadataOnly: true });
-    return base.translationPending ? { ...body, lookupUnavailable: true } : body;
+    return base.translationPending
+      ? { ...body, lookupUnavailable: true }
+      : { ...body, matcher_version: POSTER_MATCHER_VERSION };
   }
   if (collectionResultCache.delete(resultKey)) savePosterDiskCache();
   if (previous) require("./library").libraryChanged({ metadataOnly: true });
-  return posterBody(null);
+  return { ...posterBody(null), matcher_version: POSTER_MATCHER_VERSION };
 }
 
 function hasFilmDetails(body) {
@@ -688,11 +792,11 @@ async function fetchMovieCollectionId(movieId) {
   if (!Number.isInteger(id) || id <= 0) return null;
   const hit = movieCollectionCache.get(id);
   if (hit && Date.now() - hit.at < POSTER_HIT_TTL_MS) return hit.collectionId;
-  if (!config.TMDB_API_KEY) return null;
+  if (!config.TMDB_API_KEY) return undefined;
   const data = await axios.get(`https://api.themoviedb.org/3/movie/${id}`, {
     params: { api_key: config.TMDB_API_KEY }, timeout: 5000
   }).then(r => r.data).catch(() => null);
-  if (!data || Number(data.id) !== id) return null;
+  if (!data || Number(data.id) !== id) return undefined;
   const cid = Number(data.belongs_to_collection?.id) || null;
   rememberMovieCollection(id, cid);
   return cid;
@@ -711,19 +815,19 @@ async function preferredCollectionIdFor(magnetId, excludePath = null) {
   for (const file of videos) {
     if (excludePath && file.path === excludePath) continue;
     const queries = collectionQueries(file.path, undefined, { releaseName: magnet.name, filePath: file.path });
-    const cached = cachedCollectionQueries(queries);
+    const cached = cachedCollectionQueries(queries, undefined, { collectionMagnetId: magnetId, strictScope: true });
     const id = cached?.ref?.media_type === "movie" ? Number(cached.ref.id) : 0;
     if (id > 0 && !seen.has(id)) {
       seen.add(id);
       siblingIds.push(id);
     }
-    if (siblingIds.length >= 4) break;
+    if (siblingIds.length >= 16) break;
   }
   if (!siblingIds.length) return null;
   const cids = await Promise.all(siblingIds.map(fetchMovieCollectionId));
   const counts = new Map();
   for (const cid of cids) {
-    if (!cid) continue;
+    if (!Number.isInteger(cid) || cid <= 0) continue;
     counts.set(cid, (counts.get(cid) || 0) + 1);
   }
   if (!counts.size) return null;
@@ -732,18 +836,27 @@ async function preferredCollectionIdFor(magnetId, excludePath = null) {
   return ranked[0][0];
 }
 
-function preferFeatureOverObscureDoc(items) {
-  if (items.length < 2) return items;
-  const isDoc = x => Array.isArray(x.genre_ids) && x.genre_ids.includes(99);
+const DOCUMENTARY_HINT = /(?<![\p{L}\p{N}])(?:документальн\p{L}*|документалк\p{L}*|док\.?\s*фильм\p{L}*|documentar(?:y|ies)|docu-?film|docu-?series)(?![\p{L}\p{N}])/iu;
+
+function preferFeatureOverObscureDoc(items, { query = "", rawQuery = "", year = null } = {}) {
+  if (!year || items.length < 2) return { items, applied: false };
+  if (DOCUMENTARY_HINT.test(rawQuery) || DOCUMENTARY_HINT.test(query)) return { items, applied: false };
+  const hasGenres = x => Array.isArray(x?.genre_ids) && x.genre_ids.length > 0;
+  const isDoc = x => hasGenres(x) && x.genre_ids.includes(99);
+  const isKnownNonDoc = x => hasGenres(x) && !x.genre_ids.includes(99);
   const top = items[0];
-  if (!isDoc(top)) return items;
-  const topVotes = tmdbStat(top, "vote_count");
-  const better = items.find(x => !isDoc(x) && tmdbStat(x, "vote_count") >= Math.max(50, topVotes * 10));
-  if (!better) return items;
-  return [better, ...items.filter(x => x !== better)];
+  if (!isDoc(top) || !Number.isFinite(top.vote_count)) return { items, applied: false };
+  const topVotes = Math.max(0, top.vote_count);
+  const better = items.find(x =>
+    isKnownNonDoc(x)
+    && Number.isFinite(x.vote_count)
+    && x.vote_count >= Math.max(50, topVotes * 10)
+  );
+  if (!better) return { items, applied: false };
+  return { items: [better, ...items.filter(x => x !== better)], applied: true };
 }
 
-async function searchBase(rawQuery, type, part = false, { collectionMagnetId = null, excludePath = null } = {}) {
+async function searchBase(rawQuery, type, part = false, { collectionMagnetId = null, excludePath = null, releaseName = null } = {}) {
   const query = typeof rawQuery === "string" ? rawQuery.trim().slice(0, 160) : "";
   if (!query) {
     const err = new Error("Не указано название.");
@@ -756,30 +869,41 @@ async function searchBase(rawQuery, type, part = false, { collectionMagnetId = n
     throw err;
   }
 
-  const ck = lookupKey(query, type, part);
+  const ck = lookupKey(query, type, part, collectionMagnetId);
   const hit = posterLookupCache.get(ck);
-  const staleCollectionMatch = Boolean(collectionMagnetId && hit?.ref?.media_type === "movie" && hit.matcherVersion !== POSTER_MATCHER_VERSION);
-  const freshHit = hit && Date.now() - hit.at < lookupTtl(hit) && !staleCollectionMatch;
-  if (freshHit && !hit.translationPending) {
+  const freshHit = isValidLookupEntry(hit, { key: ck, allowProvisional: true });
+  if (freshHit && !hit.translationPending && !hit.provisional) {
     posterLookupCache.delete(ck);
     posterLookupCache.set(ck, hit);
-    return { ck, body: hit.body, ref: hit.ref };
+    return { ck, body: hit.body, ref: hit.ref, provisional: false, contextDependent: hit.contextDependent };
+  }
+  if (freshHit && hit.provisional) {
+    const preferredCid = collectionMagnetId ? await preferredCollectionIdFor(collectionMagnetId, excludePath) : null;
+    if (!preferredCid) {
+      return { ck, body: hit.body, ref: hit.ref, provisional: true };
+    }
   }
   if (searchInflight.has(ck)) return searchInflight.get(ck);
 
   const job = (async () => {
-    if (freshHit) {
+    if (freshHit && !hit.provisional) {
       // Retry the optional translation without extending the search match's lifetime.
       const translations = await fetchPosterTranslations(hit.ref);
-      if (!translations) return { ck, ...hit };
+      if (!translations) return { ck, ...hit, provisional: false };
       const titleRu = russianTitle(translations, { ...hit.ref, original_title: hit.body.original });
       const entry = {
         ...hit, body: { ...hit.body, title: titleRu || hit.body.title, title_ru: titleRu || null },
+        matcherVersion: POSTER_MATCHER_VERSION,
         translationPending: false
       };
       savePosterLookup(posterLookupCache, ck, entry);
       if (part) reconcileCollectionCache(ck, entry);
-      return { ck, ...entry };
+      if (part && collectionMagnetId && !entry.contextDependent) {
+        const unscopedKey = lookupKey(query, type, part, null);
+        savePosterLookup(posterLookupCache, unscopedKey, entry);
+        reconcileCollectionCache(unscopedKey, entry);
+      }
+      return { ck, ...entry, provisional: false };
     }
 
     // Название из библиотеки — имя раздачи: «Severance Season 1», «Show - S01-10», «Фильм TrueHD Atmos», «Erai-raws Show - 01 ~ 10».
@@ -842,22 +966,33 @@ async function searchBase(rawQuery, type, part = false, { collectionMagnetId = n
       return [];
     };
     let preferredCidPromise = null;
-    const resolveAmbiguous = async list => {
-      if (list.length === 0) return null;
-      if (list.length === 1) return list[0];
+    const resolveAmbiguous = async (list, variantQuery = title) => {
+      if (list.length === 0) return { match: null, provisional: false, ambiguous: false, contextDependent: false };
+      if (list.length === 1) return { match: list[0], provisional: false, ambiguous: false, contextDependent: false };
       const topYear = year ? yearOfTmdb(list[0]) : 0;
       const sameTier = topYear ? list.filter(x => yearOfTmdb(x) === topYear) : list;
+      if (sameTier.length === 1) return { match: sameTier[0], provisional: false, ambiguous: false, contextDependent: false };
       if (collectionMagnetId && sameTier.length >= 2) {
         if (!preferredCidPromise) preferredCidPromise = preferredCollectionIdFor(collectionMagnetId, excludePath);
         const preferredCid = await preferredCidPromise;
         if (preferredCid) {
-          const probe = sameTier.slice(0, 4).filter(x => x.media_type === "movie");
+          const probe = sameTier.slice(0, 8).filter(x => x.media_type === "movie");
           const cids = await Promise.all(probe.map(x => fetchMovieCollectionId(x.id)));
-          const hitIdx = cids.findIndex(cid => cid === preferredCid);
-          if (hitIdx !== -1) return probe[hitIdx];
+          const hits = probe.filter((_, i) => cids[i] === preferredCid);
+          if (hits.length === 1) return { match: hits[0], provisional: false, ambiguous: false, contextDependent: true };
+          if (hits.length > 1) return { match: hits[0], provisional: true, ambiguous: true, contextDependent: true };
+          if (cids.some(cid => cid === undefined)) return { match: null, provisional: true, ambiguous: true, contextDependent: true };
         }
       }
-      return preferFeatureOverObscureDoc(sameTier)[0] || list[0];
+      const docContext = [rawQuery, releaseName, excludePath].filter(Boolean).join(" ");
+      const heuristic = preferFeatureOverObscureDoc(sameTier, { query: variantQuery, rawQuery: docContext, year });
+      if (heuristic.applied) {
+        return { match: heuristic.items[0], provisional: Boolean(collectionMagnetId), ambiguous: false, contextDependent: Boolean(collectionMagnetId) };
+      }
+      if (collectionMagnetId && sameTier.length >= 2) {
+        return { match: null, provisional: true, ambiguous: true, contextDependent: true };
+      }
+      return { match: heuristic.items[0] || list[0], provisional: false, ambiguous: false, contextDependent: false };
     };
     const language = part ? { language: "ru-RU" } : {};
 
@@ -871,13 +1006,13 @@ async function searchBase(rawQuery, type, part = false, { collectionMagnetId = n
           });
           const results = response.data?.results;
           const eligible = type && Array.isArray(results) ? results.filter(item => item?.media_type === type) : results;
-          const match = await resolveAmbiguous(pickCandidates(eligible, q));
-          if (match) return match;
+          const resolved = await resolveAmbiguous(pickCandidates(eligible, q), q);
+          if (resolved.match || resolved.ambiguous) return resolved;
         } catch {
           failed++;
         }
       }
-      if (!year && !type) return null;
+      if (!year && !type) return { match: null, provisional: false, ambiguous: false, contextDependent: false };
       const endpoints = [["movie", "primary_release_year"], ["tv", "first_air_date_year"]]
         .filter(([endpoint]) => !type || type === endpoint);
       for (const [endpoint, yearParam] of endpoints) {
@@ -886,33 +1021,46 @@ async function searchBase(rawQuery, type, part = false, { collectionMagnetId = n
             params: { api_key: config.TMDB_API_KEY, query: variants[0], include_adult: false, ...language, ...(year ? { [yearParam]: year } : {}) },
             timeout: 5000
           });
-          const match = await resolveAmbiguous(pickCandidates(response.data?.results, variants[0], endpoint));
-          if (match) return match;
+          const resolved = await resolveAmbiguous(pickCandidates(response.data?.results, variants[0], endpoint), variants[0]);
+          if (resolved.match || resolved.ambiguous) return resolved;
         } catch {
           failed++;
         }
       }
-      return null;
+      return { match: null, provisional: false, ambiguous: false, contextDependent: false };
     }
 
-    let match = await findPoster(title);
+    const initial = await findPoster(title);
+    let match = initial.match;
+    let provisional = initial.provisional;
+    let ambiguous = initial.ambiguous;
+    let contextDependent = initial.contextDependent;
     let fallbackFailed = false;
     const matchIsNearYear = Boolean(match && year && yearOfTmdb(match) !== year);
     const matchHasWeakVotes = Boolean(match && Number.isFinite(match.vote_count) && match.vote_count < 25);
-    if (!match || matchIsNearYear || matchHasWeakVotes) {
+    if (!ambiguous && (!match || matchIsNearYear || matchHasWeakVotes)) {
       const cyrillic = latinToCyrillic(title);
       if (cyrillic) {
         const failedBefore = failed;
-        const fallback = await findPoster(cyrillic);
-        fallbackFailed = !fallback && failed > failedBefore;
+        const fallbackResolved = await findPoster(cyrillic);
+        const fallback = fallbackResolved.match;
+        fallbackFailed = !fallback && !fallbackResolved.ambiguous && failed > failedBefore;
         if (!match) {
           match = fallback;
+          provisional = fallbackResolved.provisional;
+          ambiguous = fallbackResolved.ambiguous;
+          contextDependent = fallbackResolved.contextDependent;
         } else if (fallback?.original_language === "ru") {
           const fallbackIsExactYear = Boolean(year && yearOfTmdb(fallback) === year);
           const preservesExactYear = !year || yearOfTmdb(match) !== year || fallbackIsExactYear;
           const votesNeeded = Math.min(25, 3 * Math.max(1, tmdbStat(match, "vote_count")));
           const upgradesYear = matchIsNearYear && fallbackIsExactYear && tmdbStat(fallback, "vote_count") >= 5;
-          if (upgradesYear || (preservesExactYear && tmdbStat(fallback, "vote_count") >= votesNeeded)) match = fallback;
+          if (upgradesYear || (preservesExactYear && tmdbStat(fallback, "vote_count") >= votesNeeded)) {
+            match = fallback;
+            provisional = fallbackResolved.provisional;
+            ambiguous = fallbackResolved.ambiguous;
+            contextDependent = fallbackResolved.contextDependent;
+          }
         }
       }
     }
@@ -934,26 +1082,33 @@ async function searchBase(rawQuery, type, part = false, { collectionMagnetId = n
     } : null;
 
     // «Постера нет» после сбоя сети по части вариантов — не окончательный ответ: не запоминаем, клиент спросит снова.
-    if (!match && failed) {
+    if (!match && !ambiguous && failed) {
       const err = new Error("Не удалось найти постер.");
       err.status = 502;
       throw err;
     }
 
-    const translationPending = Boolean(part && ref && trFailed);
-    if (!fallbackFailed && (!trFailed || translationPending)) {
+    const translationPending = Boolean(part && ref && trFailed && !provisional);
+    if (!fallbackFailed && (!trFailed || translationPending || provisional)) {
       const entry = {
         at: matchedAt, body, ref,
-        ...(collectionMagnetId ? { matcherVersion: POSTER_MATCHER_VERSION } : {}),
+        matcherVersion: POSTER_MATCHER_VERSION,
+        ...(contextDependent ? { contextDependent: true } : {}),
+        ...(provisional ? { provisional: true } : {}),
         ...(translationPending ? { translationPending } : {})
       };
       savePosterLookup(posterLookupCache, ck, entry);
-      if (part) reconcileCollectionCache(ck, entry);
-    } else if (part && ref) {
-      reconcileCollectionCache(ck, { at: matchedAt, body, ref }, { saveMatch: false });
+      if (part && !provisional) reconcileCollectionCache(ck, entry);
+      if (part && collectionMagnetId && !provisional && !contextDependent) {
+        const unscopedKey = lookupKey(query, type, part, null);
+        savePosterLookup(posterLookupCache, unscopedKey, entry);
+        reconcileCollectionCache(unscopedKey, entry);
+      }
+    } else if (part && ref && !provisional) {
+      reconcileCollectionCache(ck, { at: matchedAt, body, ref, matcherVersion: POSTER_MATCHER_VERSION, ...(contextDependent ? { contextDependent: true } : {}) }, { saveMatch: false });
     }
 
-    return { ck, body, ref, translationPending };
+    return { ck, body, ref, translationPending, provisional, contextDependent };
   })().finally(() => searchInflight.delete(ck));
   searchInflight.set(ck, job);
   return job;
@@ -1051,6 +1206,8 @@ async function tmdbRef(query, type) {
 module.exports = {
   POSTER_SIZES,
   GENRES_RU,
+  FILM_DETAILS_VERSION,
+  POSTER_MATCHER_VERSION,
   genresOf,
   IMG_FILE,
   searchPoster,

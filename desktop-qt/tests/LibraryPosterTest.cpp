@@ -69,10 +69,10 @@ private slots:
         movie.m.tid = QStringLiteral("tmdb:movie:42");
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("id:tmdb:movie:42|s0"),
             QString::number(QDateTime::currentMSecsSinceEpoch()) +
-            QStringLiteral(R"(|{"title":"Film","title_ru":"  ","original":" Film OV ","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","genres":["Drama"],"details_version":3}})"));
+            QStringLiteral(R"(|{"title":"Film","title_ru":"  ","original":" Film OV ","backdrop":"/api/poster/img/w1280/a.jpg","details":{"cast":"Old Actor","country":"France","genres":["Drama"],"details_version":4}})"));
         FakeServer server;
         server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                          R"({"tid":"tmdb:movie:42","title":"Film","title_ru":"Film RU","original":"Film OV","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":3})";
+                          R"({"tid":"tmdb:movie:42","title":"Film","title_ru":"Film RU","original":"Film OV","cast":"Actor","country":"France","directors":"Director","genres":["Drama"],"details_version":4})";
         ApiClient api(server.base());
         CloudSync sync(api);
         {
@@ -167,7 +167,7 @@ private slots:
         const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("part|0|dune.1984.mkv"),
             stamp + QStringLiteral(R"({"poster":"/api/poster/img/w500/cached.jpg","title_ru":"Cached","original":"Dune",
-                "details":{"cast":"","country":"","directors":"","details_version":3}})"));
+                "details":{"cast":"","country":"","directors":"","details_version":4}})"));
 
         FakeServer server;
         server.response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
@@ -212,7 +212,7 @@ private slots:
         auto &heroes = Store::of(QStringLiteral("hero_cache"));
         for (int season = 0; season <= 2; ++season) {
             heroes.put(QStringLiteral("id:tmdb:tv:871|s%1").arg(season), stamp +
-                QStringLiteral(R"({"title":"Series","year":"%1","details":{"cast":"","country":"","directors":"","details_version":3}})")
+                QStringLiteral(R"({"title":"Series","year":"%1","details":{"cast":"","country":"","directors":"","details_version":4}})")
                     .arg(2020 + season));
         }
         const QString poster = QStringLiteral("/api/poster/img/w500/series.jpg");
@@ -267,7 +267,7 @@ private slots:
         const QString poster = QStringLiteral("/api/poster/img/w500/dune.jpg");
         Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("magnet:51|part|0|dune.mkv"),
             QString::number(QDateTime::currentMSecsSinceEpoch()) +
-                QStringLiteral(R"(|{"poster":"%1","year":"2021","details":{"cast":"","country":"","directors":"","details_version":3}})")
+                QStringLiteral(R"(|{"poster":"%1","year":"2021","details":{"cast":"","country":"","directors":"","details_version":4}})")
                     .arg(poster));
         FakeServer server;
         server.respond = [libraryJson](const FakeServer::Request &req) {
@@ -373,6 +373,109 @@ private slots:
         QVERIFY(fresh && !fresh->posterQueries.isEmpty());
         const auto key = posterCacheKey(fresh->posterQueries.first(), 43);
         QVERIFY(Store::of(QStringLiteral("poster_title")).get(key).value_or(QString()).endsWith(QStringLiteral("|Localized")));
+    }
+
+    void retriesProvisionalCollectionHeroWithoutRestart_data() {
+        QTest::addColumn<QByteArray>("firstBody");
+        QTest::newRow("empty") << QByteArray(R"({"poster":null,"provisional":true})");
+        QTest::newRow("with-art") << QByteArray(R"({"poster":"/api/poster/img/w500/tentative.jpg","provisional":true})");
+    }
+
+    void retriesProvisionalCollectionHeroWithoutRestart() {
+        QFETCH(QByteArray, firstBody);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        LibraryItem collection;
+        collection.m.id = 313;
+        collection.posterQueries = {QStringLiteral("Sample"), QStringLiteral("Sample (2001)")};
+        int calls = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &) {
+            ++calls;
+            const QByteArray body = calls == 1
+                ? firstBody
+                : QByteArray(R"({"poster":"/api/poster/img/w500/confirmed.jpg","title":"Sample","year":"2001","cast":"","country":"","directors":"","details_version":4,"matcher_version":3})");
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        const QString confirmed = QStringLiteral("/api/poster/img/w500/confirmed.jpg");
+        {
+            Library library(api, sync);
+            QVERIFY(!library.heroFor(collection));
+            QTRY_COMPARE(calls, 1);
+            QVERIFY(!library.heroFor(collection));
+            QTRY_COMPARE(library.heroFor(collection).value_or(Library::Hero{}).poster, confirmed);
+            QCOMPARE(calls, 2);
+        }
+        Store::resetForTests();
+        Library restarted(api, sync);
+        QCOMPARE(restarted.heroFor(collection).value_or(Library::Hero{}).poster, confirmed);
+        QCOMPARE(calls, 2);
+    }
+
+    void refreshesStaleCollectionHeroAndPosterWithoutSavingProvisional() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        LibraryItem collection;
+        collection.m.id = 949921844;
+        collection.m.name = QStringLiteral("Sample Collection");
+        collection.m.meta.source = QStringLiteral("tmdb");
+        collection.m.meta.kind = QStringLiteral("collection");
+        collection.posterQueries = {QStringLiteral("Sample (2001)")};
+        const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
+        const QString heroKey = QStringLiteral("0|0|sample (2001)");
+        const QString stalePoster = QStringLiteral("/api/poster/img/w500/old-doc.jpg");
+        const QString fixedPoster = QStringLiteral("/api/poster/img/w500/fixed-feature.jpg");
+        Store::of(QStringLiteral("hero_cache")).put(heroKey,
+            stamp + QStringLiteral(R"({"poster":"%1","title":"Sample","year":"2001","details":{"cast":"","country":"RU","directors":"Doc Dir","runtime":51,"details_version":3}})")
+                .arg(stalePoster));
+        Store::of(QStringLiteral("posters")).put(posterCacheKey(collection.posterQueries.first(), collection.m.id),
+            stamp + stalePoster + QStringLiteral("|2001"));
+
+        int calls = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &) {
+            ++calls;
+            const QByteArray body = calls == 1
+                ? R"({"poster":null,"lookupUnavailable":true,"provisional":true})"
+                : R"({"poster":"/api/poster/img/w500/fixed-feature.jpg","title":"Sample","title_ru":"Sample","year":"2001","cast":"Actor","country":"US","directors":"Dir","runtime":106,"details_version":4,"matcher_version":3})";
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            const auto initial = library.heroFor(collection);
+            QVERIFY(initial.has_value());
+            QCOMPARE(initial->poster, stalePoster);
+            QCOMPARE(initial->details.value("runtime").toInt(), 51);
+            // First response is provisional: must not replace cached hero with empty/finalized v4 data.
+            QTRY_COMPARE(calls, 1);
+            QTest::qWait(50);
+            QCOMPARE(library.heroFor(collection)->poster, stalePoster);
+            QVERIFY(!Store::of(QStringLiteral("hero_cache")).get(heroKey).value_or(QString()).contains(QStringLiteral("\"details_version\":4")));
+            QTRY_COMPARE(library.heroFor(collection).value_or(Library::Hero{}).poster, fixedPoster);
+        }
+        Store::resetForTests();
+        Store::setDirectory(directory.path());
+        {
+            Library library(api, sync);
+            const auto refreshed = library.heroFor(collection);
+            QVERIFY(refreshed.has_value());
+            QCOMPARE(refreshed->poster, fixedPoster);
+            // Second response is confirmed v4/matcher v3: replaces both hero cache and tile poster cache.
+            QTRY_COMPARE(library.heroFor(collection)->poster, fixedPoster);
+            QCOMPARE(library.heroFor(collection)->details.value("runtime").toInt(), 106);
+            QCOMPARE(library.heroFor(collection)->details.value("details_version").toInt(), 4);
+            QCOMPARE(library.posterPath(collection.posterQueries, collection.m.id), fixedPoster);
+        }
     }
 };
 
