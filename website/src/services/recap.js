@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 7;
+const CACHE_VERSION = 8;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -320,7 +320,8 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     if (event.type === "forget_user") continue;
     if (event.type === "watch") {
       if (ts > cutoff && event.uid === uid && event.tid && event.watchedSec > 0) {
-        const clipped = clipToRecap(event, fallbackTz, year);
+        const watch = !event.tz && fallbackTz ? { ...event, tz: fallbackTz } : event;
+        const clipped = clipToRecap(watch, fallbackTz, year);
         if (clipped) watches.push(clipped);
       }
       continue;

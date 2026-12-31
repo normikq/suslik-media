@@ -927,7 +927,12 @@ bool PlayerModel::selectEntry(int i) {
                 self->m_activeVariantKey = self->watchKey(i);
                 self->emit activeVariantKeyChanged();
                 self->emit qualityVariantsChanged();
-                self->openQueueEntry(i, start);
+                const Party *party = Party::instance();
+                const qint64 fallbackPos = self->m_byRoom && party && party->inRoom() && !party->isHost()
+                    ? std::max<qint64>(0, party->roomMs()) : self->savedPos(i);
+                self->m_time = self->m_lastGood = fallbackPos;
+                self->emit timeChanged();
+                self->openQueueEntry(i, fallbackPos);
                 return;
             }
             const QString newUrl = r.json.value(S("url")).toString();
@@ -1296,7 +1301,7 @@ void PlayerModel::seekTo(qint64 t) {
 void PlayerModel::doSeek(qint64 t) {
     if (t < m_length) m_endCut = false;
     if (m_open && !m_closing && m_engine->loaded() && std::abs(t - m_engine->timeMs()) > 20000)
-        syncWatchAnchor(t);
+        syncWatchAnchor(t, true);
     m_lastGood = t;
     m_engine->seekTo(t);
     emit seeked();
@@ -2118,12 +2123,12 @@ std::pair<QString, std::optional<QString>> PlayerModel::watchTarget(const QStrin
     return {m_activeVariantKey, ai ? ai->canonicalId : std::nullopt};
 }
 
-void PlayerModel::syncWatchAnchor(qint64 t) {
+void PlayerModel::syncWatchAnchor(qint64 t, bool seek) {
     const QString key = watchKey();
     if (!m_lib || key.isEmpty()) return;
     const auto [playingKey, cid] = watchTarget(key, canMirrorWatch(key));
     const qint64 len = m_lengthFresh ? m_length : 0;
-    m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t});
+    m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t}, seek);
 }
 
 void PlayerModel::observeRatePlayback(qint64 position, qint64 at, bool playing) {

@@ -296,7 +296,7 @@ private:
     void doSeek(qint64 t);
     void observeRatePlayback(qint64 position, qint64 at, bool playing);
     void savePos(qint64 t, qint64 len, int i = -1);
-    void syncWatchAnchor(qint64 t);
+    void syncWatchAnchor(qint64 t, bool seek = false);
     bool canMirrorWatch(const QString &key) const;
     std::pair<QString, std::optional<QString>> watchTarget(const QString &key, bool mirror) const;
     qint64 savedPos(int i) const;

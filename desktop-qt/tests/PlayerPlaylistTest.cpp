@@ -819,6 +819,47 @@ private slots:
         }
     }
 
+    void failedQualitySelectionResumesBasePosition() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        f.server.respond = [responses](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                QJsonArray magnets;
+                for (const int id : {80, 81}) {
+                    QJsonArray files;
+                    for (int n = 1; n <= 3; ++n) {
+                        files.append(QJsonObject{{"type", "file"}, {"path", episode(n)}, {"name", episode(n)},
+                            {"size", id == 80 ? 600000000 : 1200000000}, {"sourceLink", link(n, id)}});
+                    }
+                    magnets.append(QJsonObject{{"id", id}, {"statusCode", 4}, {"files", files},
+                        {"name", id == 80 ? QStringLiteral("Series 1080p") : QStringLiteral("Series 2160p")}});
+                }
+                return json({{"magnets", magnets}});
+            }
+            if (req.path == "/api/file/variant-url")
+                return json({{"error", "Unavailable version"}}, 503);
+            return responses(req);
+        };
+        f.library.refresh();
+        QTRY_COMPARE(f.library.versionsOf(80).size(), 2);
+        f.play.load(80, episode(1));
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        auto &player = f.player;
+        player.start(&f.play);
+        QTRY_COMPARE(player.queueState(), State::Ready);
+        player.m_req.tid = QStringLiteral("tmdb:tv:4810");
+        f.library.noteWatch(key(2, 80), 250'000, 2'400'000);
+        f.library.noteWatch(key(2, 81), 500'000, 2'400'000);
+        f.library.saveSeasonVersion(81, 1);
+
+        QVERIFY(player.selectEntry(1));
+        QCOMPARE(player.activeVariantKey(), key(2, 81));
+        QCOMPARE(player.m_time, 500'000);
+        QTRY_COMPARE(player.activeVariantKey(), key(2, 80));
+        QCOMPARE(player.m_time, 250'000);
+    }
+
     void externalRoomVariantKeepsItsOwnProgress() {
         Fixture f;
         f.sync.setUserId(QStringLiteral("u_9"));

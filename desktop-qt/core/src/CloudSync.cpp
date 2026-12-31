@@ -152,12 +152,13 @@ bool CloudSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
     return m_sync->resetLocalWatch(key, requestedAt);
 }
 
-void CloudSync::noteWatchAnchor(const WatchEntry &entry) {
+void CloudSync::noteWatchAnchor(const WatchEntry &entry, bool seek) {
     if (!WatchSync::eligible(m_user)) return;
     QJsonObject anchor{{QStringLiteral("key"), entry.key}, {QStringLiteral("pos"), entry.pos},
                        {QStringLiteral("len"), entry.len}, {QStringLiteral("at"), entry.at}};
     if (entry.cid) anchor.insert(QStringLiteral("cid"), *entry.cid);
     if (entry.playbackPos) anchor.insert(QStringLiteral("playbackPos"), *entry.playbackPos);
+    if (seek) anchor.insert(QStringLiteral("seek"), true);
     m_watchAnchors.insert(entry.key, anchor);
     kick();
 }

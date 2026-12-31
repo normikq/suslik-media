@@ -131,12 +131,14 @@ private slots:
         CloudSync sync(api);
         sync.setUserId(S("u_123"));
         QTRY_COMPARE(srv.requests.size(), 1);
-        sync.noteWatchAnchor({S("4|film.mkv"), 6'660'000, 7'200'000, 5000});
+        sync.noteWatchAnchor({S("4|film.mkv"), 6'660'000, 7'200'000, 5000}, true);
         sync.noteWatch(S("4|film.mkv"), 6'670'000, 7'200'000, 15000);
 
         QTRY_COMPARE(srv.requests.size(), 2);
         const QJsonObject body = QJsonDocument::fromJson(srv.requests.last().body).object();
-        QCOMPARE(body.value(S("watchAnchors")).toArray().first().toObject().value(S("pos")).toInteger(), 6'660'000);
+        const auto anchor = body.value(S("watchAnchors")).toArray().first().toObject();
+        QCOMPARE(anchor.value(S("pos")).toInteger(), 6'660'000);
+        QVERIFY(anchor.value(S("seek")).toBool());
         QCOMPARE(body.value(S("watch")).toArray().first().toObject().value(S("pos")).toInteger(), 6'670'000);
     }
 };

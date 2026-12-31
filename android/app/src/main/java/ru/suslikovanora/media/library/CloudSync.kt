@@ -47,7 +47,8 @@ object CloudSync {
     /** Растёт, когда пришло новое с другого устройства: плитки перечитывают прогресс. */
     val changes = MutableStateFlow(0)
     internal val historyChanges = MutableStateFlow(0)
-    private val watchAnchors = LinkedHashMap<String, WatchEntry>()
+    private data class WatchAnchor(val entry: WatchEntry, val seek: Boolean)
+    private val watchAnchors = LinkedHashMap<String, WatchAnchor>()
 
     private lateinit var app: Context
     private val watch get() = prefs(app, "watch")
@@ -162,10 +163,11 @@ object CloudSync {
         }
     }
 
-    internal fun noteWatchAnchor(key: String, pos: Long, len: Long, cid: String?) {
+    internal fun noteWatchAnchor(key: String, pos: Long, len: Long, cid: String?, seek: Boolean) {
         synchronized(watchAnchors) {
             if (!started || !WatchSync.eligible(userId)) return
-            watchAnchors[key] = WatchEntry(key, pos, len, System.currentTimeMillis(), cid, playbackPos = pos)
+            val entry = WatchEntry(key, pos, len, System.currentTimeMillis(), cid, playbackPos = pos)
+            watchAnchors[key] = WatchAnchor(entry, seek)
         }
         kick()
     }
@@ -237,9 +239,11 @@ object CloudSync {
                         sent.body.put("owner", user)
                         if (anchors.isNotEmpty()) {
                             sent.body.put("watchAnchors", JSONArray().apply {
-                                anchors.forEach { entry ->
-                                    put(JSONObject().put("key", entry.key).put("pos", entry.pos).put("len", entry.len)
-                                        .put("at", entry.at).put("cid", entry.cid).put("playbackPos", entry.playbackPos))
+                                anchors.forEach { (entry, seek) ->
+                                    val obj = JSONObject().put("key", entry.key).put("pos", entry.pos).put("len", entry.len)
+                                        .put("at", entry.at).put("cid", entry.cid).put("playbackPos", entry.playbackPos)
+                                    if (seek) obj.put("seek", true)
+                                    put(obj)
                                 }
                             })
                         }
@@ -247,8 +251,9 @@ object CloudSync {
                         changed += synchronized(watchAnchors) {
                             if (sync !== accountSync) null
                             else {
-                                anchors.forEach { entry ->
-                                    if (watchAnchors[entry.key] == entry) watchAnchors.remove(entry.key)
+                                anchors.forEach { anchor ->
+                                    val key = anchor.entry.key
+                                    if (watchAnchors[key] == anchor) watchAnchors.remove(key)
                                 }
                                 accountSync.onResponse(sent, result)
                             }

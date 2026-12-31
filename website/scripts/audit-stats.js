@@ -61,8 +61,8 @@ function validateStructure(event) {
 async function readTitleAliases(statsDir) {
   for (const file of [path.join(statsDir, "..", "titles.json"), path.join(statsDir, "titles.json")]) {
     const text = await fs.promises.readFile(file, "utf8").catch(err => {
-      if (err.code === "ENOENT") return null;
-      throw err;
+      if (err.code !== "ENOENT") console.warn("[audit-stats] Could not read title index:", file, err.code);
+      return null;
     });
     if (text === null) continue;
     try {

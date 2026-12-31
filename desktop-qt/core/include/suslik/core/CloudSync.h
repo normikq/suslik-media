@@ -51,7 +51,7 @@ public:
                    std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false);
     /// Начальная позиция для истории, без изменения сохранённого прогресса.
     bool resetLocalWatch(const QString &key, qint64 requestedAt);
-    void noteWatchAnchor(const WatchEntry &entry);
+    void noteWatchAnchor(const WatchEntry &entry, bool seek = false);
     /// Выбрали дорожку (filmKey — "m<id>"; общий выбор "*" отмечается здесь же). Уже записано в "player_ui".
     void noteTrack(const QString &filmKey, const std::optional<QString> &audio, const std::optional<QString> &spu,
                    const std::optional<QString> &cid = std::nullopt, const std::optional<QString> &quality = std::nullopt);

@@ -139,7 +139,7 @@ class PlayerWatchProgress(
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
         if (!seek && playingKey == anchoredKey) return
         anchoredKey = playingKey
-        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid)
+        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek)
     }
 
     fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {

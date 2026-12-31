@@ -1826,3 +1826,40 @@ test("перекрывающийся просмотр без часового п
   assert.equal(result.totalWatchedSec, 1200);
   assert.equal(result.hours[0], 1200);
 });
+
+test("повторный якорь сохраняет начало непрерывного просмотра, явная перемотка меняет отсчёт", () => {
+  const year = 2054;
+  const start = Date.UTC(year, 3, 1, 12);
+  for (const [uid, key, seek, untilAnchor] of [
+    ["u_97601", "97601|Continuous.mkv", false, 8],
+    ["u_97602", "97602|Seek.mkv", true, 30]
+  ]) {
+    const apply = (type, seconds, fields = {}) => {
+      const at = start + seconds * 1000;
+      sync.apply(uid, { [type]: [{ key, pos: seconds * 1000, len: 3_600_000, at, ...fields }] },
+        at, { dev: "desktop-qt" });
+    };
+    apply("watchAnchors", 0);
+    apply("watchAnchors", untilAnchor, seek ? { seek: true } : {});
+    apply("watch", untilAnchor + 4);
+  }
+  stats.flushStatsSync();
+  const watched = events(year).filter(e => ["u_97601", "u_97602"].includes(e.uid));
+  assert.deepEqual(watched.map(e => [e.fileKey, e.ts, e.watchedSec]), [
+    ["97601|Continuous.mkv", start, 12],
+    ["97602|Seek.mkv", start + 30_000, 4]
+  ]);
+});
+
+test("явный резервный часовой пояс имеет приоритет над поясом перекрывающейся записи", () => {
+  const start = Date.UTC(2027, 5, 1, 21);
+  const base = watch("tmdb:movie:97603", start, 600, { fileKey: "97603|NoZone.mkv", tz: null });
+  const overlap = watch("tmdb:movie:97604", start, 600, { fileKey: "97604|KnownZone.mkv", tz: "Europe/Moscow" });
+  for (const [zone, hour, badge] of [["UTC", 21, "Вечерний"], ["America/New_York", 17, "Дневной"]]) {
+    const agg = recap.aggregate([base, overlap], U, 2027, zone);
+    assert.equal(agg.totalWatchedSec, 600);
+    assert.equal(agg.hours[hour], 600);
+    assert.equal(agg.hours[0], 0);
+    assert.equal(agg.dayBadge, badge);
+  }
+});

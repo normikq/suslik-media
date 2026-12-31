@@ -107,7 +107,7 @@ function touch(d, key, now) {
 }
 
 /**
- * Принять записи клиента. watchAnchors имеют те же поля, что watch, и задают только точку отсчёта истории.
+ * Принять записи клиента. watchAnchors задают точку отсчёта истории, seek отмечает явную перемотку.
  * Побеждает запись с более поздним `at` (время клиента, но не позже, чем сейчас на сервере). Старше срока — не принимаются.
  * Возвращает { watch, tracks } — сколько записей принято.
  */
@@ -177,8 +177,10 @@ function apply(owner, body, now = Date.now(), meta) {
     const dev = stats.normalizeDevice(meta?.dev);
     if (dev) next.dev = dev;
     const identity = watchIdentity(key, next.cid);
-    if (anchor) next.anchor = true;
-    else {
+    if (anchor) {
+      next.anchor = true;
+      if (it.seek === true) next.seek = true;
+    } else {
       next.tid = resolveTid(identity.tid);
       d.w.set(key, next);
       d.ci = null;

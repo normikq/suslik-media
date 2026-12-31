@@ -809,3 +809,21 @@ test("audit-stats сопоставляет CID и TMDB одного фильма
   fs.renameSync(titlesPath, path.join(statsDir, "titles.json"));
   assert.deepEqual((await auditFile(file)).mirrorCandidates.map(item => item.lines), [[1, 2]]);
 });
+
+test("audit-stats читает журнал, когда вспомогательный titles.json недоступен", async t => {
+  const data = fs.mkdtempSync(path.join(config.DATA_DIR, "audit-unreadable-titles-"));
+  t.after(() => fs.rmSync(data, { force: true, recursive: true }));
+  const statsDir = path.join(data, "stats");
+  fs.mkdirSync(statsDir);
+  fs.mkdirSync(path.join(data, "titles.json"));
+  const file = path.join(statsDir, "events-2048.jsonl");
+  const start = Date.UTC(2048, 0, 15, 12);
+  const event = makeWatch("u_97605", "tmdb:movie:97605", start, 600, {
+    fileKey: "97605|Film.mkv", dev: "desktop-qt", tz: "UTC"
+  });
+  fs.writeFileSync(file, JSON.stringify(event) + "\n");
+
+  const report = await auditFile(file);
+  assert.equal(report.totalLines, 1);
+  assert.equal(report.hasAnomalies, false);
+});
