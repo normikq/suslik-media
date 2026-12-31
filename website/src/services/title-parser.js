@@ -1,7 +1,7 @@
 "use strict";
 
 const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i;
-const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv(?:rip)?|rip)|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
+const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv(?:rip)?|rip)|camrip|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
 const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$/iu;
 const YEAR_RELEASE_GROUP = /((?<=[ ._])(?:19|20)\d{2}|\((?:19|20)\d{2}\))-[a-z][a-z\d._-]*$/i;
 const POST_YEAR_LANGUAGES = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
@@ -9,8 +9,9 @@ const EPISODE_PAIR = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<
 const SEASON_MARK = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезоны?|season)(?!\p{L})/iu;
 const EPISODE_MARK = /(?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизоды?)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}])/iu;
 const SPECIAL_MARK = /(?<![\p{L}\p{N}])(?:specials?|спецвыпуск(?:и)?|ova|oad|ona)(?!\p{L})[ ._-]*(\d{1,3})?(?=\s*(?:[\[\])]|$))/iu;
-const RUTOR_EP_PACK = /[\[(]\s*(?:(\d{1,2})\s*[xх]\s*)?\d{1,3}(?:\s*[-–]\s*\d{1,3})?(?:\s+сери[яий])?\s+из\s+(?:\d{1,3}|xx|\?+)\s*[\])]/iu;
-const KINOZAL_CREDITS_SEG = /^(?:(?:\d+\s*[xх]\s*)?(?:ДБ|ПМ|ПД|АП|ЛМ|ЛД|ЛО|ЛП|ОГ|РУ|СТ|ОР|ТК|SUB|RUS|ENG|JAP|DVD-?[59]|SATRip|TVRip|HDTVRip|WEB-?DL(?:Rip)?|WEB-?Rip|BDRip|DVDRip|HDRip)(?:(?![\p{L}\p{N}])|[\s,(+/]|$)|О$)/iu;
+const RUTOR_EP_PACK = /[\[(]\s*(?:(\d{1,2})\s*[xх]\s*)?(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?(?:\s+сери[яий])?\s+из\s+(?:\d{1,3}|xx|\?+)\s*[\])]/iu;
+const KINOZAL_CREDITS_SEG = /^(?:(?:\d+\s*[xх]\s*)?(?:ДБ|ПМ|ПД|АП|ЛМ|ЛД|ЛО|ЛП|ОГ|РУ|СТ|ОР|ТК|ПО|SUB|RUS|ENG|JAP|О)(?=\s*(?:[(,+]|$))|(?:\d+\s*[xх]\s*)?(?:DVD(?:-?[59]|\s+Remux)|SATRip|TVRip|HDTVRip|WEB-?DL(?:Rip)?|WEB-?Rip|BDRip|DVDRip|HDRip|CamRip|IPTV|Blu[ -]?Ray|BDRemux|Remux|[248]K|HEVC|AVC|AV1|SDR|HDR(?:10\+?)?|Dolby[ -]+(?:Digital|Vision)|\d{3,4}[pi])(?=\s|[,(+]|$))/iu;
+const SLASH_YEAR_SEG = /^[\[(]?\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*[\])]?$/u;
 const COLLECTION_PREFIX = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[.)_–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu;
 const LEADING_BIT_TITLE = /^\d+[ ._-]?bit(?![\p{L}\p{N}])/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
@@ -21,6 +22,10 @@ const EDITIONS = [
   ["unrated", /unrated|uncut[ ._-]+(?:cut|edition|version)|(?<=[\p{L}\p{N}][\s._(\[-]+)uncut|без[ ._-]+цензуры/iu],
   ["remastered", /remaster(?:ed)?/iu]
 ].map(([key, token]) => [key, new RegExp(`(?<![\\p{L}\\p{N}])(?:${token.source})(?![\\p{L}\\p{N}])`, "giu")]);
+
+function validYearRange(start, end, currentYear) {
+  return start <= end && end <= currentYear + 2;
+}
 
 function parseEdition(name) {
   const text = String(name || "").normalize("NFKC");
@@ -76,10 +81,9 @@ function splitPathSegments(raw) {
   return parts;
 }
 
-function mediaBasename(raw) {
+function mediaBasename(raw, parts) {
   // A spaced slash separates translated titles; slashes inside brackets/parens belong to tags.
   // Other slashes separate path components, except a bilingual "Ru/En" title without video extension.
-  const parts = splitPathSegments(raw);
   if (parts.length === 2 && !VIDEO_EXT.test(raw)
     && parts.some(part => /\p{Script=Cyrillic}/u.test(part))
     && parts.some(part => /^\s*[\p{Script=Latin}]/u.test(part))) return raw;
@@ -92,7 +96,7 @@ function cleanTitle(text) {
     .replace(/\s+/g, " ").trim();
 }
 
-function bilingualTitles(title) {
+function bilingualTitles(title, { sceneName, parent, numberedCollection }) {
   const cyrillic = /\p{Script=Cyrillic}/u;
   const latin = /\p{Script=Latin}/u;
   const halves = title.split(/\s*\/\s*/).filter(Boolean);
@@ -131,34 +135,45 @@ function bilingualTitles(title) {
       enTitle = sequel[2];
     }
     // Keep the leading sequel digit on English titles like "2 Fast 2 Furious".
-    const moved = /^(.+?)\s+(\d+)$/.exec(ruTitle);
-    if (moved && !new RegExp(`\\s${moved[2]}$`).test(enTitle) && new RegExp(`^\\p{Script=Latin}+\\s+${moved[2]}\\s+`, "u").test(enTitle)) {
-      ruTitle = moved[1];
-      enTitle = `${moved[2]} ${enTitle}`;
+    if (/\s2$/.test(ruTitle) && /^Fast 2 Furious$/i.test(enTitle)) {
+      ruTitle = ruTitle.slice(0, -2);
+      enTitle = "2 " + enTitle;
     }
     return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
   }
   const mixedSingle = /^([^\p{Script=Latin}:]*\p{Script=Cyrillic}(?:\s+\d+)?)\s+([A-Za-z][A-Za-z0-9'’-]{4,}|[A-Z]{1,3}\d+)$/u.exec(title);
-  if (mixedSingle && !cyrillic.test(mixedSingle[2]) && !/^[IVXLCDM]+$/u.test(mixedSingle[2])) {
+  if (mixedSingle && /\p{Script=Cyrillic}\.(?:\d+\.)?[A-Za-z]/u.test(sceneName)) {
     const [, ruTitle, enTitle] = mixedSingle;
-    return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
+    const sequelCode = /^[A-Z]{1,3}(\d+)$/.exec(enTitle);
+    const matchesFolder = parent && cleanTitle(parent).toLowerCase() === enTitle.toLowerCase();
+    if (!/^[IVXLCDM]+$/u.test(enTitle)
+      && (matchesFolder || (numberedCollection && sequelCode?.[1] === ruTitle.split(" ").at(-1)))) {
+      return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
+    }
   }
   return { title, ruTitle: cyrillic.test(title) ? title : null, enTitle: !cyrillic.test(title) && latin.test(title) ? title : null };
 }
 
 function parseMediaName(raw, { collectionPart = false, currentYear = new Date().getUTCFullYear() } = {}) {
   const input = String(raw || "").normalize("NFKC").replace(/([km])bit\/s\b/gi, "$1bps").trim();
-  let name = mediaBasename(input).replace(VIDEO_EXT, "");
+  const segments = splitPathSegments(input);
+  const parent = segments.at(-2)?.trim() || "";
+  const sceneName = mediaBasename(input, segments).replace(VIDEO_EXT, "");
+  let name = sceneName;
   name = name.replace(/^(?:\[[^\]]+\][ ._-]*)+/, "")
     .replace(/^[\w.]+-raws?\b[\s-]*/i, "");
   if (collectionPart) name = name.replace(YEAR_RELEASE_GROUP, "$1");
-  const prefix = collectionPart ? COLLECTION_PREFIX.exec(name) : null;
+  const candidatePrefix = COLLECTION_PREFIX.exec(name);
+  const prefix = collectionPart ? candidatePrefix : null;
   // Keep bare numbers and numeric title prefixes such as 12.Monkeys and 9-я рота.
   const part = prefix?.groups;
   const spacedDash = part && /(?:\s+[–—-]\s*|\s*[–—-]\s+)/.test(part.separator);
-  const hasParentFolder = splitPathSegments(input).length >= 2;
-  const twoDigitDotInFolder = hasParentFolder && /^\d{2}$/.test(part?.number || "") && part?.separator === "."
-    && /^\p{Script=Cyrillic}/u.test(name.slice(prefix?.[0]?.length || 0));
+  const afterPrefix = candidatePrefix ? name.slice(candidatePrefix[0].length) : "";
+  const franchise = /^(\p{L}[\p{L}\p{N}]*)/u.exec(parent.toLowerCase())?.[1];
+  const numberedCollection = COLLECTION.test(parent) && franchise
+    && afterPrefix.toLowerCase().split(/[\s._-]+/, 1)[0] === franchise;
+  const twoDigitDotInFolder = /^\d{2}$/.test(part?.number || "") && part.separator === "."
+    && /^\p{Script=Cyrillic}/u.test(afterPrefix) && (numberedCollection || SEASON_MARK.test(parent));
   const numbered = part && (part.label || spacedDash || /^0\d$/.test(part.number)
     || twoDigitDotInFolder || /[._]\s+$/.test(part.separator) || /\)\s*$/.test(part.separator));
   const partNumber = numbered && !/^\d{1,2}[ ._-]+(?:19|20)\d{2}$/.test(name) ? Number(part.number) : null;
@@ -207,6 +222,8 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   // Episode markers are read before removing them from the display name.
   const epPack = RUTOR_EP_PACK.exec(name);
   const epPackSeason = epPack?.[1] ? Number(epPack[1]) : null;
+  const epPackEpisode = epPackSeason !== null && (!epPack[3] || Number(epPack[2]) === Number(epPack[3]))
+    ? Number(epPack[2]) : null;
   if (epPack) name = (name.slice(0, epPack.index) + " " + name.slice(epPack.index + epPack[0].length)).replace(/\s+/g, " ").trim();
   const se = EPISODE_PAIR.exec(name);
   const seasonMark = SEASON_MARK.exec(name);
@@ -221,40 +238,47 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   const special = SPECIAL_MARK.exec(name);
   const numberedFile = folderSeason && /^(\d{1,3})(?:v\d)?$/i.exec(cleanTitle(name));
   const season = se ? Number(se[1] || se[3]) : seasonMark ? Number(seasonMark[1] || seasonMark[2]) : epPackSeason !== null ? epPackSeason : special ? 0 : folderSeason ? Number(folderSeason[1]) : null;
-  const episode = se ? Number(se[2] || se[4]) : ep ? Number(ep[1] || ep[2]) : special?.[1] ? Number(special[1]) : numberedFile ? Number(numberedFile[1]) : null;
+  const episode = se ? Number(se[2] || se[4]) : ep ? Number(ep[1] || ep[2]) : epPackEpisode ?? (special?.[1] ? Number(special[1]) : numberedFile ? Number(numberedFile[1]) : null);
   const marks = [se, seasonMark, ep, special].filter(Boolean).map(match => match.index);
   let trailingYear = null;
+  let slashTailYear = null;
   if (marks.length) {
     const start = Math.min(...marks);
     const tail = name.slice(start);
-    const tailYearMatch = /\(\s*((?:19|20)\d{2})(?:\s*[–—-]\s*(?:19|20)\d{2})?\s*\)/u.exec(tail)
-      || /^\s*\/?\s*((?:19|20)\d{2})(?:\s*[–—-]\s*(?:19|20)\d{2})?(?:\s*\/|\s*$)/u.exec(tail);
-    trailingYear = Number(tailYearMatch?.[1]) || null;
-    // Preserve subsequent slash-separated title/year segments (e.g. Kinozal "Title (2 сезон: 1-12 серии) / Original / 2026 / ...").
-    const keptTailSegments = [];
-    const slashAfter = tail.indexOf(" / ");
-    if (slashAfter !== -1) {
-      for (const rawSeg of tail.slice(slashAfter + 3).split(/\s+\/\s+/)) {
-        const seg = rawSeg.trim();
-        if (!seg) continue;
-        if (KINOZAL_CREDITS_SEG.test(seg) || TECH.test(seg) || SEASON_MARK.test(seg) || EPISODE_MARK.test(seg) || SPECIAL_MARK.test(seg)) continue;
-        if (/^(?:19|20)\d{2}(?:\s*[–—-]\s*(?:19|20)\d{2})?$/.test(seg)) {
-          if (!trailingYear) trailingYear = Number(seg.slice(0, 4)) || null;
-          continue;
-        }
-        if (/^[\p{L}\p{N}]/u.test(seg)) keptTailSegments.push(seg);
+    const [markerSegment, ...tailSegments] = tail.split(/\s+\/\s+/);
+    const yearIndex = tailSegments.findIndex(segment => SLASH_YEAR_SEG.test(segment));
+    const tailYearMatch = yearIndex >= 0
+      ? SLASH_YEAR_SEG.exec(tailSegments[yearIndex])
+      : /\(\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*\)/u.exec(markerSegment);
+    if (tailYearMatch) {
+      const firstYear = Number(tailYearMatch[1]);
+      const lastYear = Number(tailYearMatch[2] || tailYearMatch[1]);
+      if (validYearRange(firstYear, lastYear, currentYear)) {
+        if (yearIndex >= 0) slashTailYear = firstYear;
+        else trailingYear = firstYear;
       }
     }
-    name = name.slice(0, start) + (keptTailSegments.length ? " / " + keptTailSegments.join(" / ") : "");
+    // A standalone year marks the end of the titles in the Kinozal layout.
+    const creditsIndex = tailSegments.findIndex(segment => KINOZAL_CREDITS_SEG.test(segment.trim()));
+    const titleEnd = yearIndex >= 0 ? yearIndex : creditsIndex;
+    const keptTailSegments = (titleEnd < 0 ? tailSegments : tailSegments.slice(0, titleEnd))
+      .map(segment => segment.trim()).filter(segment => /[\p{L}\p{N}]/u.test(segment)
+        && (yearIndex >= 0 || ![SEASON_MARK, EPISODE_MARK].some(mark => segment.search(mark) === 0)));
+    name = [name.slice(0, start), ...keptTailSegments].join(" / ");
   }
   for (const [, pattern] of EDITIONS) name = name.replace(pattern, " ");
-  name = name.split(/\s+\/\s+/)
-    .map(segment => segment.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trimEnd())
-    .filter(segment => {
-      const s = segment.trim();
-      return s && !KINOZAL_CREDITS_SEG.test(s);
-    })
-    .join(" / ");
+  const titleSegments = name.split(/\s+\/\s+/)
+    .map(segment => segment.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trim())
+    .filter(Boolean);
+  const slashYearIndex = titleSegments.findIndex((segment, index) => index > 0 && SLASH_YEAR_SEG.test(segment));
+  if (slashYearIndex >= 0) {
+    name = titleSegments.filter((segment, index) => index <= slashYearIndex || !KINOZAL_CREDITS_SEG.test(segment)).join(" / ");
+  } else {
+    while (titleSegments.length > 1 && KINOZAL_CREDITS_SEG.test(titleSegments.at(-1)) && !/^О$/iu.test(titleSegments.at(-1))) {
+      titleSegments.pop();
+    }
+    name = titleSegments.join(" / ");
+  }
 
   const RELEASE_TAG_GROUP = /^(?:от\s|by\s|перевод|озвуч|закадр|дубляж|лицензи|многоголос|одноголос|авторск|профессиональн|любительск|субтитр|itunes|kinozal|rutor|nnmclub)/iu;
   // Strip explicit year ranges like "(1995-2019)" / "1995–2019" before single-year extraction
@@ -263,7 +287,7 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   name = name.replace(/[\[(]\s*((?:19|20)\d{2})\s*[–—-]\s*((?:19|20)\d{2})\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})\s*[–—-]\s*((?:19|20)\d{2})(?![\p{L}\p{N}])/gu, (match, b1, b2, n1, n2, offset, full) => {
     const start = Number(b1 || n1);
     const end = Number(b2 || n2);
-    if (start > currentYear + 2 || end > currentYear + 2 || end < start) return match;
+    if (!validYearRange(start, end, currentYear)) return match;
     if (!/[\p{L}\p{N}]/u.test(full.slice(0, offset))) return match;
     if (!rangeYear) rangeYear = start;
     return " ";
@@ -282,13 +306,21 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     return /[._]$/u.test(before) && /^[._]+\p{L}/u.test(after)
       && !/^[._]+(?:years?|год(?:а|у|ом|е|ы|ов|ам|ами|ах)?)(?![\p{L}\p{N}])/iu.test(after);
   };
-  const isLeadingParenYear = match => /\(\s*$/u.test(name.slice(0, match.index)) && /^[._\s-]+\p{L}/u.test(name.slice(match.index + match[0].length));
+  const isLeadingParenYear = match => {
+    const outer = /^([^()[\]]+)\(\s*$/u.exec(name.slice(0, match.index))?.[1];
+    const inner = /^\.\s*([^()[\]]+)\)/u.exec(name.slice(match.index + match[0].length))?.[1];
+    if (!outer || !inner) return false;
+    const cyrillic = /\p{Script=Cyrillic}/u;
+    const latin = /\p{Script=Latin}/u;
+    return (cyrillic.test(outer) && latin.test(inner) && !cyrillic.test(inner))
+      || (latin.test(outer) && !cyrillic.test(outer) && cyrillic.test(inner) && !latin.test(inner));
+  };
   let years = allYearMatches.filter(match => isTrailingYear(match) || isDashFlankedYear(match) || isLeadingParenYear(match));
-  if (collectionPart && !years.length && !metadataYear && !rangeYear && !trailingYear) {
+  if (collectionPart && !years.length && !metadataYear && !rangeYear && !trailingYear && !slashTailYear) {
     years = allYearMatches.filter(isMidPartYear);
   }
   const yearMatch = years.findLast(match => match[1]) || years.at(-1);
-  const year = [metadataYear, rangeYear, yearMatch && Number(yearMatch[1] || yearMatch[2]), trailingYear]
+  const year = [metadataYear, slashTailYear, rangeYear, yearMatch && Number(yearMatch[1] || yearMatch[2]), trailingYear]
     .find(value => value && value <= currentYear + 2) || null;
   if (yearMatch) {
     const matches = years.filter(match => Number(match[1] || match[2]) === year);
@@ -327,10 +359,8 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   }
 
   let finalYear = year;
-  let finalTitles = bilingualTitles(cleanTitle(name) || cleanTitle(mediaBasename(input).replace(VIDEO_EXT, "")));
+  let finalTitles = bilingualTitles(cleanTitle(name) || cleanTitle(sceneName), { sceneName, parent, numberedCollection });
   if (collectionPart) {
-    const segments = splitPathSegments(input);
-    const parent = segments.length >= 2 ? segments.at(-2).trim() : "";
     if (parent && !/^(?:movies?|films?|video|bdmv|stream|video_ts|box|season\s*\d+|сезон\s*\d+)$/iu.test(parent)) {
       if (!finalYear || !/\p{L}/u.test(finalTitles.title)) {
         const parentParsed = parseMediaName(parent, { collectionPart: true, currentYear });

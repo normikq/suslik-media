@@ -476,3 +476,78 @@ test("год, входящий в название части сборника, 
   assert.equal(dated.year, 1968);
   assert.equal(dated.title, "Космическая одиссея 2001 года");
 });
+
+
+test("сегменты Кинозала разделяются по позиции года", () => {
+  const film = parse("О / O / 2006 / ДБ / WEBRip");
+  assert.equal(film.title, "О");
+  assert.equal(film.enTitle, "O");
+  const titleLikeCredits = parse("СТ: История / Sub Rosa / 2020 / ДБ");
+  assert.equal(titleLikeCredits.title, "СТ: История");
+  assert.equal(titleLikeCredits.enTitle, "Sub Rosa");
+  const series = parse("Тайна (2 сезон) / Sub Rosa / 2020 / ДБ / SDR / Dolby Digital");
+  assert.deepEqual(series.queries, ["Sub Rosa", "Тайна"]);
+  assert.equal(series.year, 2020);
+  assert.equal(series.season, 2);
+  assert.deepEqual(parse("Тайна (2 сезон) / 2020 / ДБ / SDR").queries, ["Тайна"]);
+  assert.equal(parse("Тайна [S01] (2023-1917).mkv", { currentYear: 2026 }).year, null);
+  assert.equal(parse("Тайна [S01] / Dark / 2020-2090 / WEBRip", { currentYear: 2026 }).year, null);
+  assert.equal(parse("Тайна [S01] / Dark / 2020-2023 / WEBRip", { currentYear: 2026 }).year, 2020);
+  assert.equal(parse("Тайна (2020) [S01] / Original (2019) / 2020 / WEBRip").year, 2020);
+});
+
+test("одно латинское слово не отделяется без подтверждения названия", () => {
+  for (const file of ["Мир Minecraft (2025).mkv", "Папка/Мир.Minecraft.2025.mkv"]) {
+    const parsed = parse(file, { collectionPart: true });
+    assert.equal(parsed.title, "Мир Minecraft");
+    assert.equal(parsed.enTitle, null);
+  }
+  const cam = parse("Три богатыря и гуси-лебеди (2026) CamRip [H.264/1080p] [AD] [PR]");
+  assert.deepEqual(cam.queries, ["Три богатыря и гуси-лебеди"]);
+  const sequel = parse("Красный 2 Red 2 Again (2013).mkv");
+  assert.equal(sequel.title, "Красный 2");
+  assert.equal(sequel.enTitle, "Red 2 Again");
+});
+
+test("номер части с точкой требует подтверждения от родительской папки", () => {
+  for (const [file, title] of [
+    ["Папка/28.Дней.спустя.2002.mkv", "28 Дней спустя"],
+    ["Сборник/12.Разгневанных.мужчин.1957.mkv", "12 Разгневанных мужчин"]
+  ]) {
+    const parsed = parse(file, { collectionPart: true });
+    assert.equal(parsed.title, title);
+    assert.equal(parsed.partNumber, null);
+  }
+  const series = parse("Менталист 1 сезон/10.Красный кирпич и плющ (Red Brick and Ivy).mkv", { collectionPart: true });
+  assert.equal(series.title, "Красный кирпич и плющ");
+  assert.equal(series.partNumber, 10);
+});
+
+test("год в начале скобки извлекается по формату двуязычного имени", () => {
+  for (const [file, title, enTitle] of [
+    ["Хроники (1917 год).mkv", "Хроники 1917 год", null],
+    ["Пункт (1941 - Начало).mkv", "Пункт 1941 - Начало", null],
+    ["Космос (2012 Space Odyssey).mkv", "Космос", "2012 Space Odyssey"]
+  ]) {
+    const parsed = parse(file);
+    assert.equal(parsed.title, title);
+    assert.equal(parsed.enTitle, enTitle);
+    assert.equal(parsed.year, null);
+  }
+  assert.equal(parse("Солдат (1998. Soldier).mkv").year, 1998);
+  assert.equal(parse("Проект X. Дорвались (2012. Project X) [Extended Cut] 1080p.mkv").year, 2012);
+});
+
+test("пакет Rutor отличает одиночную серию от диапазона", () => {
+  assert.equal(parse("Чародеи (2 серии из 2) / 1982 / РУ / DVDRip").episode, null);
+  for (const separator of ["x", "х"]) {
+    const episode = parse("Тайна / Original [01" + separator + "03 из 12] (2020) WEBRip");
+    assert.equal(episode.enTitle, "Original");
+    assert.equal(episode.season, 1);
+    assert.equal(episode.episode, 3);
+    const pack = parse("Тайна / Original [01" + separator + "03-12 из 12] (2020) WEBRip");
+    assert.equal(pack.enTitle, "Original");
+    assert.equal(pack.season, 1);
+    assert.equal(pack.episode, null);
+  }
+});
