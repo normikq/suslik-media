@@ -114,7 +114,7 @@ if(WIN32)
   configure_file(win/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
   target_sources(suslik_media PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)
   # windowsapp — системные медиа-кнопки (C++/WinRT), opengl32 — вывод видео mpv через OpenGL
-  target_link_libraries(suslik_media PRIVATE dwmapi msi windowsapp opengl32 winmm)
+  target_link_libraries(suslik_media PRIVATE comctl32 dwmapi msi windowsapp opengl32 winmm)
 endif()
 if(MSVC)
   target_compile_options(suslik_entry PRIVATE /utf-8)

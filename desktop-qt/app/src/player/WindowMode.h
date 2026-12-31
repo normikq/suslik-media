@@ -45,8 +45,6 @@ public:
     /// Windows: мини-плеер при растягивании за край держит пропорции фильма (WM_SIZING), без чёрных полос;
     /// обычное окно — верхний край тянет размер (WM_NCHITTEST), полоса заголовка своя.
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
-    /// Чистый расчёт позиции окна при ручном перетаскивании мини-плеера (включая отрицательные координаты).
-    static QPoint calcMovePos(const QPoint &windowStart, const QPoint &cursorStart, const QPoint &cursorNow);
 
 protected:
     /// HWND окна запоминается при создании его платформенной части и забывается при уничтожении (смена флагов).
@@ -76,9 +74,6 @@ public:
     /// Мини-плеер: тянуть окно мышью (системное перемещение) и менять размер с края.
     /// grabY — где схвачен заголовок (y в окне): развёрнутое окно сначала восстанавливается под курсором, потом едет.
     Q_INVOKABLE void startMove(qreal grabY = -1);
-    Q_INVOKABLE void beginMove();
-    Q_INVOKABLE void moveStep();
-    Q_INVOKABLE void endMove();
     Q_INVOKABLE void startResize(int edges);
     /// Мини-плеер: растягивание за угол своими силами — размер всегда по пропорциям фильма, противоположный угол
     /// стоит на месте. beginResize — при нажатии, resizeStep — при каждом движении мыши (позиция курсора — экранная).
@@ -109,6 +104,8 @@ private:
     void fly(const QRect &to);
     void roundCorners(bool on);
     void applyResize();
+    void setNativeWindow(quintptr hwnd);
+    struct SizeMoveHook;
     void stopSizeMoveTimer();
     void pumpSizeMove();
     /// Windows: смена рамки окна на время перерисовки прячется (DWM cloak), иначе на миг видна белая
@@ -131,9 +128,6 @@ private:
     bool m_maximizedBefore = false;
     QSize m_minBefore;
     double m_aspect = 16.0 / 9.0;
-    bool m_moving = false;
-    QPoint m_moveFrom;
-    QPoint m_moveCursor;
     int m_resizeEdges = 0;
     QRect m_resizeFrom;
     QPoint m_resizeCursor;

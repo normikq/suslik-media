@@ -79,39 +79,28 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
 
         QSignalSpy refreshSpy(&mode, &suslik::app::WindowMode::frameRefreshRequested);
-        auto sendNative = [&](UINT message, WPARAM wParam = 0, LPARAM lParam = 0) {
-            MSG msg{};
-            msg.hwnd = reinterpret_cast<HWND>(window.winId());
-            msg.message = message;
-            msg.wParam = wParam;
-            msg.lParam = lParam;
-            qintptr res = 0;
-            return mode.nativeEventFilter("windows_generic_MSG", &msg, &res);
-        };
-
-        sendNative(WM_ENTERSIZEMOVE);
+        const auto hwnd = reinterpret_cast<HWND>(window.winId());
+        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
         QVERIFY(mode.inSizeMove());
 
         bool pumped = false;
-        bool reentrantHandled = false;
+        bool nested = false;
         bool nestedPumpedInsideReentrant = false;
         QMetaObject::invokeMethod(&window, [&] {
             pumped = true;
-            bool nested = false;
             QMetaObject::invokeMethod(&window, [&] { nested = true; }, Qt::QueuedConnection);
-            reentrantHandled = sendNative(WM_TIMER, suslik::app::WindowMode::kSizeMoveTimerId);
+            SendMessageW(hwnd, WM_TIMER, suslik::app::WindowMode::kSizeMoveTimerId, 0);
             nestedPumpedInsideReentrant = nested;
         }, Qt::QueuedConnection);
 
-        const bool handled = sendNative(WM_TIMER, suslik::app::WindowMode::kSizeMoveTimerId);
-        QVERIFY(handled);
+        SendMessageW(hwnd, WM_TIMER, suslik::app::WindowMode::kSizeMoveTimerId, 0);
         QVERIFY(pumped);
-        QVERIFY(reentrantHandled);
         QVERIFY(!nestedPumpedInsideReentrant);
 
-        sendNative(WM_EXITSIZEMOVE);
+        SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
         QVERIFY(!mode.inSizeMove());
         QCOMPARE(refreshSpy.count(), 1);
+        QTRY_VERIFY(nested);
     }
 
     void sizeMoveTimerCleanedUpOnWindowDetach() {
@@ -125,14 +114,13 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
 
-        MSG msg{};
-        msg.hwnd = reinterpret_cast<HWND>(window.winId());
-        msg.message = WM_ENTERSIZEMOVE;
-        qintptr res = 0;
-        mode.nativeEventFilter("windows_generic_MSG", &msg, &res);
+        const auto hwnd = reinterpret_cast<HWND>(window.winId());
+        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
         QVERIFY(mode.inSizeMove());
 
         mode.setWindow(nullptr);
+        QVERIFY(!mode.inSizeMove());
+        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
         QVERIFY(!mode.inSizeMove());
     }
 
@@ -157,9 +145,16 @@ private slots:
         QTRY_VERIFY(refreshSpy.count() >= 1);
     }
 
-    void sizeMoveMovingDeliversUpdateRequest() {
+    void sizeMoveDeliversUpdateRequest_data() {
+        QTest::addColumn<quint32>("message");
+        QTest::newRow("moving") << quint32(WM_MOVING);
+        QTest::newRow("sizing") << quint32(WM_SIZING);
+    }
+
+    void sizeMoveDeliversUpdateRequest() {
         if (QGuiApplication::platformName() != "windows")
             QSKIP("Requires a native Windows message loop");
+        QFETCH(quint32, message);
 
         class UpdateSpyWindow : public QQuickWindow {
         public:
@@ -178,39 +173,38 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
 
-        auto sendNative = [&](UINT message, WPARAM wParam = 0, LPARAM lParam = 0) {
-            MSG msg{};
-            msg.hwnd = reinterpret_cast<HWND>(window.winId());
-            msg.message = message;
-            msg.wParam = wParam;
-            msg.lParam = lParam;
-            qintptr res = 0;
-            return mode.nativeEventFilter("windows_generic_MSG", &msg, &res);
-        };
-
-        sendNative(WM_ENTERSIZEMOVE);
+        const auto hwnd = reinterpret_cast<HWND>(window.winId());
+        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
         const int before = window.updateRequests;
         bool metaDelivered = false;
         QMetaObject::invokeMethod(&window, [&] { metaDelivered = true; }, Qt::QueuedConnection);
 
-        RECT movingRect{100, 100, 740, 500};
-        sendNative(WM_MOVING, 0, reinterpret_cast<LPARAM>(&movingRect));
+        RECT rect{100, 100, 740, 500};
+        SendMessageW(hwnd, message, WMSZ_RIGHT, reinterpret_cast<LPARAM>(&rect));
         QVERIFY(metaDelivered);
         QVERIFY(window.updateRequests > before);
 
-        sendNative(WM_EXITSIZEMOVE);
+        SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
     }
 
-    void miniManualMoveCalculation() {
-        QCOMPARE(suslik::app::WindowMode::calcMovePos(QPoint(100, 200), QPoint(150, 250), QPoint(190, 220)),
-                 QPoint(140, 170));
-        QCOMPARE(suslik::app::WindowMode::calcMovePos(QPoint(100, 200), QPoint(150, 250), QPoint(100, 200)),
-                 QPoint(50, 150));
-        // Second monitor to the left / above primary (negative screen coordinates)
-        QCOMPARE(suslik::app::WindowMode::calcMovePos(QPoint(-1920, -1080), QPoint(-1800, -1000), QPoint(-1700, -900)),
-                 QPoint(-1820, -980));
-        QCOMPARE(suslik::app::WindowMode::calcMovePos(QPoint(50, 50), QPoint(100, 100), QPoint(-200, -150)),
-                 QPoint(-250, -200));
+    void moveHookFollowsWindowSurface() {
+        if (QGuiApplication::platformName() != "windows")
+            QSKIP("Requires a native Windows message loop");
+
+        QQuickWindow window;
+        suslik::app::WindowMode mode;
+        mode.setWindow(&window);
+        window.create();
+        SendMessageW(reinterpret_cast<HWND>(window.winId()), WM_ENTERSIZEMOVE, 0, 0);
+        QVERIFY(mode.inSizeMove());
+        window.destroy();
+        QVERIFY(!mode.inSizeMove());
+        window.create();
+        const auto hwnd = reinterpret_cast<HWND>(window.winId());
+        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+        QVERIFY(mode.inSizeMove());
+        SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+        QVERIFY(!mode.inSizeMove());
     }
 };
 

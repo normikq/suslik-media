@@ -298,32 +298,18 @@ Item {
         cursorShape: pv.mini ? cornerShape : pv.barsShown ? Qt.ArrowCursor : Qt.BlankCursor
         property point pressAt
         property bool moved: false
-        property bool moving: false
         property bool resizing: false
         property real resizeStartW: 1
         property real resizeStartH: 1
-        onReleased: {
-            if (resizing) windowMode.endResize()
-            resizing = false
-            if (moving) windowMode.endMove()
-            moving = false
-        }
-        onCanceled: {
-            if (resizing) windowMode.endResize()
-            resizing = false
-            if (moving) windowMode.endMove()
-            moving = false
-        }
+        onReleased: { if (resizing) windowMode.endResize(); resizing = false }
+        onCanceled: { if (resizing) windowMode.endResize(); resizing = false }
         onPositionChanged: (m) => {
             pv.poke()
             if (pv.mini && !pressed) cornerShape = cornerCursor(m.x, m.y)
             if (resizing) { windowMode.resizeStep(); return }
-            if (moving) { windowMode.moveStep(); return }
             if (pv.mini && pressed && !moved && Math.hypot(m.x - pressAt.x, m.y - pressAt.y) > 4) {
                 moved = true
-                moving = true
-                windowMode.beginMove()
-                windowMode.moveStep()
+                windowMode.startMove()
             }
         }
         onPressed: (m) => {
