@@ -1783,3 +1783,46 @@ test("watchAnchor переживает задержку 16 мин до перв�
   assert.equal(evs.find(e => e.fileKey === anchorKey)?.watchedSec, 960);
   assert.equal(evs.find(e => e.fileKey === regularKey)?.watchedSec, 60);
 });
+
+test("поздняя перемотка заменяет первый якорь и исключает паузу из просмотра", () => {
+  const year = 2054;
+  const start = Date.UTC(year, 2, 1, 12);
+  const uid = "u_97501";
+  const key = "97501|Film.mkv";
+  const len = 3_600_000;
+  const dev = { dev: "desktop-qt" };
+
+  sync.apply(uid, { watchAnchors: [{ key, pos: 10_000, len, at: start }] }, start, dev);
+  const seekAt = start + 1_200_000;
+  stats.expireSessions(seekAt);
+  sync.apply(uid, {
+    watchAnchors: [{ key, pos: 1_210_000, len, at: seekAt }],
+    watch: [{ key, pos: 1_220_000, len, at: seekAt + 10_000 }]
+  }, seekAt + 10_000, dev);
+  stats.flushStatsSync();
+
+  const recorded = events(year).filter(e => e.uid === uid);
+  assert.deepEqual(recorded.map(e => [e.ts, e.endTs, e.watchedSec]), [[seekAt, seekAt + 10_000, 10]]);
+});
+
+test("перекрывающийся просмотр без часового пояса сохраняет часы по записи с поясом", () => {
+  const start = Date.UTC(2027, 5, 1, 21);
+  const unknown = watch("tmdb:movie:97502", start, 600, {
+    fileKey: "97502|Unknown.mkv", tz: null
+  });
+  const known = watch("tmdb:movie:97503", start, 600, {
+    fileKey: "97503|Known.mkv", tz: "Europe/Moscow"
+  });
+
+  for (const events of [[unknown, known], [known, unknown]]) {
+    const result = recap.aggregate(events, U, 2027);
+    assert.equal(result.totalWatchedSec, 600);
+    assert.equal(result.hours[0], 600);
+    assert.equal(result.hours.reduce((sum, sec) => sum + sec, 0), 600);
+    assert.equal(result.dayBadge, "Ночной зритель");
+  }
+  const fast = { ...unknown, watchedSec: 1200 };
+  const result = recap.aggregate([fast, known], U, 2027);
+  assert.equal(result.totalWatchedSec, 1200);
+  assert.equal(result.hours[0], 1200);
+});

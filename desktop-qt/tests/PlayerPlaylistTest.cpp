@@ -819,6 +819,32 @@ private slots:
         }
     }
 
+    void externalRoomVariantKeepsItsOwnProgress() {
+        Fixture f;
+        f.sync.setUserId(QStringLiteral("u_9"));
+        auto &player = f.player;
+        const QString base = QStringLiteral("80|Film.mkv");
+        const QString external = QStringLiteral("99801|Film.4K.mkv");
+        QVERIFY(!f.library.item(99801));
+        player.m_req.watchKeys = {base};
+        player.m_req.tid = QStringLiteral("magnet:80");
+        player.m_canonicalId = QStringLiteral("m:base_film");
+        player.m_activeVariantKey = external;
+        player.m_index = 0;
+        f.library.noteWatch(base, 12'000, 1'800'000);
+
+        const auto [playingKey, cid] = player.watchTarget(base, player.canMirrorWatch(base));
+        QCOMPARE(playingKey, external);
+        QVERIFY(!cid.has_value());
+        player.savePos(72'000, 2'400'000);
+        const auto info = f.library.watchInfo(external);
+        QVERIFY(info.has_value());
+        QCOMPARE(info->pos, 72'000);
+        QCOMPARE(info->len, 2'400'000);
+        QCOMPARE(f.library.watchInfo(base)->pos, 12'000);
+        QCOMPARE(player.savedPos(0), 72'000);
+    }
+
     void canonicalFallbackReadsPlaybackMetadataAfterCid() {
         Fixture f;
         const QString cid = QStringLiteral("s:watch_fallback:default");

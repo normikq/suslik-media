@@ -14,6 +14,7 @@
 #include <QVariantList>
 #include <functional>
 #include <memory>
+#include <utility>
 
 class PlayerPlaylistTest;
 class QNetworkAccessManager;
@@ -297,6 +298,7 @@ private:
     void savePos(qint64 t, qint64 len, int i = -1);
     void syncWatchAnchor(qint64 t);
     bool canMirrorWatch(const QString &key) const;
+    std::pair<QString, std::optional<QString>> watchTarget(const QString &key, bool mirror) const;
     qint64 savedPos(int i) const;
     QString watchKey(int i = -1) const;
     QString titleKey() const;

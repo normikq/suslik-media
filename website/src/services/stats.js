@@ -309,7 +309,10 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     return;
   }
   if (next.anchor) {
-    if (session) return;
+    if (session && (next.a <= session.prevAtMs
+      || (!isFreshAnchor(session) && receivedAt - session.receivedAt < 900_000))) return;
+    // A later seek replaces an unused opening anchor. Preserve any completed interval.
+    if (session) saveSession(session);
     closeOtherUnitSessions(uid, fileKey, titleId, episode, next.a, dev, null);
     sessions.set(key, {
       type: "watch", uid, fileKey, tid, ...episode,

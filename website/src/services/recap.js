@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 7;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -236,19 +236,25 @@ function dedupeUnitIntervals(group) {
   boundaries.sort((a, b) => a.ts - b.ts);
 
   // Attribute each overlap to the sample with the most playback per second.
+  const prefer = (sample, best) => !best || sample.rate > best.rate || (sample.rate === best.rate
+    && String(sample.event.fileKey).localeCompare(String(best.event.fileKey)) < 0);
   const active = new Set();
   let previousTs;
   for (const { ts, sample, start } of boundaries) {
     if (ts > previousTs) {
       let best;
+      let withZone;
       for (const current of active) {
-        if (!best || current.rate > best.rate || (current.rate === best.rate
-          && String(current.event.fileKey).localeCompare(String(best.event.fileKey)) < 0)) best = current;
+        if (prefer(current, best)) best = current;
+        if (current.event.tz && prefer(current, withZone)) withZone = current;
       }
       if (best) {
         const { event, rate } = best;
-        result.push(previousTs === event.ts && ts === event.endTs ? event
-          : { ...event, ts: previousTs, endTs: ts, watchedSec: rate * (ts - previousTs) });
+        const tz = !event.tz && withZone ? withZone.event.tz : event.tz;
+        const whole = previousTs === event.ts && ts === event.endTs;
+        result.push(whole && tz === event.tz ? event : {
+          ...event, tz, ts: previousTs, endTs: ts, watchedSec: whole ? event.watchedSec : rate * (ts - previousTs)
+        });
         points.delete(previousTs);
       }
     }

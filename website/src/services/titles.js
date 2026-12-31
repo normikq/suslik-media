@@ -3,6 +3,7 @@
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const config = require("../config");
+const { resolveTitleAlias } = require("../utils/title-aliases");
 const { makeJsonWriter, readJsonFile, readVersionedJsonFile } = require("../utils/json-writer");
 const { parseMediaName, stripEdition, decimalVersionFallback, latinToCyrillic } = require("./title-parser");
 
@@ -102,16 +103,7 @@ function fallbackTitle(name) {
 }
 
 function resolveTid(tid) {
-  const visited = [];
-  for (let i = 0; i < 4; i++) {
-    visited.push(tid);
-    const next = titles.aliases[tid];
-    if (!next) break;
-    const cycle = visited.indexOf(next);
-    if (cycle !== -1) return visited.slice(cycle).sort()[0];
-    tid = next;
-  }
-  return tid;
+  return resolveTitleAlias(tid, titles.aliases);
 }
 
 function trimAliases() {

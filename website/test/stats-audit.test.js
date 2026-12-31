@@ -785,3 +785,27 @@ test("10. audit-stats.js не даёт ложные mirrorCandidates для ра
   const magnetReport = await auditFile(magnetFile);
   assert.equal(magnetReport.mirrorCandidates.length, 1);
 });
+
+test("audit-stats сопоставляет CID и TMDB одного фильма по сохранённым алиасам", async t => {
+  const data = fs.mkdtempSync(path.join(config.DATA_DIR, "audit-title-aliases-"));
+  t.after(() => fs.rmSync(data, { force: true, recursive: true }));
+  const statsDir = path.join(data, "stats");
+  fs.mkdirSync(statsDir);
+  const cid = "cid:m:audit_old:default";
+  const canonical = "tmdb:movie:97504";
+  const titlesPath = path.join(data, "titles.json");
+  fs.writeFileSync(titlesPath, JSON.stringify({
+    v: 1, aliases: { [cid]: "cid:m:audit_current:default", "cid:m:audit_current:default": canonical }
+  }));
+
+  const start = Date.UTC(2048, 0, 15, 12);
+  const file = path.join(statsDir, "events-2048.jsonl");
+  const releases = [cid, canonical, "tmdb:movie:97505"].map((tid, i) => makeWatch("u_97504", tid, start, 600, {
+    fileKey: String(97504 + i) + "|Film.1080p.mkv", maxPosSec: 600, durSec: 6000, dev: "desktop-qt", tz: "UTC"
+  }));
+  fs.writeFileSync(file, releases.map(e => JSON.stringify(e)).join("\n") + "\n");
+  assert.deepEqual((await auditFile(file)).mirrorCandidates.map(item => item.lines), [[1, 2]]);
+
+  fs.renameSync(titlesPath, path.join(statsDir, "titles.json"));
+  assert.deepEqual((await auditFile(file)).mirrorCandidates.map(item => item.lines), [[1, 2]]);
+});

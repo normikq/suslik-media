@@ -6,6 +6,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const zlib = require("node:zlib");
 const { parseResolution } = require("../src/services/mediatags");
+const { resolveTitleAlias } = require("../src/utils/title-aliases");
 
 const OWNER_RE = /^u_\d{1,25}$/;
 const FILE_RE = /^events-(\d{4})\.jsonl(?:\.gz)?$/;
@@ -57,7 +58,26 @@ function validateStructure(event) {
   }
 }
 
+async function readTitleAliases(statsDir) {
+  for (const file of [path.join(statsDir, "..", "titles.json"), path.join(statsDir, "titles.json")]) {
+    const text = await fs.promises.readFile(file, "utf8").catch(err => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    });
+    if (text === null) continue;
+    try {
+      const titles = JSON.parse(text);
+      if (titles && [0, 1].includes(titles.v ?? 0)) return titles.aliases ?? {};
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      console.warn("[audit-stats] Invalid title index:", file);
+    }
+  }
+  return {};
+}
+
 async function auditFile(filePath, options = {}) {
+  const aliases = options.aliases ?? await readTitleAliases(path.dirname(path.resolve(filePath)));
   const tzNullThreshold = options.tzNullThreshold ?? 0.05;
   const anomalies = {
     file: filePath,
@@ -142,7 +162,7 @@ async function auditFile(filePath, options = {}) {
       if (!watchesByUid.has(event.uid)) watchesByUid.set(event.uid, []);
       watchesByUid.get(event.uid).push({
         line: lineNo, ts: event.ts, endTs: event.endTs, fileKey: event.fileKey,
-        tid: event.tid ?? null, s: event.s ?? null, e: event.e ?? null,
+        tid: resolveTitleAlias(event.tid, aliases), s: event.s ?? null, e: event.e ?? null,
         maxPosSec: event.maxPosSec ?? null, durSec: event.durSec ?? null, watchedSec: event.watchedSec
       });
     } else if (event.type === "party_segment") {
@@ -316,8 +336,11 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   let anyAnomaly = false;
+  const aliasesByDir = new Map();
   for (const file of files) {
-    const report = await auditFile(file, { tzNullThreshold });
+    const statsDir = path.dirname(path.resolve(file));
+    if (!aliasesByDir.has(statsDir)) aliasesByDir.set(statsDir, await readTitleAliases(statsDir));
+    const report = await auditFile(file, { tzNullThreshold, aliases: aliasesByDir.get(statsDir) });
     if (report.hasAnomalies) {
       anyAnomaly = true;
       console.log(formatReport(report).join("\n"));
