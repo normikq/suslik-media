@@ -5,7 +5,7 @@ const path = require("path");
 const axios = require("axios");
 const config = require("../config");
 const { identify, rawTid, resolveTid, titles, upsertTitleFromTmdb } = require("./titles");
-const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
+const { fastCollectionOpening, parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, stripMidPartNumber, withQueryYear, latinToCyrillic } = require("./title-parser");
 const { posterIdentity } = require("./watch-titles");
 const { makeJsonWriter } = require("../utils/json-writer");
 const { posterQueryVariants } = require("../../poster-query");
@@ -308,6 +308,9 @@ async function searchPoster(rawQuery, opts = {}) {
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
   const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, collection: isCollectionMatch = false, ...context } = posterIdentity(rawQuery, opts);
   const query = fileName || rawQuery;
+  const parsedQuery = parseMediaName(query);
+  const opening = !accepted && fastCollectionOpening(releaseName, parsedQuery.title, parsedQuery.year || expectedYear);
+  if (opening) return heroByTid(opening.tid);
   const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
   const linkReleaseNames = (tid, names) => {
     if (!tid?.startsWith("tmdb:tv:") || resolveTid("magnet:" + context.magnetId) !== tid) return;
@@ -578,6 +581,9 @@ function collectionPosterBody(body, details) {
 
 async function searchCollectionPart(query, { hero, magnetId }) {
   const partContext = magnetId ? posterIdentity(query, { magnetId }) : null;
+  const parsed = parseMediaName(partContext?.filePath || query, { collectionPart: true });
+  const opening = fastCollectionOpening(partContext?.releaseName, parsed.title, parsed.year);
+  if (opening) return heroByTid(opening.tid);
   const queries = collectionQueries(query, undefined, {
     releaseName: partContext?.releaseName || null,
     filePath: partContext?.filePath || null

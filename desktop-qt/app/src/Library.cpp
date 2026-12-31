@@ -63,8 +63,10 @@ QString collectionHeroKey(const QString &query, int season, qint64 magnetId = 0)
 
 QString collectionHeroKey(const MFile &file, int season, qint64 magnetId) {
     const auto queries = collectionHeroQueries(file);
-    return collectionHeroKey(file.meta.source == QLatin1String("ai")
-        ? file.path + QChar(0x1f) + queries.join(QChar(0x1f)) : queries.first(), season, magnetId);
+    if (file.meta.source == QLatin1String("ai"))
+        return collectionHeroKey(file.path + QChar(0x1f) + queries.join(QChar(0x1f)), season, magnetId);
+    const QString key = queries.first();
+    return collectionHeroKey(file.meta.posterQueries.isEmpty() ? key : key + QChar(0x1f) + file.meta.posterQueries.first(), season, magnetId);
 }
 
 bool isTransient(const ApiResult &r) {
