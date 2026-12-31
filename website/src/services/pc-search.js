@@ -1,19 +1,24 @@
 "use strict";
 
-// RuTracker из Discord Activity через ПК в комнате (docs/DISCORD-ACTIVITY.md, «Поиск раздач»).
-// У сервера своего аккаунта RuTracker может не быть, а у ПК он есть (свои cookie, фоновый браузер). Activity просит
-// сервер, сервер шлёт в поток комнаты rutracker_request, ПК ищет у себя и отвечает POST …/rutracker/reply.
-// «add» — раздача без magnet: .torrent качает тот же ПК (target — отпечаток его client_id) и сам кладёт в AllDebrid.
+// RuTracker и Kinozal из Discord Activity через ПК в комнате (docs/DISCORD-ACTIVITY.md, «Поиск раздач»).
+// У сервера своего аккаунта трекера может не быть, а у ПК он есть (свои cookie, фоновый браузер). Activity просит
+// сервер, сервер шлёт в поток комнаты отдельное событие (rutracker_request или kinozal_request — чтобы старые ПК,
+// не знающие поля tracker, не искали на RuTracker вместо Kinozal), ПК ищет у себя и отвечает POST …/rutracker/reply.
+// «add» — раздача без magnet: тот же ПК (target — отпечаток его client_id) сам добавляет её в AllDebrid.
 
 const crypto = require("crypto");
 const rooms = require("./rooms");
 
-const SEARCH_MS = 25000; // RuTracker через фоновый браузер ПК бывает медленным
+const SEARCH_MS = 35000; // трекеры через фоновый браузер ПК идут последовательно в BrowserBridge
 const ADD_MS = 45000;
-const MAX_PENDING_PER_ROOM = 4;
+const MAX_PENDING_PER_ROOM = 8; // RuTracker и Kinozal ищут параллельно
 const MAX_HITS = 100;
+const TRACKER_EVENTS = {
+  rutracker: "rutracker_request",
+  kinozal: "kinozal_request"
+};
 
-const pending = new Map(); // request_id → { roomId, kind, target, userId, done, timer }
+const pending = new Map(); // request_id → { roomId, kind, tracker, target, userId, done, timer }
 
 /** ПК в комнате (client_id приложения Qt и прежнего ПК начинается с «pc»). */
 function pcMembers(room) {
@@ -62,7 +67,9 @@ function finish(id, value) {
  * Запрос к ПК комнаты. Promise всегда выполняется: { ok, ... } от ПК или { ok:false, reason } —
  * "no_pc" (в комнате нет ПК), "busy" (слишком много запросов), "timeout" (ни один ПК не ответил).
  */
-function ask(room, user, kind, data) {
+function ask(room, user, kind, data, tracker = "rutracker") {
+  const event = TRACKER_EVENTS[tracker];
+  if (!event) return Promise.resolve({ ok: false, reason: "failed" });
   const pcs = pcMembers(room).filter(m => !data.target || rooms.clientKey(m.client_id) === data.target);
   if (!pcs.length) return Promise.resolve({ ok: false, reason: "no_pc" });
   let inRoom = 0;
@@ -72,17 +79,17 @@ function ask(room, user, kind, data) {
   return new Promise(resolve => {
     const timer = setTimeout(() => finish(requestId, { ok: false, reason: "timeout" }), kind === "add" ? ADD_MS : SEARCH_MS);
     timer.unref?.();
-    pending.set(requestId, { roomId: room.id, kind, target: data.target || null, userId: user.id, done: resolve, timer, asked: pcs.length, errors: [] });
-    rooms.broadcast(room.id, "rutracker_request", { request_id: requestId, kind, by: user.name, ...data });
+    pending.set(requestId, { roomId: room.id, kind, tracker, target: data.target || null, userId: user.id, done: resolve, timer, asked: pcs.length, errors: [] });
+    rooms.broadcast(room.id, event, { request_id: requestId, kind, by: user.name, ...data });
   });
 }
 
-function search(room, user, query) {
-  return ask(room, user, "search", { query });
+function search(room, user, query, tracker = "rutracker") {
+  return ask(room, user, "search", { query }, tracker);
 }
 
-function add(room, user, { target, topicId, title }) {
-  return ask(room, user, "add", { target, topic_id: topicId, title });
+function add(room, user, { target, topicId, title }, tracker = "rutracker") {
+  return ask(room, user, "add", { target, topic_id: topicId, title }, tracker);
 }
 
 /**

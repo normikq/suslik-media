@@ -166,10 +166,11 @@ struct PartyEvent {
     std::optional<PartyFileRef> file;  ///< RefreshLibrary
 };
 
-/// Discord Activity просит ПК комнаты поискать на RuTracker («search») или добавить найденную раздачу без magnet
-/// («add», только ПК с отпечатком target). Событие потока rutracker_request (website/src/services/pc-search.js).
+/// Discord Activity просит ПК комнаты поискать на RuTracker или Kinozal («search») или добавить найденную раздачу без magnet
+/// («add», только ПК с отпечатком target). События потока rutracker_request / kinozal_request (website/src/services/pc-search.js).
 struct RemoteTrackerRequest {
     QString id, kind, query, topicId, title, target, by;
+    QString tracker; ///< "rutracker" или "kinozal"
 };
 
 /// Приглушение фильма, когда говорят в Discord (website: services/voice-duck.js): своя настройка аккаунта.
@@ -291,7 +292,7 @@ public:
     /// Строка потока SSE: не `data:` или незнакомое событие — пусто.
     static std::optional<PartyEvent> parseEventLine(const QString &line);
     static std::optional<PartyEvent> parseEvent(const QString &text);
-    /// Строка потока с rutracker_request — запрос; иначе (и без id, с незнакомым kind) — пусто.
+    /// Строка потока с rutracker_request / kinozal_request — запрос; иначе (и без id, с незнакомым kind) — пусто.
     static std::optional<RemoteTrackerRequest> remoteRequestOf(const QString &line);
     /// Путь ответа ПК на такой запрос.
     static QString remoteReplyPath(const QString &roomId);

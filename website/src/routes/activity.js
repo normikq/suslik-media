@@ -454,35 +454,45 @@ router.post("/api/activity/rooms/:id/invite", requireLogin, roomLimiter, async (
   }
 });
 
-// 5. Поиск раздач: серверные трекеры Activity берёт обычным /api/search, а RuTracker — у ПК комнаты (services/pc-search.js)
-const PC_REASONS = {
-  no_pc: "В комнате нет ПК с Suslik Media: RuTracker ищет приложение на компьютере, вошедшее в эту комнату.",
-  busy: "ПК уже ищет. Подождите несколько секунд.",
-  timeout: "ПК в комнате не ответил.",
-  failed: "ПК не смог выполнить запрос."
+// 5. Поиск раздач: серверные трекеры Activity берёт обычным /api/search, а RuTracker и Kinozal — у ПК комнаты (services/pc-search.js)
+const PC_TRACKERS = {
+  rutracker: "RuTracker",
+  kinozal: "Kinozal"
 };
-function pcAnswer(res, r) {
+function pcReasons(tracker) {
+  const label = PC_TRACKERS[tracker] || "RuTracker";
+  return {
+    no_pc: `В комнате нет ПК с Suslik Media: ${label} ищет приложение на компьютере, вошедшее в эту комнату.`,
+    busy: "ПК уже ищет. Подождите несколько секунд.",
+    timeout: "ПК в комнате не ответил.",
+    failed: "ПК не смог выполнить запрос."
+  };
+}
+function pcAnswer(res, r, tracker = "rutracker") {
   res.setHeader("Cache-Control", "no-store");
   if (r.ok) return res.json(r);
-  res.json({ ok: false, reason: r.reason, error: r.error || PC_REASONS[r.reason] || PC_REASONS.failed });
+  const reasons = pcReasons(tracker);
+  res.json({ ok: false, reason: r.reason, error: r.error || reasons[r.reason] || reasons.failed });
 }
-router.post("/api/activity/rooms/:id/rutracker/search", requireLogin, searchLimiter, async (req, res) => {
-  const room = atConsole(req, res);
-  if (!room) return;
-  const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
-  if (query.length < 2) return res.status(400).json({ error: "Введите хотя бы два символа." });
-  pcAnswer(res, await pcSearch.search(room, req.user, query));
-});
-// Раздача RuTracker без magnet: .torrent есть только у того ПК, что её нашёл, — он её и добавляет
-router.post("/api/activity/rooms/:id/rutracker/add", requireLogin, apiLimiter, async (req, res) => {
-  const room = atConsole(req, res);
-  if (!room) return;
-  const target = typeof req.body?.pc === "string" ? req.body.pc.slice(0, 64) : "";
-  const topicId = /^\d{1,12}$/.test(String(req.body?.topic_id ?? "")) ? String(req.body.topic_id) : "";
-  if (!target || !topicId) return res.status(400).json({ error: "Нет номера раздачи." });
-  const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "";
-  pcAnswer(res, await pcSearch.add(room, req.user, { target, topicId, title }));
-});
+for (const tracker of Object.keys(PC_TRACKERS)) {
+  router.post(`/api/activity/rooms/:id/${tracker}/search`, requireLogin, searchLimiter, async (req, res) => {
+    const room = atConsole(req, res);
+    if (!room) return;
+    const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
+    if (query.length < 2) return res.status(400).json({ error: "Введите хотя бы два символа." });
+    pcAnswer(res, await pcSearch.search(room, req.user, query, tracker), tracker);
+  });
+  // Раздача без magnet: .torrent (или инфо-хеш Kinozal) есть только у того ПК, что её нашёл, — он её и добавляет
+  router.post(`/api/activity/rooms/:id/${tracker}/add`, requireLogin, apiLimiter, async (req, res) => {
+    const room = atConsole(req, res);
+    if (!room) return;
+    const target = typeof req.body?.pc === "string" ? req.body.pc.slice(0, 64) : "";
+    const topicId = /^\d{1,12}$/.test(String(req.body?.topic_id ?? "")) ? String(req.body.topic_id) : "";
+    if (!target || !topicId) return res.status(400).json({ error: "Нет номера раздачи." });
+    const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "";
+    pcAnswer(res, await pcSearch.add(room, req.user, { target, topicId, title }, tracker), tracker);
+  });
+}
 // Ответ ПК (приложение Qt): только участник этой комнаты со своим client_id
 router.post("/api/rooms/:id/rutracker/reply", requireLogin, roomLimiter, (req, res) => {
   const r = pcSearch.reply(String(req.params.id), req.user, req.body);

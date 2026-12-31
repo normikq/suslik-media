@@ -231,8 +231,8 @@
     items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {}, voiceOverIds: {}, legacyDownloads: [],
     libraryRev: 0,
     tab: 'now', query: '', sheet: null, pollMode: 'poll',
-    // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
-    find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: null, busy: 0, notes: {},
+    // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker и Kinozal с ПК комнаты
+    find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: {}, busy: 0, notes: {},
       page: 0, filtersOpen: false, f: null },
     stream: null, streamOk: false, pollTimer: 0, retry: 0,
     // приглушение фильма, когда говорят в Discord: настройка аккаунта ({ enabled, level }) и видит ли страница говорящих
@@ -1930,7 +1930,13 @@
     try { localStorage.setItem(FILTER_KEY, JSON.stringify(S.find.f)); } catch (e) { /* без хранилища */ }
     render();
   }
-  var PC_SOURCE = 'RuTracker (ПК)';
+  var PC_TRACKERS = [
+    { id: 'rutracker', label: 'RuTracker', source: 'RuTracker (ПК)' },
+    { id: 'kinozal', label: 'Kinozal', source: 'Kinozal (ПК)' }
+  ];
+  function pcTrackerInfo(id) {
+    return PC_TRACKERS.find(function (t) { return t.id === id; }) || PC_TRACKERS[0];
+  }
   function trackerOn(name) { return filters().off.indexOf(name) < 0; }
   function toggleTracker(name) {
     var off = filters().off.slice(), i = off.indexOf(name);
@@ -1943,7 +1949,10 @@
     if (q.length < 2) { toast('Введите хотя бы два символа.', true); return; }
     var gen = ++F.busy, cleaned = SC.cleanQuery(q) || q;
     F.asked = q; F.server = null; F.serverErr = ''; F.notes = {}; F.page = 0;
-    F.pc = trackerOn(PC_SOURCE) ? { wait: true } : { off: true };
+    F.pc = {};
+    PC_TRACKERS.forEach(function (t) {
+      F.pc[t.id] = trackerOn(t.source) ? { wait: true } : { off: true };
+    });
     render();
     api('api/search?q=' + encodeURIComponent(cleaned)).then(function (r) {
       if (gen !== F.busy) return;
@@ -1957,25 +1966,35 @@
       F.providers = Array.isArray(r.providers) ? r.providers : [];
       render();
     }, function (e) { if (gen !== F.busy) return; F.server = []; F.serverErr = errText(e); render(); });
-    if (F.pc.off) return;
-    api('api/activity/rooms/' + S.room.id + '/rutracker/search', { query: cleaned }).then(function (r) {
-      if (gen !== F.busy) return;
-      F.pc = r.ok ? { hits: (r.hits || []).map(function (x, i) {
-        var hit = SC.toHit({ id: 'p' + i, title: x.title, size: x.size, seeders: x.seeders, leechers: x.leechers, ru: true, kind: x.kind,
-          provider: PC_SOURCE, date: x.date, magnet: x.magnet });
-        hit.uid = 'p:' + (x.topic_id || btihOf(x.magnet) || i);
-        hit.pc = r.pc; hit.topic_id = x.topic_id; hit.sources = [PC_SOURCE];
-        hit.source = 'RuTracker · ПК ' + (r.pc && r.pc.name || '');
-        return hit;
-      }), pc: r.pc } : { error: r.error || 'ПК не ответил.' };
-      render();
-    }, function (e) { if (gen !== F.busy) return; F.pc = { error: errText(e) }; render(); });
+    PC_TRACKERS.forEach(function (t) {
+      if (F.pc[t.id].off) return;
+      api('api/activity/rooms/' + S.room.id + '/' + t.id + '/search', { query: cleaned }).then(function (r) {
+        if (gen !== F.busy) return;
+        F.pc[t.id] = r.ok ? { hits: (r.hits || []).map(function (x, i) {
+          var hit = SC.toHit({ id: 'p_' + t.id + '_' + i, title: x.title, size: x.size, seeders: x.seeders, leechers: x.leechers, ru: true, kind: x.kind,
+            provider: t.source, date: x.date, magnet: x.magnet });
+          hit.uid = 'p:' + t.id + ':' + (x.topic_id || btihOf(x.magnet) || i);
+          hit.pc = r.pc; hit.pcTracker = t.id; hit.topic_id = x.topic_id; hit.sources = [t.source];
+          hit.source = t.label + ' · ПК ' + (r.pc && r.pc.name || '');
+          return hit;
+        }), pc: r.pc } : { error: r.error || 'ПК не ответил.' };
+        render();
+      }, function (e) { if (gen !== F.busy) return; F.pc[t.id] = { error: errText(e) }; render(); });
+    });
   }
-  /** Раздачи после фильтров: RuTracker с ПК (если сервер не нашёл ту же) и сервер; выключенные трекеры — мимо. */
+  /** Раздачи после фильтров: RuTracker и Kinozal с ПК (если сервер не нашёл ту же) и сервер; выключенные трекеры — мимо. */
   function trackerHits() {
     var F = S.find, f = filters(), all = [], seen = {};
     (F.server || []).forEach(function (h) { var b = btihOf(h.magnet); if (b) seen[b] = 1; });
-    if (F.pc && F.pc.hits) F.pc.hits.forEach(function (h) { var b = btihOf(h.magnet); if (!(b && seen[b])) all.push(h); });
+    PC_TRACKERS.forEach(function (t) {
+      var st = F.pc && F.pc[t.id];
+      if (st && st.hits) st.hits.forEach(function (h) {
+        var b = btihOf(h.magnet);
+        if (b && seen[b]) return;
+        if (b) seen[b] = 1;
+        all.push(h);
+      });
+    });
     all = all.concat(F.server || []);
     all = all.filter(function (h) { return h.sources.some(trackerOn); });
     return SC.filter(all, { query: F.asked, kind: f.kind, preset: f.preset, resolution: f.resolution || null,
@@ -2010,8 +2029,10 @@
     var p;
     if (hit.pc && hit.magnet) p = api('api/magnets', { magnet: hit.magnet });
     else if (hit.pc) {
-      note(hit.uid, 'ПК качает .torrent с RuTracker…');
-      p = api('api/activity/rooms/' + S.room.id + '/rutracker/add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
+      var tr = hit.pcTracker || 'rutracker';
+      var trLabel = pcTrackerInfo(tr).label;
+      note(hit.uid, 'ПК качает с ' + trLabel + '…');
+      p = api('api/activity/rooms/' + S.room.id + '/' + tr + '/add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
         .then(function (r) { if (!r.ok) throw new Error(r.error || 'ПК не смог добавить раздачу.'); return r; });
     } else p = api('api/search/add', { id: hit.id });
     p.then(function (r) {
@@ -2090,7 +2111,10 @@
   function viewFilters() {
     var F = S.find, f = filters();
     var trackers = F.providers.map(function (p) { return { name: p.name, count: p.count, ok: p.ok, error: p.error }; });
-    trackers.push({ name: PC_SOURCE, count: F.pc && F.pc.hits ? F.pc.hits.length : null, ok: !(F.pc && F.pc.error), error: F.pc && F.pc.error });
+    PC_TRACKERS.forEach(function (t) {
+      var st = F.pc && F.pc[t.id];
+      trackers.push({ name: t.source, count: st && st.hits ? st.hits.length : null, ok: !(st && st.error), error: st && st.error });
+    });
     return h('div', { class: 'filters' }, [
       h('div', { class: 'filter-row' }, [
         select(f.resolution, [['', 'Любое качество'], ['4K', '4K'], ['1080p', '1080p'], ['720p', '720p']], function (v) { setFilter('resolution', v); }, 'Качество'),
@@ -2173,18 +2197,24 @@
     ];
     if (F.filtersOpen) kids.push(viewFilters());
     if (!F.asked) {
-      kids.push(h('div', { class: 'empty', text: 'Поиск по трекерам сервера и по RuTracker через ПК, который вошёл в эту комнату.' }));
+      kids.push(h('div', { class: 'empty', text: 'Поиск по трекерам сервера, RuTracker и Kinozal через ПК, который вошёл в эту комнату.' }));
       return h('div', {}, kids);
     }
     var lines = [];
     lines.push(F.server === null ? 'Трекеры сервера: ищем…' : F.serverErr ? 'Трекеры сервера: ' + F.serverErr : 'Трекеры сервера: ' + F.server.length);
-    lines.push(F.pc.off ? 'RuTracker с ПК: выключен в фильтрах' : F.pc.wait ? 'RuTracker с ПК: ищем…' : F.pc.error ? 'RuTracker с ПК: ' + F.pc.error :
-      'RuTracker с ПК ' + (F.pc.pc && F.pc.pc.name || '') + ': ' + F.pc.hits.length);
-    var hits = trackerHits(), total = (F.server || []).length + (F.pc && F.pc.hits ? F.pc.hits.length : 0);
+    var pcTotal = 0, anyPcWait = false;
+    PC_TRACKERS.forEach(function (t) {
+      var st = F.pc && F.pc[t.id] || { off: true };
+      if (st.wait) anyPcWait = true;
+      if (st.hits) pcTotal += st.hits.length;
+      lines.push(st.off ? t.label + ' с ПК: выключен в фильтрах' : st.wait ? t.label + ' с ПК: ищем…' : st.error ? t.label + ' с ПК: ' + st.error :
+        t.label + ' с ПК ' + (st.pc && st.pc.name || '') + ': ' + st.hits.length);
+    });
+    var hits = trackerHits(), total = (F.server || []).length + pcTotal;
     if (hits.length < total) lines.push('Под фильтры подходит ' + hits.length + ' из ' + total);
     kids.push(h('div', { class: 'small muted find-status' }, lines.map(function (l) { return h('div', { text: l }); })));
     if (!hits.length) {
-      if (F.server !== null && !F.pc.wait) kids.push(h('div', { class: 'empty', text: total ? 'Под фильтры ничего не подходит.' : 'Раздач не нашлось.' }));
+      if (F.server !== null && !anyPcWait) kids.push(h('div', { class: 'empty', text: total ? 'Под фильтры ничего не подходит.' : 'Раздач не нашлось.' }));
       return h('div', {}, kids);
     }
     var pages = Math.ceil(hits.length / PAGE);

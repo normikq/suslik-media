@@ -170,6 +170,11 @@ private slots:
         const auto map = Kinozal::parseCookieMap(S("uid=12; pass=abc; uid=34"));
         QCOMPARE(RuTracker::cookieHeader(map), S("uid=34; pass=abc"));
         QVERIFY(!Kinozal::isReady());
+        QVERIFY(Kinozal::partyAllowed()); // по умолчанию доступ для комнаты включён
+        Kinozal::setPartyAllowed(false);
+        QVERIFY(!Kinozal::partyAllowed());
+        Kinozal::setPartyAllowed(true);
+        QVERIFY(Kinozal::partyAllowed());
         Kinozal::setEnabled(true);
         Kinozal::setCookie(S("uid=1; pass=xyz"));
         QVERIFY(Kinozal::isReady());

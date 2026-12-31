@@ -463,10 +463,16 @@ std::optional<PartyEvent> PartyProtocol::parseEventLine(const QString &line) {
 std::optional<RemoteTrackerRequest> PartyProtocol::remoteRequestOf(const QString &line) {
     if (!line.startsWith(S("data:"))) return std::nullopt;
     const auto doc = QJsonDocument::fromJson(line.mid(5).trimmed().toUtf8());
-    if (!doc.isObject() || json::str(doc.object(), S("event")) != S("rutracker_request")) return std::nullopt;
+    if (!doc.isObject()) return std::nullopt;
+    const QString ev = json::str(doc.object(), S("event"));
+    QString tracker;
+    if (ev == S("rutracker_request")) tracker = S("rutracker");
+    else if (ev == S("kinozal_request")) tracker = S("kinozal");
+    else return std::nullopt;
     const QJsonObject d = doc.object().value(S("data")).toObject();
     RemoteTrackerRequest r{json::str(d, S("request_id")), json::str(d, S("kind")), json::str(d, S("query")).trimmed(),
-                           json::str(d, S("topic_id")), json::str(d, S("title")), json::str(d, S("target")), json::str(d, S("by"))};
+                           json::str(d, S("topic_id")), json::str(d, S("title")), json::str(d, S("target")), json::str(d, S("by")),
+                           tracker};
     if (r.id.isEmpty()) return std::nullopt;
     if (r.kind == S("search") && !r.query.isEmpty()) return r;
     if (r.kind == S("add") && !r.topicId.isEmpty() && !r.target.isEmpty()) return r;

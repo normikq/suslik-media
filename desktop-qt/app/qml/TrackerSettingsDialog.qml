@@ -244,6 +244,13 @@ Item {
                             font.family: Theme.onest; font.pixelSize: 13
                         }
                     }
+                    Item { width: 1; height: 8 }
+                    Chip {
+                        text: m.kzParty ? Ui.tx("trackers.party_allowed") : Ui.tx("trackers.party_denied")
+                        on: m.kzParty
+                        onClicked: m.kzParty = !m.kzParty
+                    }
+                    Note { topPadding: 4; text: Ui.tx("trackers.kz_party_hint"); font.pixelSize: 13 }
                     Item { width: 1; height: 14 }
 
                     Heading { text: Ui.tx("trackers.address_label") }

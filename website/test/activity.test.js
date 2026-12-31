@@ -495,6 +495,35 @@ test("RuTracker через ПК: запрос в поток комнаты, от
   assert.equal(ar.target, got.pc.key);
   pcSearch.reply(room.id, bob, { request_id: ar.request_id, client_id: "pc_bob1", id: 4242, ready: true });
   assert.deepEqual(await adding, { ok: true, id: 4242, ready: true });
+
+  // Kinozal: отдельное SSE-событие kinozal_request, общий /rutracker/reply, параллельные запросы с RuTracker
+  const rtParallel = pcSearch.search(room, alice, "Matrix", "rutracker");
+  const kzParallel = pcSearch.search(room, alice, "Matrix", "kinozal");
+  const rtParallelReq = sent.filter(m => m.event === "rutracker_request").pop().data;
+  const kzParallelReq = sent.filter(m => m.event === "kinozal_request").pop().data;
+  assert.equal(kzParallelReq.kind, "search");
+  assert.equal(kzParallelReq.query, "Matrix");
+  assert.notEqual(rtParallelReq.request_id, kzParallelReq.request_id);
+  pcSearch.reply(room.id, bob, { request_id: rtParallelReq.request_id, client_id: "pc_bob1", hits: [] });
+  pcSearch.reply(room.id, bob, {
+    request_id: kzParallelReq.request_id, client_id: "pc_bob1",
+    hits: [{ title: "Матрица / The Matrix (1999) BDRip 1080p", size: 8e9, seeders: 25, topic_id: "2051234" }]
+  });
+  assert.equal((await rtParallel).ok, true);
+  const kzGot = await kzParallel;
+  assert.equal(kzGot.ok, true);
+  assert.equal(kzGot.hits.length, 1);
+  assert.equal(kzGot.hits[0].topic_id, "2051234");
+  assert.equal(kzGot.hits[0].magnet, null);
+
+  const kzAdd = pcSearch.add(room, alice, { target: kzGot.pc.key, topicId: "2051234", title: "Матрица" }, "kinozal");
+  const kzAddReq = sent.filter(m => m.event === "kinozal_request").pop().data;
+  assert.equal(kzAddReq.kind, "add");
+  assert.equal(kzAddReq.topic_id, "2051234");
+  assert.equal(kzAddReq.target, kzGot.pc.key);
+  pcSearch.reply(room.id, bob, { request_id: kzAddReq.request_id, client_id: "pc_bob1", id: 7373, ready: false });
+  assert.deepEqual(await kzAdd, { ok: true, id: 7373, ready: false });
+
   stop();
   rooms.leaveRoom(room.id, "pc_bob1", true);
   rooms.leaveRoom(room.id, "android_carol", true);
@@ -618,7 +647,7 @@ test("сервер: страница Activity встраивается толь�
     clearTimeout(pw.expire);
     rooms.getRoom(room.id).watchers.delete(bob.id);
     // не у пульта — действия комнаты запрещены даже ведущему (аудит 23.11: код комнаты — не пропуск)
-    for (const p of ["roulette/cancel", "poll/finish", "suggest", "vote", "rutracker/search", "rutracker/add"]) {
+    for (const p of ["roulette/cancel", "poll/finish", "suggest", "vote", "rutracker/search", "rutracker/add", "kinozal/search", "kinozal/add"]) {
       const r = await fetch(`${base}/api/activity/rooms/${room.id}/${p}`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune", pc: "x", topic_id: "1" }) });
       assert.equal(r.status, 403, p);
     }
@@ -634,12 +663,25 @@ test("сервер: страница Activity встраивается толь�
     const spin = await fetch(`${base}/api/activity/rooms/${room.id}/roulette`, { method: "POST", headers: auth, body: "{}" });
     assert.equal(spin.status, 400); // меньше двух фильмов
 
-    // RuTracker через ПК: без ПК в комнате — сразу понятный ответ, а не ожидание
+    // RuTracker и Kinozal через ПК: без ПК в комнате — сразу понятный ответ, а не ожидание
     const rt = await fetch(`${base}/api/activity/rooms/${room.id}/rutracker/search`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune" }) });
     assert.equal(rt.status, 200);
     const rtj = await rt.json();
     assert.equal(rtj.ok, false);
     assert.equal(rtj.reason, "no_pc");
+    assert.match(rtj.error, /RuTracker/);
+    const kz = await fetch(`${base}/api/activity/rooms/${room.id}/kinozal/search`, { method: "POST", headers: auth, body: JSON.stringify({ query: "Dune" }) });
+    assert.equal(kz.status, 200);
+    const kzj = await kz.json();
+    assert.equal(kzj.ok, false);
+    assert.equal(kzj.reason, "no_pc");
+    assert.match(kzj.error, /Kinozal/);
+    const kza = await fetch(`${base}/api/activity/rooms/${room.id}/kinozal/add`, { method: "POST", headers: auth, body: JSON.stringify({ pc: "deadbeef", topic_id: "2051234", title: "Dune" }) });
+    assert.equal(kza.status, 200);
+    const kzaj = await kza.json();
+    assert.equal(kzaj.ok, false);
+    assert.equal(kzaj.reason, "no_pc");
+    assert.match(kzaj.error, /Kinozal/);
     const big = await fetch(`${base}/api/rooms/${room.id}/rutracker/reply`, { method: "POST", headers: auth,
       body: JSON.stringify({ request_id: "rq_x", client_id: "pc_1", hits: Array(100).fill({ title: "x".repeat(300), topic_id: "1" }) }) });
     assert.equal(big.status, 404); // тело больше 20 КБ принято, запрос просто устарел
@@ -1718,7 +1760,7 @@ test("Activity: вкладка «Мои загрузки» отображает 
       downloadsData = downloadsData.map(d => d.id === 202 ? { ...d, statusCode: 1, seeders: 20 } : d);
       return { ok: true, status: 200, json: async () => ({ id: 202, ready: false }) };
     }
-    if (u.includes("/rutracker/search")) return { ok: true, status: 200, json: async () => ({ ok: false, error: "no pc" }) };
+    if (u.includes("/rutracker/search") || u.includes("/kinozal/search")) return { ok: true, status: 200, json: async () => ({ ok: false, error: "no pc" }) };
     if (u.startsWith("api/poster?")) {
       const q = new URL(u, "http://localhost").searchParams.get("q");
       const data = q === "Дюна (1984)" ? { poster: "/api/poster/img/w500/dune.jpg", year: "1984" } : { poster: null };

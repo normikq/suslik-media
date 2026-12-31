@@ -422,6 +422,8 @@ void Kinozal::setUrl(const QString &u) {
 }
 bool Kinozal::enabled() { return get(S("kinozal.enabled")) == S("true"); }
 void Kinozal::setEnabled(bool on) { store().put(S("kinozal.enabled"), on ? S("true") : S("false")); }
+bool Kinozal::partyAllowed() { return get(S("kinozal.party")) != S("false"); }
+void Kinozal::setPartyAllowed(bool on) { store().put(S("kinozal.party"), on ? S("true") : S("false")); }
 QString Kinozal::cookie() { return get(S("kinozal.cookie")); }
 void Kinozal::setCookie(const QString &c) { store().put(S("kinozal.cookie"), c.trimmed()); }
 QString Kinozal::cookieSource() { return get(S("kinozal.cookie_source")); }

@@ -909,6 +909,7 @@
   "trackers.party_allowed": "✓ Участники «Вместе» могут искать через этот ПК",
   "trackers.party_denied": "○ Участникам «Вместе» поиск через этот ПК закрыт",
   "trackers.party_hint": "Поиск и скачивание .torrent идут с вашими cookie RuTracker. Не чаще 10 поисков и 5 скачиваний за 10 минут.",
+  "trackers.kz_party_hint": "Поиск и добавление раздач идут с вашими cookie Kinozal. Не чаще 10 поисков и 5 скачиваний за 10 минут.",
   "trackers.address_label": "Адрес / зеркало трекера:",
   "trackers.address_hint": "https://rutracker.org (или rutracker.net)",
   "trackers.address_main": "rutracker.org (основной)",

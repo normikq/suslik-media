@@ -1,5 +1,6 @@
 #include "Party.h"
 #include "../player/PlayerLog.h"
+#include "../trackers/KinozalClient.h"
 #include "../trackers/RuTrackerClient.h"
 
 #include "suslik/core/ApiClient.h"
@@ -669,24 +670,30 @@ void Party::onRemoteRequest(const RemoteTrackerRequest &rq) {
     // а частота ограничена в любом случае — чужой спам не съест суточный лимит и не насторожит трекер.
     const bool targeted = rq.kind == S("add") && rq.target == m_myKey;
     if (rq.kind != S("search") && !targeted) return;
-    if (!RuTracker::partyAllowed()) {
-        log(S("RuTracker %1 for the Activity refused: disabled in settings (%2)").arg(rq.kind, rq.by));
-        send({{S("error"), S("Владелец этого ПК закрыл поиск RuTracker для участников.")}});
+    const bool isKinozal = (rq.tracker == S("kinozal"));
+    const QString label = isKinozal ? S("Kinozal") : S("RuTracker");
+    const bool allowed = isKinozal ? Kinozal::partyAllowed() : RuTracker::partyAllowed();
+    if (!allowed) {
+        log(S("%1 %2 for the Activity refused: disabled in settings (%3)").arg(label, rq.kind, rq.by));
+        send({{S("error"), S("Владелец этого ПК закрыл поиск %1 для участников.").arg(label)}});
         return;
     }
-    auto &limit = rq.kind == S("search") ? m_remoteSearches : m_remoteTorrents;
+    auto &limit = isKinozal ? (rq.kind == S("search") ? m_remoteKzSearches : m_remoteKzTorrents)
+                            : (rq.kind == S("search") ? m_remoteSearches : m_remoteTorrents);
     if (!limit.allow(QDateTime::currentMSecsSinceEpoch())) {
-        log(S("RuTracker %1 for the Activity refused: rate limit (%2)").arg(rq.kind, rq.by));
-        send({{S("error"), S("Слишком много запросов к RuTracker через этот ПК. Попробуйте через несколько минут.")}});
+        log(S("%1 %2 for the Activity refused: rate limit (%3)").arg(label, rq.kind, rq.by));
+        send({{S("error"), S("Слишком много запросов к %1 через этот ПК. Попробуйте через несколько минут.").arg(label)}});
         return;
     }
     if (rq.kind == S("search")) {
-        if (!RuTracker::isReady() || !TrackerSettings::isEnabled(S("rutracker"))) {
-            send({{S("error"), S("На этом ПК RuTracker не настроен (Настройки → Трекеры).")}});
+        const bool ready = isKinozal ? (Kinozal::isReady() && TrackerSettings::isEnabled(S("kinozal")))
+                                     : (RuTracker::isReady() && TrackerSettings::isEnabled(S("rutracker")));
+        if (!ready) {
+            send({{S("error"), S("На этом ПК %1 не настроен (Настройки → Трекеры).").arg(label)}});
             return;
         }
-        log(S("RuTracker search for the Activity (%1)").arg(rq.by));
-        rutracker::search(rq.query, this, [send](const QList<SearchHit> &hits, const QString &error) {
+        log(S("%1 search for the Activity (%2)").arg(label, rq.by));
+        auto sendHits = [send](const QList<SearchHit> &hits, const QString &error) {
             if (!error.isEmpty()) { send({{S("error"), error}}); return; }
             QJsonArray arr;
             for (const auto &h : hits) {
@@ -699,22 +706,54 @@ void Party::onRemoteRequest(const RemoteTrackerRequest &rq) {
                 arr.append(o);
             }
             send({{S("hits"), arr}});
-        });
+        };
+        if (isKinozal) kinozal::search(rq.query, this, sendHits);
+        else rutracker::search(rq.query, this, sendHits);
         return;
     }
-    // «add»: раздачу нашёл этот ПК, у сервера её .torrent нет — качаем со своими cookie и кладём в AllDebrid
-    log(S("RuTracker topic %1 for the Activity (%2)").arg(rq.topicId, rq.by));
-    rutracker::downloadTorrent(rq.topicId, this, [self, send, rq](const QByteArray &bytes) {
+    // «add»: раздачу нашёл этот ПК, у сервера её magnet/.torrent нет — добавляем со своими cookie в AllDebrid
+    log(S("%1 topic %2 for the Activity (%3)").arg(label, rq.topicId, rq.by));
+    auto uploadTorrent = [self, send, rq, isKinozal, label](const QByteArray &bytes, const QString &fallbackError = {}) {
         if (!self) return;
-        if (bytes.isEmpty()) { send({{S("error"), S("ПК не смог скачать .torrent с RuTracker.")}}); return; }
+        if (bytes.isEmpty()) {
+            send({{S("error"), fallbackError.isEmpty() ? S("ПК не смог скачать .torrent с %1.").arg(label) : fallbackError}});
+            return;
+        }
         static const QRegularExpression bad(S("[^a-zA-Z0-9а-яА-ЯёЁ ._-]"));
         QString name = ReleaseParser::cleanReleaseTitle(rq.title).trimmed();
-        if (name.isEmpty()) name = S("rutracker-") + rq.topicId;
+        if (name.isEmpty()) name = (isKinozal ? S("kinozal-") : S("rutracker-")) + rq.topicId;
         name = name.replace(bad, S("_")).left(80) + S(".torrent");
         self->m_api.postTorrent(bytes, name, [send](const ApiResult &r) {
             if (!r.ok()) { send({{S("error"), ApiClient::describe(r.error)}}); return; }
             send({{S("id"), double(r.json.value(S("id")).toInteger())}, {S("ready"), r.json.value(S("ready")).toBool()}});
         });
+    };
+    if (isKinozal) {
+        auto tryTorrent = [self, topicId = rq.topicId, uploadTorrent](const QString &fallbackError) {
+            if (!self) return;
+            kinozal::downloadTorrent(topicId, self, [self, uploadTorrent, fallbackError](const QByteArray &bytes) {
+                if (!self) return;
+                uploadTorrent(bytes, fallbackError);
+            });
+        };
+        kinozal::resolveMagnet(rq.topicId, rq.title, this, [self, send, tryTorrent](const QString &resolvedMagnet) {
+            if (!self) return;
+            if (resolvedMagnet.isEmpty()) { tryTorrent({}); return; }
+            self->m_api.post(S("/api/magnets"), {{S("magnet"), resolvedMagnet}},
+                [self, send, tryTorrent](const ApiResult &r) {
+                    if (!self) return;
+                    if (r.ok()) {
+                        send({{S("id"), double(r.json.value(S("id")).toInteger())}, {S("ready"), r.json.value(S("ready")).toBool()}});
+                        return;
+                    }
+                    tryTorrent(ApiClient::describe(r.error));
+                });
+        });
+        return;
+    }
+    rutracker::downloadTorrent(rq.topicId, this, [self, uploadTorrent](const QByteArray &bytes) {
+        if (!self) return;
+        uploadTorrent(bytes);
     });
 }
 

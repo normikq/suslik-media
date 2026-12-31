@@ -165,7 +165,7 @@ private:
     void stopStream();
     void retryStream(const QString &id);
     void onEvent(const core::PartyEvent &e);
-    /// Discord Activity просит этот ПК поискать на RuTracker или добавить найденную раздачу (website/src/services/pc-search.js)
+    /// Discord Activity просит этот ПК поискать на RuTracker / Kinozal или добавить найденную раздачу (website/src/services/pc-search.js)
     void onRemoteRequest(const core::RemoteTrackerRequest &rq);
     void onVoice(const core::VoiceUpdate &u);
     /// Вышли из комнаты или сменили её: говорящие прежней больше не в счёт.
@@ -217,9 +217,11 @@ private:
     int m_streamGen = 0;
     QTimer m_clockTimer;
     int m_clockGen = 0;
-    /// Запросы участников к RuTracker через этот ПК (с его cookie): поиск и .torrent — не чаще, чем живой человек.
+    /// Запросы участников к RuTracker и Kinozal через этот ПК (с его cookie): поиск и .torrent — не чаще, чем живой человек.
     core::Safety::RateLimit m_remoteSearches{10, 10 * 60 * 1000};
     core::Safety::RateLimit m_remoteTorrents{5, 10 * 60 * 1000};
+    core::Safety::RateLimit m_remoteKzSearches{10, 10 * 60 * 1000};
+    core::Safety::RateLimit m_remoteKzTorrents{5, 10 * 60 * 1000};
 };
 
 } // namespace suslik::app
