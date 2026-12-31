@@ -1150,9 +1150,21 @@ private fun PosterArtwork(
                 Box(Modifier.fillMaxWidth(if (watch.watched) 1f else watch.fraction).height(4.dp).background(Sm.accent))
             }
         }
-        if (versions.size > 1) {
+        val releaseBadge = remember(item, versions, store.items, store.posterVersion) {
+            val seasons = if (item.playable is Playable.Series && !isCollection(item.playable, m))
+                seriesSeasons(store.versionsOf(m.id)) else emptyList()
+            val seasonCount = seasons.count { it.number > 0 }
+            if (seasonCount > 1) {
+                val word = pluralRu(seasonCount, tr("common.plural_sezon_1"), tr("common.plural_sezon_2"), tr("common.plural_sezon_5"))
+                "$seasonCount $word"
+            } else {
+                val versionCount = seasons.firstOrNull()?.sources?.size ?: versions.size
+                if (versionCount > 1) versionsWord(versionCount) else null
+            }
+        }
+        if (releaseBadge != null) {
             Text(
-                versionsWord(versions.size), color = Color.White, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp,
+                releaseBadge, color = Color.White, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 16.dp)
                     .clip(RoundedCornerShape(10.dp)).background(Color(0x99000000))
                     .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp)

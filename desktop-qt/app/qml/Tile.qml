@@ -1,7 +1,7 @@
 import QtQuick
 
 // Плитка-постер (LibraryView.kt: Tile): наведение поднимает и чуть увеличивает, детали появляются снизу,
-// в углах — «Мои фильмы» и избранное, справа сверху — версии и отметки (Dolby Vision, HDR, DTS); правая кнопка — меню.
+// в углах — «Мои фильмы» и избранное, справа сверху — сезоны или версии и отметки (Dolby Vision, HDR, DTS); правая кнопка — меню.
 Item {
     id: tile
     property var t: ({})
@@ -205,11 +205,11 @@ Item {
             anchors { right: parent.right; top: parent.top; margins: 8 }
             spacing: 4
             Rectangle {
-                visible: !!tile.t.versions
+                visible: !!tile.t.releaseBadge
                 anchors.right: parent.right
                 width: vt.implicitWidth + 16; height: vt.implicitHeight + 8
                 radius: 10; color: "#99000000"; border.color: "#33FFFFFF"
-                Text { id: vt; anchors.centerIn: parent; text: tile.t.versions || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11 }
+                Text { id: vt; anchors.centerIn: parent; text: tile.t.releaseBadge || ""; color: "white"; font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 11 }
             }
             Repeater {
                 model: tile.t.tags || []

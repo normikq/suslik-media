@@ -1,3 +1,4 @@
+#include "AppDir.h"
 #include "DownloadsModel.h"
 #include "FakeServer.h"
 #include "Library.h"
@@ -5,7 +6,10 @@
 #include "suslik/core/ApiClient.h"
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
+#include "suslik/core/Strings.h"
 
+#include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <atomic>
@@ -23,8 +27,60 @@ QByteArray jsonResponse(const QByteArray &body, const QByteArray &status = "200 
 
 class DownloadsModelTest : public QObject {
     Q_OBJECT
+    QTemporaryDir m_appDir;
 
 private slots:
+    void seriesBadgeCountsSeasons_data() {
+        QTest::addColumn<QByteArray>("secondSeason");
+        QTest::addColumn<QByteArray>("thirdSeason");
+        QTest::addColumn<QString>("badge");
+        QTest::newRow("separate seasons") << QByteArray("02") << QByteArray("03") << u"3 сезона"_s;
+        QTest::newRow("alternate quality") << QByteArray("01") << QByteArray("01") << u"3 версии"_s;
+        QTest::newRow("mixed") << QByteArray("01") << QByteArray("02") << u"2 сезона"_s;
+    }
+
+    void seriesBadgeCountsSeasons() {
+        QFETCH(QByteArray, secondSeason);
+        QFETCH(QByteArray, thirdSeason);
+        QFETCH(QString, badge);
+
+        QVERIFY(m_appDir.isValid());
+        qputenv("SUSLIK_APPDIR", m_appDir.path().toUtf8());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store::setDirectory(dir.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+        QFile strings(QFINDTESTDATA("../resources/strings/ru.json"));
+        QVERIFY(strings.open(QIODevice::ReadOnly));
+        Strings::load(strings.readAll());
+        const auto resetStrings = qScopeGuard([] { Strings::load({}); });
+
+        QByteArray snapshot = R"({"magnets":[
+            {"id":1,"name":"Show.S01.2160p","statusCode":4,"files":[{"path":"Show.S01E01.mkv"},{"path":"Show.S01E02.mkv"}]},
+            {"id":2,"name":"Show.SXX.1080p","statusCode":4,"files":[{"path":"Show.SXXE01.mkv"},{"path":"Show.SXXE02.mkv"}]},
+            {"id":3,"name":"Show.SYY.720p","statusCode":4,"files":[{"path":"Show.SYYE01.mkv"},{"path":"Show.SYYE02.mkv"}]}
+        ]})";
+        snapshot.replace("XX", secondSeason).replace("YY", thirdSeason);
+        QFile file(AppDir::file(u"library.json"_s));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(snapshot), snapshot.size());
+        file.close();
+        const auto removeSnapshot = qScopeGuard([&file] { file.remove(); });
+
+        FakeServer server;
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library lib(api, sync);
+        LibraryPage page;
+        page.setLibrary(&lib);
+        lib.start();
+
+        QTRY_COMPARE(page.total(), 1);
+        const auto *tiles = page.tiles();
+        const auto tile = tiles->data(tiles->index(0, 0), Qt::UserRole + 1).toMap();
+        QCOMPARE(tile.value(u"releaseBadge"_s).toString(), badge);
+    }
+
     void overlappingRefreshesApplyTheInFlightSnapshot() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
