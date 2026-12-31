@@ -1099,4 +1099,18 @@ test("legacy AI cache (Spider-Man 2.1, Apocalypse Now Redux) matches TMDB, keeps
   identify({ magnetId: 203, tmdbId: 55702, kind: "movie", name: "Spider-Man 2 (2004)", year: 2004 });
   assert.equal(titles.items["tmdb:movie:55702"].title_ru, "Человек-паук 2");
   assert.equal(unlinkMagnet(203, { base: "Человек-паук 2.1", original: "Spider-Man 2.1", year: 2004, kind: "movie", edition: "extended" }), false);
+
+  // resolvePart keeps parsed Russian title when TMDB has no Russian translation (matching resolveRelease).
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url) && params.query === "Indie Film") {
+      return { data: { results: [{ id: 88801, media_type: "movie", title: "Indie Film", original_title: "Indie Film", release_date: "2023-05-01", poster_path: "/indie.jpg", vote_count: 100 }] } };
+    }
+    if (url.endsWith("/88801/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/movie/88801")) return { data: {} };
+    return { data: { results: [] } };
+  });
+  await searchPoster("Инди-фильм / Indie Film (2023).mkv", { collectionPart: true });
+  const ruPart = resolvePart("Инди-фильм / Indie Film (2023).mkv");
+  assert.equal(ruPart.title, "Инди-фильм");
+  assert.equal(ruPart.source, "parser");
 });

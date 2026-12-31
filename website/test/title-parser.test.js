@@ -198,6 +198,8 @@ test("монтажные версии разбираются по отдельн
     ["Film Collector’s Cut", "extended"],
     ["Фильм Полная версия", "extended"],
     ["Film Uncut", "unrated"],
+    ["Film (Uncut)", "unrated"],
+    ["Uncut Gems (2019)", "default"],
     ["Фильм Без цензуры", "unrated"]
   ]) assert.equal(parseEdition(name), edition, name);
 });
@@ -206,7 +208,9 @@ test("stripEdition удаляет только явные токены монт�
   for (const [raw, title, edition] of [
     ["Apocalypse Now Redux", "Apocalypse Now", "directors_cut"],
     ["Blade Runner (Final Cut)", "Blade Runner", "directors_cut"],
+    ["Blade Runner: The Final Cut", "Blade Runner", "directors_cut"],
     ["Alien: Director's Cut", "Alien", "directors_cut"],
+    ["Uncut Gems", "Uncut Gems", "default"],
     ["Дюна (Режиссёрская версия)", "Дюна", "directors_cut"],
     ["Фильм — Авторская версия", "Фильм", "directors_cut"],
     ["Film [Special Edition]", "Film", "extended"],

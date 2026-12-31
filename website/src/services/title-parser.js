@@ -13,10 +13,10 @@ const COLLECTION_PREFIX = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)
 const LEADING_BIT_TITLE = /^\d+[ ._-]?bit(?![\p{L}\p{N}])/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
 const EDITIONS = [
-  ["directors_cut", /director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|redux|assembly[ ._-]+cut|ultimate[ ._-]+cut|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия/iu],
-  ["extended", /extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition)|расширенная[ ._-]+версия|полная[ ._-]+версия/iu],
-  ["theatrical", /theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия/iu],
-  ["unrated", /unrated|uncut|без[ ._-]+цензуры/iu],
+  ["directors_cut", /(?:the[ ._-]+)?(?:director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|assembly[ ._-]+cut|ultimate[ ._-]+cut)|redux|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия/iu],
+  ["extended", /(?:the[ ._-]+)?(?:extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition))|расширенная[ ._-]+версия|полная[ ._-]+версия/iu],
+  ["theatrical", /(?:the[ ._-]+)?theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия/iu],
+  ["unrated", /unrated|uncut[ ._-]+(?:cut|edition|version)|(?<=[\p{L}\p{N}][\s._(\[-]+)uncut|без[ ._-]+цензуры/iu],
   ["remastered", /remaster(?:ed)?/iu]
 ].map(([key, token]) => [key, new RegExp(`(?<![\\p{L}\\p{N}])(?:${token.source})(?![\\p{L}\\p{N}])`, "giu")]);
 

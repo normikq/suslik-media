@@ -93,8 +93,9 @@ function resolvePart(path, ai) {
     year: partYear
   });
   const cached = cachedCollectionPart(path, parsed, posterQueries);
-  const tmdbTitle = cached?.title_ru || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? cached?.title : null);
-  const title = tmdbTitle || ai?.base || cached?.title || parsed.title;
+  const tmdbRu = cached?.title_ru || (hasCyrillic(cached?.title) ? cached.title : null);
+  const tmdbTitle = tmdbRu || (!hasCyrillic(ai?.base) && !parsed.ruTitle ? cached?.title : null);
+  const title = tmdbTitle || ai?.base || (parsed.ruTitle ? parsed.title : null) || cached?.title || parsed.title;
   const original = cached?.original || ai?.original || (ai ? null : parsed.enTitle || parsed.title);
   const year = Number(cached?.year) || ai?.year || parsed.year;
   const edition = (ai?.edition && ai.edition !== "default" ? ai.edition : null) || parsed.edition || "default";
