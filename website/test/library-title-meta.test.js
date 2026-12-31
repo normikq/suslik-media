@@ -1199,3 +1199,163 @@ test("parser resolves collection parts without AI (sequel numbers, franchise+yea
   assert.equal(oldboy.title, "Олдбой");
   assert.equal(oldboy.poster, "/api/poster/img/w500/oldboy.jpg");
 });
+
+test("audit regressions: !year ranking, collection base queries, Vol/Part guards, parent folders, and client parity", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const { resolveRelease } = require("../src/services/title-resolver");
+  const { collectionOf, posterIdentity } = require("../src/services/watch-titles");
+  const library = require("../src/services/library");
+
+  // 1. watch-titles: Кинотрилогия strong, Сага weak, parent-folder years in filmsByYear
+  assert.equal(collectionOf({
+    name: "Джуманджи: Кинотрилогия",
+    files: [
+      { path: "Jumanji (1995)/01.mkv", size: 2_000_000_000 },
+      { path: "Jumanji - Welcome to the Jungle (2017)/01.mkv", size: 2_000_000_000 }
+    ]
+  }), true);
+  assert.equal(collectionOf({
+    name: "Сага о Винланде",
+    files: [
+      { path: "Episode 01.mkv", size: 500_000_000 },
+      { path: "Episode 02.mkv", size: 500_000_000 }
+    ]
+  }), false);
+  assert.equal(collectionOf({
+    name: "Jumanji Collection",
+    files: [
+      { path: "Jumanji (1995)/01.mkv", size: 2_000_000_000 },
+      { path: "Jumanji - Welcome to the Jungle (2017)/02.mkv", size: 2_000_000_000 }
+    ]
+  }), true);
+
+  // 2. posterIdentity recovers parent folder year/title and provides titleKeys
+  const folderCollection = {
+    id: 401,
+    name: "Jumanji: Trilogy (1995-2019)",
+    files: [
+      { name: "01.mkv", path: "Jumanji (1995)/01.mkv", size: 2_000_000_000 },
+      { name: "02.mkv", path: "Jumanji - Welcome to the Jungle (2017)/02.mkv", size: 2_000_000_000 }
+    ]
+  };
+  t.mock.method(library, "watchMagnet", id => Number(id) === 401 ? folderCollection : null);
+  const pid = posterIdentity("Jumanji (1995)/01.mkv", { magnetId: 401 });
+  assert.equal(pid.expectedYear, 1995);
+  assert.equal(pid.collection, true);
+  assert.ok(pid.titleKeys instanceof Set && pid.titleKeys.size > 0);
+  const unmatchedPid = posterIdentity("Jumanji: Trilogy", { magnetId: 401 });
+  assert.equal(unmatchedPid.skipRaw, true);
+  assert.equal(unmatchedPid.collection, true);
+
+  // 3. resolveRelease includes cleaned collection base titles in posterQueries
+  const colMeta = resolveRelease({
+    name: "Jumanji: Trilogy (1995-2019)",
+    tid: "magnet:401",
+    collection: true,
+    kind: "movie",
+    year: 1995
+  });
+  assert.equal(colMeta.posterQueries[0], "Jumanji (1995)");
+  assert.equal(colMeta.year, 1995);
+
+  // 4. !year TMDB ranking avoids obscure "Jumanji Open World" and picks exact/popular "Jumanji"
+  //    AND matchesCollectionTitle rejects Vol 2 / Part Two for bare titles and numeric prefix bypass.
+  const tmdbQueries = [];
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      tmdbQueries.push({ query: params.query, lang: params.language || null, year: params.primary_release_year || null });
+      if (params.query === "AuditJumanji") {
+        return { data: { results: [
+          { id: 9101, media_type: "movie", title: "AuditJumanji Open World", original_title: "AuditJumanji Open World", release_date: "2024-01-01", poster_path: "/openworld.jpg", vote_count: 1, popularity: 0.5 },
+          { id: 9102, media_type: "movie", title: "AuditJumanji", original_title: "AuditJumanji", release_date: "1995-12-15", poster_path: "/jumanji-real.jpg", vote_count: 10000, popularity: 40 }
+        ] } };
+      }
+      if (params.query === "KillBillAudit") {
+        return { data: { results: [
+          { id: 9103, media_type: "movie", title: "KillBillAudit Vol 2", original_title: "KillBillAudit Vol 2", release_date: "2004-04-16", poster_path: "/kb2.jpg", vote_count: 9000 }
+        ] } };
+      }
+      if (params.query === "ExactWins") {
+        return { data: { results: [
+          { id: 9104, media_type: "movie", title: "ExactWins: Extended Story", original_title: "ExactWins: Extended Story", release_date: "2020-05-01", poster_path: "/sub.jpg", vote_count: 9999 },
+          { id: 9105, media_type: "movie", title: "ExactWins", original_title: "ExactWins", release_date: "2020-05-01", poster_path: "/exact.jpg", vote_count: 50 }
+        ] } };
+      }
+      if (params.query === "PartTwoAudit") {
+        return { data: { results: [
+          { id: 9106, media_type: "movie", title: "12 PartTwoAudit", original_title: "12 PartTwoAudit", release_date: "2020-05-01", poster_path: "/bad.jpg", vote_count: 500 }
+        ] } };
+      }
+      return { data: { results: [] } };
+    }
+    if (url.endsWith("/9102/translations")) {
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title: "Джуманджи" } }] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (/\/movie\/910\d$/.test(url)) return { data: { runtime: 104 } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    return { data: {} };
+  });
+
+  const bestNoYear = await searchPoster("AuditJumanji");
+  assert.equal(bestNoYear.poster, "/api/poster/img/w500/jumanji-real.jpg");
+  assert.equal(bestNoYear.title_ru, "Джуманджи");
+
+  // Vol 2 must NOT match bare query in collectionPart mode
+  const kb = await searchPoster("KillBillAudit (2004).mkv", { collectionPart: true });
+  assert.equal(kb.poster, null);
+
+  // Exact match beats higher-vote subtitle match
+  const exact = await searchPoster("ExactWins (2020).mkv", { collectionPart: true });
+  assert.equal(exact.poster, "/api/poster/img/w500/exact.jpg");
+
+  // Numeric prefix does not bypass /p{L}/ guard even for length >= 8
+  const partTwo = await searchPoster("PartTwoAudit (2020).mkv", { collectionPart: true });
+  assert.equal(partTwo.poster, null);
+
+  // 5. Numeric basename collection part searches parent folder title first (not "01")
+  const uniqueFolderCollection = {
+    id: 402,
+    name: "UniqueFolderSeries: Trilogy (1995-2019)",
+    files: [
+      { name: "01.mkv", path: "UniqueFolderFilm (1995)/01.mkv", size: 2_000_000_000 },
+      { name: "02.mkv", path: "UniqueFolderFilm - Part 2 (2017)/02.mkv", size: 2_000_000_000 }
+    ]
+  };
+  t.mock.method(library, "watchMagnet", id => Number(id) === 401 ? folderCollection : Number(id) === 402 ? uniqueFolderCollection : null);
+  tmdbQueries.length = 0;
+  const numeric = await searchPoster("01.mkv", { collectionPart: true, magnetId: 402 });
+  assert.ok(tmdbQueries.length > 0);
+  assert.ok(tmdbQueries[0].query.includes("UniqueFolderFilm"), `Expected UniqueFolderFilm first, got ${tmdbQueries[0].query}`);
+  assert.equal(numeric.poster, null);
+
+  // 6. Client parity: activity & tizen models recognize Кинотрилогия, parent-folder years, and Russian tileTitle for English collections
+  for (const modPath of ["../public/activity/model", "../../tizen/js/model"]) {
+    const model = require(modPath);
+    const col = model.prepareItems(model.parseLibrary({
+      magnets: [{
+        id: 501, name: "Jumanji: Кинотрилогия", statusCode: 4,
+        meta: { title: "Jumanji", kind: "collection", source: "parser", posterQueries: ["Jumanji (1995)"] },
+        files: [
+          { name: "01.mkv", path: "Jumanji (1995)/01.mkv", type: "file", size: 2_000_000_000 },
+          { name: "02.mkv", path: "Jumanji - Welcome to the Jungle (2017)/02.mkv", type: "file", size: 2_000_000_000 }
+        ]
+      }]
+    }))[0];
+    assert.equal(model.isCollection(col.playable, col.m), true, modPath);
+    assert.equal(model.collectionLabel(3, "Джуманджи: Кинотрилогия"), "Кинотрилогия", modPath);
+    assert.equal(model.tileTitle(col, q => q === "Jumanji (1995)" ? "Джуманджи" : ""), "Джуманджи", modPath);
+
+    const ruCol = model.prepareItems(model.parseLibrary({
+      magnets: [{
+        id: 502, name: "Джуманджи: Кинотрилогия", statusCode: 4,
+        meta: { title: "Джуманджи: Кинотрилогия", kind: "collection", source: "parser", posterQueries: ["Jumanji (1995)"] },
+        files: [
+          { name: "01.mkv", path: "Jumanji (1995)/01.mkv", type: "file", size: 2_000_000_000 },
+          { name: "02.mkv", path: "Jumanji - Welcome to the Jungle (2017)/02.mkv", type: "file", size: 2_000_000_000 }
+        ]
+      }]
+    }))[0];
+    assert.equal(model.tileTitle(ruCol, () => "Джуманджи: Зов джунглей"), "Джуманджи: Кинотрилогия", modPath);
+  }
+});

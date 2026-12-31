@@ -246,16 +246,16 @@ fun PlaySheet(
             }
         }
     }
-    val collectionHeroes = remember(films) {
+    val collectionHeroes = remember(films, item?.m?.id) {
         mutableStateMapOf<String, LibraryStore.HeroInfo>().apply {
-            films.forEach { ep -> store.cachedCollectionHero(ep.file)?.let { put(ep.file.path, it) } }
+            films.forEach { ep -> store.cachedCollectionHero(ep.file, item?.m)?.let { put(ep.file.path, it) } }
         }
     }
-    LaunchedEffect(films) {
+    LaunchedEffect(films, item?.m?.id) {
         coroutineScope {
             films.forEach { ep ->
                 if (collectionHeroes[ep.file.path]?.hasCurrentSchema != true) launch {
-                    store.collectionHero(ep.file)?.let { collectionHeroes[ep.file.path] = it }
+                    store.collectionHero(ep.file, item?.m)?.let { collectionHeroes[ep.file.path] = it }
                 }
             }
         }

@@ -281,7 +281,7 @@ private const val NB = """(?<![\p{L}\p{N}])"""
 private const val NA = """(?![\p{L}\p{N}])"""
 /** Words that name a set of films («трилогия», «Trilogy», «3 в 1», «все части», «8 фильмов»): a collection unless the name says season. */
 private val COLLECTION_STRONG = Regex(
-    NB + """(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))""" + NA,
+    NB + """(?:(?:кино)?(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы])|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))""" + NA,
     IC
 )
 /**
@@ -292,9 +292,13 @@ private val COLLECTION_WEAK = Regex(NB + """(?:коллекци[яи]|сборн
 /** Both kinds of words: stripped from a collection's name when its films are titled. */
 private val COLLECTION_WORDS = Regex(COLLECTION_STRONG.pattern + "|" + COLLECTION_WEAK.pattern, IC)
 
-/** Every file has a year in its name and the years differ: films of a franchise, not episodes. */
+/** Every file has a year in its name or immediate parent folder and the years differ: films of a franchise, not episodes. */
 private fun filmsByYear(files: List<MFile>): Boolean {
-    val years = files.map { YEAR_IN_NAME.find(basename(it.path))?.value ?: return false }
+    val years = files.map { file ->
+        val parts = file.path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        val start = (parts.size - 2).coerceAtLeast(0)
+        (parts.lastIndex downTo start).firstNotNullOfOrNull { idx -> YEAR_IN_NAME.find(parts[idx])?.value } ?: return false
+    }
     return years.toSet().size >= 2
 }
 
@@ -326,9 +330,9 @@ enum class CollectionKind(val label: String, val trKey: String) {
     Franchise("Кинофраншиза", "library.kinofranshiza")
 }
 
-private val KIND_TRILOGY = Regex(NB + """(?:трилоги[яи]|trilogy)""" + NA, IC)
-private val KIND_DILOGY = Regex(NB + """(?:дилоги[яи]|duology|dilogy)""" + NA, IC)
-private val KIND_TETRALOGY = Regex(NB + """(?:квадр[ио]логи[яи]|тетралоги[яи]|quadrilogy|tetralogy)""" + NA, IC)
+private val KIND_TRILOGY = Regex(NB + """(?:(?:кино)?трилоги[яи]|trilogy)""" + NA, IC)
+private val KIND_DILOGY = Regex(NB + """(?:(?:кино)?дилоги[яи]|duology|dilogy)""" + NA, IC)
+private val KIND_TETRALOGY = Regex(NB + """(?:(?:кино)?(?:квадр[ио]логи[яи]|тетралоги[яи])|quadrilogy|tetralogy)""" + NA, IC)
 private val KIND_COMPILATION = Regex(NB + """сборник""" + NA, IC)
 private val KIND_ANTHOLOGY = Regex(NB + """(?:антологи[яи]|anthology)""" + NA, IC)
 private val KIND_COLLECTION = Regex(NB + """(?:коллекци[яи]|collection|boxset|box[- ]set)""" + NA, IC)
@@ -599,10 +603,19 @@ fun statusRu(m: Magnet): String = when {
  * ([ruTitleOf] takes the lower-case query; the server's `title_ru`), else the release name. A collection keeps its own:
  * TMDB finds one film of it.
  */
+private val CYRILLIC_RE = Regex("""\p{IsCyrillic}""")
+
 fun tileTitle(item: LibraryItem, ruTitleOf: (String) -> String?): String {
     val meta = item.m.meta
     if (meta?.authoritative == true && meta.title != null) return meta.title
-    if (item.m.aiTitle?.accepted == true || isCollection(item.playable, item.m)) return item.baseTitle
+    if (item.m.aiTitle?.accepted == true) return item.baseTitle
+    if (isCollection(item.playable, item.m)) {
+        if (!CYRILLIC_RE.containsMatchIn(item.baseTitle)) {
+            val ru = item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { CYRILLIC_RE.containsMatchIn(it) } }
+            if (ru != null) return ru
+        }
+        return item.baseTitle
+    }
     return item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { it.isNotBlank() } } ?: item.baseTitle
 }
 

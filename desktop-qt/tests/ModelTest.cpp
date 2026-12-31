@@ -827,6 +827,27 @@ private slots:
         QCOMPARE(newCounts[1], oldCounts[1]);
         QCOMPARE(newCounts[2], oldCounts[2]);
     }
+
+    void collectionParityAndEnglishTileTitle() {
+        const Magnet col = magnet(101, S("Jumanji: Кинотрилогия"), S("Ready"), 4, 4000000000LL, 4000000000LL, {
+            aiFile(0, S("Jumanji (1995)/01.mkv"), 2000000000LL),
+            aiFile(1, S("Jumanji - Welcome to the Jungle (2017)/02.mkv"), 2000000000LL)
+        });
+        const LibraryItem colItem = prepareItems({col}).first();
+        QVERIFY(isCollection(colItem.playable, &colItem.m));
+        QCOMPARE(collectionKind(3, S("Джуманджи: Кинотрилогия")), CollectionKind::Trilogy);
+
+        Magnet enCol = col;
+        enCol.name = S("Jumanji: Trilogy");
+        const LibraryItem enItem = prepareItems({enCol}).first();
+        QCOMPARE(tileTitle(enItem, [](const QString &) -> std::optional<QString> { return S("Джуманджи"); }), S("Джуманджи"));
+
+        Magnet ruCol = col;
+        ruCol.id = 102;
+        ruCol.name = S("Джуманджи: Кинотрилогия");
+        const LibraryItem ruItem = prepareItems({ruCol}).first();
+        QCOMPARE(tileTitle(ruItem, [](const QString &) -> std::optional<QString> { return S("Джуманджи: Зов джунглей"); }), ruItem.baseTitle);
+    }
 };
 
 QTEST_APPLESS_MAIN(ModelTest)

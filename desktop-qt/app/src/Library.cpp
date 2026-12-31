@@ -46,7 +46,9 @@ constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aitit
 QString S(const char *s) { return QString::fromUtf8(s); }
 
 QString collectionHeroQuery(const MFile &file) {
-    return file.name.isEmpty() ? QFileInfo(file.path).fileName() : file.name;
+    const QString base = file.name.isEmpty() ? QFileInfo(file.path).fileName() : file.name;
+    const bool hasLetter = std::any_of(base.cbegin(), base.cend(), [](QChar c) { return c.isLetter(); });
+    return (hasLetter || file.path.isEmpty()) ? base : file.path;
 }
 
 QStringList collectionHeroQueries(const MFile &file) {
@@ -1479,7 +1481,8 @@ QVariantList Library::roomChoices() const {
                     fileYear = *file.meta.year;
                 for (const auto &query : continueItemPosterQueries(entry, file)) {
                     if (!filePoster.isEmpty() && fileYear > 0) break;
-                    const auto cached = m_posters.constFind(query.toLower());
+                    auto cached = m_posters.constFind(posterCacheKey(query, entry.m.id));
+                    if (cached == m_posters.cend()) cached = m_posters.constFind(query.toLower());
                     if (cached == m_posters.cend()) continue;
                     if (filePoster.isEmpty()) filePoster = cached->path;
                     if (fileYear <= 0) fileYear = cached->year.value_or(QString()).toInt();

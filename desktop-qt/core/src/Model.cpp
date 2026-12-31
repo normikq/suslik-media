@@ -76,15 +76,15 @@ const RE BRACKETS = rx(QStringLiteral(R"([\[\](){}])"));
 const RE SPACES = rx(QStringLiteral(R"(\s+)"));
 
 const QString COLLECTION_STRONG_P = NB + QStringLiteral(
-    R"((?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов)))") + NA;
+    R"((?:(?:кино)?(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы])|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов)))") + NA;
 const QString COLLECTION_WEAK_P = NB + QStringLiteral(R"((?:коллекци[яи]|сборник|антологи[яи]|саг[аеиы]|boxset|box[- ]set|collection|anthology|saga))") + NA;
 const RE COLLECTION_STRONG = rx(COLLECTION_STRONG_P, true);
 const RE COLLECTION_WEAK = rx(COLLECTION_WEAK_P, true);
 const RE COLLECTION_WORDS = rx(COLLECTION_STRONG_P + QLatin1Char('|') + COLLECTION_WEAK_P, true);
 
-const RE KIND_TRILOGY = rx(NB + QStringLiteral(R"((?:трилоги[яи]|trilogy))") + NA, true);
-const RE KIND_DILOGY = rx(NB + QStringLiteral(R"((?:дилоги[яи]|duology|dilogy))") + NA, true);
-const RE KIND_TETRALOGY = rx(NB + QStringLiteral(R"((?:квадр[ио]логи[яи]|тетралоги[яи]|quadrilogy|tetralogy))") + NA, true);
+const RE KIND_TRILOGY = rx(NB + QStringLiteral(R"((?:(?:кино)?трилоги[яи]|trilogy))") + NA, true);
+const RE KIND_DILOGY = rx(NB + QStringLiteral(R"((?:(?:кино)?дилоги[яи]|duology|dilogy))") + NA, true);
+const RE KIND_TETRALOGY = rx(NB + QStringLiteral(R"((?:(?:кино)?(?:квадр[ио]логи[яи]|тетралоги[яи])|quadrilogy|tetralogy))") + NA, true);
 const RE KIND_COMPILATION = rx(NB + QStringLiteral("сборник") + NA, true);
 const RE KIND_ANTHOLOGY = rx(NB + QStringLiteral(R"((?:антологи[яи]|anthology))") + NA, true);
 const RE KIND_COLLECTION = rx(NB + QStringLiteral(R"((?:коллекци[яи]|collection|boxset|box[- ]set))") + NA, true);
@@ -219,13 +219,19 @@ bool anyBluray(const QList<MFile> &vids) {
     return std::any_of(vids.begin(), vids.end(), [](const MFile &f) { return contains(BLURAY_DIR, f.path); });
 }
 
-/// У каждого файла в имени есть год, и годы разные: фильмы франшизы, не серии.
+/// У каждого файла в имени или родительской папке есть год, и годы разные: фильмы франшизы, не серии.
 bool filmsByYear(const QList<MFile> &files) {
     QSet<QString> years;
     for (const MFile &f : files) {
-        const auto m = YEAR_IN_NAME.match(basename(f.path));
-        if (!m.hasMatch()) return false;
-        years.insert(m.captured(0));
+        const QStringList parts = QString(f.path).replace(QLatin1Char('\\'), QLatin1Char('/')).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        QString found;
+        const qsizetype start = std::max<qsizetype>(0, parts.size() - 2);
+        for (qsizetype i = parts.size() - 1; i >= start; --i) {
+            const auto m = YEAR_IN_NAME.match(parts[i]);
+            if (m.hasMatch()) { found = m.captured(0); break; }
+        }
+        if (found.isEmpty()) return false;
+        years.insert(found);
     }
     return years.size() >= 2;
 }
@@ -871,8 +877,16 @@ QString statusRu(const Magnet &m) {
 
 QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf,
                   const QString &originalTitle) {
+    static const RE cyrillic(QStringLiteral(R"(\p{Cyrillic})"));
     if (item.m.meta.authoritative() && !item.m.meta.title.isEmpty()) return item.m.meta.title;
-    if (item.m.acceptedAi() || isCollection(item.playable, &item.m)) return item.baseTitle;
+    if (item.m.acceptedAi()) return item.baseTitle;
+    if (isCollection(item.playable, &item.m)) {
+        if (!contains(cyrillic, item.baseTitle)) {
+            for (const QString &q : item.posterQueries)
+                if (auto t = ruTitleOf(q.toLower()); t && contains(cyrillic, *t)) return *t;
+        }
+        return item.baseTitle;
+    }
     for (const QString &q : item.posterQueries)
         if (auto t = ruTitleOf(q.toLower()); t && !isBlank(*t)) return *t;
     return !isBlank(originalTitle) ? originalTitle.trimmed() : item.baseTitle;

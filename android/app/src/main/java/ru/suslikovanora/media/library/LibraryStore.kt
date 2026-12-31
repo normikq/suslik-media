@@ -852,19 +852,33 @@ class LibraryStore(context: Context) {
         queries.firstNotNullOfOrNull { readHero(heroKey(it, season, magnet = magnet))?.info }
 
     private fun heroKey(q: String, season: Int, collectionPart: Boolean = false, magnet: Magnet? = null) = when {
+        collectionPart && magnet != null -> "magnet:${magnet.id}|part|" + q.lowercase()
         collectionPart -> "part|" + q.lowercase()
         season > 0 -> posterCacheKey(q, magnet) + "|s" + season
         else -> posterCacheKey(q, magnet)
     }
 
-    private fun partQueries(file: MFile) =
-        file.meta?.takeIf { it.source == "ai" }?.posterQueries?.takeIf { it.isNotEmpty() }
-            ?: listOf(file.name.ifBlank { file.path.substringAfterLast('/').substringAfterLast('\\') })
+    private fun partQueries(file: MFile): List<String> {
+        file.meta?.takeIf { it.source == "ai" }?.posterQueries?.takeIf { it.isNotEmpty() }?.let { return it }
+        val base = file.name.ifBlank { file.path.substringAfterLast('/').substringAfterLast('\\') }
+        val hasLetters = base.any { it.isLetter() }
+        return listOf(if (hasLetters || file.path.isBlank()) base else file.path)
+    }
 
-    fun cachedCollectionHero(file: MFile): HeroInfo? =
-        partQueries(file).firstNotNullOfOrNull { readHero(heroKey(it, 0, true))?.info }
+    fun cachedCollectionHero(file: MFile, magnet: Magnet? = null): HeroInfo? {
+        val aiFilm = file.meta?.source == "ai"
+        val scopedMagnet = if (aiFilm) null else magnet
+        return partQueries(file).firstNotNullOfOrNull { q ->
+            readHero(heroKey(q, 0, true, scopedMagnet))?.info
+                ?: if (scopedMagnet != null) readHero(heroKey(q, 0, true, null))?.info else null
+        }
+    }
 
-    suspend fun collectionHero(file: MFile): HeroInfo? = hero(partQueries(file), collectionPart = true)
+    suspend fun collectionHero(file: MFile, magnet: Magnet? = null): HeroInfo? {
+        val aiFilm = file.meta?.source == "ai"
+        val scopedMagnet = if (aiFilm) null else magnet
+        return hero(partQueries(file), collectionPart = true, magnet = scopedMagnet)
+    }
 
     /** Upgrade old entries while callers keep showing any artwork already in the cache. */
     suspend fun hero(queries: List<String>, season: Int = 0, collectionPart: Boolean = false, magnet: Magnet? = null): HeroInfo? {
@@ -873,14 +887,17 @@ class LibraryStore(context: Context) {
             val key = heroKey(q, season, collectionPart, magnet)
             val cached = readHero(key)?.info
             if (cached?.hasCurrentSchema == true) return cached
-            if (fallback == null) fallback = cached
+            if (fallback == null) {
+                fallback = cached ?: if (collectionPart && magnet != null) readHero(heroKey(q, season, true, null))?.info else null
+            }
             val now = System.currentTimeMillis()
             if (now < (heroRefreshAfter[key] ?: 0L)) continue
             heroRefreshAfter[key] = now + 60_000L
             try {
                 val json = posterGate.withPermit {
                     Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") +
-                        (if (collectionPart) "&part=1" else (if (season > 0) "&season=$season" else "") + magnet?.let { "&magnetId=${it.id}" }.orEmpty()))
+                        (if (collectionPart) "&part=1" else if (season > 0) "&season=$season" else "") +
+                        magnet?.let { "&magnetId=${it.id}" }.orEmpty())
                 }
                 if (!collectionPart && json.has("animation")) recordAnimation(posterCacheKey(q, magnet), json)
                 json.put("_android_hero_schema", heroCacheSchema)

@@ -2,7 +2,7 @@
 
 const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i;
 const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv|rip)|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
-const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$/iu;
+const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$/iu;
 const YEAR_RELEASE_GROUP = /((?<=[ ._])(?:19|20)\d{2}|\((?:19|20)\d{2}\))-[a-z][a-z\d._-]*$/i;
 const POST_YEAR_LANGUAGES = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
 const EPISODE_PAIR = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu;
@@ -103,6 +103,23 @@ function bilingualTitles(title) {
   }
   // Require two Latin words and a clean script transition. A colon or dash can
   // introduce an untranslated subtitle, and a single Latin token can be a sequel.
+  const dashBilingual = /^([^\p{Script=Latin}\d]+?)\s+[–—-]\s+([^\p{Script=Cyrillic}\d]+?)$/u.exec(title);
+  if (dashBilingual) {
+    const left = dashBilingual[1].trim();
+    const right = dashBilingual[2].trim();
+    const leftWords = left.split(/\s+/).length;
+    const rightWords = right.split(/\s+/).length;
+    const singlePair = leftWords === 1 && rightWords === 1;
+    const isRuLat = cyrillic.test(left) && !latin.test(left) && latin.test(right) && !cyrillic.test(right)
+      && right.length >= 2 && !/^[IVXLCDM]+$/u.test(right);
+    const isLatRu = latin.test(left) && !cyrillic.test(left) && cyrillic.test(right) && !latin.test(right)
+      && left.length >= 2 && !/^[IVXLCDM]+$/u.test(left);
+    if (singlePair && (isRuLat || isLatRu)) {
+      const ruTitle = isRuLat ? left : right;
+      const enTitle = isRuLat ? right : left;
+      return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
+    }
+  }
   const mixed = /^([^\p{Script=Latin}]*\p{Script=Cyrillic}(?:\s+\d+)?)\s+(\p{Script=Latin}(?:[^\p{Script=Cyrillic}]*\s+)+\p{Script=Latin}[^\p{Script=Cyrillic}]*)$/u.exec(title);
   if (mixed && !cyrillic.test(mixed[2])) {
     let [, ruTitle, enTitle] = mixed;
@@ -196,17 +213,53 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   for (const [, pattern] of EDITIONS) name = name.replace(pattern, " ");
   name = name.split(/\s+\/\s+/).map(segment => segment.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trimEnd()).join(" / ");
 
-  const years = [...name.matchAll(/[\[(]\s*((?:19|20)\d{2})\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?![\p{L}\p{N}])/gu)]
+  const RELEASE_TAG_GROUP = /^(?:от\s|by\s|перевод|озвуч|закадр|дубляж|лицензи|многоголос|одноголос|авторск|профессиональн|любительск|субтитр|itunes|kinozal|rutor|nnmclub)/iu;
+  // Strip explicit year ranges like "(1995-2019)" / "1995–2019" before single-year extraction
+  // so the start year is not left inside the title.
+  let rangeYear = null;
+  name = name.replace(/[\[(]\s*((?:19|20)\d{2})\s*[–—-]\s*((?:19|20)\d{2})\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})\s*[–—-]\s*((?:19|20)\d{2})(?![\p{L}\p{N}])/gu, (match, b1, b2, n1, n2, offset, full) => {
+    const start = Number(b1 || n1);
+    const end = Number(b2 || n2);
+    if (start > currentYear + 2 || end > currentYear + 2 || end < start) return match;
+    if (!/[\p{L}\p{N}]/u.test(full.slice(0, offset))) return match;
+    if (!rangeYear) rangeYear = start;
+    return " ";
+  });
+
+  const allYearMatches = [...name.matchAll(/[\[(]\s*((?:19|20)\d{2})\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?![\p{L}\p{N}])/gu)]
     .filter(match => Number(match[1] || match[2]) <= currentYear + 2
-      && /[\p{L}\p{N}]/u.test(name.slice(0, match.index))
-      && (match[1] || /^[\s._,;:[\](){}–—-]*(?:\/|$)/u.test(name.slice(match.index + match[0].length))));
+      && /[\p{L}\p{N}]/u.test(name.slice(0, match.index)));
+  const isTrailingYear = match => Boolean(match[1] || /^[\s._,;:[\](){}–—-]*(?:\/|$)/u.test(name.slice(match.index + match[0].length)));
+  const isDashFlankedYear = match => /\s+[–—-]\s*$/u.test(name.slice(0, match.index)) && /^\s*[–—-]\s+/u.test(name.slice(match.index + match[0].length));
+  const isMidPartYear = match => collectionPart && /[._\s-]+$/u.test(name.slice(0, match.index)) && /^[._\s-]+[\p{L}]/u.test(name.slice(match.index + match[0].length));
+  let years = allYearMatches.filter(match => isTrailingYear(match) || isDashFlankedYear(match));
+  if (!years.length && !metadataYear && !rangeYear && !trailingYear) {
+    years = allYearMatches.filter(isMidPartYear);
+  }
   const yearMatch = years.findLast(match => match[1]) || years.at(-1);
-  const year = [metadataYear, yearMatch && Number(yearMatch[1] || yearMatch[2]), trailingYear]
+  const year = [metadataYear, rangeYear, yearMatch && Number(yearMatch[1] || yearMatch[2]), trailingYear]
     .find(value => value && value <= currentYear + 2) || null;
   if (yearMatch) {
     const matches = years.filter(match => Number(match[1] || match[2]) === year);
-    for (const match of matches.reverse()) name = name.slice(0, match.index) + " " + name.slice(match.index + match[0].length);
+    for (const match of matches.reverse()) {
+      const before = name.slice(0, match.index);
+      const after = name.slice(match.index + match[0].length);
+      if (isDashFlankedYear(match)) {
+        name = before.replace(/\s+[–—-]\s*$/, " - ") + after.replace(/^\s*[–—-]\s+/, "");
+      } else {
+        name = before + " " + after;
+      }
+    }
   }
+
+  // Strip trailing bracketed/parenthesized Russian release credits left after the year (e.g. "[От Дедушки]").
+  // Also drop dangling empty brackets/openers left behind after POST_YEAR_SCENE stripped a bracketed tag.
+  if (year !== null) {
+    name = name.replace(/\s*[\[(]\s*([^[\]()]+?)\s*[\])]\s*$/u, (match, inner) => {
+      return RELEASE_TAG_GROUP.test(inner.trim()) ? "" : match;
+    });
+  }
+  name = name.replace(/\s*(?:\[\s*\]|\(\s*\)|\[|\()\s*$/g, "").trim();
 
   // Preserve a parenthesized alternate-script title like "Джуманджи (Jumanji)" before cleanTitle strips parens.
   const parenAlt = /^\s*([^()]+?)\s*\(\s*([^()]+?)\s*\)\s*$/.exec(name);
@@ -215,8 +268,9 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     const inner = parenAlt[2].trim();
     const cyr = /\p{Script=Cyrillic}/u;
     const lat = /\p{Script=Latin}/u;
-    if ((cyr.test(outer) && !lat.test(outer) && lat.test(inner) && !cyr.test(inner))
-      || (lat.test(outer) && !cyr.test(outer) && cyr.test(inner) && !lat.test(inner))) {
+    if (!RELEASE_TAG_GROUP.test(outer) && !RELEASE_TAG_GROUP.test(inner)
+      && ((cyr.test(outer) && !lat.test(outer) && lat.test(inner) && !cyr.test(inner))
+        || (lat.test(outer) && !cyr.test(outer) && cyr.test(inner) && !lat.test(inner)))) {
       name = `${outer} / ${inner}`;
     }
   }

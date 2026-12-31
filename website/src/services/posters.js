@@ -85,6 +85,8 @@ const tmdbStat = (item, key) => Number.isFinite(item[key]) && item[key] > 0 ? it
 const compareTmdbStats = (a, b) => tmdbStat(b, "vote_count") - tmdbStat(a, "vote_count") ||
   tmdbStat(b, "popularity") - tmdbStat(a, "popularity");
 
+const normalizeSearchTitle = value => String(value || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
 /** Результаты поиска TMDB (у search/movie и search/tv нет media_type — передайте defaultType) → подходящие по типу и году. */
 function tmdbCandidates(results, { query = "", year = null, kind = null, defaultType = null, needPoster = false, needId = !needPoster } = {}) {
   let found = (Array.isArray(results) ? results : [])
@@ -94,14 +96,24 @@ function tmdbCandidates(results, { query = "", year = null, kind = null, default
     const same = found.filter(x => x.media_type === kind);
     if (same.length) found = same;
   }
-  if (!year) return found;
   const preferRussian = /\p{Script=Cyrillic}/u.test(query);
   const rank = items => {
     if (!items.some(x => tmdbStat(x, "vote_count") || tmdbStat(x, "popularity"))) return items;
-    return items.sort((a, b) => (
+    return [...items].sort((a, b) => (
       preferRussian ? Number(b.original_language === "ru") - Number(a.original_language === "ru") : 0
     ) || compareTmdbStats(a, b));
   };
+  if (!year) {
+    const normQuery = normalizeSearchTitle(query);
+    const isExact = x => [x.title, x.name, x.original_title, x.original_name].some(v => v && normalizeSearchTitle(v) === normQuery);
+    const exact = normQuery ? found.filter(isExact) : [];
+    const pool = exact.length ? exact : found;
+    if (pool.every(x => Number.isFinite(x.vote_count))) {
+      return exact.length ? [...rank(exact), ...rank(found.filter(x => !isExact(x)))] : rank(found);
+    }
+    if (exact.length) return [...exact, ...found.filter(x => !isExact(x))];
+    return found;
+  }
   const exact = found.filter(x => yearOfTmdb(x) === year);
   const near = found.filter(x => yearOfTmdb(x) !== year && Math.abs(yearOfTmdb(x) - year) <= 1);
   return [...rank(exact), ...rank(near)];
@@ -297,7 +309,7 @@ async function searchPoster(rawQuery, opts = {}) {
   if (opts.collectionPart) return searchCollectionPart(rawQuery, { hero: Boolean(opts.hero), magnetId: opts.magnetId });
   if (opts.hero && opts.tid !== undefined) return heroByTid(opts.tid, opts.season);
   const type = ["tv", "movie"].includes(opts.type) ? opts.type : null;
-  const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, ...context } = posterIdentity(rawQuery, opts);
+  const { fileName, expectedYear, expectedKind, titleKeys, releaseNames = [], accepted, releaseName, collection: isCollectionMatch = false, ...context } = posterIdentity(rawQuery, opts);
   const query = fileName || rawQuery;
   const knownTid = context.magnetId && resolveTid("magnet:" + context.magnetId);
   const linkReleaseNames = (tid, names) => {
@@ -326,7 +338,8 @@ async function searchPoster(rawQuery, opts = {}) {
     return resolveTid(identify({ ...context, name: query, kind: type, skipRaw: Boolean(context.magnetId) }));
   };
   const release = releaseName && parseMediaName(releaseName);
-  const candidates = [known?.origTitle, known?.title_ru, known?.title, accepted?.original, accepted?.base, ...(release?.queries || [])].filter(Boolean);
+  const collectionBases = isCollectionMatch && releaseName ? collectionBaseTitles(releaseName) : [];
+  const candidates = [known?.origTitle, known?.title_ru, known?.title, accepted?.original, accepted?.base, ...collectionBases, ...(release?.queries || [])].filter(Boolean);
   const transliterated = new Set(candidates.map(latinToCyrillic).filter(Boolean).map(name => rawTid(name, true)));
   const canLink = ({ body, ref }) => {
     const matchedYear = Number(body.year);
@@ -412,7 +425,14 @@ function collectionQueries(query, parsed = parseMediaName(query, { collectionPar
     ? parseMediaName(filePath, { collectionPart: true })
     : parsed;
   const year = effectiveParsed.year || parsed.year;
-  const rawNames = [...new Set([...parsed.queries, ...effectiveParsed.queries].filter(Boolean))];
+  const preferEffective = effectiveParsed !== parsed && !/\p{L}/u.test(parsed.title) && /\p{L}/u.test(effectiveParsed.title);
+  const orderedRaw = preferEffective
+    ? [...effectiveParsed.queries, ...parsed.queries]
+    : [...parsed.queries, ...effectiveParsed.queries];
+  const dedupedRaw = [...new Set(orderedRaw.filter(Boolean))];
+  const rawNames = dedupedRaw.some(n => /\p{L}/u.test(n)) && preferEffective
+    ? dedupedRaw.filter(n => /\p{L}/u.test(n))
+    : dedupedRaw;
   const base = rawNames.map(name => withQueryYear(name, year));
   const midNumberFallbacks = rawNames
     .map(name => stripMidPartNumber(name))
@@ -453,6 +473,13 @@ function savePosterLookup(cache, key, entry) {
   savePosterDiskCache();
 }
 
+function samePosterMeta(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.title === b.title && a.title_ru === b.title_ru && a.original === b.original
+    && a.year === b.year && a.poster === b.poster;
+}
+
 function reconcileCollectionCache(key, entry, { saveMatch = true } = {}) {
   let changed = false;
   for (const [resultKey, saved] of collectionResultCache) {
@@ -463,7 +490,7 @@ function reconcileCollectionCache(key, entry, { saveMatch = true } = {}) {
     if (idx === -1) continue;
     const matchedIdx = keys.indexOf(saved.matchedKey);
     if (entry.ref) {
-      if (matchedIdx === -1 || idx < matchedIdx || (saveMatch && idx === matchedIdx && entry.at >= saved.at && saved.body !== entry.body)) {
+      if (matchedIdx === -1 || idx < matchedIdx || (saveMatch && idx === matchedIdx && entry.at >= saved.at && !samePosterMeta(saved.body, entry.body))) {
         if (saveMatch) collectionResultCache.set(resultKey, { ...entry, matchedKey: key });
         else collectionResultCache.delete(resultKey);
         changed = true;
@@ -619,11 +646,12 @@ async function cachedHero(key, load) {
   if (heroInflight.has(key)) return heroInflight.get(key);
   const job = (async () => {
     const body = await load();
+    const changed = !samePosterMeta(hit?.body, body);
     heroCache.delete(key);
     heroCache.set(key, { at: Date.now(), body });
     if (heroCache.size > 300) heroCache.delete(heroCache.keys().next().value);
     savePosterDiskCache();
-    if (key.startsWith("part\0") && body.title) require("./library").libraryChanged({ metadataOnly: true });
+    if (key.startsWith("part\0") && body.title && changed) require("./library").libraryChanged({ metadataOnly: true });
     return body;
   })().finally(() => heroInflight.delete(key));
   heroInflight.set(key, job);
@@ -684,17 +712,20 @@ async function searchBase(rawQuery, type, part = false) {
     const parsed = parseMediaName(query);
     const year = parsed.year;
     const title = (year || (parsed.ruTitle && parsed.enTitle)) ? parsed.queries[0] || query : query;
-    const normalize = value => String(value || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const normalize = normalizeSearchTitle;
     const meaningfulTokens = value => value.split(/\s+/).filter(w => (/\d/.test(w) || w.length > 1) && !/^(?:и|в|на|с|к|о|по|от|из|the|a|an|of|and|in|to|part|часть|фильм)$/u.test(w));
+    const PART_SUFFIX_TOKEN = /^(?:vol|volume|part|pt|chapter|ч|часть|том|cour|episode|ep|\d+|[ivx]{1,4})(?:\s|$)/iu;
     const matchesCollectionTitle = (candidate, name) => {
       if (!candidate || !name) return false;
       if (candidate === name) return true;
       if (!year) return false;
-      if (name.length >= 8 && candidate.endsWith(" " + name)) return true;
       if (name.length >= 5 && candidate.endsWith(" " + name) && /\p{L}/u.test(candidate.slice(0, -name.length - 1))) return true;
-      if (name.length >= 4 && candidate.startsWith(name + " ")) return true;
+      if (name.length >= 4 && candidate.startsWith(name + " ")) {
+        const tail = candidate.slice(name.length + 1).trim();
+        if (tail && !PART_SUFFIX_TOKEN.test(tail)) return true;
+      }
       const stripped = stripMidPartNumber(name);
-      if (stripped && (candidate === stripped || candidate.endsWith(" " + stripped))) return true;
+      if (stripped && (candidate === stripped || (candidate.endsWith(" " + stripped) && /\p{L}/u.test(candidate.slice(0, -stripped.length - 1))))) return true;
       const nameTokens = meaningfulTokens(stripped || name);
       if (nameTokens.length >= 2) {
         const candTokens = meaningfulTokens(candidate);
@@ -706,6 +737,9 @@ async function searchBase(rawQuery, type, part = false) {
       if (!part) return pickTmdb(results, { query, year, defaultType, needPoster: true });
       const name = normalize(query);
       const candidates = tmdbCandidates(results, { query, year, defaultType });
+      const exact = candidates.find(match =>
+        [match.title, match.original_title].some(value => normalize(value) === name));
+      if (exact) return exact;
       const direct = candidates.find(match =>
         [match.title, match.original_title].some(value => matchesCollectionTitle(normalize(value), name)));
       if (direct) return direct;

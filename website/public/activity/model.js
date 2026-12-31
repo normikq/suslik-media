@@ -157,20 +157,28 @@
   // началом или не-буквой слева и не-буквой справа. Сильные слова называют набор фильмов; слабые («сага», «коллекция»,
   // «антология») бывают и у сериалов («Сага о Винланде»), поэтому считаются, только если файлы — фильмы разных лет.
   var WL = 'a-zа-яё0-9';
-  var COLLECTION_STRONG = new RegExp('(^|[^' + WL + '])(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\\d{1,2}\\s*[-–—]?\\s*(?:в|in)\\s*1|все\\s+части|все\\s+фильмы|\\d{1,2}\\s+фильм(?:а|ов))(?![' + WL + '])', 'i');
+  var COLLECTION_STRONG = new RegExp('(^|[^' + WL + '])(?:(?:кино)?(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы])|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\\d{1,2}\\s*[-–—]?\\s*(?:в|in)\\s*1|все\\s+части|все\\s+фильмы|\\d{1,2}\\s+фильм(?:а|ов))(?![' + WL + '])', 'i');
   var COLLECTION_WEAK = new RegExp('(^|[^' + WL + '])(?:коллекци[яи]|сборник|антологи[яи]|саг[аеиы]|boxset|box[- ]set|collection|anthology|saga)(?![' + WL + '])', 'i');
   function word(re) { return new RegExp('(^|[^' + WL + '])(?:' + re + ')(?![' + WL + '])', 'i'); }
   var KINDS = [
-    [word('трилоги[яи]|trilogy'), 'Кинотрилогия'], [word('дилоги[яи]|duology|dilogy'), 'Дилогия'],
-    [word('квадр[ио]логи[яи]|тетралоги[яи]|quadrilogy|tetralogy'), 'Кинотетралогия']
+    [word('(?:кино)?трилоги[яи]|trilogy'), 'Кинотрилогия'], [word('(?:кино)?дилоги[яи]|duology|dilogy'), 'Дилогия'],
+    [word('(?:кино)?(?:квадр[ио]логи[яи]|тетралоги[яи])|quadrilogy|tetralogy'), 'Кинотетралогия']
   ];
   var KINDS_LATE = [
     [word('сборник'), 'Сборник'], [word('антологи[яи]|anthology'), 'Антология'], [word('коллекци[яи]|collection|boxset|box[- ]set'), 'Коллекция']
   ];
 
-  /** У каждого файла в имени год, и годы разные: фильмы франшизы, а не серии. */
+  /** У каждого файла в имени или родительской папке год, и годы разные: фильмы франшизы, а не серии. */
   function filmsByYear(files) {
-    var years = files.map(function (f) { var y = YEAR_IN_NAME.exec(basename(f.path)); return y ? y[1] : null; });
+    var years = files.map(function (f) {
+      var parts = norm(f.path).split('/').filter(Boolean);
+      var start = Math.max(0, parts.length - 2);
+      for (var i = parts.length - 1; i >= start; i--) {
+        var y = YEAR_IN_NAME.exec(parts[i]);
+        if (y) return y[1];
+      }
+      return null;
+    });
     return years.every(Boolean) && new Set(years).size >= 2;
   }
 
@@ -873,8 +881,14 @@
     var meta = item.m && item.m.meta;
     if (isAuthoritativeMeta(meta) && meta.title) return meta.title;
     var ai = item.m && item.m.aiTitle;
-    if ((ai && ai.status === 'accepted' && ai.base) || isCollection(item.playable, item.m)) return item.baseTitle;
+    if (ai && ai.status === 'accepted' && ai.base) return item.baseTitle;
     var qs = item.posterQueries || [];
+    if (isCollection(item.playable, item.m)) {
+      if (!/[а-яё]/i.test(item.baseTitle)) {
+        for (var j = 0; j < qs.length; j++) { var rt = ruTitleOf(qs[j]); if (rt && /[а-яё]/i.test(rt)) return rt; }
+      }
+      return item.baseTitle;
+    }
     for (var i = 0; i < qs.length; i++) { var t = ruTitleOf(qs[i]); if (t) return t; }
     return item.baseTitle;
   }

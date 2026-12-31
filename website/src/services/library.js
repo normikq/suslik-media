@@ -3,6 +3,7 @@
 const axios = require("axios");
 const config = require("../config");
 const { identify, resolveTid, releaseYear, releaseCanonicalId } = require("./titles");
+const { parseMediaName } = require("./title-parser");
 const { resolveRelease, resolvePart } = require("./title-resolver");
 const { videoFiles, collectionVideos, collectionOf, releaseKind } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
@@ -217,7 +218,11 @@ function withResolvedTitles(data) {
       (best, file) => !best || Number(file.size || 0) > Number(best.size || 0) ? file : best,
       null
     );
-    const year = collection ? null : ai?.year || releaseYear(mainVideo?.path || mainVideo?.name) || releaseYear(name);
+    const parts = collection ? new Set(collectionVideos(m, ai)) : new Set();
+    const earliestCollectionYear = collection
+      ? [...parts].map(file => parseMediaName(file.path, { collectionPart: true }).year).filter(Boolean).sort((a, b) => a - b)[0] || null
+      : null;
+    const year = collection ? (ai?.year || releaseYear(name) || earliestCollectionYear) : ai?.year || releaseYear(mainVideo?.path || mainVideo?.name) || releaseYear(name);
     const kind = releaseKind(m, ai);
     m.tid = resolveTid(identify({
       magnetId: m.id, cid: collection ? null : ai?.canonical_id, name, kind, year,
@@ -225,7 +230,6 @@ function withResolvedTitles(data) {
       skipRaw: collection || Boolean(ai)
     }));
     m.meta = resolveRelease({ name: name || m.name, tid: m.tid, ai, collection, kind, year });
-    const parts = collection ? new Set(collectionVideos(m, ai)) : new Set();
     const filmTitles = new Map((ai?.filmsPending ? [] : ai?.films || []).map(film => [film.path, film]));
     m.files = m.files.map(file => {
       if (parts.has(file)) {

@@ -1,6 +1,6 @@
 "use strict";
 
-const { parseMediaName, stripEdition, decimalVersionFallback, withQueryYear } = require("./title-parser");
+const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, withQueryYear } = require("./title-parser");
 const { titles, resolveTid } = require("./titles");
 const { cachedPoster, cachedCollectionPart } = require("./posters");
 
@@ -53,8 +53,9 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year }) {
   const type = ai?.kind || (collection ? "collection" : catalogKind === "tv" ? "series" : catalogKind);
   // A season pack can be dated later than the series premiere used by TMDB.
   const queryYear = type === "series" ? (tmdb?.year || ai?.year) : releaseYear;
+  const baseCandidates = collection && !tmdb && !ai?.base ? collectionBaseTitles(name) : [];
   const posterQueries = buildPosterQueries({
-    candidates: [tmdb?.origTitle, tmdb?.title_ru, ai?.original, ai?.base],
+    candidates: [tmdb?.origTitle, tmdb?.title_ru, ai?.original, ai?.base, ...baseCandidates],
     parsedQueries: parsed.queries,
     year: queryYear
   });

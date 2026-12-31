@@ -652,11 +652,13 @@
   }
   function collectionPart(it, entry) {
     if (!model.isCollection(it.playable, it.m)) return null;
-    var aiQueries = entry.file.meta && entry.file.meta.source !== 'parser' && entry.file.meta.posterQueries;
-    var hasAiQueries = aiQueries && aiQueries.length > 0;
-    var queries = hasAiQueries ? aiQueries : [entry.file.name || model.basename(entry.file.path)];
-    var magnetId = hasAiQueries ? null : it.m.id;
-    var key = JSON.stringify([it.m.id, magnetId, queries.map(function (query) { return query.toLowerCase(); })]);
+    var meta = entry.file.meta;
+    var isAi = meta && meta.source === 'ai' && meta.posterQueries && meta.posterQueries.length > 0;
+    var baseName = entry.file.name || model.basename(entry.file.path);
+    var hasLetter = /[a-zа-яё]/i.test(baseName);
+    var queries = isAi ? meta.posterQueries : [hasLetter || !entry.file.path ? baseName : entry.file.path];
+    var magnetId = isAi ? null : it.m.id;
+    var key = JSON.stringify([it.m.id, magnetId, isAi ? 'ai' : 'raw', queries.map(function (query) { return query.toLowerCase(); })]);
     if (!collectionParts.has(key)) {
       var part = { key: key, queries: queries, magnetId: magnetId, data: null };
       collectionParts.set(key, part);

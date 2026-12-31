@@ -91,11 +91,11 @@ fun TvContinueHero(all: List<ContinueEntry>, store: LibraryStore, onOpen: (PlayT
     val heroSeason = watchedSeason(e.item, e.target.file.path)?.season ?: 0
     val collection = isCollection(e.item.playable, e.item.m)
     var hero by remember(e.item.m.id, e.item.m.tid, e.target.file.path, queries) {
-        mutableStateOf(if (collection) store.cachedCollectionHero(e.target.file) else store.cachedHero(queries, heroSeason, e.item.m))
+        mutableStateOf(if (collection) store.cachedCollectionHero(e.target.file, e.item.m) else store.cachedHero(queries, heroSeason, e.item.m))
     }
     LaunchedEffect(e.item.m.id, e.item.m.tid, e.target.file.path, queries) {
         if (hero?.hasCurrentSchema != true) {
-            (if (collection) store.collectionHero(e.target.file) else store.hero(queries, heroSeason, magnet = e.item.m))?.let { hero = it }
+            (if (collection) store.collectionHero(e.target.file, e.item.m) else store.hero(queries, heroSeason, magnet = e.item.m))?.let { hero = it }
         }
     }
 
@@ -256,7 +256,7 @@ suspend fun warmHero(store: LibraryStore, context: android.content.Context) {
         val q = e.posterQueries
         runCatching {
             store.poster(q, e.posterMagnet)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).memoryCacheKey(it).build()) }
-            val hero = if (isCollection(e.item.playable, e.item.m)) store.collectionHero(e.target.file)
+            val hero = if (isCollection(e.item.playable, e.item.m)) store.collectionHero(e.target.file, e.item.m)
                 else store.hero(q, watchedSeason(e.item, e.target.file.path)?.season ?: 0, magnet = e.item.m)
             hero?.let { h ->
                 for (u in listOfNotNull(h.backdrop, h.logo)) loader.enqueue(ImageRequest.Builder(context).data(u).memoryCacheKey(u).build())

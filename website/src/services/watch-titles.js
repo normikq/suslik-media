@@ -7,7 +7,7 @@ const VIDEO = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v)$/
 const EXTRA = /(?:^|[\/\\._ -])(?:sample|trailers?|bonus|extras?|featurettes?|behind[ ._-]?the[ ._-]?scenes)(?:$|[\/\\._ -])|(?:^|[/\\])(?:доп[^/\\]*|бонус[^/\\]*|допы)(?:[/\\]|$)/iu;
 const BLURAY_DIR = /(?:^|[/\\])(?:BDMV|STREAM|VIDEO_TS)(?:[/\\]|$)/i;
 const SERIES_HINT = /(?<![\p{L}\p{N}])(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?|эпизод\p{L}*|s\d{1,2}|ova|ona)(?![\p{L}\p{N}])/iu;
-const COLLECTION_STRONG = /(?<![\p{L}\p{N}])(?:(?:кино)?(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы]|саг[аеиы])|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))(?![\p{L}\p{N}])/iu;
+const COLLECTION_STRONG = /(?<![\p{L}\p{N}])(?:(?:кино)?(?:трилоги[яи]|дилоги[яи]|тетралоги[яи]|квадр[ио]логи[яи]|пенталоги[яи]|гексалоги[яи]|франшиз[аеы])|киносаг[аеиы]|trilogy|duology|dilogy|tetralogy|quadrilogy|franchise|\d{1,2}\s*[-–—]?\s*(?:в|in)\s*1|все\s+части|все\s+фильмы|\d{1,2}\s+фильм(?:а|ов))(?![\p{L}\p{N}])/iu;
 const COLLECTION_WEAK = /(?<![\p{L}\p{N}])(?:коллекци[яи]|сборник|антологи[яи]|саг[аеиы]|boxset|box[- ]set|collection|anthology|saga)(?![\p{L}\p{N}])/iu;
 const YEAR_IN_NAME = /(?<!\d)(?:19|20)\d{2}(?!\d)/;
 const NUM_NOISE = /(?:2160|1080|720|480|576)[pi]|[xh][ .]?26[45]|\d+(?:[.,]\d+)?\s?(?:fps|kbps|mbps|bit|gb|mb)|(?<!\d)(?:19|20)\d{2}(?!\d)|(?<!\d)[1-9]\.[01](?!\d)/gi;
@@ -19,8 +19,17 @@ function videoFiles(files) {
   return (files || []).filter(file => typeof file.path === "string" && VIDEO.test(file.path) && !EXTRA.test(file.path));
 }
 
+function fileYearOf(path) {
+  const parts = String(path || "").split(/[/\\]/).filter(Boolean);
+  for (let i = parts.length - 1; i >= Math.max(0, parts.length - 2); i--) {
+    const match = YEAR_IN_NAME.exec(parts[i]);
+    if (match) return match[0];
+  }
+  return null;
+}
+
 function filmsByYear(files) {
-  const years = files.map(file => YEAR_IN_NAME.exec(basename(file.path))?.[0] || null);
+  const years = files.map(file => fileYearOf(file.path));
   return years.every(Boolean) && new Set(years).size >= 2;
 }
 
@@ -134,14 +143,14 @@ function collectionOf(magnet, ai) {
   return collectionVideos(magnet, ai).length >= 2;
 }
 
-function collectionPartTitle(name) {
-  const { title, year, queries } = parseMediaName(name, { collectionPart: true });
+function collectionPartTitle(name, fullPath = name) {
+  const { title, year, queries } = parseMediaName(fullPath, { collectionPart: true });
   const keyName = withQueryYear(title, year);
   return { name, title, year, queries, keyName, rawKey: rawTid(keyName, true) };
 }
 
 function collectionPart(path) {
-  return collectionPartTitle(basename(path));
+  return collectionPartTitle(basename(path), path);
 }
 
 function legacyCollectionPartIds(part) {
@@ -301,9 +310,18 @@ function posterIdentity(query, opts) {
     || (nearYear?.length === 1 ? nearYear[0] : null)
     || (!queryYear && matches.length === 1 ? matches[0] : null)
     || byFile;
-  if (!matched) return { skipRaw: true, releaseName: magnet.name };
+  if (!matched) return { skipRaw: true, releaseName: magnet.name, collection: true };
   const { file, part } = matched;
-  return { fileName: part.keyName, filePath: file.path, releaseName: magnet.name, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie" };
+  const partTitleKeys = new Set(part.queries.flatMap(name => {
+    const stripped = stripEdition(name).title;
+    const variants = [name, stripped];
+    if (part.year) {
+      const fb = decimalVersionFallback(stripped) || decimalVersionFallback(name);
+      if (fb) variants.push(fb);
+    }
+    return variants.filter(Boolean).flatMap(title => parseMediaName(title).queries.map(q => rawTid(q, true)));
+  }).filter(Boolean));
+  return { fileName: part.keyName, filePath: file.path, releaseName: magnet.name, rawKey: part.rawKey, expectedYear: part.year, expectedKind: "movie", titleKeys: partTitleKeys, collection: true };
 }
 
 let locationCache;

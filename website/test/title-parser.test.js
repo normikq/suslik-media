@@ -307,3 +307,58 @@ test("части сборников разбирают двуязычные ск
   assert.equal(stripMidPartNumber("Spider-Man 2"), null);
   assert.equal(stripMidPartNumber("12 Monkeys"), null);
 });
+
+test("диапазоны лет, год в середине, дефис-билингва и русские теги после года", () => {
+  const r1 = parse("Джуманджи: Кинотрилогия / Jumanji: Trilogy (1995-2019) BDRip");
+  assert.equal(r1.title, "Джуманджи: Кинотрилогия");
+  assert.equal(r1.enTitle, "Jumanji: Trilogy");
+  assert.equal(r1.year, 1995);
+
+  const r2 = parse("Jumanji.Trilogy.1995-2019.BDRip");
+  assert.equal(r2.title, "Jumanji Trilogy");
+  assert.equal(r2.year, 1995);
+
+  const r3 = parse("Джуманджи (1995–2019)");
+  assert.equal(r3.title, "Джуманджи");
+  assert.equal(r3.year, 1995);
+
+  const m1 = parse("Jumanji - 2017 - Welcome to the Jungle.mkv", { collectionPart: true });
+  assert.equal(m1.title, "Jumanji - Welcome to the Jungle");
+  assert.equal(m1.year, 2017);
+
+  const m2 = parse("Jumanji.2017.Welcome.to.the.Jungle.mkv", { collectionPart: true });
+  assert.equal(m2.title, "Jumanji Welcome to the Jungle");
+  assert.equal(m2.year, 2017);
+
+  const b1 = parse("1. Джуманджи - Jumanji (1995).mkv", { collectionPart: true });
+  assert.equal(b1.title, "Джуманджи");
+  assert.equal(b1.enTitle, "Jumanji");
+  assert.equal(b1.year, 1995);
+  assert.equal(b1.partNumber, 1);
+
+  const b2 = parse("Матрица: Reloaded (2003)");
+  assert.equal(b2.title, "Матрица: Reloaded");
+  assert.equal(b2.enTitle, null);
+
+  const t1 = parse("Джуманджи (1995) [От Дедушки].mkv", { collectionPart: true });
+  assert.equal(t1.title, "Джуманджи");
+  assert.equal(t1.year, 1995);
+
+  const t2 = parse("Джуманджи (Jumanji) (1995) [От Дедушки].mkv", { collectionPart: true });
+  assert.equal(t2.title, "Джуманджи");
+  assert.equal(t2.enTitle, "Jumanji");
+  assert.equal(t2.year, 1995);
+
+  const t3 = parse("Jumanji (1995) (От Дедушки).mkv", { collectionPart: true });
+  assert.equal(t3.title, "Jumanji");
+  assert.equal(t3.enTitle, "Jumanji");
+  assert.equal(t3.year, 1995);
+
+  const t4 = parse("Джуманджи.1995.От Дедушки.mkv", { collectionPart: true });
+  assert.equal(t4.title, "Джуманджи");
+  assert.equal(t4.year, 1995);
+
+  const t5 = parse("Лицензия на убийство (1989).mkv", { collectionPart: true });
+  assert.equal(t5.title, "Лицензия на убийство");
+  assert.equal(t5.year, 1989);
+});
