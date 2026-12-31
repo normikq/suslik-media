@@ -62,6 +62,11 @@ test("ratings API validates scores and enforces Discord mutations and independen
   assert.equal(detail.myRating, null);
   assert.equal(detail.serverRating.avg, 6);
   assert.equal(detail.serverRating.hiddenCount, 1);
+  assert.deepEqual(detail.friendsRating, { avg: 6, count: 2 });
+  const visibleDetail = await (await request("/api/ratings/title/" + tid, token)).json();
+  assert.equal(visibleDetail.myRating, 9);
+  assert.deepEqual(visibleDetail.serverRating, { avg: 6, count: 2, hiddenCount: 1, voters: [{ id: visible.id, name: "Visible", score: 9, avatar: "/api/avatar/" + visible.id }] });
+  assert.deepEqual(visibleDetail.friendsRating, { avg: 3, count: 1 });
   const claim = await request("/api/ratings/" + tid + "/prompt-seen", token, "POST", { dismissed: false });
   assert.deepEqual(await claim.json(), { ok: false, reason: "already_rated" });
   const sharedClaim = await request("/api/ratings/" + tid + "/prompt-seen", shared, "POST", { dismissed: false });
@@ -213,4 +218,66 @@ test("history and ratings mutations share the 45 per minute Discord account limi
   }
   assert.equal((await mutate("/api/history")).status, 429);
   assert.equal((await mutate("/api/ratings/tmdb:movie:45")).status, 429);
+});
+
+test("onAliasLinked notifies listeners for both alias and target", () => {
+  const seen = [];
+  const off = ratings.onChange((tid, uid) => seen.push([tid, uid]));
+  try {
+    ratings.set("u_701", "magnet:7010", 8, 500);
+    seen.length = 0;
+    linkAlias("magnet:7010", "tmdb:movie:7010");
+    assert.deepEqual(seen, [["magnet:7010", null], ["tmdb:movie:7010", null]]);
+  } finally {
+    off();
+  }
+});
+
+test("X-Suslik-Tz shifts year boundary filtering between UTC and Europe/Moscow", async t => {
+  const user = findOrCreateUser({ id: 702, username: "Tz Boundary" });
+  const token = tokenFor(user.id);
+  const tid = "tmdb:movie:7020";
+  const boundary = Date.parse("2025-12-31T22:00:00Z");
+  ratings.set(user.id, tid, 7, boundary);
+  history.markWatched(user.id, tid, { completed: true }, boundary);
+  t.mock.method(require("../src/services/library"), "getLibrary", async () => ({ data: { magnets: [] } }));
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const req = (url, tz) => fetch("http://127.0.0.1:" + server.address().port + url, {
+    headers: { "X-Device-Token": token, "X-Suslik-Tz": tz }
+  });
+
+  const utcRatings = await (await req("/api/ratings/me?year=2025", "UTC")).json();
+  assert.deepEqual(utcRatings.years, [2025]);
+  assert.equal(utcRatings.items[0]?.tid, tid);
+  const mskRatings = await (await req("/api/ratings/me?year=2026", "Europe/Moscow")).json();
+  assert.deepEqual(mskRatings.years, [2026]);
+  assert.equal(mskRatings.items[0]?.tid, tid);
+
+  const utcHistory = await (await req("/api/history?year=2025", "UTC")).json();
+  assert.deepEqual(utcHistory.years, [2025]);
+  assert.equal(utcHistory.items[0]?.tid, tid);
+  const mskHistory = await (await req("/api/history?year=2026", "Europe/Moscow")).json();
+  assert.deepEqual(mskHistory.years, [2026]);
+  assert.equal(mskHistory.items[0]?.tid, tid);
+});
+
+test("PUT /api/ratings/:tid rejects invalid scores, oversized titles and invalid tid", async t => {
+  const user = findOrCreateUser({ id: 703, username: "Validator" });
+  const token = tokenFor(user.id);
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const put = (tid, body) => fetch("http://127.0.0.1:" + server.address().port + "/api/ratings/" + tid, {
+    method: "PUT",
+    headers: { "X-Device-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+
+  for (const score of [0, 11, 5.5, "5", null]) {
+    assert.equal((await put("tmdb:movie:7030", { score })).status, 400, String(score));
+  }
+  assert.equal((await put("tmdb:movie:7030", { score: 8, title: "a".repeat(301) })).status, 400);
+  assert.equal((await put("invalid-tid", { score: 8 })).status, 400);
 });

@@ -318,9 +318,10 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
       // Older clients do not distinguish a seek from another opening anchor.
       const continuous = delta > 0 && delta <= wallSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC;
       if (recentlyReceived && wallSec < 900 && !next.seek && continuous) return;
-      if (next.seek && recentlyReceived && wallSec <= 1800 && resolveTid(session.tid) === titleId) {
-        // Keep the playback maximum across seeks, including several before the next watch sample.
-        maxPosBeforeSeek = isFreshAnchor(session) ? session.lastProgress.maxPosBeforeSeek : session.maxPosSec;
+      const preservedMax = isFreshAnchor(session) ? session.lastProgress.maxPosBeforeSeek : undefined;
+      if ((next.seek || preservedMax !== undefined) && recentlyReceived && wallSec <= 1800 && resolveTid(session.tid) === titleId) {
+        // Keep the playback maximum across seeks, including subsequent anchors before the next watch sample.
+        maxPosBeforeSeek = isFreshAnchor(session) ? preservedMax : session.maxPosSec;
       }
       saveSession(session);
     }

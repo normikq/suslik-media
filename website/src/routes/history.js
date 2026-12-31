@@ -24,7 +24,12 @@ router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req,
     })
     .filter(item => filter === "all" || item.currentCompleted === (filter === "completed"))
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt || a.tid.localeCompare(b.tid))
-    .map(item => ({ ...metadata(item.tid), ...item, myRating: ratings.get(req.user.id, item.tid)?.s ?? null, serverRating: ratings.serverRating(item.tid) }));
+    .map(item => ({
+      ...metadata(item.tid), ...item,
+      myRating: ratings.get(req.user.id, item.tid)?.s ?? null,
+      serverRating: ratings.serverRating(item.tid),
+      friendsRating: ratings.serverRating(item.tid, false, req.user.id)
+    }));
   const filtered = yearFilter(req, find(items, q), item => item.lastWatchedAt);
   if (!filtered) return badRequest(res);
   res.set("Cache-Control", "private, no-store").json({
@@ -41,10 +46,8 @@ router.post("/api/history/:tid/watched", ...write, parseTid, (req, res) => {
     || (title != null && (typeof title !== "string" || title.length > 300))) return badRequest(res);
   const tid = history.reconcileCollectionHistory(req.user.id, req.tid);
   snapshot(tid, { name: title, kind: e != null ? "tv" : null });
-  const previous = history.get(req.user.id, tid);
-  const titleOnly = !completed && e == null && Boolean(previous?.manualTitleAt);
-  const watched = history.markWatched(req.user.id, tid, { completed, s, e, cid, magnetId });
-  res.json({ ok: true, watched, progressReset: !completed && !titleOnly });
+  const { watched, progressReset } = history.markWatchedWithMeta(req.user.id, tid, { completed, s, e, cid, magnetId });
+  res.json({ ok: true, watched, progressReset });
 });
 
 router.delete("/api/history/:tid", ...write, parseTid, (req, res) => {

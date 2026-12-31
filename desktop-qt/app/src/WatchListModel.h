@@ -15,6 +15,7 @@ class WatchListModel : public QObject {
     Q_PROPERTY(QVariantList years READ years NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool discordAccount READ discordAccount NOTIFY changed)
+    Q_PROPERTY(QString userId READ userId NOTIFY changed)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 
@@ -25,6 +26,7 @@ public:
     QVariantList years() const { return m_years; }
     bool busy() const { return m_busy; }
     bool discordAccount() const { return m_user && m_user->isDiscordAccount(); }
+    QString userId() const { return m_user ? m_user->id : QString(); }
     bool hasMore() const { return m_hasMore; }
     QString error() const { return m_error; }
 

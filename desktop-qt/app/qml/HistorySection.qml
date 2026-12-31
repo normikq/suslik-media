@@ -314,7 +314,7 @@ ListView {
             width: parent.width
             height: 120
             readonly property var entry: groupWrap.modelData
-            readonly property bool isCompleted: Boolean((entry.currentCompleted ?? entry.completed) && !entry.rewatching)
+            readonly property bool isCompleted: Boolean(entry.currentCompleted ?? (entry.completed && !entry.rewatching))
             readonly property bool hovered: rowHover.hovered
 
             HoverHandler { id: rowHover }
@@ -465,7 +465,7 @@ ListView {
                 // Оценки: Другие оценки ★ 9.2 · 4  ·  Моя оценка ★ 10
                 Row {
                     spacing: 5
-                    readonly property var sr: rowItem.entry.serverRating
+                    readonly property var sr: rowItem.entry.friendsRating ?? rowItem.entry.serverRating
                     readonly property bool hasOtherRatings: Boolean(sr && sr.count > 0)
                     readonly property bool hasMine: Boolean(rowItem.entry.myRating)
 
@@ -537,6 +537,7 @@ ListView {
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                 width: 32; height: 32
                 hoverUp: 1.04
+                Accessible.name: Ui.tx("mine_tabs.remove")
                 onClicked: historyModel.remove(rowItem.entry.tid)
                 Rectangle {
                     anchors.fill: parent; radius: 16

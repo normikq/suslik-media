@@ -64,7 +64,7 @@ class PlayerWatchProgress(
             val progress = if (useVariant) variant else entry
             if (progress != null && (progress.pos < 5_000L || progress.len > 0 && progress.pos > progress.len - 15_000L)) return 0L
             if (useVariant) return variantStored?.takeIf { it > 0 } ?: progress?.pos ?: 0L
-            return stored?.takeIf { it > 0 } ?: variantStored?.takeIf { it > 0 } ?: progress?.pos ?: 0L
+            return stored?.takeIf { it > 0 } ?: progress?.pos ?: variantStored?.takeIf { it > 0 } ?: 0L
         }
 
         internal fun watchEntries(

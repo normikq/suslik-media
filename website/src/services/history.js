@@ -246,7 +246,7 @@ function resetUnit(unit, at) {
   Object.assign(unit, { completed: false, completedAt: null, posMs: 0, progress: 0, rewatching: false, manual: true, lastWatchedAt: at });
 }
 
-function unmarkWatched(uid, tid, s, e, at) {
+function unmarkWatched(uid, tid, s, e, at, meta) {
   const data = users[uid];
   const item = data?.items[tid];
   const key = episodeKey(s, e);
@@ -266,6 +266,7 @@ function unmarkWatched(uid, tid, s, e, at) {
   }
   const lastFileKey = unit.lastFileKey || ((item.s ?? 1) === (s ?? 1) && item.e === e ? item.lastFileKey : null);
   require("./sync").resetWatch(uid, tid, lastFileKey, s, e, at, unit.lastCid || null, unit.lenMs);
+  if (meta) meta.progressReset = true;
   for (const [sessionKey, session] of sessions) {
     if (session.uid === uid && session.tid === tid
       && (!key || episodeKey(session.s, session.e) === key)) sessions.delete(sessionKey);
@@ -302,7 +303,7 @@ function unmarkWatched(uid, tid, s, e, at) {
   return item;
 }
 
-function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } = {}, at = Date.now()) {
+function markWatchedInternal(uid, tid, { completed, s = null, e = null, magnetId, cid } = {}, at = Date.now(), meta) {
   if (!OWNER_RE.test(uid) || !TID_RE.test(tid) || typeof completed !== "boolean") return null;
   tid = reconcileCollectionHistory(uid, resolveTid(tid));
   const previous = users[uid]?.items[tid];
@@ -311,7 +312,7 @@ function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } 
       !previous.manualTitleAt && !(completed && previous.manualTitleClearedAt)) {
     ({ s, e } = previous);
   }
-  if (!completed) return unmarkWatched(uid, tid, s, e, at);
+  if (!completed) return unmarkWatched(uid, tid, s, e, at, meta);
   const data = bucket(uid, at);
   const item = data.items[tid] ||= newItem(tid, kind, at);
   const key = episodeKey(s, e);
@@ -337,6 +338,16 @@ function markWatched(uid, tid, { completed, s = null, e = null, magnetId, cid } 
   save();
   changed(uid, tid);
   return item;
+}
+
+function markWatched(uid, tid, options = {}, at = Date.now()) {
+  return markWatchedInternal(uid, tid, options, at);
+}
+
+function markWatchedWithMeta(uid, tid, options = {}, at = Date.now()) {
+  const meta = { progressReset: false };
+  const watched = markWatchedInternal(uid, tid, options, at, meta);
+  return { watched, progressReset: meta.progressReset };
 }
 
 function remove(uid, tid, at = Date.now()) {
@@ -552,5 +563,5 @@ setInterval(sweep, 60_000).unref();
 
 module.exports = {
   OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, onWatchProgress,
-  markWatched, remove, markPrompt, promptBlockReason, prompted, reconcileCollectionHistory, reconcileCollectionHistories, onChange, episodeKey, sweep
+  markWatched, markWatchedWithMeta, remove, markPrompt, promptBlockReason, prompted, reconcileCollectionHistory, reconcileCollectionHistories, onChange, episodeKey, sweep
 };

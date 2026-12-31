@@ -137,6 +137,7 @@ onAliasLinked((alias, target) => {
   }
   if (sources.length) {
     save();
+    changed(alias, null);
     changed(target, null);
   }
 });
@@ -192,7 +193,13 @@ function summary(uid) {
 
 function detail(uid, tid) {
   tid = reconcileCollectionHistory(uid, resolveTid(tid));
-  return { tid, myRating: get(uid, tid)?.s ?? null, watched: watchedItem(uid, tid), serverRating: serverRating(tid, true) };
+  return {
+    tid,
+    myRating: get(uid, tid)?.s ?? null,
+    watched: watchedItem(uid, tid),
+    serverRating: serverRating(tid, true),
+    friendsRating: serverRating(tid, false, uid)
+  };
 }
 
 module.exports = { validScore, get, all, set, remove, serverRating, summary, detail, moveCollectionRating, onChange, changed };

@@ -26,6 +26,13 @@ class PlayerWatchProgressTest {
         assertEquals(0L, PlayerWatchProgress.resumePosition(mirror.copy(pos = 0, at = 201), null, 2_400_000, playing))
     }
 
+    @Test fun newerEntryOverridesStaleVariantStoredWhenLocalStoredIsMissing() {
+        val entry = WatchEntry("10|Film.mkv", pos = 500_000, len = 2_700_000, at = 200)
+        val staleVariant = WatchEntry("11|Film.4K.mkv", pos = 300_000, len = 2_700_000, at = 150)
+        assertEquals(500_000L, PlayerWatchProgress.resumePosition(entry, stored = null, variantStored = 300_000, variant = staleVariant))
+        assertEquals(300_000L, PlayerWatchProgress.resumePosition(entry = null, stored = null, variantStored = 300_000, variant = null))
+    }
+
     @Test fun nearEndKeepsMeasuredPositionForStatistics() {
         val (playing, mirror) = PlayerWatchProgress.watchEntries(
             "10|Film.mkv", "11|Film.4K.mkv", 1_790_000, 1_802_000, false, 200, null, 1_730_000

@@ -825,3 +825,71 @@ test("history locates the requested episode across ready releases and defaults u
   assert.equal(locate(tid, null, null, 1).magnetId, 3131);
   assert.equal(locate(tid, "3130|Missing.S02E01.mkv", 2, 1).magnetId, 3132);
 });
+
+test("POST /api/history/:tid/watched reports progressReset from actual unmark outcome and GET /api/history exposes friendsRating", async t => {
+  const { createApp } = require("../src/app");
+  const ratings = require("../src/services/ratings");
+  const { findOrCreateUser, createDevicePairing, authorizeDevicePairing, pollDevicePairing } = require("../src/services/users");
+  const tokenFor = uid => {
+    const pairing = createDevicePairing();
+    authorizeDevicePairing(pairing.user_code, uid);
+    return pollDevicePairing(pairing.code).device_token;
+  };
+  t.mock.method(require("../src/services/library"), "getLibrary", async () => ({ data: { magnets: [] } }));
+  const user = findOrCreateUser({ id: 3141, username: "Unmark User" });
+  const friend = findOrCreateUser({ id: 3142, username: "Friend User" });
+  const token = tokenFor(user.id);
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const address = "http://127.0.0.1:" + server.address().port;
+  const req = (url, method = "GET", body) => fetch(address + url, {
+    method,
+    headers: { "X-Device-Token": token, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+
+  // Case 1a: series with manualTitleAt, empty episodes, non-zero watchedSec/posMs -> resetWatch called & progressReset: true
+  const tidA = "tmdb:tv:31410";
+  const keyA = "31410|ManualShow.mkv";
+  sync.apply(user.id, { watchAnchors: [{ key: keyA, pos: 0, len, at: now }] }, now);
+  send(user.id, keyA, 180_000, now + 180_000);
+  titles.snapshot(tidA, { name: "Manual Show", kind: "tv" });
+  history.onWatchProgress(user.id, keyA, null, { p: 180_000, l: len, a: now + 180_000 }, { tid: tidA, kind: "tv", s: null, e: null });
+  history.markWatched(user.id, tidA, { completed: true }, now + 181_000);
+  const itemA = history.get(user.id, tidA);
+  assert.ok(itemA.manualTitleAt);
+  assert.deepEqual(itemA.episodes, {});
+  assert.ok(itemA.watchedSec > 0 && itemA.posMs > 0);
+  let resetCalls = 0;
+  const origResetWatch = sync.resetWatch;
+  t.mock.method(sync, "resetWatch", (...args) => { resetCalls++; return origResetWatch(...args); });
+  const respA = await (await req(`/api/history/${tidA}/watched`, "POST", { completed: false })).json();
+  assert.equal(resetCalls, 1);
+  assert.equal(respA.progressReset, true);
+
+  // Case 1b: series without manualTitleAt, non-empty episodes, e == null -> sync NOT reset & progressReset: false
+  const tidB = "tmdb:tv:31420";
+  const keyB = "31420|EpisodesShow.S01E01.mkv";
+  sync.apply(user.id, { watchAnchors: [{ key: keyB, pos: 0, len, at: now }] }, now);
+  history.onWatchProgress(user.id, keyB, null, { p: 240_000, l: len, a: now + 240_000 }, { tid: tidB, kind: "tv", s: 1, e: 1 });
+  const itemB = history.get(user.id, tidB);
+  itemB.s = null;
+  itemB.e = null;
+  assert.equal(itemB.manualTitleAt, undefined);
+  assert.ok(Object.keys(itemB.episodes).length > 0);
+  resetCalls = 0;
+  const respB = await (await req(`/api/history/${tidB}/watched`, "POST", { completed: false })).json();
+  assert.equal(resetCalls, 0);
+  assert.equal(respB.progressReset, false);
+  assert.ok(respB.watched.manualTitleClearedAt);
+
+  // DEF-06: GET /api/history returns friendsRating excluding the current user
+  ratings.set(user.id, tidB, 10);
+  ratings.set(friend.id, tidB, 6);
+  const list = await (await req("/api/history?limit=10")).json();
+  const rowB = list.items.find(it => it.tid === tidB);
+  assert.ok(rowB);
+  assert.deepEqual(rowB.serverRating, { avg: 8, count: 2 });
+  assert.deepEqual(rowB.friendsRating, { avg: 6, count: 1 });
+});

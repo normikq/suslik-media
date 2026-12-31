@@ -1957,3 +1957,28 @@ test("roomFileEpisode возвращает null для пронумерован�
   assert.equal(identity.e, null);
   assert.equal(roomFileEpisode(fileKey), null);
 });
+
+test("non-seek якорь после явной перемотки назад не сбрасывает maxPosBeforeSeek", () => {
+  const year = 2055;
+  const t0 = Date.UTC(year, 3, 4, 12);
+  const uid = "u_97607";
+  const key = "97607|NonSeekAfterSeek.mkv";
+  const send = (type, offsetSec, posSec, extra = {}) => {
+    const at = t0 + offsetSec * 1000;
+    sync.apply(uid, { [type]: [{ key, pos: posSec * 1000, len: 7_200_000, at, playbackPos: posSec * 1000, ...extra }] },
+      at, { dev: "desktop-qt" });
+  };
+  send("watchAnchors", 0, 100);
+  send("watch", 900, 1000);
+  send("watchAnchors", 910, 200, { seek: true });
+  send("watchAnchors", 920, 200, { seek: false });
+  send("watch", 1720, 1000);
+  stats.flushStatsSync();
+
+  const watched = events(year).filter(e => e.uid === uid);
+  const totalWatchedSec = watched.reduce((sum, e) => sum + e.watchedSec, 0);
+  assert.equal(totalWatchedSec, 900);
+  assert.deepEqual(watched.map(e => [e.ts - t0, e.watchedSec, e.maxPosSec]), [
+    [0, 900, 1000]
+  ]);
+});
