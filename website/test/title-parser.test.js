@@ -363,6 +363,65 @@ test("диапазоны лет, год в середине, дефис-били
   assert.equal(t5.year, 1989);
 });
 
+test("форматы Кинозала, Rutor и год в начале двуязычной скобки", () => {
+  // Кинозал: сериалы с сезоном/сериями до оригинального названия и года
+  const k1 = parse("Голубая шкатулка (2 сезон: 1-12 серии из 12) / Ao no Hako (Blue Box) / 2026 / ДБ (Дубляжная, StudioBand), ЛМ (Dream Cast), СТ / HEVC / WEBRip (1080p)");
+  assert.equal(k1.title, "Голубая шкатулка");
+  assert.equal(k1.enTitle, "Ao no Hako Blue Box");
+  assert.equal(k1.year, 2026);
+  assert.equal(k1.season, 2);
+
+  const k2 = parse("Отец Тед (1-3 сезоны: 1-25 серии из 25) / Father Ted / 1995-1998 / СТ / WEB-DLRip (720p)");
+  assert.equal(k2.title, "Отец Тед");
+  assert.equal(k2.enTitle, "Father Ted");
+  assert.equal(k2.year, 1995);
+  assert.equal(k2.season, 1);
+
+  // Кинозал: предлог «О» не должен отрезаться как служебная метка, а DVD/SATRip/ТК — должны
+  const k3 = parse("О Саре / Om Sara / 2005 / ПМ / SATRip");
+  assert.equal(k3.title, "О Саре");
+  assert.equal(k3.enTitle, "Om Sara");
+  assert.equal(k3.year, 2005);
+
+  const k4 = parse("Седьмой игрок (1 сезон: 1-12 серии из 12) / 2026 / РУ, СТ / ТК / 4K, HEVC, SDR / WEB-DL (2160p)");
+  assert.equal(k4.title, "Седьмой игрок");
+  assert.equal(k4.year, 2026);
+  assert.equal(k4.season, 1);
+
+  const k5 = parse("Приключения Шерлока Холмса и доктора Ватсона (1-11 серии из 11) / 1979-1986 / РУ, СТ / 5 x DVD-9 + DVD-5");
+  assert.equal(k5.title, "Приключения Шерлока Холмса и доктора Ватсона");
+  assert.equal(k5.year, 1979);
+
+  // Rutor: пакеты серий в квадратных скобках (в т.ч. кириллическая «х») и диапазон лет после [S01-10]
+  const r1 = parse("Условный мент / Охта [07х01-24 из 120] (2026-2027) WEB-DL 1080p от Files-x");
+  assert.equal(r1.title, "Условный мент / Охта");
+  assert.equal(r1.year, 2026);
+  assert.equal(r1.season, 7);
+
+  const r2 = parse("Психопаспорт: Грешники системы / Psycho-Pass: Sinners of the System [01-03 из 03] (2019) WEBRip 1080p | D | СВ-Дубль");
+  assert.equal(r2.title, "Психопаспорт: Грешники системы");
+  assert.equal(r2.enTitle, "Psycho-Pass: Sinners of the System");
+  assert.equal(r2.year, 2019);
+
+  const r3 = parse("SpongeBob SquarePants - [S01-10] (1999-2017) HEVC");
+  assert.equal(r3.title, "SpongeBob SquarePants");
+  assert.equal(r3.year, 1999);
+  assert.equal(r3.season, 1);
+
+  // Локальная библиотека: «Русское (ГОД. English).mkv»
+  for (const [file, ru, en, year] of [
+    ["Солдат (1998. Soldier).mkv", "Солдат", "Soldier", 1998],
+    ["Убить пересмешника (1962. To Kill a Mockingbird).mkv", "Убить пересмешника", "To Kill a Mockingbird", 1962],
+    ["Гражданин Кейн (1941. Citizen Kane).mkv", "Гражданин Кейн", "Citizen Kane", 1941]
+  ]) {
+    const p = parse(file);
+    assert.equal(p.title, ru, file);
+    assert.equal(p.ruTitle, ru, file);
+    assert.equal(p.enTitle, en, file);
+    assert.equal(p.year, year, file);
+  }
+});
+
 
 test("год, входящий в название части сборника, сохраняется в названии", () => {
   for (const [file, title] of [

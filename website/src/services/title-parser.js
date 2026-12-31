@@ -6,9 +6,11 @@ const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]
 const YEAR_RELEASE_GROUP = /((?<=[ ._])(?:19|20)\d{2}|\((?:19|20)\d{2}\))-[a-z][a-z\d._-]*$/i;
 const POST_YEAR_LANGUAGES = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
 const EPISODE_PAIR = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu;
-const SEASON_MARK = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезон|season)(?!\p{L})/iu;
+const SEASON_MARK = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезоны?|season)(?!\p{L})/iu;
 const EPISODE_MARK = /(?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизоды?)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}])/iu;
 const SPECIAL_MARK = /(?<![\p{L}\p{N}])(?:specials?|спецвыпуск(?:и)?|ova|oad|ona)(?!\p{L})[ ._-]*(\d{1,3})?(?=\s*(?:[\[\])]|$))/iu;
+const RUTOR_EP_PACK = /[\[(]\s*(?:(\d{1,2})\s*[xх]\s*)?\d{1,3}(?:\s*[-–]\s*\d{1,3})?(?:\s+сери[яий])?\s+из\s+(?:\d{1,3}|xx|\?+)\s*[\])]/iu;
+const KINOZAL_CREDITS_SEG = /^(?:(?:\d+\s*[xх]\s*)?(?:ДБ|ПМ|ПД|АП|ЛМ|ЛД|ЛО|ЛП|ОГ|РУ|СТ|ОР|ТК|SUB|RUS|ENG|JAP|DVD-?[59]|SATRip|TVRip|HDTVRip|WEB-?DL(?:Rip)?|WEB-?Rip|BDRip|DVDRip|HDRip)(?:(?![\p{L}\p{N}])|[\s,(+/]|$)|О$)/iu;
 const COLLECTION_PREFIX = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[.)_–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu;
 const LEADING_BIT_TITLE = /^\d+[ ._-]?bit(?![\p{L}\p{N}])/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
@@ -189,6 +191,9 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     return trimmed.trimEnd();
   }).join(" / ");
   // Episode markers are read before removing them from the display name.
+  const epPack = RUTOR_EP_PACK.exec(name);
+  const epPackSeason = epPack?.[1] ? Number(epPack[1]) : null;
+  if (epPack) name = (name.slice(0, epPack.index) + " " + name.slice(epPack.index + epPack[0].length)).replace(/\s+/g, " ").trim();
   const se = EPISODE_PAIR.exec(name);
   const seasonMark = SEASON_MARK.exec(name);
   const folderSeason = /(?:^|[/\\])(?:season|сезон|s)[ ._-]*(\d{1,2})(?=[/\\])/iu.exec(input);
@@ -201,17 +206,41 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   const ep = epExplicit || epDash;
   const special = SPECIAL_MARK.exec(name);
   const numberedFile = folderSeason && /^(\d{1,3})(?:v\d)?$/i.exec(cleanTitle(name));
-  const season = se ? Number(se[1] || se[3]) : seasonMark ? Number(seasonMark[1] || seasonMark[2]) : special ? 0 : folderSeason ? Number(folderSeason[1]) : null;
+  const season = se ? Number(se[1] || se[3]) : seasonMark ? Number(seasonMark[1] || seasonMark[2]) : epPackSeason !== null ? epPackSeason : special ? 0 : folderSeason ? Number(folderSeason[1]) : null;
   const episode = se ? Number(se[2] || se[4]) : ep ? Number(ep[1] || ep[2]) : special?.[1] ? Number(special[1]) : numberedFile ? Number(numberedFile[1]) : null;
   const marks = [se, seasonMark, ep, special].filter(Boolean).map(match => match.index);
   let trailingYear = null;
   if (marks.length) {
     const start = Math.min(...marks);
-    trailingYear = Number(/\(\s*((?:19|20)\d{2})\s*\)\s*$/.exec(name.slice(start))?.[1]) || null;
-    name = name.slice(0, start);
+    const tail = name.slice(start);
+    const tailYearMatch = /\(\s*((?:19|20)\d{2})(?:\s*[–—-]\s*(?:19|20)\d{2})?\s*\)/u.exec(tail)
+      || /^\s*\/?\s*((?:19|20)\d{2})(?:\s*[–—-]\s*(?:19|20)\d{2})?(?:\s*\/|\s*$)/u.exec(tail);
+    trailingYear = Number(tailYearMatch?.[1]) || null;
+    // Preserve subsequent slash-separated title/year segments (e.g. Kinozal "Title (2 сезон: 1-12 серии) / Original / 2026 / ...").
+    const keptTailSegments = [];
+    const slashAfter = tail.indexOf(" / ");
+    if (slashAfter !== -1) {
+      for (const rawSeg of tail.slice(slashAfter + 3).split(/\s+\/\s+/)) {
+        const seg = rawSeg.trim();
+        if (!seg) continue;
+        if (KINOZAL_CREDITS_SEG.test(seg) || TECH.test(seg) || SEASON_MARK.test(seg) || EPISODE_MARK.test(seg) || SPECIAL_MARK.test(seg)) continue;
+        if (/^(?:19|20)\d{2}(?:\s*[–—-]\s*(?:19|20)\d{2})?$/.test(seg)) {
+          if (!trailingYear) trailingYear = Number(seg.slice(0, 4)) || null;
+          continue;
+        }
+        if (/^[\p{L}\p{N}]/u.test(seg)) keptTailSegments.push(seg);
+      }
+    }
+    name = name.slice(0, start) + (keptTailSegments.length ? " / " + keptTailSegments.join(" / ") : "");
   }
   for (const [, pattern] of EDITIONS) name = name.replace(pattern, " ");
-  name = name.split(/\s+\/\s+/).map(segment => segment.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trimEnd()).join(" / ");
+  name = name.split(/\s+\/\s+/)
+    .map(segment => segment.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trimEnd())
+    .filter(segment => {
+      const s = segment.trim();
+      return s && !KINOZAL_CREDITS_SEG.test(s);
+    })
+    .join(" / ");
 
   const RELEASE_TAG_GROUP = /^(?:от\s|by\s|перевод|озвуч|закадр|дубляж|лицензи|многоголос|одноголос|авторск|профессиональн|любительск|субтитр|itunes|kinozal|rutor|nnmclub)/iu;
   // Strip explicit year ranges like "(1995-2019)" / "1995–2019" before single-year extraction
@@ -239,7 +268,8 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     return /[._]$/u.test(before) && /^[._]+\p{L}/u.test(after)
       && !/^[._]+(?:years?|год(?:а|у|ом|е|ы|ов|ам|ами|ах)?)(?![\p{L}\p{N}])/iu.test(after);
   };
-  let years = allYearMatches.filter(match => isTrailingYear(match) || isDashFlankedYear(match));
+  const isLeadingParenYear = match => /\(\s*$/u.test(name.slice(0, match.index)) && /^[._\s-]+\p{L}/u.test(name.slice(match.index + match[0].length));
+  let years = allYearMatches.filter(match => isTrailingYear(match) || isDashFlankedYear(match) || isLeadingParenYear(match));
   if (collectionPart && !years.length && !metadataYear && !rangeYear && !trailingYear) {
     years = allYearMatches.filter(isMidPartYear);
   }
