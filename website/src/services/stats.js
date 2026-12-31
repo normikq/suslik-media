@@ -309,6 +309,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     return;
   }
   if (next.anchor) {
+    let maxPosBeforeSeek;
     if (session) {
       const wallSec = (next.a - session.prevAtMs) / 1000;
       const recentlyReceived = receivedAt - session.receivedAt < 900_000;
@@ -317,17 +318,22 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
       // Older clients do not distinguish a seek from another opening anchor.
       const continuous = delta > 0 && delta <= wallSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC;
       if (recentlyReceived && wallSec < 900 && !next.seek && continuous) return;
+      if (next.seek && recentlyReceived && wallSec <= 1800 && resolveTid(session.tid) === titleId) {
+        // Keep the playback maximum across seeks, including several before the next watch sample.
+        maxPosBeforeSeek = isFreshAnchor(session) ? session.lastProgress.maxPosBeforeSeek : session.maxPosSec;
+      }
       saveSession(session);
     }
     closeOtherUnitSessions(uid, fileKey, titleId, episode, next.a, dev, null);
+    const maxPosSec = Math.max(posSec, maxPosBeforeSeek ?? posSec);
     sessions.set(key, {
       type: "watch", uid, fileKey, tid, ...episode,
       ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
-      lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
-      watchedSec: 0, maxPosSec: posSec, durSec, isAnchor: true,
+      lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos, maxPosBeforeSeek },
+      watchedSec: 0, maxPosSec, durSec, isAnchor: true,
       ...trackMeta(tracks, fileKey, magnetId), dev, tz: normalizeTz(meta.tz)
     });
-    recordUnitProgress(uid, dev, unitKey, next.a, posSec, receivedAt);
+    recordUnitProgress(uid, dev, unitKey, next.a, maxPosSec, receivedAt);
     return;
   }
   if (session && (next.a - session.prevAtMs > 1800_000 || resolveTid(session.tid) !== titleId

@@ -1887,3 +1887,28 @@ test("явная перемотка (seek: true) после паузы в акт
     [360_000, 20]
   ]);
 });
+
+test("явная перемотка назад сохраняет maxPosSec и не удваивает просмотр сцены", () => {
+  const year = 2055;
+  const start = Date.UTC(year, 3, 3, 12);
+  const uid = "u_97606";
+  const key = "97606|Rewind.mkv";
+  const send = (type, seconds, posSec, extra = {}) => {
+    const at = start + seconds * 1000;
+    sync.apply(uid, { [type]: [{ key, pos: posSec * 1000, len: 7_200_000, at, playbackPos: posSec * 1000, ...extra }] },
+      at, { dev: "desktop-qt" });
+  };
+  send("watchAnchors", 0, 1740);
+  send("watch", 60, 1800);
+  send("watchAnchors", 70, 1500, { seek: true });
+  send("watchAnchors", 72, 1490, { seek: true });
+  send("watch", 382, 1800);
+  send("watch", 502, 1920);
+  stats.flushStatsSync();
+
+  const recorded = events(year).filter(e => e.uid === uid);
+  assert.deepEqual(recorded.map(e => [e.ts - start, e.watchedSec, e.maxPosSec]), [
+    [0, 60, 1800],
+    [72_000, 120, 1920]
+  ]);
+});
