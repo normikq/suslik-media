@@ -89,7 +89,7 @@ const PROMPT = [
   "подборка).",
   "films — обязательный массив: для kind=movie и kind=series возвращай []; для kind=collection обязательно перечисли каждый файл полнометражного фильма.",
   "file — номер файла в этой раздаче (начиная с 1). base, original, year и edition относятся к этому фильму, включая номер части и версию.",
-  "Обозначение монтажной версии, если оно есть, сохраняй в base. В original указывай каталожное название для поиска постера.",
+  "В base и original указывай каталожное название фильма. Обозначение монтажной версии указывай отдельно в edition. Например, Spider-Man 2.1 — это Spider-Man 2, edition: extended.",
   "Пропускай только дополнения (трейлеры, бонусы) и файлы, по которым фильм действительно невозможно определить."
 ].join(" ");
 
@@ -367,7 +367,7 @@ function publicView(r) {
     status: r.status,
     stale: needsFilms(r) || ((r.v || 1) < VERSION && r.status !== "accepted" && r.status !== "rejected")
   };
-  if (r.films?.length) res.films = r.films;
+  if (r.films?.length) res.films = r.films.map(normalizeCollectionFilm);
   if (r.filmsPending) res.filmsPending = true;
   res.canonical_id = canonicalIdOf(res);
   return res;
@@ -463,13 +463,23 @@ async function callModel(list) {
   return { answers, filePaths, usage, raw: reason ? `Gemini: ${reason}` : raw };
 }
 
+function normalizeCollectionFilm(film) {
+  // Spider-Man 2.1 is the extended cut of Spider-Man 2. Match the film title
+  // explicitly so that decimal numbers in unrelated titles are preserved.
+  const alias = /^(Spider[- ]Man|Человек[-–— ]паук)[ .]+2\.1$/iu;
+  const base = typeof film?.base === "string" ? film.base.replace(alias, "$1 2") : film?.base;
+  const original = typeof film?.original === "string" ? film.original.replace(alias, "$1 2") : film?.original;
+  if (base === film?.base && original === film?.original) return film;
+  return { ...film, base, original, edition: "extended" };
+}
+
 function validateFilms(films, paths) {
   const byPath = new Map();
   for (const film of Array.isArray(films) ? films : []) {
     if (byPath.size >= paths.length) break;
     const path = Number.isInteger(film?.file) && paths[film.file - 1];
     if (!path || byPath.has(path)) continue;
-    const result = validate({ ...film, kind: "movie", season: null }, path, []);
+    const result = validate({ ...normalizeCollectionFilm(film), kind: "movie", season: null }, path, []);
     if (result) {
       const { base, original, year, edition } = result;
       byPath.set(path, { path, base, original, year, edition });

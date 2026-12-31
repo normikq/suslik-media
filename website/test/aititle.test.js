@@ -910,6 +910,40 @@ test("aititle: accepting suggestion unlinks conflicting same-year TMDB for all c
   assert.equal(titles.resolveTid("magnet:" + m2.id), "cid:m:right_film_2020:default");
 });
 
+test("aititle: separates the Spider-Man 2.1 cut from the title of a collection part", async () => {
+  reset();
+  const { resolvePart } = require("../src/services/title-resolver");
+  const collection = {
+    id: 6502,
+    name: "Movie collection",
+    files: ["Spider-Man.2.1.2004.mkv", "Title.2.1.2020.mkv"].map(path => ({ path, type: "file" }))
+  };
+  const [spiderPath, otherPath] = collection.files.map(file => file.path);
+  const spider = { base: "Человек-паук 2.1", original: "Spider-Man 2.1", year: 2004, edition: "default" };
+  const other = { base: "Фильм 2.1", original: "Title 2.1", year: 2020, edition: "default" };
+  replies.push(gemini({ base: "Коллекция", kind: "collection", films: [
+    { file: 1, ...spider }, { file: 2, ...other }
+  ] }));
+  const { aiTitle } = await ai.suggest(collection, "u_1", NOW);
+  const normalized = {
+    path: spiderPath, base: "Человек-паук 2", original: "Spider-Man 2", year: 2004, edition: "extended"
+  };
+  assert.deepEqual(aiTitle.films, [normalized, { path: otherPath, ...other }]);
+
+  const key = ai.keyOf(collection.name, collection.files);
+  ai._load({
+    r: { [key]: { ...aiTitle, status: "accepted", films: [{ path: spiderPath, ...spider }] } },
+    i: { [collection.id]: key }
+  });
+  const cachedPart = ai.resultFor(collection.id).films[0];
+  assert.deepEqual(cachedPart, normalized);
+  assert.deepEqual(resolvePart(spiderPath, cachedPart), {
+    title: "Человек-паук 2", original: "Spider-Man 2", year: 2004, edition: "extended",
+    posterQueries: ["Spider-Man 2 (2004)", "Человек-паук 2 (2004)"], source: "ai"
+  });
+  assert.equal(calls.length, 1);
+});
+
 test("aititle: logs a warning when a multi-file collection returns empty films", async () => {
   reset();
   const warnings = [];
