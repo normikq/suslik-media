@@ -39,10 +39,48 @@ WindowMode::WindowMode(QObject *parent) : QObject(parent) {
 }
 
 WindowMode::~WindowMode() {
+    stopSizeMoveTimer();
     if (QCoreApplication::instance()) QCoreApplication::instance()->removeNativeEventFilter(this);
 }
 
+void WindowMode::stopSizeMoveTimer() {
+#ifdef Q_OS_WIN
+    if (m_inSizeMove && m_hwnd) {
+        KillTimer(reinterpret_cast<HWND>(m_hwnd), kSizeMoveTimerId);
+    }
+#endif
+    m_inSizeMove = false;
+    m_lastSizeMovePumpMs = -1000;
+}
+
+void WindowMode::pumpSizeMove() {
+#ifdef Q_OS_WIN
+    if (m_pumpingSizeMove) return;
+    if (m_sizeMovePumpClock.isValid() && m_sizeMovePumpClock.elapsed() - m_lastSizeMovePumpMs < 14) return;
+    m_pumpingSizeMove = true;
+    struct ResetPump {
+        bool &flag;
+        ~ResetPump() { flag = false; }
+    } reset{m_pumpingSizeMove};
+    if (!m_sizeMovePumpClock.isValid()) m_sizeMovePumpClock.start();
+    m_lastSizeMovePumpMs = m_sizeMovePumpClock.elapsed();
+    // 1. Доставляем отложенные item->update() от потока mpv (QueuedConnection) до синхронизации сцены.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    // 2. Синхронно доставляем UpdateRequest: в модальном цикле Win32 поток WM_MOUSEMOVE/WM_MOVING
+    //    не даёт сработать низкоприоритетному таймеру QWindow::requestUpdate(), и без этого кадры замирают.
+    if (auto *qw = qobject_cast<QQuickWindow *>(m_w.data())) {
+        QEvent req(QEvent::UpdateRequest);
+        QCoreApplication::sendEvent(qw, &req);
+    }
+#endif
+}
+
+QPoint WindowMode::calcMovePos(const QPoint &windowStart, const QPoint &cursorStart, const QPoint &cursorNow) {
+    return windowStart + (cursorNow - cursorStart);
+}
+
 void WindowMode::setWindow(QWindow *w) {
+    stopSizeMoveTimer();
     if (m_w) {
         m_w->removeEventFilter(this);
         disconnect(m_w, nullptr, this, nullptr); // сигналы прежнего окна — тоже
@@ -69,7 +107,12 @@ void WindowMode::setWindow(QWindow *w) {
 bool WindowMode::eventFilter(QObject *obj, QEvent *ev) {
     if (obj == m_w && ev->type() == QEvent::PlatformSurface) {
         const auto t = static_cast<QPlatformSurfaceEvent *>(ev)->surfaceEventType();
-        m_hwnd = t == QPlatformSurfaceEvent::SurfaceCreated && m_w->handle() ? quintptr(m_w->winId()) : 0;
+        if (t == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
+            stopSizeMoveTimer();
+            m_hwnd = 0;
+        } else {
+            m_hwnd = t == QPlatformSurfaceEvent::SurfaceCreated && m_w->handle() ? quintptr(m_w->winId()) : 0;
+        }
     }
     return QObject::eventFilter(obj, ev);
 }
@@ -207,10 +250,33 @@ bool WindowMode::nativeEventFilter(const QByteArray &type, void *message, qintpt
         setMaxButton(true, false);
         if (result) *result = 0;
         return true;
+    case WM_ENTERSIZEMOVE:
+        m_inSizeMove = true;
+        m_sizeMovePumpClock.restart();
+        m_lastSizeMovePumpMs = -1000;
+        SetTimer(msg->hwnd, kSizeMoveTimerId, 16, nullptr);
+        return false;
+    case WM_MOVING:
+        if (m_inSizeMove) pumpSizeMove();
+        return false;
+    case WM_TIMER:
+        if (msg->wParam != kSizeMoveTimerId) return false;
+        pumpSizeMove();
+        if (result) *result = 0;
+        return true;
+    case WM_EXITSIZEMOVE:
+        stopSizeMoveTimer();
+        if (auto *qw = qobject_cast<QQuickWindow *>(m_w.data())) qw->update();
+        emit frameRefreshRequested();
+        return false;
     default:
         break;
     }
-    if (msg->message == WM_DPICHANGED) scheduleState();
+    if (msg->message == WM_DPICHANGED) {
+        scheduleState();
+        QTimer::singleShot(0, this, &WindowMode::frameRefreshRequested);
+    }
+    if (msg->message == WM_SIZING && m_inSizeMove) pumpSizeMove();
     if (!m_mini || msg->message != WM_SIZING) return false;
     auto *r = reinterpret_cast<RECT *>(msg->lParam);
     const int edge = int(msg->wParam);
@@ -369,6 +435,7 @@ void WindowMode::setMini(bool on, double aspect) {
     } else {
         if (m_anim) m_anim->stop();
         if (m_smooth) m_smooth->stop();
+        m_moving = false;
         m_resizeEdges = 0;
         m_mini = false;
         cloakWhile([this] {
@@ -417,12 +484,31 @@ void WindowMode::startMove(qreal grabY) {
     m_w->startSystemMove();
 }
 
+void WindowMode::beginMove() {
+    if (!m_w || !m_mini) return;
+    if (m_anim) m_anim->stop();
+    m_moveFrom = m_w->position();
+    m_moveCursor = QCursor::pos();
+    m_moving = true;
+}
+
+void WindowMode::moveStep() {
+    if (!m_w || !m_mini || !m_moving) return;
+    const QPoint next = calcMovePos(m_moveFrom, m_moveCursor, QCursor::pos());
+    if (m_w->position() != next) m_w->setPosition(next);
+}
+
+void WindowMode::endMove() {
+    m_moving = false;
+}
+
 void WindowMode::startResize(int edges) { if (m_w) m_w->startSystemResize(Qt::Edges(edges)); }
 
 void WindowMode::beginResize(int edges) {
     if (!m_w || !m_mini) return;
     if (m_anim) m_anim->stop();
     if (m_smooth) m_smooth->stop();
+    m_moving = false;
     m_resizeEdges = edges;
     m_resizeFrom = m_w->geometry();
     m_resizeCursor = QCursor::pos();
