@@ -105,7 +105,7 @@ const RE BLURAY_DIR = rx(QStringLiteral(R"((?:^|/)(?:BDMV|STREAM|VIDEO_TS)(?:/|$
 const RE EXT = rx(QStringLiteral(R"(\.(?!\d{4}$)[a-z0-9]{2,5}$)"), true);
 const RE TAGS = rx(QStringLiteral(
     R"(\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$)"), true);
-const RE YEAR_TOKEN = rx(QStringLiteral(R"((?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?![\p{L}\p{N}]))"));
+const RE YEAR_TOKEN = rx(QStringLiteral(R"((?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?:\s*г\.?)?(?![\p{L}\p{N}]))"), true);
 
 const RE SEASON_NOISE = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}]))"), true);

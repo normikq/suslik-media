@@ -771,7 +771,7 @@ fun seriesLine(p: Playable.Series): String {
 
 private val YEAR_IN_NAME = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
 private val YEAR_BRACKETED = Regex("""[(\[{](19\d{2}|20\d{2})[)\]}]""")
-private val YEAR_TOKEN = Regex("""(?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?![\p{L}\p{N}])""")
+private val YEAR_TOKEN = Regex("""(?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?:\s*г\.?)?(?![\p{L}\p{N}])""", IC)
 private val SEASON_RANGE_REGEX = Regex(
     """(?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*""",
     IC

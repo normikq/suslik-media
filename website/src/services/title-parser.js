@@ -13,6 +13,7 @@ const RUTOR_EP_PACK = /[\[(]\s*(?:(\d{1,2})\s*[xх]\s*)?(\d{1,3})(?:\s*[-–]\s*
 const KINOZAL_CREDITS_SEG = /^(?:(?:\d+\s*[xх]\s*)?(?:ДБ|ПМ|ПД|АП|ЛМ|ЛД|ЛО|ЛП|ОГ|РУ|СТ|ОР|ТК|ПО|SUB|RUS|ENG|JAP|О)(?=\s*(?:[(,+]|$))|(?:\d+\s*[xх]\s*)?(?:DVD(?:-?[59]|\s+Remux)|SATRip|TVRip|HDTVRip|WEB-?DL(?:Rip)?|WEB-?Rip|BDRip|DVDRip|HDRip|CamRip|IPTV|Blu[ -]?Ray|BDRemux|Remux|[248]K|HEVC|AVC|AV1|SDR|HDR(?:10\+?)?|Dolby[ -]+(?:Digital|Vision)|\d{3,4}[pi])(?=\s|[,(+]|$))/iu;
 const SLASH_YEAR_SEG = /^[\[(]?\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*[\])]?$/u;
 const COLLECTION_PREFIX = /^(?:(?<label>фильм|film|part|часть)[ ._-]+)?(?<number>\d{1,2})(?<separator>\s*[.)_–—-]\s*|\s+)(?=[\p{L}\p{N}])/iu;
+const ABBREVIATED_YEAR = /(?<![\p{L}\p{N}])(?:19|20)\d{2}\s*г(?![\p{L}\p{N}])/iu;
 const LEADING_BIT_TITLE = /^\d+[ ._-]?bit(?![\p{L}\p{N}])/iu;
 const COLLECTION = /(?<!\p{L})(?:collection|trilogy|quadrilogy|anthology|дилогия|трилогия|тетралогия|пенталогия|антология|коллекция|сборник)(?!\p{L})/iu;
 const EDITIONS = [
@@ -174,8 +175,12 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     && afterPrefix.toLowerCase().split(/[\s._-]+/, 1)[0] === franchise;
   const twoDigitDotInFolder = /^\d{2}$/.test(part?.number || "") && part.separator === "."
     && /^\p{Script=Cyrillic}/u.test(afterPrefix) && (numberedCollection || SEASON_MARK.test(parent));
+  // A space alone also appears in numeric film titles, so require a matching collection name.
+  const collectionOrdinal = part && !part.separator.trim() && ABBREVIATED_YEAR.test(name)
+    && franchise && COLLECTION.test(parent) && !COLLECTION.test(franchise)
+    && (afterPrefix.toLowerCase().match(/\p{L}+/gu) || []).includes(franchise);
   const numbered = part && (part.label || spacedDash || /^0\d$/.test(part.number)
-    || twoDigitDotInFolder || /[._]\s+$/.test(part.separator) || /\)\s*$/.test(part.separator));
+    || twoDigitDotInFolder || collectionOrdinal || /[._]\s+$/.test(part.separator) || /\)\s*$/.test(part.separator));
   const partNumber = numbered && !/^\d{1,2}[ ._-]+(?:19|20)\d{2}$/.test(name) ? Number(part.number) : null;
   if (partNumber !== null) name = name.slice(prefix[0].length);
   // Keep the remaining title first, including numeric titles like 12 Monkeys.
@@ -293,7 +298,7 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     return " ";
   });
 
-  const allYearMatches = [...name.matchAll(/[\[(]\s*((?:19|20)\d{2})\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?![\p{L}\p{N}])/gu)]
+  const allYearMatches = [...name.matchAll(/[\[(]\s*((?:19|20)\d{2})(?:\s*г\.?)?\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*г\.?)?(?![\p{L}\p{N}])/giu)]
     .filter(match => Number(match[1] || match[2]) <= currentYear + 2
       && /[\p{L}\p{N}]/u.test(name.slice(0, match.index)));
   const isTrailingYear = match => Boolean(match[1] || /^[\s._,;:[\](){}–—-]*(?:\/|$)/u.test(name.slice(match.index + match[0].length)));

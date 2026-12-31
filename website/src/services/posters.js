@@ -377,7 +377,11 @@ async function searchPoster(rawQuery, opts = {}) {
     }
     if (!aiIsCurrent()) return unavailable();
     if (hasKnownId && !matchesKnownId(base.ref)) return await knownPoster();
-    if (!base.ref && unverified) base = unverified;
+    if (isCollectionMatch && expectedYear && !canLink(base)) {
+      base = { body: posterBody(null, ""), ref: null };
+    } else if (!base.ref && unverified) {
+      base = unverified;
+    }
   } catch (error) {
     if (!opts.magnetId || !(error.status >= 500)) throw error;
     return unavailable();
@@ -418,11 +422,15 @@ function rawDecimalFallback(raw, year, stripPartPrefix = false) {
 }
 
 function collectionQueries(query, parsed = parseMediaName(query, { collectionPart: true }), { releaseName = null, filePath = null } = {}) {
-  const effectiveParsed = filePath && filePath !== query && (!parsed.year || !/\p{L}/u.test(parsed.title))
+  const isBasename = filePath?.split(/[/\\]/).at(-1) === query;
+  const effectiveParsed = filePath && filePath !== query && (isBasename || !parsed.year || !/\p{L}/u.test(parsed.title))
     ? parseMediaName(filePath, { collectionPart: true })
     : parsed;
   const year = effectiveParsed.year || parsed.year;
-  const preferEffective = effectiveParsed !== parsed && !/\p{L}/u.test(parsed.title) && /\p{L}/u.test(effectiveParsed.title);
+  const preferEffective = effectiveParsed !== parsed && (
+    (!/\p{L}/u.test(parsed.title) && /\p{L}/u.test(effectiveParsed.title))
+    || (isBasename && parsed.partNumber === null && effectiveParsed.partNumber !== null)
+  );
   const orderedRaw = preferEffective
     ? [...effectiveParsed.queries, ...parsed.queries]
     : [...parsed.queries, ...effectiveParsed.queries];

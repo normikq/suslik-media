@@ -1200,6 +1200,57 @@ test("parser resolves collection parts without AI (sequel numbers, franchise+yea
   assert.equal(oldboy.poster, "/api/poster/img/w500/oldboy.jpg");
 });
 
+test("numbered Форсаж files with abbreviated years get distinct posters", async t => {
+  const { searchPoster } = require("../src/services/posters");
+  const library = require("../src/services/library");
+  const id = 949921844;
+  const name = "Форсаж Коллекция";
+  const filenames = ["1 Форсаж 2001г. BDRip 1080p.mkv", "2 Двойной форсаж 2003г.BDRip 1080p.mkv"];
+  const files = filenames.map(file => ({ name: file, path: name + "/" + file, type: "file", size: 2_000_000_000 }));
+  treeCache.set(id, files);
+  t.mock.method(axios, "post", async () => ({ status: 200, data: { data: { magnets: [{ id, filename: name, statusCode: 4 }] } } }));
+  const [magnet] = (await library.buildLibrary()).magnets;
+  t.mock.method(library, "watchMagnet", queryId => Number(queryId) === id ? magnet : null);
+  assert.equal(magnet.meta.year, 2001);
+  assert.equal(magnet.meta.posterQueries[0], "Форсаж (2001)");
+  assert.deepEqual(magnet.files.map(({ meta }) => [meta.title, meta.year]), [["Форсаж", 2001], ["Двойной форсаж", 2003]]);
+
+  const documentary = { id: 88001, media_type: "movie", title: "Форсаж", original_title: "Форсаж",
+    original_language: "ru", poster_path: "/documentary.jpg" };
+  const fast = { id: 9799, media_type: "movie", title: "Форсаж", original_title: "The Fast and the Furious",
+    original_language: "en", release_date: "2001-06-22", poster_path: "/fast1.jpg" };
+  const sequel = { id: 584, media_type: "movie", title: "Двойной форсаж", original_title: "2 Fast 2 Furious",
+    original_language: "en", release_date: "2003-06-06", poster_path: "/fast2.jpg" };
+  let includeFeature = false;
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (/\/search\/(?:multi|movie)$/.test(url)) {
+      if (params.query === "Форсаж") return { data: { results: includeFeature ? [documentary, fast] : [documentary] } };
+      if (params.query === "Двойной форсаж") return { data: { results: [sequel] } };
+      return { data: { results: [] } };
+    }
+    if (url.endsWith("/translations")) {
+      const title = url.endsWith("/584/translations") ? sequel.title : fast.title;
+      return { data: { translations: [{ iso_639_1: "ru", iso_3166_1: "RU", data: { title } }] } };
+    }
+    return { data: {} };
+  });
+
+  assert.equal((await searchPoster("Форсаж")).poster, "/api/poster/img/w500/documentary.jpg");
+  assert.equal((await searchPoster("Форсаж", { magnetId: id })).poster, null);
+  includeFeature = true;
+  const afterMissExpires = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  t.mock.method(Date, "now", () => afterMissExpires);
+  assert.equal((await searchPoster(magnet.meta.posterQueries[0], { magnetId: id })).poster, "/api/poster/img/w500/fast1.jpg");
+  const posters = [];
+  for (const file of filenames) posters.push((await searchPoster(file, { collectionPart: true, magnetId: id })).poster);
+  assert.deepEqual(posters, ["/api/poster/img/w500/fast1.jpg", "/api/poster/img/w500/fast2.jpg"]);
+  const { parseMediaName } = require("../src/services/title-parser");
+  const numericTitle = parseMediaName("Сборник/12 разгневанных мужчин 1957г.mkv", { collectionPart: true });
+  assert.equal(numericTitle.title, "12 разгневанных мужчин");
+  assert.equal(numericTitle.year, 1957);
+  assert.equal(numericTitle.partNumber, null);
+});
+
 test("audit regressions: !year ranking, collection base queries, Vol/Part guards, parent folders, and client parity", async t => {
   const { searchPoster } = require("../src/services/posters");
   const { resolveRelease } = require("../src/services/title-resolver");
