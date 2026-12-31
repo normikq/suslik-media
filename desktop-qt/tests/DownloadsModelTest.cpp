@@ -30,16 +30,17 @@ class DownloadsModelTest : public QObject {
     QTemporaryDir m_appDir;
 
 private slots:
-    void seriesBadgeCountsSeasons_data() {
+    void seriesBadgeCountsVersionsOfTheSameSeason_data() {
         QTest::addColumn<QByteArray>("secondSeason");
         QTest::addColumn<QByteArray>("thirdSeason");
         QTest::addColumn<QString>("badge");
-        QTest::newRow("separate seasons") << QByteArray("02") << QByteArray("03") << u"3 сезона"_s;
+        QTest::newRow("separate seasons") << QByteArray("02") << QByteArray("03") << QString();
         QTest::newRow("alternate quality") << QByteArray("01") << QByteArray("01") << u"3 версии"_s;
-        QTest::newRow("mixed") << QByteArray("01") << QByteArray("02") << u"2 сезона"_s;
+        QTest::newRow("two versions of the first season") << QByteArray("01") << QByteArray("02") << u"2 версии"_s;
+        QTest::newRow("two versions of a later season") << QByteArray("02") << QByteArray("02") << u"2 версии"_s;
     }
 
-    void seriesBadgeCountsSeasons() {
+    void seriesBadgeCountsVersionsOfTheSameSeason() {
         QFETCH(QByteArray, secondSeason);
         QFETCH(QByteArray, thirdSeason);
         QFETCH(QString, badge);

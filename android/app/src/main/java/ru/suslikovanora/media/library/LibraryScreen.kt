@@ -1151,16 +1151,12 @@ private fun PosterArtwork(
             }
         }
         val releaseBadge = remember(item, versions, store.items, store.posterVersion) {
-            val seasons = if (item.playable is Playable.Series && !isCollection(item.playable, m))
-                seriesSeasons(store.versionsOf(m.id)) else emptyList()
-            val seasonCount = seasons.count { it.number > 0 }
-            if (seasonCount > 1) {
-                val word = pluralRu(seasonCount, tr("common.plural_sezon_1"), tr("common.plural_sezon_2"), tr("common.plural_sezon_5"))
-                "$seasonCount $word"
+            val versionCount = if (item.playable is Playable.Series && !isCollection(item.playable, m)) {
+                seriesSeasons(store.versionsOf(m.id)).maxOfOrNull { it.sources.size } ?: 0
             } else {
-                val versionCount = seasons.firstOrNull()?.sources?.size ?: versions.size
-                if (versionCount > 1) versionsWord(versionCount) else null
+                versions.size
             }
+            if (versionCount > 1) versionsWord(versionCount) else null
         }
         if (releaseBadge != null) {
             Text(

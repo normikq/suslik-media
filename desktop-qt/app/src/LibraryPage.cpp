@@ -277,17 +277,12 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     t[S("favorite")] = isFav;
     t[S("ownMine")] = m.mine;
     t[S("ownFavorite")] = m.favorite;
-    const auto options = item.playable.isSeries() && !isCollection(item.playable, &m)
+    const bool series = item.playable.isSeries() && !isCollection(item.playable, &m);
+    const auto options = series
         ? seriesSeasons(m_lib->versionsOf(m.id)) : QList<SeasonOptions>{};
-    const int seasonCount = int(std::count_if(options.cbegin(), options.cend(),
-                                              [](const SeasonOptions &s) { return s.number > 0; }));
-    if (seasonCount > 1) {
-        t[S("releaseBadge")] = plural(seasonCount, tx(S("common.plural_sezon_1")),
-                                        tx(S("common.plural_sezon_2")), tx(S("common.plural_sezon_5")));
-    } else {
-        const auto versionCount = options.isEmpty() ? versions.size() : options.first().ids.size();
-        if (versionCount > 1) t[S("releaseBadge")] = versionsWord(int(versionCount));
-    }
+    auto versionCount = series ? qsizetype(0) : versions.size();
+    for (const auto &season : options) versionCount = std::max(versionCount, season.ids.size());
+    if (versionCount > 1) t[S("releaseBadge")] = versionsWord(int(versionCount));
     const auto target = seriesTarget(m.id, options);
     const auto *selected = target.first ? m_lib->item(target.first) : nullptr;
     const auto &source = selected ? *selected : item;
