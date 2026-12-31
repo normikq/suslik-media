@@ -452,6 +452,8 @@ test("RuTracker через ПК: запрос в поток комнаты, от
 
   rooms.joinRoom(room.id, bob, "pc_bob1");
   rooms.joinRoom(room.id, carol, "android_carol");
+  assert.deepEqual(await pcSearch.search(room, alice, "Dune", "kinozal"), { ok: false, reason: "no_pc" });
+  const unregisterKinozal = pcSearch.registerKinozal(room.members.get("pc_bob1"));
   const sent = [];
   const stop = rooms.addListener(room.id, msg => sent.push(JSON.parse(msg)));
   const wait = pcSearch.search(room, alice, "Dune");
@@ -521,12 +523,132 @@ test("RuTracker через ПК: запрос в поток комнаты, от
   assert.equal(kzAddReq.kind, "add");
   assert.equal(kzAddReq.topic_id, "2051234");
   assert.equal(kzAddReq.target, kzGot.pc.key);
+  assert.equal(kzAddReq.confirm_upload, true);
+  assert.equal(pcSearch.reply(room.id, bob, { request_id: kzAddReq.request_id, client_id: "pc_bob1", phase: "upload" }).ok, true);
   pcSearch.reply(room.id, bob, { request_id: kzAddReq.request_id, client_id: "pc_bob1", id: 7373, ready: false });
   assert.deepEqual(await kzAdd, { ok: true, id: 7373, ready: false });
 
   stop();
+  unregisterKinozal();
   rooms.leaveRoom(room.id, "pc_bob1", true);
   rooms.leaveRoom(room.id, "android_carol", true);
+});
+
+test("зависшие запросы Kinozal не занимают места RuTracker, поиск переживает общую очередь ПК", async t => {
+  const pcSearch = require("../src/services/pc-search");
+  const room = rooms.getOrCreateChannelRoom("999999999999999998", alice);
+  const clientId = "pc_bob_deferred";
+  rooms.joinRoom(room.id, bob, clientId);
+  const unregister = pcSearch.registerKinozal(room.members.get(clientId));
+  t.after(() => { unregister(); pcSearch._reset(); rooms.leaveRoom(room.id, clientId, true); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (let i = 0; i < 4; i++) {
+    assert.ok((await pcSearch.search(room, alice, "Dune", "kinozal", true)).pending);
+  }
+  assert.equal((await pcSearch.search(room, alice, "Dune", "kinozal", true)).reason, "busy");
+  const { pending } = await pcSearch.search(room, alice, "Dune", "rutracker", true);
+  assert.ok(pending);
+  t.mock.timers.tick(40000);
+  assert.equal(pcSearch.status(room, alice, pending).value.pending, pending);
+  assert.equal(pcSearch.status(room, carol, pending), null);
+  assert.equal(pcSearch.reply(room.id, bob, { request_id: pending, client_id: clientId, hits: [] }).ok, true);
+  assert.equal(pcSearch.status(room, alice, pending).value.ok, true);
+});
+
+test("Kinozal: долгая подготовка, подтверждение перед загрузкой и итог после прежнего таймаута", async t => {
+  const pcSearch = require("../src/services/pc-search");
+  const room = rooms.getOrCreateChannelRoom("999999999999999997", alice);
+  const clientId = "pc_bob_upload";
+  rooms.joinRoom(room.id, bob, clientId);
+  const unregister = pcSearch.registerKinozal(room.members.get(clientId));
+  t.after(() => { unregister(); pcSearch._reset(); rooms.leaveRoom(room.id, clientId, true); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const add = () => pcSearch.add(room, alice, { target: rooms.clientKey(clientId), topicId: "123", title: "Dune" }, "kinozal", true);
+  const { pending } = await add();
+  const reply = (id, fields) => pcSearch.reply(room.id, bob, { request_id: id, client_id: clientId, ...fields });
+  t.mock.timers.tick(170000);
+  assert.equal(pcSearch.status(room, alice, pending).value.pending, pending);
+  assert.equal(reply(pending, { id: 42, ready: true }).status, 409);
+  assert.equal(reply(pending, { phase: "upload" }).ok, true);
+  t.mock.timers.tick(30000);
+  assert.equal(reply(pending, { id: 42, ready: true }).ok, true);
+  assert.deepEqual(pcSearch.status(room, alice, pending).value, { ok: true, id: 42, ready: true });
+
+  const { pending: expired } = await add();
+  t.mock.timers.tick(180000);
+  assert.equal(reply(expired, { phase: "upload" }).status, 404);
+  assert.equal(pcSearch.status(room, alice, expired).value.reason, "timeout");
+
+  const { pending: unconfirmed } = await add();
+  assert.equal(reply(unconfirmed, { phase: "upload" }).ok, true);
+  assert.equal(reply(unconfirmed, { phase: "upload_unknown" }).ok, true);
+  assert.equal(pcSearch.status(room, alice, unconfirmed).value.reason, "unknown");
+});
+
+test("Activity: Kinozal через SSE ПК с поддержкой, результат доступен инициатору запроса", async t => {
+  const { createApp } = require("../src/app");
+  const server = createApp().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const room = rooms.getOrCreateChannelRoom("999999999999999996", alice);
+  t.after(() => rooms.closeRoom(room.id, alice));
+  rooms.touchWatcher(room, alice);
+  rooms.touchWatcher(room, carol);
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const pcUrl = `${base}/rooms/${room.id}`;
+  const activityUrl = `${base}/activity/rooms/${room.id}`;
+  const headersFor = user => ({
+    Authorization: `Bearer ${issueActivityToken(user.id).token}`,
+    "Content-Type": "application/json"
+  });
+  const aliceHeaders = headersFor(alice);
+  const bobHeaders = headersFor(bob);
+  const start = () => fetch(activityUrl + "/kinozal/search", {
+    method: "POST", headers: aliceHeaders, body: JSON.stringify({ query: "Dune", deferred: true })
+  }).then(r => r.json());
+  async function connect(clientId, headers) {
+    const stream = await fetch(pcUrl + "/events?client_id=" + clientId, {
+      headers: { ...headers, "Accept-Encoding": "identity" }, signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.getReader();
+    t.after(() => reader.cancel());
+    const decoder = new TextDecoder();
+    let buffer = "";
+    return async function event(name) {
+      while (true) {
+        while (buffer.includes("\n\n")) {
+          const end = buffer.indexOf("\n\n");
+          const line = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (!line.startsWith("data: ")) continue;
+          const message = JSON.parse(line.slice(6));
+          if (message.event === name) return message;
+        }
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+  }
+  const oldEvent = await connect("pc_legacy", headersFor(carol));
+  await oldEvent("init");
+  assert.equal((await start()).reason, "no_pc");
+  const event = await connect("pc_kinozal", { ...bobHeaders, "X-Suslik-PC-Kinozal": "1" });
+  await event("init");
+  const { pending } = await start();
+  assert.ok(pending);
+  assert.equal((await event("kinozal_request")).data.request_id, pending);
+  const statusUrl = activityUrl + "/pc-search/" + pending;
+  assert.equal((await fetch(statusUrl, { headers: headersFor(carol) })).status, 404);
+  assert.deepEqual(await fetch(statusUrl, { headers: aliceHeaders }).then(r => r.json()), { ok: true, pending });
+  assert.equal((await fetch(pcUrl + "/rutracker/reply", {
+    method: "POST", headers: bobHeaders,
+    body: JSON.stringify({ client_id: "pc_kinozal", request_id: pending, hits: [] })
+  })).status, 200);
+  const done = await fetch(statusUrl, { headers: aliceHeaders }).then(r => r.json());
+  assert.equal(done.ok, true);
+  assert.deepEqual(done.hits, []);
 });
 
 test("ключ Activity: живёт, отзывается, неизвестный не пускает", () => {

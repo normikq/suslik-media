@@ -462,9 +462,11 @@ const PC_TRACKERS = {
 function pcReasons(tracker) {
   const label = PC_TRACKERS[tracker] || "RuTracker";
   return {
-    no_pc: `В комнате нет ПК с Suslik Media: ${label} ищет приложение на компьютере, вошедшее в эту комнату.`,
+    no_pc: tracker === "kinozal" ? "В комнате нет ПК с версией Suslik Media, поддерживающей поиск Kinozal."
+      : `В комнате нет ПК с Suslik Media: ${label} ищет приложение на компьютере, вошедшее в эту комнату.`,
     busy: "ПК уже ищет. Подождите несколько секунд.",
     timeout: "ПК в комнате не ответил.",
+    unknown: "ПК начал загрузку, но результат неизвестен. Проверьте раздел «Загрузки» перед повтором.",
     failed: "ПК не смог выполнить запрос."
   };
 }
@@ -474,13 +476,20 @@ function pcAnswer(res, r, tracker = "rutracker") {
   const reasons = pcReasons(tracker);
   res.json({ ok: false, reason: r.reason, error: r.error || reasons[r.reason] || reasons.failed });
 }
+router.get("/api/activity/rooms/:id/pc-search/:requestId", requireLogin, roomLimiter, (req, res) => {
+  const room = atConsole(req, res);
+  if (!room) return;
+  const result = pcSearch.status(room, req.user, req.params.requestId);
+  if (!result) return res.status(404).json({ error: "Запрос устарел." });
+  pcAnswer(res, result.value, result.tracker);
+});
 for (const tracker of Object.keys(PC_TRACKERS)) {
   router.post(`/api/activity/rooms/:id/${tracker}/search`, requireLogin, searchLimiter, async (req, res) => {
     const room = atConsole(req, res);
     if (!room) return;
     const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 200) : "";
     if (query.length < 2) return res.status(400).json({ error: "Введите хотя бы два символа." });
-    pcAnswer(res, await pcSearch.search(room, req.user, query, tracker), tracker);
+    pcAnswer(res, await pcSearch.search(room, req.user, query, tracker, req.body?.deferred === true), tracker);
   });
   // Раздача без magnet: .torrent (или инфо-хеш Kinozal) есть только у того ПК, что её нашёл, — он её и добавляет
   router.post(`/api/activity/rooms/:id/${tracker}/add`, requireLogin, apiLimiter, async (req, res) => {
@@ -490,7 +499,7 @@ for (const tracker of Object.keys(PC_TRACKERS)) {
     const topicId = /^\d{1,12}$/.test(String(req.body?.topic_id ?? "")) ? String(req.body.topic_id) : "";
     if (!target || !topicId) return res.status(400).json({ error: "Нет номера раздачи." });
     const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "";
-    pcAnswer(res, await pcSearch.add(room, req.user, { target, topicId, title }, tracker), tracker);
+    pcAnswer(res, await pcSearch.add(room, req.user, { target, topicId, title }, tracker, req.body?.deferred === true), tracker);
   });
 }
 // Ответ ПК (приложение Qt): только участник этой комнаты со своим client_id

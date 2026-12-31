@@ -171,6 +171,7 @@ struct PartyEvent {
 struct RemoteTrackerRequest {
     QString id, kind, query, topicId, title, target, by;
     QString tracker; ///< "rutracker" или "kinozal"
+    bool confirmUpload = false; ///< Сервер должен подтвердить, что запрос ещё открыт, до отправки в AllDebrid.
 };
 
 /// Приглушение фильма, когда говорят в Discord (website: services/voice-duck.js): своя настройка аккаунта.

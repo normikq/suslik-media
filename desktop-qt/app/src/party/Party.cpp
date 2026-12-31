@@ -581,6 +581,7 @@ void Party::startStream(const QString &id) {
     const int gen = ++m_streamGen;
     QNetworkRequest req = m_api.request(PartyProtocol::eventsPath(id, m_clientId));
     req.setRawHeader("Accept", "text/event-stream");
+    req.setRawHeader("X-Suslik-PC-Kinozal", "1");
     // Без сжатия: сжатый ответ держит события, пока не заполнится буфер
     req.setRawHeader("Accept-Encoding", "identity");
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
@@ -713,7 +714,22 @@ void Party::onRemoteRequest(const RemoteTrackerRequest &rq) {
     }
     // «add»: раздачу нашёл этот ПК, у сервера её magnet/.torrent нет — добавляем со своими cookie в AllDebrid
     log(S("%1 topic %2 for the Activity (%3)").arg(label, rq.topicId, rq.by));
-    auto uploadTorrent = [self, send, rq, isKinozal, label](const QByteArray &bytes, const QString &fallbackError = {}) {
+    auto authorizeUpload = [self, send, path, clientId = m_clientId, rq](std::function<void()> upload) {
+        if (!self) return;
+        if (!rq.confirmUpload) { upload(); return; }
+        self->m_api.post(path, {{S("client_id"), clientId}, {S("request_id"), rq.id}, {S("phase"), S("upload")}},
+            [self, send, upload = std::move(upload)](const ApiResult &r) {
+                if (!self) return;
+                if (r.ok() && r.json.value(S("ok")).toBool()) upload();
+                else if (r.code != 404) send({{S("error"), S("ПК не получил подтверждение загрузки.")}});
+            });
+    };
+    const auto uploadOutcomeUnknown = [send, confirmed = rq.confirmUpload](const ApiResult &r) {
+        if (!confirmed || (r.error.kind != ApiError::Kind::Network && r.error.kind != ApiError::Kind::Timeout)) return false;
+        send({{S("phase"), S("upload_unknown")}});
+        return true;
+    };
+    auto uploadTorrent = [self, send, rq, isKinozal, label, authorizeUpload, uploadOutcomeUnknown](const QByteArray &bytes, const QString &fallbackError = {}) {
         if (!self) return;
         if (bytes.isEmpty()) {
             send({{S("error"), fallbackError.isEmpty() ? S("ПК не смог скачать .torrent с %1.").arg(label) : fallbackError}});
@@ -723,9 +739,12 @@ void Party::onRemoteRequest(const RemoteTrackerRequest &rq) {
         QString name = ReleaseParser::cleanReleaseTitle(rq.title).trimmed();
         if (name.isEmpty()) name = (isKinozal ? S("kinozal-") : S("rutracker-")) + rq.topicId;
         name = name.replace(bad, S("_")).left(80) + S(".torrent");
-        self->m_api.postTorrent(bytes, name, [send](const ApiResult &r) {
-            if (!r.ok()) { send({{S("error"), ApiClient::describe(r.error)}}); return; }
-            send({{S("id"), double(r.json.value(S("id")).toInteger())}, {S("ready"), r.json.value(S("ready")).toBool()}});
+        authorizeUpload([self, send, bytes, name, uploadOutcomeUnknown] {
+            self->m_api.postTorrent(bytes, name, [send, uploadOutcomeUnknown](const ApiResult &r) {
+                if (uploadOutcomeUnknown(r)) return;
+                if (!r.ok()) { send({{S("error"), ApiClient::describe(r.error)}}); return; }
+                send({{S("id"), double(r.json.value(S("id")).toInteger())}, {S("ready"), r.json.value(S("ready")).toBool()}});
+            });
         });
     };
     if (isKinozal) {
@@ -736,18 +755,21 @@ void Party::onRemoteRequest(const RemoteTrackerRequest &rq) {
                 uploadTorrent(bytes, fallbackError);
             });
         };
-        kinozal::resolveMagnet(rq.topicId, rq.title, this, [self, send, tryTorrent](const QString &resolvedMagnet) {
+        kinozal::resolveMagnet(rq.topicId, rq.title, this, [self, send, tryTorrent, authorizeUpload, uploadOutcomeUnknown](const QString &resolvedMagnet) {
             if (!self) return;
             if (resolvedMagnet.isEmpty()) { tryTorrent({}); return; }
-            self->m_api.post(S("/api/magnets"), {{S("magnet"), resolvedMagnet}},
-                [self, send, tryTorrent](const ApiResult &r) {
-                    if (!self) return;
-                    if (r.ok()) {
-                        send({{S("id"), double(r.json.value(S("id")).toInteger())}, {S("ready"), r.json.value(S("ready")).toBool()}});
-                        return;
-                    }
-                    tryTorrent(ApiClient::describe(r.error));
-                });
+            authorizeUpload([self, send, tryTorrent, resolvedMagnet, uploadOutcomeUnknown] {
+                self->m_api.post(S("/api/magnets"), {{S("magnet"), resolvedMagnet}},
+                    [self, send, tryTorrent, uploadOutcomeUnknown](const ApiResult &r) {
+                        if (!self) return;
+                        if (uploadOutcomeUnknown(r)) return;
+                        if (r.ok()) {
+                            send({{S("id"), double(r.json.value(S("id")).toInteger())}, {S("ready"), r.json.value(S("ready")).toBool()}});
+                            return;
+                        }
+                        tryTorrent(ApiClient::describe(r.error));
+                    });
+            });
         });
         return;
     }

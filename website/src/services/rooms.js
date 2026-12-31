@@ -296,7 +296,7 @@ function broadcast(roomId, event, data) {
   const payload = JSON.stringify({ event, data, time: Date.now() });
   for (const send of list) {
     try {
-      send(payload);
+      send(payload, event);
     } catch {}
   }
 }

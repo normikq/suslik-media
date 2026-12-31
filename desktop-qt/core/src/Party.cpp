@@ -472,7 +472,7 @@ std::optional<RemoteTrackerRequest> PartyProtocol::remoteRequestOf(const QString
     const QJsonObject d = doc.object().value(S("data")).toObject();
     RemoteTrackerRequest r{json::str(d, S("request_id")), json::str(d, S("kind")), json::str(d, S("query")).trimmed(),
                            json::str(d, S("topic_id")), json::str(d, S("title")), json::str(d, S("target")), json::str(d, S("by")),
-                           tracker};
+                           tracker, d.value(S("confirm_upload")).toBool()};
     if (r.id.isEmpty()) return std::nullopt;
     if (r.kind == S("search") && !r.query.isEmpty()) return r;
     if (r.kind == S("add") && !r.topicId.isEmpty() && !r.target.isEmpty()) return r;

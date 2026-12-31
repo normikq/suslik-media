@@ -1944,10 +1944,33 @@
     setFilter('off', off);
   }
 
+  function pcRequest(roomId, tracker, action, body, isCurrent) {
+    var roomPath = 'api/activity/rooms/' + roomId + '/';
+    function waitForResult(r, retries) {
+      if (!r.pending || (isCurrent && !isCurrent())) return r;
+      return new Promise(function (resolve) { setTimeout(resolve, 3000); }).then(function () {
+        if (isCurrent && !isCurrent()) return r;
+        return api(roomPath + 'pc-search/' + encodeURIComponent(r.pending)).then(function (next) {
+          return waitForResult(next, 0);
+        }, function (e) {
+          if (retries < 3 && (!e.status || e.status === 429 || e.status >= 500)) return waitForResult(r, retries + 1);
+          if (action === 'add' && (!e.status || e.status === 404 || e.status === 429 || e.status >= 500)) {
+            throw new Error('Не удалось получить результат. Проверьте раздел «Загрузки» перед повтором.');
+          }
+          throw e;
+        });
+      });
+    }
+    return api(roomPath + tracker + '/' + action, { ...body, deferred: true }).then(function (r) {
+      return waitForResult(r, 0);
+    });
+  }
+
   function searchTrackers() {
     var F = S.find, q = F.q.trim();
     if (q.length < 2) { toast('Введите хотя бы два символа.', true); return; }
-    var gen = ++F.busy, cleaned = SC.cleanQuery(q) || q;
+    var gen = ++F.busy, cleaned = SC.cleanQuery(q) || q, roomId = S.room.id;
+    function current() { return gen === F.busy && S.room && S.room.id === roomId; }
     F.asked = q; F.server = null; F.serverErr = ''; F.notes = {}; F.page = 0;
     F.pc = {};
     PC_TRACKERS.forEach(function (t) {
@@ -1967,9 +1990,9 @@
       render();
     }, function (e) { if (gen !== F.busy) return; F.server = []; F.serverErr = errText(e); render(); });
     PC_TRACKERS.forEach(function (t) {
-      if (F.pc[t.id].off) return;
-      api('api/activity/rooms/' + S.room.id + '/' + t.id + '/search', { query: cleaned }).then(function (r) {
-        if (gen !== F.busy) return;
+      if (!current() || F.pc[t.id].off) return;
+      pcRequest(roomId, t.id, 'search', { query: cleaned }, current).then(function (r) {
+        if (!current()) return;
         F.pc[t.id] = r.ok ? { hits: (r.hits || []).map(function (x, i) {
           var hit = SC.toHit({ id: 'p_' + t.id + '_' + i, title: x.title, size: x.size, seeders: x.seeders, leechers: x.leechers, ru: true, kind: x.kind,
             provider: t.source, date: x.date, magnet: x.magnet });
@@ -1979,7 +2002,7 @@
           return hit;
         }), pc: r.pc } : { error: r.error || 'ПК не ответил.' };
         render();
-      }, function (e) { if (gen !== F.busy) return; F.pc[t.id] = { error: errText(e) }; render(); });
+      }, function (e) { if (!current()) return; F.pc[t.id] = { error: errText(e) }; render(); });
     });
   }
   /** Раздачи после фильтров: RuTracker и Kinozal с ПК (если сервер не нашёл ту же) и сервер; выключенные трекеры — мимо. */
@@ -2032,7 +2055,7 @@
       var tr = hit.pcTracker || 'rutracker';
       var trLabel = pcTrackerInfo(tr).label;
       note(hit.uid, 'ПК качает с ' + trLabel + '…');
-      p = api('api/activity/rooms/' + S.room.id + '/' + tr + '/add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
+      p = pcRequest(S.room.id, tr, 'add', { pc: hit.pc.key, topic_id: hit.topic_id, title: hit.title })
         .then(function (r) { if (!r.ok) throw new Error(r.error || 'ПК не смог добавить раздачу.'); return r; });
     } else p = api('api/search/add', { id: hit.id });
     p.then(function (r) {

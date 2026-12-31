@@ -378,7 +378,9 @@ private slots:
         QCOMPARE(kzRq->tracker, S("kinozal"));
         QCOMPARE(kzRq->query, S("Matrix"));
         QCOMPARE(kzRq->by, S("Боб"));
-        const auto kzAdd = PartyProtocol::remoteRequestOf(S(R"(data: {"event":"kinozal_request","data":{"request_id":"rq_kz2","kind":"add","topic_id":"2051234","target":"9703bd8de4eb8d02","title":"Матрица"}})"));
+        const auto kzAdd = PartyProtocol::remoteRequestOf(S(R"(data: {"event":"kinozal_request","data":{"request_id":"rq_kz2","kind":"add","topic_id":"2051234","target":"9703bd8de4eb8d02","title":"Матрица","confirm_upload":true}})"));
+        QVERIFY(kzAdd && kzAdd->confirmUpload);
+        QVERIFY(!add->confirmUpload);
         QVERIFY(kzAdd);
         QCOMPARE(kzAdd->tracker, S("kinozal"));
         QCOMPARE(kzAdd->topicId, S("2051234"));
