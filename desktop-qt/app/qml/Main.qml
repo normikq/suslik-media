@@ -65,8 +65,8 @@ Window {
         anchors.fill: parent
         anchors.topMargin: win.inset
         opacity: lib.authenticated === 0 ? 0 : 1
-        // под открытым плеером медиатеку не рисуем (при закрытии она снова на месте — плеер летит в её постер)
-        visible: opacity > 0 && (win.playerPresence < 1 || win.playerLeaving)
+        // под открытым плеером медиатеку не рисуем (при закрытии или внутриоконном PiP она снова на месте)
+        visible: opacity > 0 && (win.playerPresence < 1 || win.playerLeaving || win.playerPip || win.pipMorph > 0 || win.pipClosing)
         Behavior on opacity { NumberAnimation { duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
 
         // Main.kt: пока плеер на экране, медиатека отступает (меньше и бледнее) и выходит вперёд при возврате;
@@ -174,6 +174,7 @@ Window {
     }
     Dialogs {
         id: dialogs
+        z: 55
         anchors.fill: parent
         onShowRoom: win.select(4)
         defaultPage: win.tab === 1 ? minePage.model : libraryPage.model
@@ -184,22 +185,195 @@ Window {
         anchors.bottom: parent.bottom
         anchors.margins: 24
         z: 80
-        visible: !player.open && !!ratingsModel.prompt.tid
+        visible: (!player.open || win.playerPip) && !!ratingsModel.prompt.tid
     }
-    SettingsSheet { id: settingsSheet; anchors.fill: parent }
-    RecapSheet { id: recapSheet; anchors.fill: parent }
-    WhatsNew { id: releases; anchors.fill: parent }
-    // Экран плеера: вылет из постера и отлёт обратно (Main.kt + ExitFlight.kt). playerPresence: 0 — медиатека, 1 — плеер.
+    SettingsSheet { id: settingsSheet; z: 52; anchors.fill: parent }
+    RecapSheet { id: recapSheet; z: 52; anchors.fill: parent }
+    WhatsNew { id: releases; z: 52; anchors.fill: parent }
+    // Экран плеера: вылет из постера, отлёт обратно и сворачивание во внутриоконный PiP с прилипанием к углам.
+    // playerPresence: 0 — медиатека на месте, 1 — полноразмерный плеер.
     property real playerPresence: 0
     property bool playerLeaving: false
+    property bool playerPip: false
+    property bool pipClosing: false
+    property real pipMorph: 0         // 0 — полный плеер, 1 — прямоугольник PiP
+    property real pipFade: 1          // затухание карточки PiP при полном закрытии
+    property int pipCorner: 3         // 0: TL, 1: TR, 2: BL, 3: BR (по умолчанию нижний правый)
+    property bool pipDragging: false
+    property bool pipSnapAnimate: false
+    property real pipDragStartX: 0
+    property real pipDragStartY: 0
+    property real pipPressX: 0
+    property real pipPressY: 0
+    readonly property real pipMargin: 16
+    readonly property real pipW: 360
+    readonly property real pipAspect: {
+        const w = player.engine.videoWidth
+        const h = player.engine.videoHeight
+        const raw = player.crop219 ? (21.0 / 9.0) : (w > 0 && h > 0 ? w / h : 16.0 / 9.0)
+        return Math.max(0.5, Math.min(2.5, raw))
+    }
+    readonly property real pipH: Math.min(260, Math.round(pipW / pipAspect))
+    readonly property real pipMinX: pipMargin
+    readonly property real pipMaxX: Math.max(pipMinX, win.width - pipW - pipMargin)
+    readonly property real pipMinY: win.inset + (titleBar.visible ? titleBar.height : 0) + pipMargin
+    readonly property real pipMaxY: Math.max(pipMinY, win.height - pipH - pipMargin)
+    property real pipX: 0
+    property real pipY: 0
+    Behavior on pipX {
+        enabled: !win.pipDragging && !Theme.simple && win.pipSnapAnimate
+        NumberAnimation { duration: 240; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease }
+    }
+    Behavior on pipY {
+        enabled: !win.pipDragging && !Theme.simple && win.pipSnapAnimate
+        NumberAnimation { duration: 240; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease }
+    }
+    function pipCornerX(c) { return (c === 1 || c === 3) ? win.pipMaxX : win.pipMinX }
+    function pipCornerY(c) { return (c === 2 || c === 3) ? win.pipMaxY : win.pipMinY }
+    function snapPipToCorner(animate) {
+        win.pipSnapAnimate = !!animate && !Theme.simple
+        win.pipX = win.pipCornerX(win.pipCorner)
+        win.pipY = win.pipCornerY(win.pipCorner)
+    }
+    onPipMinXChanged: if (!win.pipDragging) win.snapPipToCorner(false)
+    onPipMaxXChanged: if (!win.pipDragging) win.snapPipToCorner(false)
+    onPipMinYChanged: if (!win.pipDragging) win.snapPipToCorner(false)
+    onPipMaxYChanged: if (!win.pipDragging) win.snapPipToCorner(false)
+    Component.onCompleted: win.snapPipToCorner(false)
+
+    function enterPip() {
+        if (!player.open || player.closing || win.playerPip) return
+        presenceAnim.stop(); pipAnim.stop(); pipCloseAnim.stop()
+        win.playerLeaving = false
+        win.pipClosing = false
+        win.pipFade = 1
+        win.pipDragging = false
+        win.snapPipToCorner(false)
+        win.playerPip = true
+        if (Theme.simple) {
+            win.pipMorph = 1
+            win.playerPresence = 0
+        } else {
+            pipAnim.from = win.pipMorph
+            pipAnim.to = 1
+            pipAnim.duration = 360
+            pipAnim.start()
+            presenceAnim.from = win.playerPresence
+            presenceAnim.to = 0
+            presenceAnim.duration = 360
+            presenceAnim.start()
+        }
+    }
+    function exitPip() {
+        if (!win.playerPip && win.pipMorph === 0 && !win.pipClosing) return
+        presenceAnim.stop(); pipAnim.stop(); pipCloseAnim.stop()
+        win.playerLeaving = false
+        win.pipClosing = false
+        win.pipFade = 1
+        win.pipDragging = false
+        win.playerPip = false
+        if (Theme.simple) {
+            win.pipMorph = 0
+            win.playerPresence = 1
+            if (playerLoader.item) playerLoader.item.restoreFocus()
+        } else {
+            pipAnim.from = win.pipMorph
+            pipAnim.to = 0
+            pipAnim.duration = 340
+            pipAnim.start()
+            presenceAnim.from = win.playerPresence
+            presenceAnim.to = 1
+            presenceAnim.duration = 340
+            presenceAnim.start()
+        }
+    }
+    function popOutToMini() {
+        presenceAnim.stop(); pipAnim.stop(); pipCloseAnim.stop()
+        win.playerLeaving = false
+        win.pipClosing = false
+        win.pipFade = 1
+        win.pipDragging = false
+        win.playerPip = false
+        win.pipMorph = 0
+        win.playerPresence = 1
+        if (playerLoader.item) playerLoader.item.setMini(true)
+    }
+    function startPipClose() {
+        if (win.pipClosing) return
+        presenceAnim.stop(); pipAnim.stop(); pipCloseAnim.stop()
+        win.playerLeaving = false
+        win.pipDragging = false
+        win.playerPip = false
+        win.pipClosing = true
+        win.pipFade = 1
+        if (Theme.simple) {
+            win.pipFade = 0
+            win.finishPipClose()
+        } else {
+            pipCloseAnim.from = 1
+            pipCloseAnim.to = 0
+            pipCloseAnim.duration = 180
+            pipCloseAnim.start()
+        }
+    }
+    function finishPipClose() {
+        win.pipClosing = false
+        win.pipMorph = 0
+        win.pipFade = 1
+        win.playerPresence = 0
+        if (player.closing) player.finishClose()
+        Ui.trimMemory()
+    }
+    function beginPipDrag(sx, sy) {
+        if (!win.playerPip) return
+        win.pipSnapAnimate = false
+        win.pipDragging = true
+        win.pipDragStartX = win.pipX
+        win.pipDragStartY = win.pipY
+        win.pipPressX = sx
+        win.pipPressY = sy
+    }
+    function movePipDrag(sx, sy) {
+        if (!win.pipDragging) return
+        const nx = win.pipDragStartX + (sx - win.pipPressX)
+        const ny = win.pipDragStartY + (sy - win.pipPressY)
+        win.pipX = Math.max(win.pipMinX, Math.min(win.pipMaxX, nx))
+        win.pipY = Math.max(win.pipMinY, Math.min(win.pipMaxY, ny))
+    }
+    function endPipDrag() {
+        if (!win.pipDragging) return
+        const cx = win.pipX + win.pipW * 0.5
+        const cy = win.pipY + win.pipH * 0.5
+        const midX = (win.pipMinX + win.pipMaxX + win.pipW) * 0.5
+        const midY = (win.pipMinY + win.pipMaxY + win.pipH) * 0.5
+        win.pipCorner = (cy >= midY ? 2 : 0) + (cx >= midX ? 1 : 0)
+        win.pipDragging = false
+        win.snapPipToCorner(true)
+    }
+
     property var playerFilm: 0        // фильм, чей постер ищем
     property var playerFrom: null     // где был постер в момент открытия (медиатека ещё не отступила)
     property var playerHome: null     // куда улетать: читается на каждом кадре закрытия, последнее найденное держится
 
     Connections {
         target: player
+        function onSessionStarted() {
+            win.playerFilm = player.magnetId
+            win.playerHome = null
+            if (win.playerPip || win.pipMorph > 0 || win.pipClosing) {
+                if (win.playerPip || win.pipClosing || !pipAnim.running || pipAnim.to !== 0)
+                    win.exitPip()
+            }
+        }
         function onOpenChanged() {
             if (player.open && !player.closing) {
+                if (win.playerPip || win.pipMorph > 0 || win.pipClosing) {
+                    win.playerFilm = player.magnetId
+                    win.playerHome = null
+                    if (win.playerPip || win.pipClosing || !pipAnim.running || pipAnim.to !== 0)
+                        win.exitPip()
+                    return
+                }
                 win.playerLeaving = false
                 win.playerHome = null
                 win.playerFilm = player.magnetId
@@ -214,7 +388,9 @@ Window {
                     presenceAnim.duration = 560
                     presenceAnim.start()
                 }
-            } else if (player.closing && !win.playerLeaving) {
+            } else if (player.closing && (win.playerPip || win.pipMorph > 0)) {
+                win.startPipClose()
+            } else if (player.closing && !win.playerLeaving && !win.pipClosing) {
                 windowMode.reset()            // закрытие не из плеера (ведущий закрыл фильм): мини-режим/полный экран снять
                 win.playerLeaving = true      // медиатека снова видна: её постеры можно найти
                 win.playerHome = Theme.target(win.playerFilm)
@@ -223,6 +399,12 @@ Window {
                 presenceAnim.to = 0
                 presenceAnim.duration = 600
                 presenceAnim.start()
+            } else if (!player.open && !player.closing && (win.pipClosing || win.playerPip)) {
+                pipCloseAnim.stop(); pipAnim.stop()
+                win.pipClosing = false
+                win.playerPip = false
+                win.pipMorph = 0
+                win.pipFade = 1
             }
         }
     }
@@ -241,44 +423,70 @@ Window {
                 win.playerLeaving = false
                 if (player.closing) player.finishClose()
                 Ui.trimMemory()
-            } else if (win.playerPresence === 1) {
+            } else if (win.playerPresence === 1 && !win.playerPip && win.pipMorph === 0) {
                 // При открытии экрана плеера — лёгкая сборка мусора медиатеки под ним (без сброса страниц ОС)
                 Ui.trimMemory(); Ui.dropPosterCache()
             }
         }
     }
+    NumberAnimation {
+        id: pipAnim
+        target: win
+        property: "pipMorph"
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Theme.ease
+        onFinished: {
+            if (win.pipMorph === 0 && !win.playerPip && playerLoader.item)
+                playerLoader.item.restoreFocus()
+        }
+    }
+    NumberAnimation {
+        id: pipCloseAnim
+        target: win
+        property: "pipFade"
+        easing.type: Easing.OutCubic
+        onFinished: win.finishPipClose()
+    }
 
     Item {
         id: flightContainer
-        z: 50
+        z: pipMode ? 50 : 58
         anchors.fill: parent
-        visible: win.playerPresence > 0 || player.open
+        visible: win.playerPresence > 0 || player.open || win.pipMorph > 0 || win.pipClosing
 
-        // весь полёт глотает мышь: медиатека под плеером не реагирует (Main.kt: pointerInput)
+        // весь полёт глотает мышь: медиатека под плеером не реагирует (в режиме PiP клики и скролл проходят в медиатеку)
         MouseArea {
             anchors.fill: parent
+            enabled: !win.playerPip && !win.pipClosing && win.playerPresence > 0
             acceptedButtons: Qt.AllButtons
             hoverEnabled: true
             onWheel: (w) => w.accepted = true
         }
 
+        readonly property bool pipMode: win.playerPip || win.pipMorph > 0 || win.pipClosing
+        readonly property real pipM: Math.max(0.0, Math.min(1.0, win.pipMorph))
+
         readonly property real p: win.playerPresence
         readonly property real e: Math.max(0.0, Math.min(1.0, 1.0 - p))
         // выход — в живое место постера, вход — из места в момент открытия; нет постера — запасная анимация
         readonly property var target: win.playerLeaving ? win.playerHome : win.playerFrom
-        readonly property bool hasTarget: !!target && target.width > 1 && target.height > 1
+        readonly property bool hasTarget: !pipMode && !!target && target.width > 1 && target.height > 1
 
         readonly property real ww: Math.max(100.0, win.width)
         readonly property real wh: Math.max(100.0, win.height)
 
         readonly property real sTarget: hasTarget ? 1.0 + (Math.max(target.width / ww, target.height / wh) - 1.0) * e : 1.0
         readonly property real sFallback: win.playerLeaving ? (0.86 + 0.14 * p) : (1.035 - 0.035 * p)
-        readonly property real s: Math.max(0.01, hasTarget ? sTarget : sFallback)
+        readonly property real s: pipMode ? 1.0 : Math.max(0.01, hasTarget ? sTarget : sFallback)
 
-        readonly property real flightW: Math.max(1.0, hasTarget ? (ww + (target.width - ww) * e) : (ww * s))
-        readonly property real flightH: Math.max(1.0, hasTarget ? (wh + (target.height - wh) * e) : (wh * s))
-        readonly property real flightLeft: hasTarget ? (target.x * e) : ((1.0 - s) * ww * 0.5)
-        readonly property real flightTop: hasTarget ? (target.y * e) : ((1.0 - s) * wh * 0.5)
+        readonly property real flightW: Math.max(1.0, pipMode ? (ww + (win.pipW - ww) * pipM)
+                                                              : (hasTarget ? (ww + (target.width - ww) * e) : (ww * s)))
+        readonly property real flightH: Math.max(1.0, pipMode ? (wh + (win.pipH - wh) * pipM)
+                                                              : (hasTarget ? (wh + (target.height - wh) * e) : (wh * s)))
+        readonly property real flightLeft: pipMode ? (win.pipX * pipM)
+                                                   : (hasTarget ? (target.x * e) : ((1.0 - s) * ww * 0.5))
+        readonly property real flightTop: pipMode ? (win.pipY * pipM)
+                                                  : (hasTarget ? (target.y * e) : ((1.0 - s) * wh * 0.5))
 
         readonly property real lw: flightW / s
         readonly property real lh: flightH / s
@@ -286,9 +494,27 @@ Window {
         readonly property real ly: (wh - lh) * 0.5
 
         // запасной вход — без скругления, просто проявляется (Main.kt)
-        readonly property real flightRadius: hasTarget ? 14.0 * e : win.playerLeaving ? 28.0 * e : 0
-        readonly property real flightOpacity: hasTarget ? Math.min(1.0, Math.max(0.0, p / 0.28))
+        readonly property real flightRadius: pipMode ? (12.0 * pipM)
+                                             : hasTarget ? 14.0 * e : win.playerLeaving ? 28.0 * e : 0
+        readonly property real flightOpacity: pipMode ? (win.pipClosing ? win.pipFade : 1.0)
+                                              : hasTarget ? Math.min(1.0, Math.max(0.0, p / 0.28))
                                               : win.playerLeaving ? Math.min(1.0, Math.max(0.0, p * 1.6)) : p
+        readonly property real pipScale: win.pipClosing ? (0.92 + 0.08 * win.pipFade) : 1.0
+
+        // Мягкая тень под карточкой внутриоконного PiP (без внешних модулей графических эффектов)
+        Item {
+            visible: flightContainer.pipMode && flightContainer.pipM > 0.01
+            x: flightContainer.flightLeft
+            y: flightContainer.flightTop
+            width: flightContainer.flightW
+            height: flightContainer.flightH
+            scale: flightContainer.pipScale
+            transformOrigin: Item.Center
+            opacity: flightContainer.flightOpacity * flightContainer.pipM
+            Rectangle { x: -10; y: -4; width: parent.width + 20; height: parent.height + 24; radius: 22; color: "#12000000" }
+            Rectangle { x: -5; y: -1; width: parent.width + 10; height: parent.height + 14; radius: 17; color: "#1F000000" }
+            Rectangle { x: -2; y: 2; width: parent.width + 4; height: parent.height + 6; radius: 14; color: "#2E000000" }
+        }
 
         Item {
             id: flightClipper
@@ -296,10 +522,12 @@ Window {
             y: flightContainer.flightTop
             width: flightContainer.flightW
             height: flightContainer.flightH
+            scale: flightContainer.pipScale
+            transformOrigin: Item.Center
             clip: true
             opacity: flightContainer.flightOpacity
             // улетающий плеер кнопки не нажимает (мышь достаётся MouseArea выше и пропадает)
-            enabled: !win.playerLeaving
+            enabled: !win.playerLeaving && !win.pipClosing
 
             layer.enabled: flightContainer.flightRadius > 0.5 && flightClipper.width > 20 && flightClipper.height > 20
             layer.smooth: true
@@ -311,16 +539,55 @@ Window {
 
             Loader {
                 id: playerLoader
-                width: win.width
-                height: win.height
-                x: -flightContainer.s * flightContainer.lx
-                y: -flightContainer.s * flightContainer.ly
-                scale: flightContainer.s
+                width: flightContainer.pipMode ? flightClipper.width : win.width
+                height: flightContainer.pipMode ? flightClipper.height : win.height
+                x: flightContainer.pipMode ? 0 : -flightContainer.s * flightContainer.lx
+                y: flightContainer.pipMode ? 0 : -flightContainer.s * flightContainer.ly
+                scale: flightContainer.pipMode ? 1.0 : flightContainer.s
                 transformOrigin: Item.TopLeft
-                focus: active
-                active: player.open || win.playerPresence > 0
+                focus: active && !win.playerPip
+                active: player.open || win.playerPresence > 0 || win.pipMorph > 0 || win.pipClosing
                 sourceComponent: Component { PlayerView {} }
             }
+        }
+
+        // Тонкая рамка для визуального отделения PiP от тёмного фона приложения
+        Rectangle {
+            visible: flightContainer.pipMode && flightContainer.pipM > 0.01
+            x: flightContainer.flightLeft
+            y: flightContainer.flightTop
+            width: flightContainer.flightW
+            height: flightContainer.flightH
+            scale: flightContainer.pipScale
+            transformOrigin: Item.Center
+            radius: flightContainer.flightRadius
+            color: "transparent"
+            border.color: "#33FFFFFF"
+            border.width: 1
+            opacity: flightContainer.flightOpacity * flightContainer.pipM
+        }
+
+        Binding {
+            target: playerLoader.item
+            property: "inAppPip"
+            value: flightContainer.pipMode
+            when: playerLoader.status === Loader.Ready && !!playerLoader.item
+        }
+        Binding {
+            target: playerLoader.item
+            property: "pipMorphing"
+            value: pipAnim.running
+            when: playerLoader.status === Loader.Ready && !!playerLoader.item
+        }
+        Connections {
+            target: playerLoader.item
+            ignoreUnknownSignals: true
+            function onMinimizeToPipRequested() { win.enterPip() }
+            function onExpandFromPipRequested() { win.exitPip() }
+            function onPopOutToMiniRequested() { win.popOutToMini() }
+            function onPipDragStarted(sx, sy) { win.beginPipDrag(sx, sy) }
+            function onPipDragMoved(sx, sy) { win.movePipDrag(sx, sy) }
+            function onPipDragEnded() { win.endPipDrag() }
         }
     }
 
@@ -332,11 +599,11 @@ Window {
         y: win.inset
         width: parent.width
         visible: !windowMode.fullscreen && !windowMode.mini
-        shown: !player.open || !playerLoader.item || playerLoader.item.barsShown
-        plate: !player.open && win.playerPresence === 0
+        shown: !player.open || flightContainer.pipMode || !playerLoader.item || playerLoader.item.barsShown
+        plate: (!player.open || win.playerPip) && win.playerPresence === 0
         // в плеере слева его кнопки «Назад» и «Поверх окон» (до 118 px)
-        dragLeft: player.open ? 130 : shell.visible ? sidebar.width : 0
-        onActivity: if (player.open && playerLoader.item) playerLoader.item.poke()
+        dragLeft: (player.open && !win.playerPip) ? 130 : shell.visible ? sidebar.width : 0
+        onActivity: if (player.open && !win.playerPip && playerLoader.item) playerLoader.item.poke()
     }
     // Вне Windows окно без системной рамки: размер меняют края окна
     Repeater {
@@ -403,12 +670,12 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: win.signedIn && win.tab <= 1 && !player.open && !dialogs.modalOpen && !settingsSheet.open && !recapSheet.open && !releases.open
+        enabled: win.signedIn && win.tab <= 1 && (!player.open || win.playerPip) && !dialogs.modalOpen && !settingsSheet.open && !recapSheet.open && !releases.open
         onActivated: (win.tab === 1 ? minePage : libraryPage).focusSearch()
     }
     Shortcut {
         sequence: "F11"
-        enabled: !player.open
+        enabled: !player.open || win.playerPip
         onActivated: windowMode.toggleFullscreen()
     }
 }

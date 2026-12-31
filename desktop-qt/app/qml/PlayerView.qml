@@ -12,6 +12,17 @@ Item {
     Component.onCompleted: keys.forceActiveFocus()
 
     readonly property bool mini: windowMode.mini
+    property bool inAppPip: false
+    property bool pipMorphing: false
+    property real morphStartW: 0
+    property real morphStartH: 0
+    signal minimizeToPipRequested()
+    signal expandFromPipRequested()
+    signal popOutToMiniRequested()
+    signal pipDragStarted(real sx, real sy)
+    signal pipDragMoved(real sx, real sy)
+    signal pipDragEnded()
+
     readonly property bool compact: width < 880
     readonly property bool narrow: width < 680
     readonly property int btn: narrow ? 34 : compact ? 38 : 42
@@ -27,10 +38,37 @@ Item {
     onHoldChanged: { if (hold) barVisible = true; else hideTimer.restart() }
     Timer { id: hideTimer; interval: 2500; onTriggered: if (!pv.hold) pv.barVisible = false }
 
+    function restoreFocus() { if (player.open && !pv.inAppPip) keys.forceActiveFocus() }
+    function exitToPip() {
+        if (windowMode.mini) setMini(false)
+        picker = ""
+        if (player.infoOpen) player.toggleInfo()
+        minimizeToPipRequested()
+    }
+    onPipMorphingChanged: {
+        if (pipMorphing && video.width > 0 && video.height > 0) {
+            morphStartW = video.width
+            morphStartH = video.height
+        } else if (!pipMorphing) {
+            morphStartW = 0
+            morphStartH = 0
+        }
+    }
     function closePlayer() {
         picker = ""
-        windowMode.reset()
+        if (!pv.inAppPip) windowMode.reset()
+        else if (windowMode.mini) windowMode.setMini(false)
         player.close()
+    }
+    onInAppPipChanged: {
+        if (inAppPip) {
+            picker = ""
+            if (player.infoOpen) player.toggleInfo()
+        } else {
+            barVisible = true
+            hideTimer.restart()
+            restoreFocus()
+        }
     }
     function openPicker(kind) { picker = picker === kind ? "" : kind; poke() }
     function toggleFullscreen() { windowMode.toggleFullscreen(); player.surfaceChanged() }
@@ -58,7 +96,7 @@ Item {
     Connections {
         target: player
         function onOpenChanged() {
-            if (player.open && !player.closing) { pv.picker = ""; pv.barVisible = true; hideTimer.restart(); keys.forceActiveFocus() }
+            if (player.open && !player.closing) { pv.picker = ""; pv.barVisible = true; hideTimer.restart(); if (!pv.inAppPip) keys.forceActiveFocus() }
             // плеер закрылся сам, пока он мини (ведущий закрыл фильм комнаты; свои закрытия сначала выходят из мини):
             // уходит только мини-плеер — окно возвращает прежний размер и сворачивается, медиатека не встаёт поверх
             else if (player.closing && windowMode.mini) {
@@ -93,7 +131,7 @@ Item {
     Item {
         id: keys
         anchors.fill: parent
-        focus: player.open
+        focus: player.open && !pv.inAppPip
         // Клавиши по месту на клавиатуре, а не по букве: в русской раскладке «К», «А», «Х» работают как K, F, [.
         // Скан-коды набора 1 (Windows; в Linux код клавиши X11/Wayland = evdev + 8, а evdev здесь совпадает с набором 1).
         readonly property var physical: ({
@@ -128,9 +166,12 @@ Item {
                 else if (pv.picker !== "") pv.picker = ""
                 else if (windowMode.fullscreen) pv.toggleFullscreen()
                 else if (windowMode.mini) pv.setMini(false)
-                else pv.closePlayer()
+                else pv.exitToPip()
                 break
-            case Qt.Key_Backspace: if (player.nextIn >= 0) player.cancelNext(); else pv.closePlayer(); break
+            case Qt.Key_Backspace:
+                if (player.nextIn >= 0) player.cancelNext()
+                else pv.exitToPip()
+                break
             case Qt.Key_N: player.playEntry(player.index + 1); break
             case Qt.Key_P: player.playEntry(player.index - 1); break
             case Qt.Key_M: player.toggleMute(); break
@@ -163,10 +204,18 @@ Item {
         clip: true
         MpvVideo {
             id: video
-            width: videoMouse.resizing && videoMouse.resizeStartW > 0 ? videoMouse.resizeStartW : parent.width
-            height: videoMouse.resizing && videoMouse.resizeStartH > 0 ? videoMouse.resizeStartH : parent.height
-            scale: videoMouse.resizing && videoMouse.resizeStartW > 0 ? (parent.width / videoMouse.resizeStartW) : 1.0
+            readonly property bool freezeResize: videoMouse.resizing && videoMouse.resizeStartW > 0
+            readonly property bool freezeMorph: pv.pipMorphing && pv.morphStartW > 0 && pv.morphStartH > 0
+            width: freezeResize ? videoMouse.resizeStartW : freezeMorph ? pv.morphStartW : parent.width
+            height: freezeResize ? videoMouse.resizeStartH : freezeMorph ? pv.morphStartH : parent.height
+            scale: freezeResize ? (parent.width / videoMouse.resizeStartW) : 1.0
             transformOrigin: Item.TopLeft
+            transform: Scale {
+                origin.x: 0
+                origin.y: 0
+                xScale: video.freezeMorph ? (video.parent.width / pv.morphStartW) : 1.0
+                yScale: video.freezeMorph ? (video.parent.height / pv.morphStartH) : 1.0
+            }
             engine: player.engine
             visible: player.open
         }
@@ -187,18 +236,21 @@ Item {
         visible: !player.started && !player.closing
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: player.poster !== "" ? parent.bottom : undefined
-        anchors.bottomMargin: 36
+        anchors.bottomMargin: pv.inAppPip ? 12 : 36
         anchors.verticalCenter: player.poster !== "" ? undefined : parent.verticalCenter
+        width: Math.min(implicitWidth, pv.width - 24)
+        elide: Text.ElideRight
+        horizontalAlignment: Text.AlignHCenter
         text: player.status !== "" ? player.status : Ui.tx("player.otkryvaem")
         color: player.poster !== "" ? "#D9FFFFFF" : Theme.muted
-        font.family: Theme.onest; font.pixelSize: 15
+        font.family: Theme.onest; font.pixelSize: pv.inAppPip ? 12 : 15
         style: Text.Raised; styleColor: "#80000000"
     }
     // libmpv нет: докачиваем (или ошибка с «Повторить»)
     Column {
         anchors.centerIn: parent
         spacing: 12
-        visible: player.open && !player.engine.available
+        visible: player.open && !player.engine.available && !pv.inAppPip
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: mpvInstall.progress >= 0 ? Ui.tx("app.mpv_ne_skachan") + " · " + Math.round(mpvInstall.progress * 100) + " %"
@@ -220,12 +272,14 @@ Item {
 
     // курсор ушёл из окна — панели прячутся. HoverHandler не перехватывает наведение, поэтому переход с видео на панель
     // (у неё своя MouseArea) не считается уходом: раньше панели от этого дёргались
-    HoverHandler { id: pvHover; onHoveredChanged: if (!hovered && !pv.hold) pv.barVisible = false }
+    HoverHandler { id: pvHover; enabled: !pv.inAppPip; onHoveredChanged: if (!hovered && !pv.hold) pv.barVisible = false }
 
     // мышь над видео: щелчок — пауза, двойной — полный экран, колесо — громкость; в мини-плеере — тянуть окно
     MouseArea {
         id: videoMouse
         anchors.fill: parent
+        enabled: !pv.inAppPip
+        visible: !pv.inAppPip
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton
         property int cornerShape: Qt.ArrowCursor
@@ -287,7 +341,7 @@ Item {
     // ---- верхняя панель ----
     Item {
         id: topBar
-        visible: !pv.mini
+        visible: !pv.mini && !pv.inAppPip
         width: parent.width; height: 75
         // развёрнутое окно заходит за верх экрана (WindowMode.topInset)
         y: (pv.barsShown ? 0 : -90) + windowMode.topInset
@@ -304,12 +358,12 @@ Item {
         }
         MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: pv.poke(); onPressed: pv.poke() }
         // курсор на панели — панели не прячутся
-        HoverHandler { id: topHover; enabled: pv.barsShown && !pv.mini }
+        HoverHandler { id: topHover; enabled: pv.barsShown && !pv.mini && !pv.inAppPip }
         Row {
             anchors.left: parent.left; anchors.leftMargin: 24
             anchors.verticalCenter: parent.verticalCenter
             spacing: 10
-            GlassBtn { size: 42; tip: Ui.tx("player.v_biblioteku_esc"); onClicked: pv.closePlayer(); PlayerIcon { anchors.centerIn: parent; name: "back"; size: 18 } }
+            GlassBtn { size: 42; tip: Ui.tx("player.v_biblioteku_esc"); onClicked: pv.exitToPip(); PlayerIcon { anchors.centerIn: parent; name: "back"; size: 18 } }
             GlassBtn {
                 size: 42; active: windowMode.onTop
                 tip: windowMode.onTop ? Ui.tx("player.otkrepit_okno_t") : Ui.tx("player.poverh_vseh_okon_t")
@@ -331,7 +385,7 @@ Item {
     // ---- баннер подсказки даунгрейда качества (троттлинг буфера) ----
     Rectangle {
         id: downgradeBanner
-        visible: player.suggestedDowngradeKey !== "" && !pv.mini
+        visible: player.suggestedDowngradeKey !== "" && !pv.mini && !pv.inAppPip
         anchors.top: topBar.bottom
         anchors.topMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
@@ -382,7 +436,7 @@ Item {
     Rectangle {
         id: shiftPrompt
         z: 52
-        visible: partySync.shiftPromptVisible && !pv.mini
+        visible: partySync.shiftPromptVisible && !pv.mini && !pv.inAppPip
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: pv.barsShown ? col.height + 28 : 48
@@ -419,7 +473,7 @@ Item {
         id: flashToast
         property string text: ""
         z: 50
-        visible: opacity > 0.01 && !pv.mini
+        visible: opacity > 0.01 && !pv.mini && !pv.inAppPip
         opacity: flashTimer.running ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 200 } }
         anchors.horizontalCenter: parent.horizontalCenter
@@ -451,7 +505,7 @@ Item {
         height: parent.height
         y: pv.barsShown ? 0 : pv.mini ? 110 : 300
         opacity: pv.barsShown ? 1 : 0
-        visible: opacity > 0.01
+        visible: opacity > 0.01 && !pv.inAppPip
         Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
         Behavior on opacity { NumberAnimation { duration: 260 } }
 
@@ -930,7 +984,7 @@ Item {
 
     // уголок для изменения размера мини-плеера
     Canvas {
-        visible: pv.mini && pv.barsShown
+        visible: pv.mini && !pv.inAppPip && pv.barsShown
         anchors.right: parent.right; anchors.bottom: parent.bottom
         anchors.margins: 4
         width: 12; height: 12
@@ -939,6 +993,138 @@ Item {
             g.strokeStyle = "#73FFFFFF"; g.lineWidth = 1.5
             g.beginPath(); g.moveTo(12, 3); g.lineTo(3, 12); g.stroke()
             g.beginPath(); g.moveTo(12, 7); g.lineTo(7, 12); g.stroke()
+        }
+    }
+
+    // ---- внутриоконный PiP: перетаскивание, клик для разворота, компактный оверлей и полоса прогресса ----
+    Item {
+        id: pipLayer
+        anchors.fill: parent
+        visible: pv.inAppPip
+        z: 60
+
+        HoverHandler { id: pipHover; enabled: pv.inAppPip }
+
+        MouseArea {
+            id: pipMouse
+            anchors.fill: parent
+            enabled: pv.inAppPip
+            acceptedButtons: Qt.LeftButton
+            cursorShape: moved ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            property point pressScene
+            property bool moved: false
+            onPressed: (m) => {
+                pressScene = pipMouse.mapToItem(null, m.x, m.y)
+                moved = false
+            }
+            onPositionChanged: (m) => {
+                if (!pressed) return
+                const p = pipMouse.mapToItem(null, m.x, m.y)
+                if (!moved && Math.hypot(p.x - pressScene.x, p.y - pressScene.y) > 5) {
+                    moved = true
+                    pv.pipDragStarted(pressScene.x, pressScene.y)
+                }
+                if (moved) pv.pipDragMoved(p.x, p.y)
+            }
+            onReleased: {
+                if (moved) {
+                    moved = false
+                    pv.pipDragEnded()
+                } else if (containsMouse) {
+                    pv.expandFromPipRequested()
+                }
+            }
+            onCanceled: {
+                if (moved) {
+                    moved = false
+                    pv.pipDragEnded()
+                }
+            }
+            onWheel: (w) => {
+                if (w.angleDelta.y !== 0) {
+                    player.stepVolume(w.angleDelta.y > 0 ? 5 : -5)
+                    w.accepted = true
+                }
+            }
+        }
+
+        // Оверлей управления при наведении курсора
+        Item {
+            id: pipOverlay
+            anchors.fill: parent
+            opacity: pipHover.hovered ? 1 : 0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: Theme.simple ? 0 : 160 } }
+
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#A6090B10" }
+                    GradientStop { position: 0.45; color: "#4D090B10" }
+                    GradientStop { position: 1; color: "#8C090B10" }
+                }
+            }
+
+            Row {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 8
+                spacing: 4
+                GlassBtn {
+                    size: 30
+                    tip: Ui.tx("player.poverh_vseh_okon")
+                    onClicked: pv.popOutToMiniRequested()
+                    PlayerIcon { anchors.centerIn: parent; name: "mini"; size: 14 }
+                }
+                GlassBtn {
+                    size: 30
+                    tip: Ui.tx("player.razvernut_pleer")
+                    onClicked: pv.expandFromPipRequested()
+                    PlayerIcon { anchors.centerIn: parent; name: "full"; size: 14 }
+                }
+                GlassBtn {
+                    size: 30
+                    tip: Ui.tx("player.zakryt_pleer")
+                    onClicked: pv.closePlayer()
+                    PlayerIcon { anchors.centerIn: parent; name: "cross"; size: 11 }
+                }
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 44; height: 44; radius: 22
+                color: "#73090B10"
+                border.color: "#2EFFFFFF"
+                border.width: 1
+                PlayButton {
+                    anchors.centerIn: parent
+                    showShortcuts: false
+                    size: 40
+                    iconSize: 16
+                    barWidth: 3.5
+                    barHeight: 14
+                }
+            }
+        }
+
+        // Тонкая неинтерактивная полоса прогресса в самом низу карточки (видна всегда)
+        Item {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 3
+            Rectangle {
+                anchors.fill: parent
+                visible: !player.partyGuest
+                color: "#40FFFFFF"
+            }
+            Rectangle {
+                height: parent.height
+                width: player.partyGuest
+                       ? parent.width
+                       : (player.length > 0 ? parent.width * Math.max(0, Math.min(1, player.time / player.length)) : 0)
+                color: player.partyGuest ? "#E5484D" : Theme.accent
+            }
         }
     }
 
@@ -979,21 +1165,28 @@ Item {
     }
 
     component PlayButton: GlassBtn {
+        id: pb
+        property bool showShortcuts: true
+        property real iconSize: 20
+        property real barWidth: 4.2
+        property real barHeight: 18
         readonly property bool showPause: player.playing && !player.paused
         // гость: пока ведущий держит паузу, снять её нельзя
         readonly property bool locked: player.playLocked && !showPause
         enabled_: !locked
         opacity: locked ? 0.45 : 1
-        tip: locked ? Ui.tx("party.pauzu_snimaet_sozdatel") : showPause ? Ui.tx("player.pauza_probel") : Ui.tx("player.vosproizvedenie_probel")
+        tip: locked ? Ui.tx("party.pauzu_snimaet_sozdatel")
+             : showPause ? Ui.tx(pb.showShortcuts ? "player.pauza_probel" : "player.pauza")
+             : Ui.tx(pb.showShortcuts ? "player.vosproizvedenie_probel" : "player.vosproizvedenie")
         onClicked: player.togglePause()
         Row {
             anchors.centerIn: parent
-            spacing: 4.5
-            visible: parent.showPause
-            Rectangle { width: 4.2; height: 18; radius: 1.5; color: "white" }
-            Rectangle { width: 4.2; height: 18; radius: 1.5; color: "white" }
+            spacing: pb.barWidth > 3.8 ? 4.5 : 3.5
+            visible: pb.showPause
+            Rectangle { width: pb.barWidth; height: pb.barHeight; radius: 1.5; color: "white" }
+            Rectangle { width: pb.barWidth; height: pb.barHeight; radius: 1.5; color: "white" }
         }
-        PlayerIcon { visible: !parent.showPause; anchors.centerIn: parent; anchors.horizontalCenterOffset: 1.5; name: "play"; size: 20 }
+        PlayerIcon { visible: !pb.showPause; anchors.centerIn: parent; anchors.horizontalCenterOffset: 1.5; name: "play"; size: pb.iconSize }
     }
 
     component SeekIcon: Item {

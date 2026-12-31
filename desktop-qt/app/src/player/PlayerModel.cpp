@@ -425,6 +425,7 @@ void PlayerModel::begin() {
     m_statsTimer.start();
 #endif
     emit openChanged();
+    emit sessionStarted();
     emit entryChanged();
     emit stateChanged();
     emit soundChanged();

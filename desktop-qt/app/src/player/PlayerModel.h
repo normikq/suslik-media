@@ -235,6 +235,8 @@ public:
 signals:
     void queueStateChanged();
     void openChanged();
+    /// Запущен новый сеанс воспроизведения (даже если плеер уже открыт, например в внутриоконном PiP).
+    void sessionStarted();
     void entryChanged();
     void headingChanged();
     void stateChanged();
