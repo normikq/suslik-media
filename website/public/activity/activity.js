@@ -229,6 +229,7 @@
     clientId: '', token: '', site: '', me: null, recapLinkId: null, roomLinkId: null,
     room: null, linkedRoom: false, roomVoice: false, rpcVoice: null, offset: 0,
     items: [], shown: [], catalogGroups: {}, playbackGroups: {}, byId: {}, voiceOverIds: {}, legacyDownloads: [],
+    libraryRev: 0,
     tab: 'now', query: '', sheet: null, pollMode: 'poll',
     // поиск раздач: mode — 'library' или 'trackers'; server — /api/search, pc — RuTracker с ПК комнаты
     find: { mode: 'library', q: '', asked: '', server: null, serverErr: '', providers: [], pc: null, busy: 0, notes: {},
@@ -473,7 +474,75 @@
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
   // ---- медиатека ----
+  var libraryInflight = 0, libraryRefreshQueued = false;
+  function syncOpenSheet() {
+    if (pendingSheet && pendingSheet.it && pendingSheet.it.m && !S.byId[pendingSheet.it.m.id]) {
+      cancelSheetLoad();
+    }
+    if (!S.sheet || !S.sheet.it) return;
+    var oldId = S.sheet.it.m && S.sheet.it.m.id;
+    var fresh = oldId != null ? S.byId[oldId] : null;
+    if (fresh) S.sheet.it = fresh;
+    else S.sheet = null;
+  }
+  function renderAfterLibraryRefresh(hadSheet) {
+    if (!S.room) return;
+    if (hadSheet || S.sheet) {
+      render();
+      return;
+    }
+    if (S.tab === 'downloads') return;
+    if (S.tab === 'library' && S.find.mode === 'library') {
+      var lib = document.getElementById('lib-results');
+      if (lib) { replaceGridResults(lib, libResults); return; }
+      render();
+      return;
+    }
+    if (S.tab === 'mine') {
+      var mine = document.getElementById('mine-results');
+      if (mine) { replaceGridResults(mine, mineResults); return; }
+      render();
+      return;
+    }
+    var focusId = document.activeElement && document.activeElement.id;
+    if (S.tab === 'library' && (focusId === 'q' || focusId === 'aiq')) return;
+    if (S.tab === 'poll' && reel && reel.phase === 'spin') return;
+    render();
+  }
+  function flushQueuedLibraryRefresh() {
+    if (libraryInflight > 0 || !libraryRefreshQueued) return;
+    libraryRefreshQueued = false;
+    if (S.room && S.token) refreshLibraryQueued();
+  }
+  function refreshLibraryQueued() {
+    if (!S.room || !S.token) return Promise.resolve();
+    if (libraryInflight > 0) {
+      libraryRefreshQueued = true;
+      return Promise.resolve();
+    }
+    var hadSheet = Boolean(S.sheet);
+    return loadLibrary().then(function () {
+      renderAfterLibraryRefresh(hadSheet);
+    }, function () {});
+  }
+  function noteLibraryRev(rev, shouldRefresh) {
+    if (typeof rev !== 'number' || !Number.isFinite(rev) || rev <= 0) return;
+    if (!shouldRefresh) {
+      if (S.libraryRev === 0) {
+        S.libraryRev = rev;
+      } else if (rev !== S.libraryRev) {
+        S.libraryRev = rev;
+        refreshLibraryQueued();
+      }
+      return;
+    }
+    if (rev > S.libraryRev) {
+      S.libraryRev = rev;
+      refreshLibraryQueued();
+    }
+  }
   function loadLibrary() {
+    libraryInflight++;
     return api('api/library').then(function (j) {
       var parsed = model.parseLibrary(j);
       var vo = {}, legacyDl = [];
@@ -500,9 +569,17 @@
         it.posterQueries = Array.from(new Set(qualified.concat(it.posterQueries)));
       });
       rebuildLibraryGroups();
+      syncOpenSheet();
       syncSearchNotes();
       classifyLibrary();
       downloads.onLibraryUpdated();
+    }).then(function () {
+      libraryInflight--;
+      flushQueuedLibraryRefresh();
+    }, function (err) {
+      libraryInflight--;
+      flushQueuedLibraryRefresh();
+      throw err;
     });
   }
   function versionsById(groups) {
@@ -1124,12 +1201,15 @@
     if (query) qs.push(query);
     return 'api/activity/rooms/' + encodeURIComponent(id) + (suffix || '') + (qs.length ? '?' + qs.join('&') : '');
   }
+  var streamFallbackTimer = 0, streamRetryTimer = 0;
   function startStream() {
     if (S.stream) S.stream.abort();
+    clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
+    clearTimeout(streamRetryTimer); streamRetryTimer = 0;
     if (!S.room) { S.stream = null; return; } // комнату закрыли, пока ждали переподключения
     var ctrl = new AbortController(), id = S.room.id, gotData = false;
     S.stream = ctrl;
-    var fallback = setTimeout(function () { if (!gotData) startPolling(); }, 7000);
+    streamFallbackTimer = setTimeout(function () { streamFallbackTimer = 0; if (!gotData && S.stream === ctrl && S.room) startPolling(); }, 7000);
     fetch(roomPath(id, '/events'), { headers: { Authorization: 'Bearer ' + S.token }, signal: ctrl.signal })
       .then(function (res) {
         if (res.status === 404) {
@@ -1158,11 +1238,11 @@
       })
       .catch(function () { /* оборвалось: ниже переподключимся */ })
       .then(function () {
-        clearTimeout(fallback);
+        clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
         if (S.stream !== ctrl || ctrl.signal.aborted) return;
         startPolling();
         S.retry = Math.min(S.retry + 1, 6);
-        setTimeout(function () { if (S.stream === ctrl) startStream(); }, 1000 * Math.pow(2, S.retry - 1));
+        streamRetryTimer = setTimeout(function () { streamRetryTimer = 0; if (S.stream === ctrl) startStream(); }, 1000 * Math.pow(2, S.retry - 1));
       });
   }
   function startPolling() {
@@ -1178,7 +1258,11 @@
     var id = S.room.id;
     var fg = Boolean(S.pollTimer) && typeof document !== 'undefined' && !document.hidden;
     refreshing = api(roomPath(id, '', fg ? 'fg=1' : '')).then(function (r) {
-      if (S.room && S.room.id === id) { noteServerTime(r.server_time); setRoom(r.room); }
+      if (S.room && S.room.id === id) {
+        noteServerTime(r.server_time);
+        setRoom(r.room);
+        noteLibraryRev(r.library_rev, true);
+      }
     }, function (e) {
       if (e.status === 404 && S.room && S.room.id === id) roomClosed();
     }).then(function () { refreshing = null; });
@@ -1205,8 +1289,10 @@
     if (S.stream) S.stream.abort();
     S.stream = null; // запланированное переподключение сверяет S.stream со своим потоком и не запустится
     stopPolling();
+    stopRoomTimers();
     downloads.stop();
     S.room = null;
+    S.libraryRev = 0;
     S.roomVoice = false;
     S.soundOpen = false;
     voice.clear();
@@ -1237,7 +1323,14 @@
   var memberRefresh = 0;
   function onEvent(msg) {
     switch (msg.event) {
-      case 'init': noteServerTime(msg.server_time); setRoom(msg.room); break;
+      case 'init':
+        noteServerTime(msg.server_time);
+        setRoom(msg.room);
+        noteLibraryRev(msg.library_rev, false);
+        break;
+      case 'library_changed':
+        noteLibraryRev(msg.rev, true);
+        break;
       case 'state_changed': if (msg.data) { noteServerTime(msg.data.state && msg.data.state.server_time); setRoom(msg.data); } break;
       case 'member_joined':
       case 'member_left':
@@ -3354,7 +3447,18 @@
     if (l) { l.textContent = text; l.className = 'boot-line' + (bad ? ' bad' : ''); }
   }
 
-  var roomTimersStarted = false;
+  var roomTimersStarted = false, tickTimer = 0, libraryPollTimer = 0;
+  function stopRoomTimers() {
+    clearInterval(tickTimer); tickTimer = 0;
+    clearInterval(libraryPollTimer); libraryPollTimer = 0;
+    clearTimeout(streamFallbackTimer); streamFallbackTimer = 0;
+    clearTimeout(streamRetryTimer); streamRetryTimer = 0;
+    clearTimeout(memberRefresh); memberRefresh = 0;
+    clearTimeout(searchTimer); searchTimer = 0;
+    clearTimeout(mineSearchTimer); mineSearchTimer = 0;
+    libraryRefreshQueued = false;
+    roomTimersStarted = false;
+  }
   function activateRoom(r, linked) {
     S.closed = false;
     S.linkedRoom = linked;
@@ -3378,9 +3482,9 @@
       if (!linked && S.room) startStream();
       if (roomTimersStarted) return;
       roomTimersStarted = true;
-      setInterval(tick, 1000);
-      // Медиатека меняется (добавили раздачи).
-      setInterval(function () { if (S.room) loadLibrary().then(render, function () {}); }, 5 * 60 * 1000);
+      tickTimer = setInterval(tick, 1000);
+      // Медиатека меняется (редкий резерв для раздач, добавленных напрямую в AllDebrid).
+      libraryPollTimer = setInterval(function () { if (S.room) refreshLibraryQueued(); }, 5 * 60 * 1000);
     });
   }
 
@@ -3442,6 +3546,8 @@
   // на сервере, а не ждём, пока истечёт. Каждый запуск всё равно входит заново; вернулись из кэша страницы — api()
   // на 401 войдёт сам
   function logout() {
+    stopPolling();
+    stopRoomTimers();
     downloads.stop();
     var stopSpeakers = voice.takeTalking();
     var token = S.token;

@@ -21,6 +21,7 @@ const { validateTz } = require("../services/stats");
 const rooms = require("../services/rooms");
 const pcSearch = require("../services/pc-search");
 const { getVoiceDuck, setVoiceDuck } = require("../services/voice-duck");
+const { getLibraryRevision, onLibraryChanged } = require("../services/library");
 
 const router = express.Router();
 
@@ -258,25 +259,44 @@ router.get("/api/activity/rooms/:id/events", requireLogin, limitInvitedRoomLooku
   res.on("error", () => {});
   const send = sseSender(res);
   // Сначала «у пульта» (остальным — activity_changed), потом свой поток: себе — снимок init, где ты уже есть
+  let closed = false;
   const leave = rooms.addWatcher(room, req.user);
   const removeListener = rooms.addListener(room.id, msg => {
-    if (req.user.role === "denied") return res.end();
+    if (closed) return;
+    if (req.user.role === "denied") {
+      cleanup();
+      return res.end();
+    }
     send(`data: ${msg}\n\n`);
   });
-  send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now() })}\n\n`);
+  const unsubscribeLibrary = onLibraryChanged(rev => {
+    if (closed) return;
+    if (!resolveAuth(req) || req.user.role === "denied") {
+      cleanup();
+      return res.end();
+    }
+    send(`data: ${JSON.stringify({ event: "library_changed", rev })}\n\n`);
+  });
+  send(`data: ${JSON.stringify({ event: "init", room: rooms.getRoomPublicData(room), server_time: Date.now(), library_rev: getLibraryRevision() })}\n\n`);
   const pingTimer = setInterval(() => {
+    if (closed) return;
     if (!resolveAuth(req)) {
-      clearInterval(pingTimer);
+      cleanup();
       return res.end();
     }
     send(": ping\n\n");
   }, 20000);
   pingTimer.unref?.();
-  res.on("close", () => {
+  function cleanup() {
+    if (closed) return;
+    closed = true;
     clearInterval(pingTimer);
+    unsubscribeLibrary();
     removeListener();
     leave();
-  });
+  }
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 });
 
 // Тот же поток событий, но опросом: если прокси Discord держит поток пачкой (тогда страница переходит на опрос)
@@ -289,6 +309,7 @@ router.get("/api/activity/rooms/:id", requireLogin, limitInvitedRoomLookup, acti
     ok: true,
     room: rooms.getRoomPublicData(room),
     server_time: Date.now(),
+    library_rev: getLibraryRevision(),
     ...(req.query.invite === "1" && { channel_id: room.channel_id })
   });
 });

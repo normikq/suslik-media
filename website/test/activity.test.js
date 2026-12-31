@@ -1864,3 +1864,354 @@ test("Activity: вкладка «Мои загрузки» отображает 
   assert.equal(appRenders, beforeLegacyTab + 1, "legacy-очередь отображается за одну перестройку #app");
   assert.equal(appEl.querySelectorAll(".dl-card").length, 1);
 });
+
+test("Activity: автообновление медиатеки через library_rev (склейка, переподключение, polling, фокус поиска, S.sheet)", async t => {
+  const timers = new Set();
+  const intervals = new Set();
+  let appRenders = 0;
+  t.after(() => {
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  });
+
+  function makeEl(tag) {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      children: [],
+      parentNode: null,
+      attributes: new Map(),
+      listeners: new Map(),
+      style: { setProperty() {} },
+      className: "",
+      id: "",
+      dataset: {},
+      textContent: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      isConnected: true,
+      classList: {
+        add(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          el.className = [...set].join(" ");
+        },
+        remove(...cls) {
+          const set = new Set((el.className || "").split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          el.className = [...set].join(" ");
+        },
+        contains(c) { return (el.className || "").split(/\s+/).includes(c); }
+      },
+      setAttribute(k, v) {
+        el.attributes.set(k, String(v));
+        if (k === "id") el.id = String(v);
+        if (k === "class") el.className = String(v);
+        if (k === "value") el.value = String(v);
+        if (k.startsWith("data-")) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      },
+      getAttribute(k) { return el.attributes.has(k) ? el.attributes.get(k) : null; },
+      removeAttribute(k) { el.attributes.delete(k); },
+      addEventListener(ev, fn) {
+        if (!el.listeners.has(ev)) el.listeners.set(ev, []);
+        el.listeners.get(ev).push(fn);
+      },
+      appendChild(child) {
+        if (!child) return child;
+        if (typeof child === "object") {
+          if (child.parentNode) child.remove();
+          child.parentNode = el;
+        }
+        el.children.push(child);
+        return child;
+      },
+      replaceWith(node) {
+        if (!el.parentNode) return;
+        const p = el.parentNode, i = p.children.indexOf(el);
+        el.parentNode = null;
+        if (node.parentNode) node.remove();
+        node.parentNode = p;
+        p.children[i] = node;
+      },
+      replaceChildren(...nodes) {
+        if (el.id === "app") appRenders++;
+        for (const c of el.children) if (typeof c === "object") c.parentNode = null;
+        el.children = [];
+        for (const n of nodes) if (n) el.appendChild(n);
+      },
+      remove() {
+        if (!el.parentNode) return;
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      },
+      focus() { doc.activeElement = el; },
+      setSelectionRange() {},
+      matches() { return false; },
+      click() {
+        if (el.disabled) return;
+        for (const fn of el.listeners.get("click") || []) fn({ target: el, currentTarget: el, preventDefault() {} });
+      },
+      cloneNode() {
+        const c = makeEl(el.tagName);
+        c.className = el.className;
+        return c;
+      },
+      _walk(pred, out = []) {
+        for (const ch of el.children) {
+          if (!ch || typeof ch !== "object") continue;
+          if (pred(ch)) out.push(ch);
+          ch._walk(pred, out);
+        }
+        return out;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        if (sel.startsWith(".")) return el._walk(c => c.classList.contains(sel.slice(1)));
+        if (sel.startsWith("[data-section=")) {
+          const val = sel.slice(14, -1).replace(/^"|"$/g, "");
+          return el._walk(c => c.getAttribute("data-section") === val);
+        }
+        return el._walk(c => c.tagName.toLowerCase() === sel.toLowerCase());
+      },
+      fullText() {
+        let out = el.textContent || "";
+        for (const ch of el.children) {
+          if (typeof ch === "string") out += ch;
+          else if (ch && typeof ch.fullText === "function") out += " " + ch.fullText();
+        }
+        return out.trim();
+      }
+    };
+    return el;
+  }
+
+  const appEl = makeEl("div");
+  appEl.id = "app";
+  const toastEl = makeEl("div");
+  toastEl.id = "toast";
+  const bodyEl = makeEl("body");
+  bodyEl.appendChild(appEl);
+  bodyEl.appendChild(toastEl);
+
+  const doc = {
+    body: bodyEl,
+    hidden: false,
+    activeElement: null,
+    createElement: tag => makeEl(tag),
+    createTextNode: text => String(text),
+    createDocumentFragment: () => makeEl("#frag"),
+    getElementById: id => bodyEl._walk(c => c.id === id)[0] || null,
+    querySelector: sel => bodyEl.querySelector(sel),
+    querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+    addEventListener() {}
+  };
+
+  let magnets = [
+    { id: 1, name: "Alpha.2020.1080p.mkv", statusCode: 4, files: [{ path: "Alpha.2020.mkv", size: 2_000_000_000 }] }
+  ];
+  let roomData = {
+    id: "777888",
+    host_id: "u_1",
+    host_name: "Host",
+    host_duration_ms: 3600000,
+    file: null,
+    state: { playing: false, pos: 0, waiting: false, anchor_server_ms: Date.now() },
+    members: [],
+    watchers: [{ id: "u_1", name: "Host", avatar: null }],
+    candidates: [],
+    poll: null,
+    spin: null
+  };
+  let libraryCalls = 0;
+  let activeLibrary = 0;
+  let maxConcurrentLibrary = 0;
+  let holdLibrary = null;
+  let serverRev = 5;
+  let pushSse = null;
+
+  const fakeFetch = async url => {
+    const u = String(url);
+    if (u.startsWith("activity/ru.json")) return { ok: true, status: 200, json: async () => ({}) };
+    if (u.startsWith("api/activity/config")) return { ok: true, status: 200, json: async () => ({ client_id: "123", enabled: true }) };
+    if (u.startsWith("api/auth/discord/activity")) return { ok: true, status: 200, json: async () => ({ token: "tok", user: { id: "u_1", name: "Host" } }) };
+    if (u.startsWith("api/activity/room") && !u.includes("/events")) {
+      return { ok: true, status: 200, json: async () => ({ room: roomData, server_time: Date.now(), library_rev: serverRev, me: { id: "u_1", name: "Host" } }) };
+    }
+    if (u.includes("/events")) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              read() {
+                return new Promise(resolve => {
+                  pushSse = obj => resolve({ done: false, value: new TextEncoder().encode(`data:${JSON.stringify(obj)}\n\n`) });
+                });
+              }
+            };
+          }
+        }
+      };
+    }
+    if (u.startsWith("api/activity/voice-duck")) return { ok: true, status: 200, json: async () => ({ voice_duck: null }) };
+    if (u === "api/library") {
+      libraryCalls++;
+      activeLibrary++;
+      maxConcurrentLibrary = Math.max(maxConcurrentLibrary, activeLibrary);
+      if (holdLibrary) await holdLibrary();
+      activeLibrary--;
+      return { ok: true, status: 200, json: async () => ({ magnets }) };
+    }
+    if (u.startsWith("api/downloads")) return { ok: true, status: 200, json: async () => ({ downloads: [] }) };
+    if (u.startsWith("api/poster?")) return { ok: true, status: 200, json: async () => ({ poster: null }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Array, Object, Map, Set, RegExp, Error, Promise, Intl, TextDecoder, AbortController, encodeURIComponent,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: fakeFetch,
+    document: doc,
+    requestAnimationFrame: fn => { const id = setTimeout(fn, 0); timers.add(id); return id; },
+    setTimeout: (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, Math.max(ms || 1000, 60000));
+      intervals.add(id);
+      return id;
+    },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    scrollTo() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  sandbox.SM = { model, searchcore };
+  sandbox.SMDiscord = {
+    inDiscord: true,
+    info: { channelId: "111", customId: "" },
+    start: async () => {},
+    authorize: async () => ({ code: "c" }),
+    authenticate: async () => {},
+    setActivity: async () => {},
+    subscribe: async () => {},
+    onClose() {}
+  };
+  sandbox.SMRecap = {
+    create: () => ({
+      refreshLabels() {},
+      addEntry: el => el,
+      settingsButton: () => makeEl("button"),
+      setSession() {}
+    }),
+    headers: () => ({})
+  };
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "activity", "activity.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "activity.js" });
+
+  for (let i = 0; i < 30 && !pushSse; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(pushSse, "SSE поток должен открыться");
+  assert.equal(libraryCalls, 1, "первая загрузка медиатеки при запуске");
+
+  // 1. Первый init запоминает library_rev без лишнего GET /api/library
+  pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 5 });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(libraryCalls, 1, "первый init не должен вызывать повторный GET /api/library");
+
+  // 2. Повторный init с той же library_rev не вызывает лишний GET /api/library
+  pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 5 });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(libraryCalls, 1, "повторный init с той же ревизией не дёргает /api/library");
+
+  // 3. Переподключение (init) с новой library_rev догоняет пропущенные изменения
+  magnets = [
+    ...magnets,
+    { id: 2, name: "Beta.2021.1080p.mkv", statusCode: 4, files: [{ path: "Beta.2021.mkv", size: 2_000_000_000 }] }
+  ];
+  pushSse({ event: "init", room: roomData, server_time: Date.now(), library_rev: 7 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(libraryCalls, 2, "init с новой ревизией должен обновить медиатеку");
+
+  // 4. Серия быстрых library_changed склеивается: без параллельных запросов, ровно 1 повтор после завершения текущего
+  let releaseFirst;
+  holdLibrary = () => new Promise(resolve => { releaseFirst = () => { holdLibrary = null; resolve(); }; });
+  pushSse({ event: "library_changed", rev: 8 });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(libraryCalls, 3);
+  pushSse({ event: "library_changed", rev: 9 });
+  pushSse({ event: "library_changed", rev: 10 });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(libraryCalls, 3, "параллельные GET /api/library не должны запускаться");
+  assert.equal(maxConcurrentLibrary, 1);
+  magnets = [
+    ...magnets,
+    { id: 3, name: "Gamma.2022.1080p.mkv", statusCode: 4, files: [{ path: "Gamma.2022.mkv", size: 2_000_000_000 }] }
+  ];
+  releaseFirst();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(libraryCalls, 4, "после завершения текущего должен выполниться ровно один повторный запрос");
+  assert.equal(maxConcurrentLibrary, 1);
+
+  // 5. На вкладке Поиск обновление не сбрасывает DOM-элемент #q и фокус
+  appEl.querySelector('[data-section="library"]').click();
+  const qInput = doc.getElementById("q");
+  assert.ok(qInput);
+  qInput.focus();
+  assert.equal(appEl.querySelectorAll(".tile").length, 3);
+  magnets = [
+    ...magnets,
+    { id: 4, name: "Delta.2023.1080p.mkv", statusCode: 4, files: [{ path: "Delta.2023.mkv", size: 2_000_000_000 }] }
+  ];
+  pushSse({ event: "library_changed", rev: 11 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(doc.getElementById("q"), qInput, "инпут поиска не должен пересоздаваться");
+  assert.equal(doc.activeElement, qInput, "фокус на поиске должен сохраняться");
+  assert.equal(appEl.querySelectorAll(".tile").length, 4, "сетка обновилась новым фильмом");
+
+  // 6. На вкладке «Мои загрузки» refreshLibraryQueued не вызывает лишний render()
+  appEl.querySelector('[data-section="downloads"]').click();
+  await new Promise(r => setTimeout(r, 20)); // дать завершиться первичному api/downloads
+  const rendersBeforeDlRefresh = appRenders;
+  pushSse({ event: "library_changed", rev: 12 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(libraryCalls, 6);
+  assert.equal(appRenders, rendersBeforeDlRefresh, "на вкладке Загрузки лишний render() не вызывается");
+
+  // 7. Открытая карточка фильма (S.sheet) обновляется при изменении и закрывается при удалении / очистке библиотеки
+  appEl.querySelector('[data-section="library"]').click();
+  const firstTileOpen = appEl.querySelector(".tile-open");
+  assert.ok(firstTileOpen);
+  firstTileOpen.click();
+  await new Promise(r => setTimeout(r, 25));
+  assert.ok(appEl.querySelector(".sheet"), "карточка фильма должна открыться");
+  magnets = [
+    { ...magnets[0], aiTitle: { status: "accepted", base: "Alpha Updated", year: 2020 } },
+    ...magnets.slice(1)
+  ];
+  pushSse({ event: "library_changed", rev: 13 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.ok(appEl.querySelector(".sheet"), "обновлённая раздача оставляет S.sheet открытой");
+  assert.match(appEl.querySelector(".sheet").fullText(), /Alpha Updated/, "S.sheet подхватывает обновлённый объект из S.byId");
+
+  magnets = [];
+  pushSse({ event: "library_changed", rev: 14 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(appEl.querySelector(".sheet"), null, "удалённая раздача должна закрыть S.sheet");
+  assert.equal(appEl.querySelectorAll(".tile").length, 0, "пустой список отображается без ошибок");
+
+  // 8. Polling fallback: рост library_rev в GET /api/activity/rooms/:id запускает обновление медиатеки
+  serverRev = 20;
+  magnets = [
+    { id: 10, name: "Restored.2024.1080p.mkv", statusCode: 4, files: [{ path: "Restored.2024.mkv", size: 2_000_000_000 }] }
+  ];
+  const callsBeforePoll = libraryCalls;
+  pushSse({ event: "member_joined", data: {} });
+  await new Promise(r => setTimeout(r, 360));
+  assert.equal(libraryCalls, callsBeforePoll + 1, "новая library_rev из GET /api/activity/rooms/:id должна обновить медиатеку");
+  assert.equal(appEl.querySelectorAll(".tile").length, 1, "восстановленный фильм появился в каталоге");
+});
