@@ -516,11 +516,18 @@ private slots:
         snapshot.close();
 
         FakeServer server;
+        server.respond = [libraryJson](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+        };
         ApiClient api(server.base());
         CloudSync sync(api);
         {
             Library library(api, sync);
-            library.start();
+            library.refresh();
+            QTRY_VERIFY(library.item(1));
             QVERIFY(!library.item(999999));
             QVERIFY(library.versionsOf(999999).isEmpty());
             QCOMPARE(library.versionsOf(9).size(), 1);
@@ -620,11 +627,18 @@ private slots:
         snapshot.close();
 
         FakeServer server;
+        server.respond = [libraryJson](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+        };
         ApiClient api(server.base());
         CloudSync sync(api);
         {
             Library library(api, sync);
-            library.start();
+            library.refresh();
+            QTRY_VERIFY(library.item(101));
 
             QSet<qint64> groupIds;
             for (const auto &v : library.versionsOf(101)) groupIds.insert(v.m.id);
@@ -701,11 +715,18 @@ private slots:
         snapshot.close();
 
         FakeServer server;
+        server.respond = [libraryJson](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+        };
         ApiClient api(server.base());
         CloudSync sync(api);
         {
             Library library(api, sync);
-            library.start();
+            library.refresh();
+            QTRY_VERIFY(library.item(101));
 
             QSet<qint64> groupIds;
             for (const auto &v : library.versionsOf(101)) groupIds.insert(v.m.id);

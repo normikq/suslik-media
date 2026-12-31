@@ -1479,6 +1479,7 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
             }
             if (const auto s = bareNameSeason(g[i].m, g[i].playable, ownKeys, refKeys)) {
                 g[i].playable = withSingleSeason(g[i].playable, *s);
+                fillCachedKeys(g[i]);
                 inferred.insert(g[i].m.id, g[i].playable);
             }
         }
@@ -1486,7 +1487,10 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
     if (!inferred.isEmpty()) {
         for (LibraryItem &s : shown) {
             const auto hit = inferred.constFind(s.m.id);
-            if (hit != inferred.cend()) s.playable = *hit;
+            if (hit != inferred.cend()) {
+                s.playable = *hit;
+                fillCachedKeys(s);
+            }
         }
     }
     QHash<qint64, QList<LibraryItem>> versions;
