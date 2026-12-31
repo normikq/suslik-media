@@ -67,10 +67,26 @@ const RE SXXEYY = rx(QStringLiteral(R"(S(\d{1,2})[ ._-]?E(\d{1,3}))"), true);
 const RE NXNN = rx(QStringLiteral(R"((?:^|[^\d])(\d{1,2})x(\d{2,3})(?!\d))"), true);
 const RE EP_WORD = rx(QStringLiteral(R"((?:^|[^a-z0-9а-я])(?:e|ep|episode|серия)[ ._-]?(\d{1,3})(?!\d))"), true);
 const RE LEAD_NUM = rx(QStringLiteral(R"(^\s*(\d{1,3})(?=[ ._-]))"));
+const RE UNICODE_SPACES = rx(QStringLiteral(R"([\x{00a0}\x{1680}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}])"));
+const RE NAME_SEASON_EP_RANGE = rx(QStringLiteral(
+    R"((\d{1,2}[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон))\s*:\s*\d{1,3}\s*[-–]\s*\d{1,3}(?:\s*(?:сери\p{L}*|эпиз\p{L}*|ep(?:isodes?)?))?(?:\s+из\s+(?:\d{1,3}|xx|\?+))?)"), true);
 const RE NAME_SEASON_RANGE = rx(QStringLiteral(
     R"((?:season|сезон)[a-zа-яё]*[ ._:]*\d{1,2}[ ._]*[-–][ ._]*\d|\d[ ._]*[-–][ ._]*\d{1,2}[ ._]*(?:-?[a-zа-яё]{1,2}[ ._]*)?(?:season|сезон)|(?:^|[^a-zа-яё0-9])s\d{1,2}[ ._]*[-–][ ._]*s?\d)"), true);
 const RE NAME_SEASON = rx(QStringLiteral(
     R"((?:^|[^a-zа-яё0-9])s(\d{1,2})(?=e\d|[^a-zа-яё0-9]|$)|(?:season|сезон)[ ._:]*(\d{1,2})(?!\d)|(?:^|\D)(\d{1,2})[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон)(?![a-zа-яё0-9]))"), true);
+const RE BARE_BRACKETS = rx(QStringLiteral(R"(\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\})"));
+const RE BARE_NOT_SEASON_PASS1 = rx(QStringLiteral(
+    R"((?:2160|1080|720|480|576)[pi]|[xh][ ._-]?26[45]|(?<!\d)\d+(?:[.,]\d+)?[ -]?(?:fps|kbps|mbps|bit|gb|mb)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:[248]k|uhd|3d|av1|hevc|avc|xvid|hdr10?\+?|sdr|dv|dovi|remux|bdrip|bdremux|brrip|web[ ._-]?dl|web[ ._-]?rip|blu[ ._-]?ray|hdtv|dvdrip|aac|ac3|eac3|dts(?:-?hd)?|truehd|atmos|flac|mp3|opus)(?![\p{L}\p{N}])|(?<!\d)(?:19|20)\d{2}(?!\d))"), true);
+const RE BARE_NOT_SEASON_AUDIO = rx(QStringLiteral(R"((?:^|[^0-9])[1-9]\.[01](?!\d))"));
+const RE BARE_BRACKET_RELEASE_WORDS = rx(QStringLiteral(
+    R"((?<![\p{L}\p{N}])(?:rus|eng|jap|jpn|ukr|ger|fra|spa|ita|kor|chi|sub|subs|multi(?:-\d+)?|dub|mvo|dvo|lvo|avo|raw|raws|proper|repack|limited|internal|hybrid|upscale|ai|web|dl|rip|bd|tv|hdr|dolby|vision|amzn|nf|dsnp|hmax|yts|rarbg|p\d+|v\d+|г\.?)(?![\p{L}\p{N}]))"), true);
+const RE BARE_BRACKET_LEFTOVER = rx(QStringLiteral(R"([\p{L}\p{N}])"));
+const RE BARE_DIGIT_DOT_DIGIT = rx(QStringLiteral(R"((\d)\.(\d))"));
+const RE BARE_DOT_SENTINEL = rx(QStringLiteral(R"(\x{0001})"));
+const RE BARE_TRAILING_NUM = rx(QStringLiteral(R"(^(.+?)[\s_-]+(\d{1,2})$)"));
+const RE BARE_PART_TAIL = rx(QStringLiteral(
+    R"((?<![\p{L}\p{N}])(?:part|pt|часть|ч|cour|vol(?:ume)?|том|chapter|глава)\.?$)"), true);
+const RE BARE_EDGE_PUNCT = rx(QStringLiteral(R"(^[\s:;,|/–—-]+|[\s:;,|/–—-]+$)"));
 const RE DOTS = rx(QStringLiteral("[._]+"));
 const RE BRACKETS = rx(QStringLiteral(R"([\[\](){}])"));
 const RE SPACES = rx(QStringLiteral(R"(\s+)"));
@@ -608,10 +624,15 @@ QList<Magnet> parseLibrary(const QJsonObject &json) {
     return out;
 }
 
+static QString normalizeSpaces(const QString &s) {
+    return replaced(s, UNICODE_SPACES, QStringLiteral(" "));
+}
+
 std::optional<int> nameSeason(const QString &name) {
-    if (contains(NAME_SEASON_RANGE, name)) return std::nullopt;
+    const QString normalized = replaced(normalizeSpaces(name), NAME_SEASON_EP_RANGE, QStringLiteral(R"(\1)"));
+    if (contains(NAME_SEASON_RANGE, normalized)) return std::nullopt;
     QSet<int> nums;
-    auto it = NAME_SEASON.globalMatch(name);
+    auto it = NAME_SEASON.globalMatch(normalized);
     while (it.hasNext()) {
         const auto m = it.next();
         for (int g = 1; g <= m.lastCapturedIndex(); ++g)
@@ -620,6 +641,89 @@ std::optional<int> nameSeason(const QString &name) {
     if (nums.size() != 1) return std::nullopt;
     const int n = *nums.begin();
     return n > 0 ? std::optional<int>(n) : std::nullopt;
+}
+
+static bool hasExplicitFileSeason(const QString &path) {
+    const QString p = normalizeSpaces(QString(path).replace(QLatin1Char('\\'), QLatin1Char('/')));
+    const QString name = substringAfterLast(p, QLatin1Char('/'));
+    if (seasonOf(p)) return true;
+    if (contains(SXXEYY, name) || contains(SXXEYY, p)) return true;
+    if (contains(NXNN, name)) return true;
+    if (contains(ANY_SEASON, p) || contains(DIR_S, p)) return true;
+    return false;
+}
+
+static Playable withSingleSeason(const Playable &p, int season) {
+    if (!p.isSeries() || p.seasons.size() != 1 || p.seasons.first().season == season) return p;
+    QList<Episode> items = p.seasons.first().items;
+    for (Episode &e : items) e.season = season;
+    return Playable::series({Season{season, items}});
+}
+
+static QString tmdbTvIdOf(const QString &tid) {
+    return tid.startsWith(QLatin1String("tmdb:tv:")) && tid.size() > 8 ? tid : QString();
+}
+
+static bool hasDisallowedBracketText(const QString &normalizedName) {
+    auto it = BARE_BRACKETS.globalMatch(normalizedName);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        if (isBlank(normalizedName.left(m.capturedStart()))) continue; // ведущий тег релиз-группы
+        QString inner = ifBlank(m.captured(1), ifBlank(m.captured(2), m.captured(3)));
+        inner = replaced(inner, BARE_NOT_SEASON_PASS1, QStringLiteral(" "));
+        inner = replaced(inner, BARE_NOT_SEASON_AUDIO, QStringLiteral(" "));
+        inner = replaced(inner, BARE_BRACKET_RELEASE_WORDS, QStringLiteral(" "));
+        if (contains(BARE_BRACKET_LEFTOVER, inner)) return true;
+    }
+    return false;
+}
+
+struct BareRefInfo {
+    bool eligible = false;
+    QString tmdbTvId;
+    QString peerKey;
+    QString metaTitleKey;
+    QString metaOrigKey;
+};
+
+static std::optional<int> bareNameSeason(const Magnet &m, const Playable &p,
+                                         const QStringList &ownAuthKeys,
+                                         const QStringList &refKeys) {
+    if (refKeys.isEmpty()) return std::nullopt;
+    if (!p.isSeries() || p.seasons.size() != 1 || p.seasons.first().season != 1 || isCollection(p, &m)) return std::nullopt;
+    if (const AiTitle *ai = m.acceptedAi(); ai && ai->season) return std::nullopt;
+    const QString normName = normalizeSpaces(m.name);
+    const QString normalizedSeasonCheck = replaced(normName, NAME_SEASON_EP_RANGE, QStringLiteral(R"(\1)"));
+    if (nameSeason(normName) || contains(NAME_SEASON_RANGE, normalizedSeasonCheck)) return std::nullopt;
+    for (const Episode &e : p.seasons.first().items)
+        if (hasExplicitFileSeason(e.file.path)) return std::nullopt;
+    if (hasDisallowedBracketText(normName)) return std::nullopt;
+
+    QString s = replaced(normName, BARE_BRACKETS, QStringLiteral(" "));
+    // Удаляем техтеги (12.5Mbps, H.265, 7.1, годы) до замены точек на пробелы.
+    s = replaced(s, BARE_NOT_SEASON_PASS1, QStringLiteral(" "));
+    s = replaced(s, BARE_NOT_SEASON_AUDIO, QStringLiteral(" "));
+    s = replaced(s, BARE_DIGIT_DOT_DIGIT, QStringLiteral("\\1\x01\\2"));
+    s = replaced(s, DOTS, QStringLiteral(" "));
+    s = replaced(s, BARE_DOT_SENTINEL, QStringLiteral("."));
+    s = replaced(s, TAGS, QString());
+    s = replaced(s, SPACES, QStringLiteral(" ")).trimmed();
+    s = replaced(s, BARE_EDGE_PUNCT, QString()).trimmed();
+    const auto tm = BARE_TRAILING_NUM.match(s);
+    if (!tm.hasMatch()) return std::nullopt;
+    const QString prefix = replaced(tm.captured(1), BARE_EDGE_PUNCT, QString()).trimmed();
+    if (isBlank(prefix) || contains(BARE_PART_TAIL, prefix)) return std::nullopt;
+    const int n = tm.captured(2).toInt();
+    if (n < 2 || n > 30) return std::nullopt;
+    const QString prefixKey = titleKey(prefix);
+    if (isBlank(prefixKey)) return std::nullopt;
+    // Авторитетное совпадение с базой (например, original = "Cyberpunk: Edgerunners") разрешает сезон,
+    // а совпадение только с полным названием с цифрой ("Show 2", "Babylon 5") запрещает перенумерацию.
+    if (!ownAuthKeys.isEmpty()) {
+        const QString fullKey = titleKey(prefix + QLatin1Char(' ') + QString::number(n));
+        if (!ownAuthKeys.contains(prefixKey) && ownAuthKeys.contains(fullKey)) return std::nullopt;
+    }
+    return refKeys.contains(prefixKey) ? std::optional<int>(n) : std::nullopt;
 }
 
 std::optional<std::pair<int, int>> episodePair(const QString &path, int defaultSeason) {
@@ -660,7 +764,17 @@ std::optional<MFile> mainVideo(const Magnet &m) {
     return *best;
 }
 
-Playable buildPlayable(const Magnet &m) { return applyAiTitle(playableByFiles(m), m); }
+Playable buildPlayable(const Magnet &m) {
+    Playable p = applyAiTitle(playableByFiles(m), m);
+    if (m.meta.authoritative()) {
+        QStringList ownKeys;
+        if (!m.meta.title.isEmpty()) ownKeys << titleKey(m.meta.title);
+        if (!m.meta.original.isEmpty()) ownKeys << titleKey(m.meta.original);
+        ownKeys.removeAll(QString());
+        if (const auto s = bareNameSeason(m, p, ownKeys, ownKeys)) p = withSingleSeason(p, *s);
+    }
+    return p;
+}
 
 bool isCollection(const Playable &p, const Magnet *m) {
     if (m && m->meta.authoritative() && !m->meta.kind.isEmpty()) return m->meta.kind == QLatin1String("collection");
@@ -1327,6 +1441,52 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
             groups[group] << it;
             for (const QString &k : keys)
                 if (!byKey.contains(k)) byKey.insert(k, group);
+        }
+    }
+    QHash<qint64, Playable> inferred;
+    for (auto &g : groups) {
+        if (g.size() <= 1) continue;
+        QList<BareRefInfo> info;
+        info.reserve(g.size());
+        for (const LibraryItem &item : std::as_const(g)) {
+            BareRefInfo r;
+            r.eligible = item.playable.isSeries() && !isCollection(item.playable, &item.m);
+            if (r.eligible) {
+                r.tmdbTvId = tmdbTvIdOf(item.m.tid);
+                const QString cleaned = cleanTitle(item.m.name);
+                if (!isBlank(cleaned)) r.peerKey = titleKey(cleaned);
+                if (item.m.meta.authoritative()) {
+                    if (!item.m.meta.title.isEmpty()) r.metaTitleKey = titleKey(item.m.meta.title);
+                    if (!item.m.meta.original.isEmpty()) r.metaOrigKey = titleKey(item.m.meta.original);
+                }
+            }
+            info << r;
+        }
+        for (qsizetype i = 0; i < g.size(); ++i) {
+            if (!info[i].eligible) continue;
+            QStringList ownKeys;
+            if (!info[i].metaTitleKey.isEmpty()) ownKeys << info[i].metaTitleKey;
+            if (!info[i].metaOrigKey.isEmpty()) ownKeys << info[i].metaOrigKey;
+            QStringList refKeys = ownKeys;
+            const QString &myTvId = info[i].tmdbTvId;
+            for (qsizetype j = 0; j < g.size(); ++j) {
+                if (i == j || !info[j].eligible) continue;
+                const QString &peerTvId = info[j].tmdbTvId;
+                if (!myTvId.isEmpty() && !peerTvId.isEmpty() && myTvId != peerTvId) continue;
+                if (!info[j].peerKey.isEmpty()) refKeys << info[j].peerKey;
+                if (!info[j].metaTitleKey.isEmpty()) refKeys << info[j].metaTitleKey;
+                if (!info[j].metaOrigKey.isEmpty()) refKeys << info[j].metaOrigKey;
+            }
+            if (const auto s = bareNameSeason(g[i].m, g[i].playable, ownKeys, refKeys)) {
+                g[i].playable = withSingleSeason(g[i].playable, *s);
+                inferred.insert(g[i].m.id, g[i].playable);
+            }
+        }
+    }
+    if (!inferred.isEmpty()) {
+        for (LibraryItem &s : shown) {
+            const auto hit = inferred.constFind(s.m.id);
+            if (hit != inferred.cend()) s.playable = *hit;
         }
     }
     QHash<qint64, QList<LibraryItem>> versions;

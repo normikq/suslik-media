@@ -2476,3 +2476,136 @@ test("Activity reload rejects poster entries from older matcher versions", () =>
   assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, 5000), true);
   assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, entry.at + 30 * 864e5), false);
 });
+
+test("Activity model: определение сезонов (Edgerunners, дробные техтеги, Unicode пробелы, tmdb:tv ID)", () => {
+  const MB = 1024 * 1024;
+  const bare = (p, mb, n = 10) => Array.from({ length: n }, (_, i) => ({
+    index: i, name: `${p} - ${String(i + 1).padStart(2, "0")}.mkv`,
+    path: `${p}/${p} - ${String(i + 1).padStart(2, "0")}.mkv`, isFolder: false, size: mb * MB
+  }));
+  const single = (id, name, mb, files, extra = {}) => model.prepareItems([
+    model.magnet({ id, name, status: "Ready", statusCode: 4, size: mb * MB, files, ...extra })
+  ])[0];
+  const seasonInGroup = (group, targetId) => {
+    const g = model.groupVersions(group, () => "/p");
+    assert.ok(g.shown.length > 0);
+    const rootId = g.shown[0].m.id;
+    const versions = g.versions[rootId];
+    assert.ok(Array.isArray(versions));
+    const found = versions.find(v => v.m.id === targetId);
+    assert.ok(found, `версия ${targetId} должна быть найдена в группе`);
+    return found.playable.seasons.map(s => s.season);
+  };
+
+  // parseLibrary должен сохранять tid
+  const parsed = model.parseLibrary({ magnets: [{ id: 1, name: "Show", statusCode: 4, tid: "tmdb:tv:11", files: [] }] });
+  assert.equal(parsed[0].tid, "tmdb:tv:11");
+
+  // 7 релизов Cyberpunk: Edgerunners без AI и с общим постером
+  const s1f = Array.from({ length: 10 }, (_, i) => ({ index: i, name: `E${i + 1}.mkv`, path: `Season 1/E${i + 1}.mkv`, isFolder: false, size: 1050 * MB }));
+  const cp = [
+    single(1, "Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]", 26200, bare("Cyberpunk Edgerunners 2", 2620)),
+    single(2, "Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]", 24800, bare("Cyberpunk Edgerunners 2", 2480)),
+    single(3, "Cyberpunk Edgerunners 2 [WEB-DL 1080p]", 12300, bare("Cyberpunk Edgerunners 2", 1230)),
+    single(4, "Cyberpunk Edgerunners 4K HEVC AI", 23000, bare("Cyberpunk Edgerunners", 2300)),
+    single(5, "Cyberpunk - Edgerunners [2022] [WEB-DL] [Dolby Vision] [1080p] [RUS + JAP] [Multi-14]", 26000, bare("Cyberpunk - Edgerunners", 2600)),
+    single(6, "[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad", 10500, s1f),
+    single(7, "Cyberpunk.Edgerunners", 8200, bare("Cyberpunk.Edgerunners", 820))
+  ];
+  const gcp = model.groupVersions(cp, () => "/cp.jpg");
+  assert.equal(gcp.shown.length, 1);
+  assert.deepEqual(gcp.shown[0].playable.seasons.map(s => s.season), [2]);
+  assert.equal(gcp.shown[0].playable.seasons[0].items[0].episode, 1);
+  assert.equal(gcp.shown[0].playable.seasons[0].items[9].episode, 10);
+  const cpv = gcp.versions[gcp.shown[0].m.id];
+  assert.equal(cpv.length, 7);
+  assert.equal(cpv.filter(v => v.playable.seasons[0].season === 1).length, 4);
+  assert.equal(cpv.filter(v => v.playable.seasons[0].season === 2).length, 3);
+
+  // nameSeason таблица
+  assert.equal(model.nameSeason("Show (2\u00a0сезон) [2024]"), 2);
+  assert.equal(model.nameSeason("Show (4 сезон: 1-10 серии из 10)"), 4);
+  assert.equal(model.nameSeason("Show (2 сезон: 5 серия)"), 2);
+  assert.equal(model.nameSeason("Show (1-й сезон: 1-10)"), 1);
+  assert.equal(model.nameSeason("Show (2 сезон\u00a0: 1-10)"), 2);
+  assert.equal(model.nameSeason("Show (1-2 сезоны: 1-10)"), null);
+  assert.equal(model.nameSeason("Show (Сезон: 1-2)"), null);
+  assert.equal(model.nameSeason("Show (Сезон\u00a0: 1-2)"), null);
+  assert.equal(model.nameSeason("Show / Сезон: 2-3 / Серии: 1-52"), null);
+
+  // Дробные техтеги, пробелы, подзаголовки и защита самостоятельных сериалов
+  const ep = bare("ep", 800, 5);
+  const baseShow = single(10, "Show [1080p]", 4000, ep);
+  const edgBase = single(11, "Cyberpunk.Edgerunners", 4000, ep);
+  assert.deepEqual(single(12, "Show 12.5Mbps", 4000, ep, { meta: { title: "Show", source: "tmdb" } }).playable.seasons.map(s => s.season), [1]);
+  const cases = [
+    ["Show 12,5Mbps", 1], ["Show 2 5.1", 2], ["Show 2 7.1", 2], ["Show 2 AV1 10Mbps", 2],
+    ["Show 2 12.5Mbps", 2], ["Show.2.H.265.7.1.1080p", 2], ["Cyberpunk.Edgerunners.2.1080p", 2],
+    ["Show 2 4K", 2], ["Show 2 HEVC", 2], ["Show 2 HDR10+", 2], ["Show 2 DV", 2],
+    ["Show 2 REMUX", 2], ["Show 2 10bit", 2], ["Show 2 8-bit", 2], ["Show 2 x264", 2],
+    ["Show 2 2024", 2], ["Show 2 (2024)", 2], ["Show 2 [1080p WEB-DL]", 2],
+    ["Show\u00a02", 2], ["Show\u20032", 2],
+    ["Show 2 - Something", 1], ["Show 2: Subtitle", 1], ["Show 2 (Subtitle)", 1],
+    ["Show Part 2", 1], ["Show Cour 2", 1], ["Show Vol. 2", 1], ["Show Часть 2", 1]
+  ];
+  cases.forEach(([name, exp], i) => {
+    const ref = name.startsWith("Cyberpunk.Edgerunners") ? edgBase : baseShow;
+    assert.deepEqual(seasonInGroup([ref, single(100 + i, name, 4000, ep)], 100 + i), [exp], name);
+  });
+  assert.deepEqual(seasonInGroup([single(150, "Final Season", 4000, ep), single(151, "Final Season Part 2", 4000, ep)], 151), [1]);
+  assert.deepEqual(seasonInGroup([single(160, "Babylon 5", 4000, ep), single(161, "Babylon 5.2", 4000, ep)], 161), [1]);
+  assert.deepEqual(seasonInGroup([
+    single(201, "Show (2019)", 4000, ep, { tid: "tmdb:tv:11", meta: { title: "Show", original: "Show", source: "tmdb" } }),
+    single(202, "Show 2 (2024)", 4000, ep, { tid: "tmdb:tv:22", meta: { title: "Show 2", original: "Show 2", source: "tmdb" } })
+  ], 202), [1]);
+  assert.deepEqual(seasonInGroup([
+    baseShow, single(203, "Show 2 (2024)", 4000, ep, { meta: { title: "Show 2", original: "Show 2", source: "tmdb" } })
+  ], 203), [1]);
+  assert.deepEqual(seasonInGroup([
+    edgBase, single(204, "Cyberpunk Edgerunners 2 [2160p]", 4000, ep, { meta: { title: "Киберпанк: Бегущие по краю 2", original: "Cyberpunk: Edgerunners", source: "tmdb" } })
+  ], 204), [2]);
+  assert.deepEqual(seasonInGroup([
+    single(206, "Babylon", 4000, ep), single(205, "Babylon 5 [1080p]", 4000, ep, { meta: { title: "Вавилон 5", original: "Babylon 5", source: "tmdb" } })
+  ], 205), [1]);
+  assert.deepEqual(seasonInGroup([single(220, "Show S01 [1080p]", 4000, ep), single(221, "Show 2 [1080p]", 4000, ep)], 221), [2]);
+  assert.deepEqual(seasonInGroup([single(222, "Show [Deadmau- RAWS]", 4000, ep), single(223, "Show 2 [1080p]", 4000, ep)], 223), [1]);
+  assert.deepEqual(seasonInGroup([single(224, "Show 3", 4000, ep), single(225, "Show 2", 4000, ep)], 225), [1]);
+
+  // Unicode-подзаголовки в скобках и допустимые техтеги/разделители
+  const bracketCases = [
+    ["Show 2 (続編)", 1],
+    ["Show 2 [中文]", 1],
+    ["Show 2 (é)", 1],
+    ["Show 2 (e\u0301)", 1],
+    ["Show 2 (٢)", 1],
+    ["Show 2 (第２部)", 1],
+    ["Show 2 {続編}", 1],
+    ["Show 2 (Subtitle)", 1],
+    ["Show 2 (Подзаголовок)", 1],
+    ["Show 2 (2024)", 2],
+    ["Show 2 [1080p WEB-DL]", 2],
+    ["Show 2 [AV1_12.5Mbps]", 2],
+    ["Show 2 [1080p WEB-DL / RUS + JAP]", 2],
+    ["[Deadmau- RAWS] Show 2 [1080p]", 2],
+    ["Show 2 [1080p / 続編]", 1],
+    ["Show 2 [1080p WEB-DL, RUS & JAP]", 2],
+    ["Show 2 [1080p WEB-DL; RUS + JAP]", 2],
+    ["Show 2 [WEB-DL @ AMZN]", 2],
+    ["Show 2 [1080p & 続編]", 1],
+    ["Show 2 [WEB-DL; é]", 1],
+    ["Show 2 [WEB-DL @ 中文]", 1],
+    ["Show 2 [RUS & JAP; WEB-DL @ AMZN / ٢]", 1]
+  ];
+  bracketCases.forEach(([name, exp], i) => {
+    const id = 300 + i;
+    const target = single(id, name, 4000, ep);
+    const g = model.groupVersions([baseShow, target], () => "/p");
+    assert.equal(g.shown.length, 1, `одна группа для ${name}`);
+    const versions = g.versions[g.shown[0].m.id];
+    assert.ok(Array.isArray(versions), name);
+    assert.ok(versions.find(v => v.m.id === baseShow.m.id), `база должна быть найдена для ${name}`);
+    const found = versions.find(v => v.m.id === id);
+    assert.ok(found && found.playable.kind === "series" && found.playable.seasons.length > 0, name);
+    assert.deepEqual(found.playable.seasons.map(s => s.season), [exp], name);
+  });
+});

@@ -477,6 +477,285 @@ private slots:
             QCOMPARE(library.posterPath(collection.posterQueries, collection.m.id), fixedPoster);
         }
     }
+
+    void watchProgressAndResetUseGroupedPlayableSeasons() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
+        QVERIFY(snapshot.open(QIODevice::WriteOnly));
+        const QByteArray libraryJson = R"({"magnets":[
+            {"id":1,"name":"Cyberpunk Edgerunners 2 [2160p WEB-DL DV HDR10]","statusCode":4,"size":26200000000,
+             "meta":{"source":"tmdb","title":"Киберпанк: Бегущие по краю","original":"Cyberpunk: Edgerunners","kind":"series"},
+             "files":[
+                {"name":"Cyberpunk Edgerunners 2 - 01.mkv","path":"CP2/Cyberpunk Edgerunners 2 - 01.mkv","size":2620000000},
+                {"name":"Cyberpunk Edgerunners 2 - 02.mkv","path":"CP2/Cyberpunk Edgerunners 2 - 02.mkv","size":2620000000},
+                {"name":"Cyberpunk Edgerunners 2 - 03.mkv","path":"CP2/Cyberpunk Edgerunners 2 - 03.mkv","size":2620000000},
+                {"name":"Cyberpunk Edgerunners 2 - 04.mkv","path":"CP2/Cyberpunk Edgerunners 2 - 04.mkv","size":2620000000},
+                {"name":"Cyberpunk Edgerunners 2 - 05.mkv","path":"CP2/Cyberpunk Edgerunners 2 - 05.mkv","size":2620000000}
+             ]},
+            {"id":2,"name":"Cyberpunk Edgerunners 2 [WEB-DL 1080p]","statusCode":4,"size":12300000000,
+             "meta":{"source":"tmdb","title":"Киберпанк: Бегущие по краю","original":"Cyberpunk: Edgerunners","kind":"series"},
+             "files":[
+                {"name":"Cyberpunk Edgerunners 2 - 01.mkv","path":"CP2HD/Cyberpunk Edgerunners 2 - 01.mkv","size":1230000000},
+                {"name":"Cyberpunk Edgerunners 2 - 02.mkv","path":"CP2HD/Cyberpunk Edgerunners 2 - 02.mkv","size":1230000000},
+                {"name":"Cyberpunk Edgerunners 2 - 03.mkv","path":"CP2HD/Cyberpunk Edgerunners 2 - 03.mkv","size":1230000000},
+                {"name":"Cyberpunk Edgerunners 2 - 04.mkv","path":"CP2HD/Cyberpunk Edgerunners 2 - 04.mkv","size":1230000000},
+                {"name":"Cyberpunk Edgerunners 2 - 05.mkv","path":"CP2HD/Cyberpunk Edgerunners 2 - 05.mkv","size":1230000000}
+             ]},
+            {"id":3,"name":"[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad","statusCode":4,"size":10500000000,
+             "meta":{"source":"tmdb","title":"Киберпанк: Бегущие по краю","original":"Cyberpunk: Edgerunners","kind":"series"},
+             "files":[
+                {"name":"Cyberpunk.Edgerunners.S01E01.mkv","path":"CP1/Cyberpunk.Edgerunners.S01E01.mkv","size":1050000000},
+                {"name":"Cyberpunk.Edgerunners.S01E02.mkv","path":"CP1/Cyberpunk.Edgerunners.S01E02.mkv","size":1050000000}
+             ]},
+            {"id":9,"name":"Solo Movie (2024) 1080p","statusCode":4,"size":4000000000,
+             "files":[{"name":"Solo.mkv","path":"Solo.mkv","size":4000000000}]}
+        ]})";
+        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
+        snapshot.close();
+
+        FakeServer server;
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            library.start();
+            QVERIFY(!library.item(999999));
+            QVERIFY(library.versionsOf(999999).isEmpty());
+            QCOMPARE(library.versionsOf(9).size(), 1);
+            QCOMPARE(library.versionsOf(1, VersionGrouping::AllMovieEditions).size(), 3);
+
+            const auto *s2a = library.item(1);
+            const auto *s2b = library.item(2);
+            const auto *s1 = library.item(3);
+            QVERIFY(s2a && s2b && s1);
+            QCOMPARE(s2a->playable.seasons.first().season, 2);
+            QCOMPARE(s2b->playable.seasons.first().season, 2);
+            QCOMPARE(s1->playable.seasons.first().season, 1);
+
+            const QString keyS2a = QStringLiteral("1|CP2/Cyberpunk Edgerunners 2 - 01.mkv");
+            const QString keyS2b = QStringLiteral("2|CP2HD/Cyberpunk Edgerunners 2 - 01.mkv");
+            const QString keyS1 = QStringLiteral("3|CP1/Cyberpunk.Edgerunners.S01E01.mkv");
+
+            library.noteWatch(keyS2a, 600000, 1440000);
+            library.noteWatch(keyS1, 120000, 1440000);
+
+            // Прогресс S02E01 переносится между версиями 2-го сезона, но не затрагивает S01E01
+            const auto fromOtherS2 = library.watchInfoWithFallback(keyS2b);
+            QVERIFY(fromOtherS2.has_value());
+            QCOMPARE(fromOtherS2->pos, 600000);
+            const auto exactS1 = library.watchInfoWithFallback(keyS1);
+            QVERIFY(exactS1.has_value());
+            QCOMPARE(exactS1->pos, 120000);
+
+            // Сброс S02E01 сбрасывает обе версии 2-го сезона, а S01E01 остаётся нетронутым
+            library.resetWatchProgress(QString(), 1, keyS2a, QString(), 2, 1, QDateTime::currentMSecsSinceEpoch());
+            QCOMPARE(library.watchInfo(keyS2a)->pos, 0);
+            QCOMPARE(library.watchInfo(keyS1)->pos, 120000);
+        }
+        Store::resetForTests();
+    }
+
+    static QByteArray conflictTmdbLibraryJson() {
+        return R"({"magnets":[
+            {"id":101,"name":"Shared Show S02 1080p","statusCode":4,"tid":"tmdb:tv:11","size":10000000000,
+             "aiTitle":{"base":"Shared Show","status":"accepted","kind":"series","canonical_id":"s:shared_show:default"},
+             "files":[
+                {"name":"Shared.Show.S01E01.mkv","path":"A/Shared.Show.S01E01.mkv","size":1000000000},
+                {"name":"Shared.Show.S02E01.mkv","path":"A/Shared.Show.S02E01.mkv","size":1000000000},
+                {"name":"Shared.Show.S02E02.mkv","path":"A/Shared.Show.S02E02.mkv","size":1000000000}
+             ]},
+            {"id":102,"name":"Shared Show S02 720p","statusCode":4,"tid":"tmdb:tv:22","size":8000000000,
+             "aiTitle":{"base":"Shared Show","status":"accepted","kind":"series","canonical_id":"s:shared_show:default"},
+             "files":[
+                {"name":"Shared.Show.S02E01.mkv","path":"B/Shared.Show.S02E01.mkv","size":800000000},
+                {"name":"Shared.Show.S02E02.mkv","path":"B/Shared.Show.S02E02.mkv","size":800000000}
+             ]},
+            {"id":103,"name":"Shared Show S02 4K","statusCode":4,"tid":"tmdb:tv:11","size":20000000000,
+             "aiTitle":{"base":"Shared Show","status":"accepted","kind":"series","canonical_id":"s:shared_show:default"},
+             "files":[
+                {"name":"Shared.Show.S02E01.mkv","path":"C/Shared.Show.S02E01.mkv","size":2000000000},
+                {"name":"Shared.Show.S02E02.mkv","path":"C/Shared.Show.S02E02.mkv","size":2000000000}
+             ]},
+            {"id":104,"name":"Shared Show S02 WEB-DL","statusCode":4,"tid":"raw:abc123def456","size":9000000000,
+             "files":[
+                {"name":"Shared.Show.S02E01.mkv","path":"D/Shared.Show.S02E01.mkv","size":900000000},
+                {"name":"Shared.Show.S02E02.mkv","path":"D/Shared.Show.S02E02.mkv","size":900000000}
+             ]},
+            {"id":201,"name":"Other Title 1080p","statusCode":4,"tid":"tmdb:tv:33","size":10000000000,
+             "aiTitle":{"base":"Other Title","status":"accepted","kind":"series","canonical_id":"s:cid_only:default"},
+             "files":[
+                {"name":"Other.S02E01.mkv","path":"E/Other.S02E01.mkv","size":1000000000},
+                {"name":"Other.S02E02.mkv","path":"E/Other.S02E02.mkv","size":1000000000}
+             ]},
+            {"id":202,"name":"Another Title 1080p","statusCode":4,"tid":"tmdb:tv:44","size":9000000000,
+             "aiTitle":{"base":"Another Title","status":"accepted","kind":"series","canonical_id":"s:cid_only:default"},
+             "files":[
+                {"name":"Another.S02E01.mkv","path":"F/Another.S02E01.mkv","size":900000000},
+                {"name":"Another.S02E02.mkv","path":"F/Another.S02E02.mkv","size":900000000}
+             ]},
+            {"id":203,"name":"Same Other Title 720p","statusCode":4,"tid":"tmdb:tv:33","size":7000000000,
+             "aiTitle":{"base":"Different Label","status":"accepted","kind":"series","canonical_id":"s:cid_only:default"},
+             "files":[
+                {"name":"SameOther.S02E01.mkv","path":"G/SameOther.S02E01.mkv","size":700000000},
+                {"name":"SameOther.S02E02.mkv","path":"G/SameOther.S02E02.mkv","size":700000000}
+             ]},
+            {"id":301,"name":"Cross Kind Movie","statusCode":4,"tid":"tmdb:movie:11","size":5000000000,
+             "files":[
+                {"name":"CrossKind.S02E01.mkv","path":"H/CrossKind.S02E01.mkv","size":5000000000},
+                {"name":"CrossKind.S02E02.mkv","path":"H/CrossKind.S02E02.mkv","size":5000000000}
+             ]}
+        ]})";
+    }
+
+    void watchProgressIsolatesConflictingTmdbIdsFallback() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
+        QVERIFY(snapshot.open(QIODevice::WriteOnly));
+        const QByteArray libraryJson = conflictTmdbLibraryJson();
+        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
+        snapshot.close();
+
+        FakeServer server;
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            library.start();
+
+            QSet<qint64> groupIds;
+            for (const auto &v : library.versionsOf(101)) groupIds.insert(v.m.id);
+            QVERIFY(groupIds.contains(101));
+            QVERIFY(groupIds.contains(102));
+            QVERIFY(groupIds.contains(103));
+            QVERIFY(groupIds.contains(104));
+            QCOMPARE(library.item(101)->m.tid, QStringLiteral("tmdb:tv:11"));
+            QCOMPARE(library.item(102)->m.tid, QStringLiteral("tmdb:tv:22"));
+            QCOMPARE(library.item(103)->m.tid, QStringLiteral("tmdb:tv:11"));
+            QCOMPARE(library.item(104)->m.tid, QStringLiteral("raw:abc123def456"));
+            QCOMPARE(library.item(301)->m.tid, QStringLiteral("tmdb:movie:11"));
+
+            QSet<qint64> cidGroupIds;
+            for (const auto &v : library.versionsOf(201)) cidGroupIds.insert(v.m.id);
+            QVERIFY(!cidGroupIds.contains(202));
+            QVERIFY(!cidGroupIds.contains(203));
+
+            const QString k101S1 = QStringLiteral("101|A/Shared.Show.S01E01.mkv");
+            const QString k101S2 = QStringLiteral("101|A/Shared.Show.S02E01.mkv");
+            const QString k102S2 = QStringLiteral("102|B/Shared.Show.S02E01.mkv");
+            const QString k103S2 = QStringLiteral("103|C/Shared.Show.S02E01.mkv");
+            const QString k104S2 = QStringLiteral("104|D/Shared.Show.S02E01.mkv");
+            const QString k201 = QStringLiteral("201|E/Other.S02E01.mkv");
+            const QString k202 = QStringLiteral("202|F/Another.S02E01.mkv");
+            const QString k203 = QStringLiteral("203|G/SameOther.S02E01.mkv");
+            const QString k301 = QStringLiteral("301|H/CrossKind.S02E01.mkv");
+
+            library.noteWatch(k101S2, 600000, 1440000);
+            library.noteWatch(k101S1, 120000, 1440000);
+            QVERIFY(!library.watchInfo(k102S2).has_value());
+            QVERIFY(!library.watchInfo(k103S2).has_value());
+            QVERIFY(!library.watchInfo(k104S2).has_value());
+
+            const auto fbConflict = library.watchInfoWithFallback(k102S2);
+            const auto fbSame = library.watchInfoWithFallback(k103S2);
+            const auto fbNoTmdb = library.watchInfoWithFallback(k104S2);
+            QVERIFY2(!fbConflict.has_value(), "tmdb:tv:22 не должен получать fallback от tmdb:tv:11");
+            QVERIFY(fbSame.has_value());
+            QCOMPARE(fbSame->pos, 600000);
+            QVERIFY(fbNoTmdb.has_value());
+            QCOMPARE(fbNoTmdb->pos, 600000);
+
+            // Прямое чтение точного ключа возвращает собственную позицию
+            library.noteWatch(k102S2, 440000, 1440000);
+            QCOMPARE(library.watchInfoWithFallback(k102S2)->pos, 440000);
+
+            // CID-ветка вне versionsOf()
+            library.noteWatch(k201, 510000, 1440000);
+            QVERIFY(!library.watchInfo(k202).has_value());
+            QVERIFY(!library.watchInfo(k203).has_value());
+            QVERIFY2(!library.watchInfoWithFallback(k202).has_value(), "разные tmdb:tv ID не должны переносить прогресс по CID");
+            const auto fbCidSame = library.watchInfoWithFallback(k203);
+            QVERIFY(fbCidSame.has_value());
+            QCOMPARE(fbCidSame->pos, 510000);
+
+            // tmdb:movie:11 не должен получать fallback от tmdb:tv:11
+            QVERIFY(!library.watchInfo(k301).has_value());
+            QVERIFY(!library.watchInfoWithFallback(k301).has_value());
+            library.noteWatch(k301, 333000, 1440000);
+            QCOMPARE(library.watchInfoWithFallback(k301)->pos, 333000);
+        }
+        Store::resetForTests();
+    }
+
+    void watchProgressIsolatesConflictingTmdbIdsReset() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        QFile snapshot(AppDir::file(QStringLiteral("library.json")));
+        QVERIFY(snapshot.open(QIODevice::WriteOnly));
+        const QByteArray libraryJson = conflictTmdbLibraryJson();
+        QCOMPARE(snapshot.write(libraryJson), libraryJson.size());
+        snapshot.close();
+
+        FakeServer server;
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            library.start();
+
+            QSet<qint64> groupIds;
+            for (const auto &v : library.versionsOf(101)) groupIds.insert(v.m.id);
+            QVERIFY(groupIds.contains(101) && groupIds.contains(102) && groupIds.contains(103) && groupIds.contains(104));
+
+            const QString k101S1 = QStringLiteral("101|A/Shared.Show.S01E01.mkv");
+            const QString k101S2 = QStringLiteral("101|A/Shared.Show.S02E01.mkv");
+            const QString k102S2 = QStringLiteral("102|B/Shared.Show.S02E01.mkv");
+            const QString k103S2 = QStringLiteral("103|C/Shared.Show.S02E01.mkv");
+            const QString k104S2 = QStringLiteral("104|D/Shared.Show.S02E01.mkv");
+            const QString k201 = QStringLiteral("201|E/Other.S02E01.mkv");
+            const QString k202 = QStringLiteral("202|F/Another.S02E01.mkv");
+            const QString k203 = QStringLiteral("203|G/SameOther.S02E01.mkv");
+            const QString k301 = QStringLiteral("301|H/CrossKind.S02E01.mkv");
+
+            library.noteWatch(k101S1, 120000, 1440000);
+            library.noteWatch(k101S2, 600000, 1440000);
+            library.noteWatch(k102S2, 440000, 1440000);
+            library.noteWatch(k103S2, 550000, 1440000);
+            library.noteWatch(k104S2, 300000, 1440000);
+            library.noteWatch(k201, 510000, 1440000);
+            library.noteWatch(k202, 470000, 1440000);
+            library.noteWatch(k203, 490000, 1440000);
+            library.noteWatch(k301, 333000, 1440000);
+
+            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+            // Передаём конфликтующий 102 как lastFileKey — его позиция должна остаться 440000
+            library.resetWatchProgress(QStringLiteral("tmdb:tv:11"), 101, k101S2, k102S2, 2, 1, nowMs);
+            QCOMPARE(library.watchInfo(k101S2)->pos, 0);
+            QCOMPARE(library.watchInfo(k103S2)->pos, 0);
+            QCOMPARE(library.watchInfo(k104S2)->pos, 0);
+            QCOMPARE(library.watchInfo(k101S1)->pos, 120000);
+            QCOMPARE(library.watchInfo(k102S2)->pos, 440000);
+            QCOMPARE(library.watchInfo(k301)->pos, 333000);
+
+            // Сброс по CID вне versionsOf(): 203 (tmdb:tv:33) сбрасывается, 202 (tmdb:tv:44) остаётся 470000
+            library.resetWatchProgress(QStringLiteral("tmdb:tv:33"), 201, k201, QString(), 2, 1, nowMs + 1);
+            QCOMPARE(library.watchInfo(k201)->pos, 0);
+            QCOMPARE(library.watchInfo(k203)->pos, 0);
+            QCOMPARE(library.watchInfo(k202)->pos, 470000);
+
+            // Явный tid несовпадающий с элементом magnetId: приоритет у элемента (101 -> tmdb:tv:11)
+            library.noteWatch(k101S2, 600000, 1440000);
+            library.noteWatch(k102S2, 440000, 1440000);
+            library.resetWatchProgress(QStringLiteral("tmdb:tv:22"), 101, k101S2, QString(), 2, 1, nowMs + 2);
+            QCOMPARE(library.watchInfo(k101S2)->pos, 0);
+            QCOMPARE(library.watchInfo(k102S2)->pos, 440000);
+        }
+        Store::resetForTests();
+    }
 };
 
 QTEST_GUILESS_MAIN(LibraryPosterTest)

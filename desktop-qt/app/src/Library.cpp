@@ -262,6 +262,22 @@ void Library::scheduleEventsReconnect() {
 }
 
 const LibraryItem *Library::item(qint64 id) const {
+    if (id <= 0 || m_items.isEmpty()) return nullptr;
+    if (!m_sameEditionGroups) {
+        m_sameEditionGroups.emplace();
+        m_sameEditionGroups->versions = groupVersions(m_items, [this](const LibraryItem &i) { return posterPathOf(i); }, VersionGrouping::SameEdition).second;
+        for (auto it = m_sameEditionGroups->versions.constBegin(); it != m_sameEditionGroups->versions.constEnd(); ++it) {
+            for (const auto &ver : it.value())
+                m_sameEditionGroups->roots.insert(ver.m.id, it.key());
+        }
+    }
+    if (const auto root = m_sameEditionGroups->roots.constFind(id); root != m_sameEditionGroups->roots.cend()) {
+        const auto versionsIt = m_sameEditionGroups->versions.constFind(*root);
+        if (versionsIt != m_sameEditionGroups->versions.cend()) {
+            for (const auto &ver : versionsIt.value())
+                if (ver.m.id == id) return &ver;
+        }
+    }
     for (const auto &i : m_items)
         if (i.m.id == id) return &i;
     return nullptr;
@@ -1733,21 +1749,47 @@ std::optional<WatchInfo> Library::watchInfo(const QString &key) const {
     return parseWatchInfoVal(m_sync.accountStore(S("watch")).get(key));
 }
 
+static std::optional<std::pair<int, int>> playableEpisodeOf(const LibraryItem *entry, const QString &path) {
+    if (!entry || path.isEmpty() || !entry->playable.isSeries() || isCollection(entry->playable, &entry->m))
+        return std::nullopt;
+    for (const auto &s : entry->playable.seasons)
+        for (const auto &e : s.items)
+            if (e.file.path == path) return std::pair{s.season, e.episode};
+    return std::nullopt;
+}
+
+static std::optional<std::pair<int, int>> resolveEpisodePair(const LibraryItem *entry, const QString &path, int defaultSeason = 1) {
+    if (const auto ep = playableEpisodeOf(entry, path)) return ep;
+    return path.isEmpty() ? std::nullopt : core::episodePair(path, defaultSeason);
+}
+
+static QString confirmedTmdbTid(const QString &tid) {
+    return Library::isTmdbTid(tid) ? tid : QString();
+}
+
+static bool compatibleTmdbTarget(const QString &targetTmdb, const LibraryItem *candidate) {
+    if (!candidate || targetTmdb.isEmpty()) return true;
+    const QString candidateTmdb = confirmedTmdbTid(candidate->m.tid);
+    return candidateTmdb.isEmpty() || candidateTmdb == targetTmdb;
+}
+
 std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, const std::optional<QString> &cid) const {
     if (const auto direct = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(key))) return direct;
 
     const qsizetype bar = key.indexOf(QLatin1Char('|'));
     const qint64 magId = bar > 0 ? key.left(bar).toLongLong() : 0;
     const QString path = bar >= 0 ? key.mid(bar + 1) : QString();
-    const auto targetEp = path.isEmpty() ? std::nullopt : core::episodePair(path);
     const LibraryItem *target = magId > 0 ? item(magId) : nullptr;
+    const bool targetIsSeries = target && target->playable.isSeries();
+    const QString targetTmdb = target ? confirmedTmdbTid(target->m.tid) : QString();
+    const auto targetEp = resolveEpisodePair(target, path);
 
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
     if (!effCid && target) {
         if (const auto ai = target->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
     }
     // У сериала без распознанного номера серии подходит только прогресс самого файла.
-    if (!targetEp && ((target && target->playable.isSeries()) || (effCid && effCid->startsWith(QLatin1String("s:")))))
+    if (!targetEp && (targetIsSeries || (effCid && effCid->startsWith(QLatin1String("s:")))))
         return std::nullopt;
 
     std::optional<WatchInfo> best;
@@ -1756,6 +1798,7 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
         const auto versions = versionsOf(magId);
         for (const auto &ver : versions) {
             if (ver.m.id == magId) continue;
+            if (!compatibleTmdbTarget(targetTmdb, &ver)) continue;
             if (ver.playable.isMovie()) {
                 if (targetEp) continue;
                 const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, ver.playable.file)));
@@ -1784,8 +1827,11 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
             if (!sameMagPrefix.isEmpty() && it.key().startsWith(sameMagPrefix)) continue;
             const QStringList p = it.value().split(QLatin1Char('|'));
             if (p.size() < 4 || p[3] != *effCid) continue;
+            const qint64 kMagId = before(it.key(), QLatin1Char('|')).toLongLong();
+            const LibraryItem *cand = kMagId > 0 ? item(kMagId) : nullptr;
+            if (!compatibleTmdbTarget(targetTmdb, cand)) continue;
             const QString kPath = after(it.key(), QLatin1Char('|'));
-            if (targetEp != core::episodePair(kPath)) continue;
+            if (targetEp != resolveEpisodePair(cand, kPath)) continue;
             bool ok = false;
             const qint64 pos = p[0].toLongLong(&ok);
             if (!ok) continue;
@@ -1798,17 +1844,24 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
 
 void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QString &fileKey,
                                  const QString &lastFileKey, int season, int episode, qint64 requestedAt) {
+    const qint64 fileMagnet = before(fileKey, QLatin1Char('|')).toLongLong();
     const qint64 lastMagnet = before(lastFileKey, QLatin1Char('|')).toLongLong();
-    const auto *selected = item(magnetId > 0 ? magnetId : lastMagnet);
+    const qint64 targetMagnet = magnetId > 0 ? magnetId : (fileMagnet > 0 ? fileMagnet : lastMagnet);
+    const auto *selected = targetMagnet > 0 ? item(targetMagnet) : nullptr;
     const bool collection = selected && isCollection(selected->playable, &selected->m);
+    const QString selectedTmdb = selected ? confirmedTmdbTid(selected->m.tid) : QString();
+    const QString explicitTmdb = confirmedTmdbTid(tid);
+    // При конфликте явного tid с известным элементом magnetId приоритет у подтверждённого ID самого элемента.
+    const QString targetTmdb = !selectedTmdb.isEmpty() ? selectedTmdb : explicitTmdb;
     QSet<qint64> magnets;
     QSet<QString> cids;
     if (!collection) {
         if (magnetId > 0) magnets.insert(magnetId);
-        if (lastMagnet > 0) magnets.insert(lastMagnet);
-        for (const auto &version : versionsOf(magnetId > 0 ? magnetId : lastMagnet)) magnets.insert(version.m.id);
+        if (lastMagnet > 0 && compatibleTmdbTarget(targetTmdb, item(lastMagnet))) magnets.insert(lastMagnet);
+        for (const auto &version : versionsOf(targetMagnet))
+            if (compatibleTmdbTarget(targetTmdb, &version)) magnets.insert(version.m.id);
         for (const auto &entry : m_items)
-            if (!tid.isEmpty() && entry.m.tid == tid && !isCollection(entry.playable, &entry.m))
+            if (!tid.isEmpty() && entry.m.tid == tid && !isCollection(entry.playable, &entry.m) && compatibleTmdbTarget(targetTmdb, &entry))
                 magnets.insert(entry.m.id);
         for (const qint64 id : magnets) {
             if (const auto *entry = item(id)) {
@@ -1824,14 +1877,21 @@ void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QStr
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         const QString &key = it.key();
         const qint64 id = before(key, QLatin1Char('|')).toLongLong();
-        if (key != fileKey && key != lastFileKey) {
-            if (!magnets.contains(id) && !cids.contains(it.value().section(QLatin1Char('|'), 3, 3))) continue;
-            const auto *entry = item(id);
-            if (entry && isCollection(entry->playable, &entry->m)) continue;
-            const auto ai = entry ? entry->m.acceptedAi() : nullptr;
-            const auto path = after(key, QLatin1Char('|'));
-            if (episode >= 0 && core::episodePair(path, ai ? ai->season.value_or(1) : 1) != std::pair{season, episode})
-                continue;
+        const bool isExactFileKey = !fileKey.isEmpty() && key == fileKey;
+        const bool isLastFileKey = !lastFileKey.isEmpty() && key == lastFileKey;
+        if (!isExactFileKey) {
+            const auto *entry = id > 0 ? item(id) : nullptr;
+            if (isLastFileKey) {
+                if (!compatibleTmdbTarget(targetTmdb, entry)) continue;
+            } else {
+                if (!magnets.contains(id) && !cids.contains(it.value().section(QLatin1Char('|'), 3, 3))) continue;
+                if (entry && isCollection(entry->playable, &entry->m)) continue;
+                if (!compatibleTmdbTarget(targetTmdb, entry)) continue;
+                const int defaultSeason = (entry && entry->m.acceptedAi()) ? entry->m.acceptedAi()->season.value_or(1) : 1;
+                const auto path = after(key, QLatin1Char('|'));
+                if (episode >= 0 && resolveEpisodePair(entry, path, defaultSeason) != std::pair{season, episode})
+                    continue;
+            }
         }
         changed |= m_sync.resetLocalWatch(key, requestedAt);
     }
