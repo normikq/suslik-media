@@ -1863,3 +1863,27 @@ test("явный резервный часовой пояс имеет прио�
     assert.equal(agg.dayBadge, badge);
   }
 });
+
+test("явная перемотка (seek: true) после паузы в активной сессии не засчитывает паузу как просмотр", () => {
+  const year = 2055;
+  const start = Date.UTC(year, 3, 2, 12);
+  const uid = "u_97605";
+  const key = "97605|ActiveSeek.mkv";
+  const send = (type, sec, posSec, extra = {}) => {
+    const at = start + sec * 1000;
+    sync.apply(uid, { [type]: [{ key, pos: posSec * 1000, len: 7_200_000, at, playbackPos: posSec * 1000, ...extra }] },
+      at, { dev: "desktop-qt", tz: "Europe/Moscow" });
+  };
+  send("watchAnchors", 0, 0);
+  send("watch", 60, 60);
+  // 5 минут паузы, затем явная перемотка вперёд и 20 с фактического просмотра
+  send("watchAnchors", 360, 360, { seek: true });
+  send("watch", 380, 380);
+  stats.flushStatsSync();
+
+  const watched = events(year).filter(e => e.uid === uid);
+  assert.deepEqual(watched.map(e => [e.ts - start, e.watchedSec]), [
+    [0, 60],
+    [360_000, 20]
+  ]);
+});

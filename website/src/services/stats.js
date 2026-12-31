@@ -312,7 +312,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     if (session) {
       const wallSec = (next.a - session.prevAtMs) / 1000;
       const recentlyReceived = receivedAt - session.receivedAt < 900_000;
-      if (wallSec <= 0 || (recentlyReceived && !isFreshAnchor(session))) return;
+      if (wallSec <= 0 || (recentlyReceived && !isFreshAnchor(session) && !next.seek)) return;
       const delta = posSec - session.maxPosSec;
       // Older clients do not distinguish a seek from another opening anchor.
       const continuous = delta > 0 && delta <= wallSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC;
