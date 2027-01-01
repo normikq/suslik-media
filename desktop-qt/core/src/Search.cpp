@@ -123,13 +123,40 @@ const QRegularExpression &TRAILER() {
     return r;
 }
 
+// Правила дублируются в ReleaseParser.kt и website/public/searchcore.js.
+const QRegularExpression &NON_VIDEO_TITLE() {
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|)rx"
+                                                R"rx(3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|)rx"
+                                                R"rx(аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|)rx"
+                                                R"rx(книжная\s+серия|серия\s+книг|scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg)|)rx"
+                                                R"rx(mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|pc\s*[|/]\s*(?:лицензия|license)|)rx"
+                                                R"rx(русификатор[а-яё]*|portable(?=\s*\])|switch(?=\s*[\])])|)rx"
+                                                R"rx([pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_))rx"));
+    return r;
+}
+const QRegularExpression &NON_VIDEO_FORMAT() {
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|flac|ape|wavpack|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|)rx"
+                                                R"rx(kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_))rx"));
+    return r;
+}
+const QRegularExpression &VIDEO_EVIDENCE() {
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:2160p|1080[pi]|720p|480p|4k|bd-?rip|bdremux|remux|blu-?ray|br-?disk|hdrip|hybridrip|open[ .-]matte|)rx"
+                                                R"rx(web-?rip|hdtv(?:rip)?|dvdrip|dvd[59]|camrip|x26[45]|h\.?26[45]|av1|hevc|3d[ -]video)(?:\b|_))rx"));
+    return r;
+}
+const QRegularExpression &NON_VIDEO_FORUM_TAG() {
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:ost|rpg|tps|fps|vsti?)(?:\b|_))rx"));
+    return r;
+}
+
 const QStringList VIDEO_FORUM_WHITELIST = {S("музыкальное видео"), S("видеоклип"), S("клип"), S("концерт"), S("экранизац"), S("по играм"), S("по книг")};
 const QStringList NON_VIDEO_FORUM_KEYWORDS = {
     S("игр"), S("game"), S("ps3"), S("ps4"), S("ps5"), S("playstation"), S("xbox"), S("nintendo"), S("switch"),
     S("программ"), S("софт"), S("soft"), S("windows"), S("macos"), S("linux"), S("драйвер"),
     S("книги и журналы"), S("аудиокниг"), S("литератур"), S("электронные книги"), S("комикс"),
     S("музыка (lossless)"), S("дискографи"), S("lossless"), S("flac"), S("саундтрек"), S("музыка mp3"),
-    S("обои"), S("картинк"), S("фотографии"), S("3d модел")};
+    S("обои"), S("картинк"), S("фотографии"), S("3d модел"), S("дизайн и графика"),
+    S("артбук"), S("многоавторские серии"), S("action ("), S("strategy ("), S("adventure/quest"), S("simulation (")};
 
 bool anyIn(const QString &f, const QStringList &words) {
     return std::any_of(words.begin(), words.end(), [&](const QString &w) { return f.contains(w); });
@@ -224,16 +251,19 @@ QStringList ReleaseInfo::badges() const {
 bool ReleaseParser::isTrailerOrTeaser(const QString &rawTitle) { return has(TRAILER(), rawTitle); }
 
 bool ReleaseParser::isNonVideo(const QString &rawTitle, const QString &forumCategory) {
-    if (!forumCategory.trimmed().isEmpty()) {
-        const QString f = forumCategory.toLower();
+    static const QRegularExpression forumPrefix(S(R"(^\s*\{([^}]+)\})"));
+    const QString f = (forumCategory.trimmed().isEmpty() ? forumPrefix.match(rawTitle).captured(1) : forumCategory).toLower();
+    if (!f.trimmed().isEmpty()) {
         if (!anyIn(f, VIDEO_FORUM_WHITELIST)) {
-            if (anyIn(f, NON_VIDEO_FORUM_KEYWORDS)) return true;
+            if (anyIn(f, NON_VIDEO_FORUM_KEYWORDS) || has(NON_VIDEO_FORUM_TAG(), f)) return true;
             if ((f.contains(S("музык")) || f.contains(S("music"))) && !f.contains(S("видео")) && !f.contains(S("клип")) && !f.contains(S("концерт")))
                 return true;
             if ((f.contains(S("книг")) || f.contains(S("book"))) && !f.contains(S("экранизац"))) return true;
         }
     }
-    if (has(GAME_STRONG(), rawTitle)) return true;
+    if (has(GAME_STRONG(), rawTitle) || has(NON_VIDEO_TITLE(), rawTitle)) return true;
+    // WEB-DL встречается у музыкальных альбомов. Для звуковой дорожки нужен видеомаркер.
+    if (has(NON_VIDEO_FORMAT(), rawTitle) && !has(VIDEO_EVIDENCE(), rawTitle)) return true;
     if (isTrailerOrTeaser(rawTitle)) return true;
     auto it = GAME_WEAK().globalMatch(rawTitle);
     int n = 0;
@@ -371,6 +401,7 @@ std::optional<SearchHit> SearchHit::fromJson(const QJsonObject &r) {
     const QString kind = json::hasValue(r, S("kind")) ? json::optString(r, S("kind")) : S("movie");
     SearchHit h = make(id, json::optString(r, S("title")), json::optLong(r, S("size"), 0), int(json::optLong(r, S("seeders"), 0)),
                        int(json::optLong(r, S("leechers"), 0)), json::optBool(r, S("ru"), false), kind, src, date);
+    h.forum = json::optString(r, S("forum"));
     const QString magnet = json::optString(r, S("magnet"));
     if (magnet.startsWith(S("magnet:?"))) h.magnet = magnet;
     return h;

@@ -130,6 +130,29 @@ object ReleaseParser {
     fun isTrailerOrTeaser(rawTitle: String): Boolean =
         TRAILER_OR_TEASER_REGEX.containsMatchIn(rawTitle)
 
+    // Правила дублируются в Search.cpp и website/public/searchcore.js.
+    private val NON_VIDEO_TITLE = uRegex(
+        """(?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|""" +
+        """3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|""" +
+        """аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|""" +
+        """книжная\s+серия|серия\s+книг|scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg)|""" +
+        """mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|pc\s*[|/]\s*(?:лицензия|license)|""" +
+        """русификатор[а-яё]*|portable(?=\s*\])|switch(?=\s*[\])])|""" +
+        """[pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_)"""
+    )
+    private val NON_VIDEO_FORMAT = uRegex(
+        """(?:\b|_)(?:mp3|flac|ape|wavpack|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|""" +
+        """kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)"""
+    )
+    private val VIDEO_EVIDENCE = uRegex(
+        """(?:\b|_)(?:2160p|1080[pi]|720p|480p|4k|bd-?rip|bdremux|remux|blu-?ray|br-?disk|hdrip|hybridrip|open[ .-]matte|""" +
+        """web-?rip|hdtv(?:rip)?|dvdrip|dvd[59]|camrip|x26[45]|h\.?26[45]|av1|hevc|3d[ -]video)(?:\b|_)"""
+    )
+    private val NON_VIDEO_FORUM_TAG = uRegex(
+        """(?:\b|_)(?:ost|rpg|tps|fps|vsti?)(?:\b|_)"""
+    )
+    private val FORUM_PREFIX = Regex("""^\s*\{([^}]+)\}""")
+
     private val VIDEO_FORUM_WHITELIST = listOf(
         "музыкальное видео", "видеоклип", "клип", "концерт", "экранизац", "по играм", "по книг"
     )
@@ -139,23 +162,27 @@ object ReleaseParser {
         "программ", "софт", "soft", "windows", "macos", "linux", "драйвер",
         "книги и журналы", "аудиокниг", "литератур", "электронные книги", "комикс",
         "музыка (lossless)", "дискографи", "lossless", "flac", "саундтрек", "музыка mp3",
-        "обои", "картинк", "фотографии", "3d модел"
+        "обои", "картинк", "фотографии", "3d модел", "дизайн и графика",
+        "артбук", "многоавторские серии", "action (", "strategy (", "adventure/quest", "simulation ("
     )
 
     /**
      * Checks if a release title or its tracker category belongs to games, software, music, or books.
      */
     fun isNonVideo(rawTitle: String, forumCategory: String = ""): Boolean {
-        if (forumCategory.isNotBlank()) {
-            val f = forumCategory.lowercase(Locale.ROOT)
+        val f = forumCategory.ifBlank { FORUM_PREFIX.find(rawTitle)?.groupValues?.get(1).orEmpty() }
+            .lowercase(Locale.ROOT)
+        if (f.isNotBlank()) {
             val isWhitelistedVideo = VIDEO_FORUM_WHITELIST.any { f.contains(it) }
             if (!isWhitelistedVideo) {
-                if (NON_VIDEO_FORUM_KEYWORDS.any { f.contains(it) }) return true
+                if (NON_VIDEO_FORUM_KEYWORDS.any { f.contains(it) } || NON_VIDEO_FORUM_TAG.containsMatchIn(f)) return true
                 if ((f.contains("музык") || f.contains("music")) && !f.contains("видео") && !f.contains("клип") && !f.contains("концерт")) return true
                 if ((f.contains("книг") || f.contains("book")) && !f.contains("экранизац")) return true
             }
         }
-        if (GAME_STRONG_REGEX.containsMatchIn(rawTitle)) return true
+        if (GAME_STRONG_REGEX.containsMatchIn(rawTitle) || NON_VIDEO_TITLE.containsMatchIn(rawTitle)) return true
+        // WEB-DL встречается у музыкальных альбомов. Для звуковой дорожки нужен видеомаркер.
+        if (NON_VIDEO_FORMAT.containsMatchIn(rawTitle) && !VIDEO_EVIDENCE.containsMatchIn(rawTitle)) return true
         if (isTrailerOrTeaser(rawTitle)) return true
         return GAME_WEAK_REGEX.findAll(rawTitle).take(2).count() >= 2
     }

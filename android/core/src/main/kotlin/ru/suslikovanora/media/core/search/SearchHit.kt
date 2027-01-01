@@ -22,7 +22,8 @@ data class SearchHit(
     val magnet: String? = null,
     val topicId: String? = null,
     val localTrackerId: String? = null,
-    val release: ReleaseInfo = ReleaseParser.parse(title, size, kind)
+    val release: ReleaseInfo = ReleaseParser.parse(title, size, kind),
+    val forum: String = ""
 ) {
     companion object {
         private val defaultDateFmt = SimpleDateFormat("dd.MM.yyyy", Locale.ROOT)
@@ -65,7 +66,8 @@ data class SearchHit(
                 magnet = magnet,
                 topicId = null,
                 localTrackerId = null,
-                release = ReleaseParser.parse(title, size, kind)
+                release = ReleaseParser.parse(title, size, kind),
+                forum = r.optString("forum")
             )
         }
 

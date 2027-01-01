@@ -72,6 +72,7 @@ struct SearchHit {
     /// "rutracker": найдено на этом ПК (добавляется магнетом или .torrent, а не через сервер).
     std::optional<QString> localTrackerId;
     ReleaseInfo release;
+    QString forum;
 
     /// Разбирает название (release) по title, size и kind.
     static SearchHit make(const QString &id, const QString &title, qint64 size, int seeders, int leechers, bool ru,

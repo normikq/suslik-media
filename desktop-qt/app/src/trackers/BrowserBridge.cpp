@@ -600,7 +600,7 @@ public:
     if (!topicId) continue;
     const title = link.textContent.trim();
     if (!title) continue;
-    const forumEl = r.querySelector('a.f, a[href*="tracker.php?f="]');
+    const forumEl = r.querySelector('a.f, a[href*="tracker.php?f="], a[href*="viewforum.php?f="]');
     const forum = forumEl ? forumEl.textContent.trim() : '';
     const sizeEl = r.querySelector('td.tor-size');
     const sizeBytes = sizeEl ? (parseInt(sizeEl.getAttribute('data-ts_text') || '0', 10) || 0) : 0;
@@ -625,19 +625,31 @@ public:
                 return {std::nullopt, {}};
             }
             if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) {
-                const int rawCount = QJsonDocument::fromJson(v.toUtf8()).array().size();
+                const QJsonArray initial = QJsonDocument::fromJson(v.toUtf8()).array();
+                const int rawCount = initial.size();
                 const int videoCount = RuTracker::parseJsonResults(v).size();
-                // Кросс-медийный запрос («Ведьмак», «Fallout»): если страница близка к лимиту 50 раздач,
-                // а видео-раздач мало, уточняем выдачу одним POST-запросом fetch() по видео-разделам из select#fs-main.
-                if (rawCount >= 40 && videoCount < 15 && clock.elapsed() < 20000 && !over()) {
+                // Страница близка к лимиту 50, и фильтр снял хотя бы 40% выдачи. Ищем ещё в видео-разделах.
+                if (rawCount >= 40 && videoCount * 5 <= rawCount * 3 && clock.elapsed() < 20000 && !over()) {
                     const int rem = int(std::min<qint64>(10000, 25000 - clock.elapsed()));
                     const QString refined = searchVideoForums(tab.cdp, encodedQuery, rem);
-                    if (refined.startsWith(QLatin1Char('[')) && refined.endsWith(QLatin1Char(']'))) {
-                        const int refinedVideoCount = RuTracker::parseJsonResults(refined).size();
-                        if (refinedVideoCount > videoCount) {
+                    const QJsonArray extra = QJsonDocument::fromJson(refined.toUtf8()).array();
+                    if (!extra.isEmpty()) {
+                        // Отдельный список видео-разделов может не включать все разделы исходной выдачи.
+                        QJsonArray merged = initial;
+                        QSet<QString> seen;
+                        for (const auto &row : initial) seen.insert(row.toObject().value(S("topicId")).toString());
+                        for (const auto &row : extra) {
+                            const QString id = row.toObject().value(S("topicId")).toString();
+                            if (id.isEmpty() || seen.contains(id)) continue;
+                            seen.insert(id);
+                            merged.append(row);
+                        }
+                        const QString mergedJson = QString::fromUtf8(QJsonDocument(merged).toJson(QJsonDocument::Compact));
+                        const int mergedVideoCount = RuTracker::parseJsonResults(mergedJson).size();
+                        if (mergedVideoCount > videoCount) {
                             PlayerLog::write(S("[trackers] rutracker search: video-forum POST refined %1 -> %2 video hits (raw %3)")
-                                                 .arg(videoCount).arg(refinedVideoCount).arg(rawCount));
-                            return {refined, {}};
+                                                 .arg(videoCount).arg(mergedVideoCount).arg(rawCount));
+                            return {mergedJson, {}};
                         }
                     }
                 }
@@ -899,7 +911,10 @@ public:
       const leeches = leechEl ? (parseInt(leechEl.textContent.replace(/\D/g, ''), 10) || 0) : (parseInt((cells[5] || '').replace(/\D/g, ''), 10) || 0);
       const sizeText = cells[3] || cells.find(c => /\d[\d.,]*\s*(?:ТБ|ГБ|МБ|КБ|[KMGT]B)/i.test(c)) || '';
       const date = cells.find(c => /\b\d{2}\.\d{2}\.\d{4}\b/.test(c)) || '';
-      items.push({ topicId, title, sizeText, seeds, leeches, date });
+      const category = r.querySelector('td.bt img');
+      const categoryId = category ? Number((category.getAttribute('onclick') || '').replace(/\D/g, '')) : 0;
+      const forum = category ? (category.getAttribute('title') || category.getAttribute('alt') || '').trim() : '';
+      items.push({ topicId, title, sizeText, seeds, leeches, date, categoryId, forum });
     }
     return JSON.stringify(items);
   }
@@ -1438,7 +1453,7 @@ private:
       if (!topicId) continue;
       const title = link.textContent.trim();
       if (!title) continue;
-      const forumEl = r.querySelector('a.f, a[href*="tracker.php?f="]');
+      const forumEl = r.querySelector('a.f, a[href*="tracker.php?f="], a[href*="viewforum.php?f="]');
       const forum = forumEl ? forumEl.textContent.trim() : '';
       const sizeEl = r.querySelector('td.tor-size');
       const sizeBytes = sizeEl ? (parseInt(sizeEl.getAttribute('data-ts_text') || '0', 10) || 0) : 0;

@@ -77,7 +77,7 @@ private slots:
             "<td class=\"row4 nowrap\" data-ts_text=\"1700000000\"><b class=\"seedmed\">42</b></td>"
             "<td class=\"row4 leechmed\">7</td>"
             "<td data-topic_hash=\"0123456789abcdef0123456789abcdef01234567\" data-ts_text=\"1700000000\">x</td></tr>"
-            "<tr id=\"trs-tr-124\" class=\"tCenter\"><td><a class=\"gen f\" href=\"tracker.php?f=5\">Игры для ПК</a></td>"
+            "<tr id=\"trs-tr-124\" class=\"tCenter\"><td><a href='viewforum.php?f=5'>Игры для ПК</a></td>"
             "<td><a class=\"tLink\" href=\"viewtopic.php?t=124\">Dune: Spice Wars</a></td></tr>"
             "<tr id=\"trs-tr-125\" class=\"tCenter\"><td><a class=\"gen f\" href=\"tracker.php?f=9\">Зарубежные сериалы</a></td>"
             "<td><a class=\"tLink\" href=\"viewtopic.php?t=125\">Дюна: Пророчество (Сезон 1) WEB-DL 1080p</a></td>"
@@ -107,6 +107,7 @@ private slots:
         const auto hits = RuTracker::parseJsonResults(j);
         QCOMPARE(hits.size(), 1);
         QCOMPARE(hits[0].kind, S("cartoon"));
+        QCOMPARE(hits[0].forum, S("Мультфильмы"));
         QCOMPARE(hits[0].seeders, 9);
         QVERIFY(!hits[0].magnet);
         QCOMPARE(hits[0].size, 4294967296LL);
@@ -187,8 +188,8 @@ private slots:
             "<td class=\"nam\"><a href=\"/details.php?id=2051234\">Дюна / Dune / 2021 / ДБ / BDRip (1080p)</a></td>"
             "<td class=\"s\">12</td><td class=\"s\">8.50 ГБ</td>"
             "<td class=\"sl_s\">54</td><td class=\"sl_p\">6</td><td class=\"s\">15.10.2025</td></tr>"
-            "<tr class=\"bg\"><td class=\"bt\">x</td>"
-            "<td class=\"nam\"><a href=\"/details.php?id=2051235\">Cyberpunk 2077 [PC] (2020) RePack by FitGirl</a></td>"
+            "<tr class=\"bg\"><td class=\"bt\"><img onclick=\"location.href='/browse.php?c=23'\"></td>"
+            "<td class=\"nam\"><a href=\"/details.php?id=2051235\">Cyberpunk 2077 (2020)</a></td>"
             "<td class=\"s\">1</td><td class=\"s\">4.2 ГБ</td>"
             "<td class=\"sl_s\">10</td><td class=\"sl_p\">1</td><td class=\"s\">16.10.2025</td></tr>"
             "</table>");
@@ -203,11 +204,16 @@ private slots:
         QCOMPARE(hits[0].date, S("15.10.2025"));
         QVERIFY(hits[0].size > 8LL * 1024 * 1024 * 1024);
 
-        const QString j = S(R"([{"topicId":"99","title":"Шрек / Shrek (2001) Мультфильм 1080p","sizeText":"4,5 ГБ","seeds":12,"leeches":2,"date":"01.02.2024"}])");
+        const QString j = S(R"([
+            {"topicId":"99","title":"Шрек / Shrek (2001) Мультфильм 1080p","sizeText":"4,5 ГБ","seeds":12,"leeches":2,"date":"01.02.2024","forum":"Мультфильмы"},
+            {"topicId":"100","title":"Аркейн (2024) Сезон 2 WEB-DL","categoryId":3},
+            {"topicId":"101","title":"Ведьмак (2023) Сезон гроз","categoryId":2}
+        ])");
         const auto jhits = Kinozal::parseJsonResults(j);
         QCOMPARE(jhits.size(), 1);
         QCOMPARE(jhits[0].id, S("kz_99"));
         QCOMPARE(jhits[0].kind, S("cartoon"));
+        QCOMPARE(jhits[0].forum, S("Мультфильмы"));
         QVERIFY(jhits[0].size > 4LL * 1024 * 1024 * 1024);
     }
 

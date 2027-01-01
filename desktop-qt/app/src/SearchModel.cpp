@@ -93,7 +93,7 @@ QVariantList badges(const ReleaseInfo &r) {
 }
 
 bool visibleHit(const SearchHit &h) {
-    return TrackerSettings::isSourceEnabledForHit(h.source) && !ReleaseParser::isNonVideo(h.title);
+    return TrackerSettings::isSourceEnabledForHit(h.source) && !ReleaseParser::isNonVideo(h.title, h.forum);
 }
 } // namespace
 
@@ -262,7 +262,7 @@ void SearchModel::run(const QString &rawQuery) {
                 for (const auto &p : SearchProviderInfo::parse(r.json.value(S("providers")).toArray()))
                     if (TrackerSettings::isProviderEnabled(p.name)) self->m_serverProviders << p;
                 for (const auto &h : SearchHit::parseHits(r.json.value(S("results")).toArray()))
-                    if (!ReleaseParser::isNonVideo(h.title) && TrackerSettings::isSourceEnabledForHit(h.source)) self->m_serverHits << h;
+                    if (visibleHit(h)) self->m_serverHits << h;
             }
             *serverDone = true;
             const bool ruPending = self->m_hasRu && !*ruResult;
@@ -285,7 +285,7 @@ void SearchModel::publish(bool ruPending, bool kzPending, const LocalResult &ru,
         if (ok) {
             QList<SearchHit> local;
             for (const auto &h : res->first)
-                if (!ReleaseParser::isNonVideo(h.title)) local << h;
+                if (!ReleaseParser::isNonVideo(h.title, h.forum)) local << h;
             QList<SearchHit> front;
             for (const auto &h : local) {
                 const QString key = h.topicId ? h.source.toLower() + QLatin1Char(':') + *h.topicId : QString();

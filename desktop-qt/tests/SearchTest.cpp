@@ -16,6 +16,82 @@ class SearchTest : public QObject {
     Q_OBJECT
 private slots:
     // ---- ReleaseParserTest ----
+    void crossMediaNonVideo() {
+        const QList<QPair<QString, QString>> rejected = {
+            {S("Анджей Сапковский - Ведьмак 8. Сезон гроз (2023) MP3"), {}},
+            {S("OST - Ведьмак: Сезон 2 / The Witcher: Season 2 [24-bit Hi-Res] (2021) FLAC"), {}},
+            {S("OST - Arcane - Arcane League of Legends: Season 2 Original Soundtrack [Extended Edition] (2025) MP3 / FLAC"), {}},
+            {S("VA - Arcane League of Legends: Season 2 (Soundtrack from the Animated Series) (2024) [FLAC|Lossless|WEB-DL|tracks]"), {}},
+            {S("Серия книг - «Хроники Дюны» (2015-2024) FB2"), {}},
+            {S("Книжная серия | Вселенная Метро 2033/2035 [139 книг] (2007-2020) [FB2]"), {}},
+            {S("Николя Денешо - The Last of Us. Как серия исследует человеческую природу (2024) MP3 / FB2"), {}},
+            {S("Elisabeth Vincentelli | Артбук по мультсериалу Аркейн / The Art and Making of Arcane (2024) [PDF]"), {}},
+            {S("The Art and Making of Arcane (2024) [CBZ]"), {}},
+            {S("Minecraft: Story Mode - Season Two. Episode 1-5 [Update 1] (2017) PC | Лицензия"), {}},
+            {S("Minecraft: Story Mode - A Telltale Games Series. Episode 1-8 (2016) PC | Лицензия"), {}},
+            {S("{Metal (Lossless)} Crystal Skull - Arcane Tales (2025) [FLAC|Lossless|WEB-DL|tracks]"), {}},
+            {S("{House, Techno} Arcane - Automaton (2016) [FLAC|Lossless|WEB-DL|24Bit|tracks]"), {}},
+            {S("{Rock (Lossless)} Arcane Focus - Volume One (2023) [FLAC|Lossless|WEB-DL|tracks]"), {}},
+            {S("Arcane Focus - Volume One (2023) WEB-DL FLAC"), {}},
+            {S("Arcane Focus - Volume One (2023) WEB-DL tracks"), {}},
+            {S("Кип Торн | Интерстеллар: наука за кадром (2015) [TXT, RTF]"), {}},
+            {S("Blizzard - История мира Warcraft (Lore, Лор) DOC"), {}},
+            {S("Дмитрий Глуховский | Метро 2033 (2008) [M4B|AAC]"), {}},
+            {S("3D print - Neko Figurines - Hinako (Silent Hill F) [STL]"), {}},
+            {S("The Last of Us: Part I (Scene Rune)"), {}},
+            {S("Warcraft III: Reforged (Scene Razor1911)"), {}},
+            {S("Resident Evil Requiem (Scene Tenoke)"), {}},
+            {S("SILENT HILL f (Scene Rune)"), {}},
+            {S("Metro: Last Light (Scene PLAZA)"), {}},
+            {S("Minecraft Legends (Scene Tenoke)"), {}},
+            {S("[Switch] Minecraft Dungeons (2020) [Switch] [USA] 10.2.0 [NSZ]"), {}},
+            {S("Minecraft Dungeons [Switch]"), {}},
+            {S("Minecraft: Pocket Edition 1.21.10.20.BETA Mod by MODAPKOKI"), {}},
+            {S("Arcane Quest Legends 2 Offline v1.0.10"), {}},
+            {S("Шахматы Гарри Поттер (2011) DjVu"), {}},
+            {S("Fallout Vibes MP3"), {}},
+            {S("Fallout Tactics: Brotherhood of Steel [P] [RUS + ENG / RUS + ENG] (2001, RPG, TBS) (1.27) [ReBuild, 02.07.26, Mod]"), {}},
+            {S("Fallout music group - STIX (KONTAKT)"), {}},
+            {S("Fallout Антология [Ru] (L) 2008"), {}},
+            {S("Fallout 4 [Русификатор - Звук] (1.01 + FH 1.2 + NW 1.1) [COOL-GAMES]"), {}},
+            {S("Arcane Merchant [P] [RUS + ENG + 10 / ENG] (2026, Simulation) (23685272) [Portable]"), {}},
+            {S("Arcane Trigger [P] [ENG + 2 / ENG + 2] (2025, Arcade) [Portable]"), {}},
+            {S("Arcane Tales - Ancestral War - 2025 (Power Metal / Symphonic Metal)"), {}},
+            {S("Librarian: Tidy Up the Arcane Library"), S("Adventure/Quest")},
+            {S("{Adventure/Quest} Librarian: Tidy Up the Arcane Library"), {}},
+        };
+        for (const auto &[title, forum] : rejected) {
+            QVERIFY2(ReleaseParser::isNonVideo(title, forum), qPrintable(title));
+        }
+
+        const QStringList videoTitles = {
+            S("Dune.Part.Two.2024.REPACK.1080p"),
+            S("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) BDRemux 1080p | IMAX Edition"),
+            S("Властелин колец: Братство кольца (2001) BDRip 1080p | Extended Edition"),
+            S("Бэтмен против Супермена [Ultimate Edition]"),
+            S("Парни из Трейлерного парка / Trailer Park Boys"),
+            S("Интерстеллар / Interstellar (2014) BDRemux 1080p | FLAC"),
+            S("Arcane Season 2 WEB-DL 2160p | FLAC"),
+            S("Warcraft (2016) 3D-Video"),
+            S("Harry Potter Blu-ray 3D"),
+            S("Resident Evil HybridRip"),
+            S("Silent Hill Open Matte"),
+            S("Tracks (2013) WEB-DL"),
+            S("The Switch (2010)"),
+            S("Doc (2025) Season 1"),
+        };
+        for (const auto &title : videoTitles) {
+            QVERIFY2(!ReleaseParser::isNonVideo(title), qPrintable(title));
+        }
+
+        const QStringList forums = {
+            S("OST"), S("OST (Lossless)"), S("Артбуки"), S("Многоавторские серии и сборники"), S("Игры для Android"), S("Action (TPS)"), S("Action (FPS)"), S("Strategy (RTS/TBS/Grand)"), S("Adventure/Quest"), S("Simulation (Other)"), S("RPG"), S("TPS"), S("FPS")
+        };
+        for (const auto &forum : forums) {
+            QVERIFY2(ReleaseParser::isNonVideo(S("Arcane Season 2 WEB-DL"), forum), qPrintable(forum));
+        }
+    }
+
     void parse4kDolbyVisionRemux() {
         const auto info = ReleaseParser::parse(S("Дюна: Часть вторая / Dune: Part Two (2024) BDRemux 2160p | HDR, Dolby Vision | DDP 5.1, TrueHD 7.1.Atmos | D"), 58 * GB, S("movie"));
         QCOMPARE(info.cleanTitle, S("Дюна: Часть вторая / Dune: Part Two (2024)"));

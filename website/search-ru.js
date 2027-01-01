@@ -266,6 +266,11 @@ function make(h) {
       return cookie;
     });
   }
+  function rowForum(row) {
+    const link = /<a\b[^>]*href=["'][^"']*(?:tracker\.php\?f=|viewforum\.php\?f=)\d+[^"']*["'][^>]*>([\s\S]*?)<\/a>/i.exec(row)
+      || /<a\b[^>]*class=["'][^"']*\bgen\s+f\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i.exec(row);
+    return link ? text(link[1]) : "";
+  }
   function parseRutracker(html) {
     const out = [];
     for (const m of html.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)) {
@@ -284,7 +289,7 @@ function make(h) {
       let size = sizeAttr ? Number(sizeAttr[1]) : parseSize(text(sizeTxt ? sizeTxt[1] : ""));
       if (!size && sizeTxt && /^\d+$/.test(text(sizeTxt[1]))) size = Number(text(sizeTxt[1]));
       out.push({
-        title: text(a[2]), size,
+        title: text(a[2]), forum: rowForum(row), size,
         seeders: int(text(seed ? seed[1] : "")), leechers: int(text(leech ? leech[1] : "")),
         date: (stamps.length ? stamps[stamps.length - 1] : 0) * 1000,
         infoHash: magnet ? normHash((/btih:([0-9a-f]{40})/i.exec(magnet) || [])[1]) : "", magnet, lazy: { topic: id[1] }
@@ -425,8 +430,10 @@ function make(h) {
       const size = sizeBytes ? Number(sizeBytes[1]) : (sizeM ? parseSize(`${sizeM[1]} ${sizeM[2]}`) : 0);
       const seed = /class="[^"]*\bseedmed\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(row);
       const leech = /class="[^"]*\bleechmed\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(row);
+      const title = text(a[2]);
+      const prefix = /^\{([^}]+)\}/.exec(title);
       out.push({
-        title: text(a[2]), size, seeders: int(text(seed ? seed[1] : "")), leechers: int(text(leech ? leech[1] : "")),
+        title, forum: rowForum(row) || (prefix ? prefix[1] : ""), size, seeders: int(text(seed ? seed[1] : "")), leechers: int(text(leech ? leech[1] : "")),
         date: ruDate(text(cells[cells.length - 1] || "")),
         infoHash: magnet ? normHash((/btih:([0-9a-f]{40})/i.exec(magnet) || [])[1]) : "", magnet, lazy: { topic: a[1] }
       });

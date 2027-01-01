@@ -698,7 +698,7 @@ void Party::onRemoteRequest(const RemoteTrackerRequest &rq) {
             if (!error.isEmpty()) { send({{S("error"), error}}); return; }
             QJsonArray arr;
             for (const auto &h : hits) {
-                if (ReleaseParser::isNonVideo(h.title) || arr.size() >= 100) continue;
+                if (ReleaseParser::isNonVideo(h.title, h.forum) || arr.size() >= 100) continue;
                 QJsonObject o{{S("title"), h.title}, {S("size"), double(h.size)}, {S("seeders"), h.seeders},
                               {S("leechers"), h.leechers}, {S("date"), h.date}, {S("kind"), h.kind},
                               {S("badges"), QJsonArray::fromStringList(h.release.badges())}};

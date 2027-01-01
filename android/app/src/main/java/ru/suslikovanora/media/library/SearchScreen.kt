@@ -117,7 +117,7 @@ class SearchModel(private val scope: CoroutineScope, private val store: LibraryS
         scope.launch {
             try {
                 val j = Api.get("/api/search?q=" + URLEncoder.encode(q, "UTF-8"))
-                hits = SearchHit.parseHits(j.optJSONArray("results")).filter { !ReleaseParser.isNonVideo(it.title) }
+                hits = SearchHit.parseHits(j.optJSONArray("results")).filter { !ReleaseParser.isNonVideo(it.title, it.forum) }
                 providers = SearchHit.parseProviders(j.optJSONArray("providers"))
                 val failed = providers.count { !it.ok }
                 status = if (hits.isEmpty()) tr("search.nichego_ne_naydeno")

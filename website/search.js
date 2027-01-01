@@ -264,7 +264,9 @@ async function search(rawQuery) {
       if (!prev) { byKey.set(key, r); continue; }
       const sources = [...new Set([...prev.sources, ...r.sources])];
       const best = r.seeders > prev.seeders ? r : prev;
-      byKey.set(key, { ...best, ru: prev.ru || r.ru, magnet: best.magnet || prev.magnet || r.magnet, torrentUrl: best.torrentUrl || prev.torrentUrl || r.torrentUrl,
+      // Сохраняем не-видео раздел и при объединении источников по infohash.
+      const forum = [prev.forum, r.forum].find(f => classify("", [], f) === "other") || best.forum || prev.forum || r.forum;
+      byKey.set(key, { ...best, forum, ru: prev.ru || r.ru, magnet: best.magnet || prev.magnet || r.magnet, torrentUrl: best.torrentUrl || prev.torrentUrl || r.torrentUrl,
         lazy: best.lazy || prev.lazy || r.lazy, cats: best.cats || prev.cats || r.cats, providerKey: best.lazy ? best.providerKey : (prev.lazy ? prev.providerKey : best.providerKey), sources });
     }
   }
@@ -273,7 +275,7 @@ async function search(rawQuery) {
     const magnet = r.magnet || buildMagnet(r.infoHash, r.title); // RU-трекеры с закрытым доступом получают magnet лениво, при добавлении
     const id = storeResult({ ...r, magnet });
     return { id, title: r.title, size: r.size, seeders: r.seeders, leechers: r.leechers, date: r.date,
-      provider: r.provider, ru: !!r.ru, kind: classify(r.title, r.cats), sources: r.sources, infoHash: r.infoHash || null, hasMagnet: !!magnet, magnet: magnet || null };
+      provider: r.provider, ru: !!r.ru, kind: classify(r.title, r.cats, r.forum), forum: r.forum || "", sources: r.sources, infoHash: r.infoHash || null, hasMagnet: !!magnet, magnet: magnet || null };
   });
   await refineKinds(results).catch(() => {}); // тип по TMDB (мультфильмы и т. п.)
   const out = {

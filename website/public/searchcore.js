@@ -1,7 +1,7 @@
 /*
  * Поиск раздач: разбор названия релиза, фильтры, сортировка, оценка битрейта — как на ПК.
  * Перенос android/core/.../core/search (ReleaseParser, SearchFilter, SearchHit) один в один; тесты — test/searchcore.test.js.
- * Копия этого файла лежит в website/public/searchcore.js: правьте оба.
+ * Правила фильтра синхронизированы с Android и Qt.
  * Только ES2017 (Tizen 4.0, Chromium 56): без lookbehind и \p{…}; «граница слова» для кириллицы — явными классами.
  */
 (function (g) {
@@ -78,25 +78,46 @@
 
   function isTrailerOrTeaser(title) { return TRAILER_OR_TEASER.test(title); }
 
+  // Правила дублируются в ReleaseParser.kt и Search.cpp.
+  var NON_VIDEO_TITLE = b('m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|' +
+    '3d[\\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|' +
+    'аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\\s*kbps|24[\\s-]*bits?|hi[\\s-]*res|' +
+    'книжная\\s+серия|серия\\s+книг|scene\\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg)|' +
+    'mod\\s+by|modapk[a-z0-9]*|offline\\s+v\\d+(?:\\.\\d+)+|pc\\s*[|/]\\s*(?:лицензия|license)|' +
+    'русификатор[а-яё]*|portable(?=\\s*\\])|switch(?=\\s*[\\])])|' +
+    '[pl]\\]\\s*\\[(?:rus?|eng)(?:\\s*[+/]\\s*(?:rus?|eng|\\d+))+(?=\\s*\\])');
+  var NON_VIDEO_FORMAT = b('mp3|flac|ape|wavpack|(?:docx?|txt|rtf)(?=\\s*(?:$|[,\\]|/)]))|web-?dl\\b.*\\btracks|' +
+    'kontakt(?=\\s*[\\])])|rus?\\]\\s*\\([lp](?=\\))|(?:power|symphonic)\\s+metal');
+  var VIDEO_EVIDENCE = b('2160p|1080[pi]|720p|480p|4k|bd-?rip|bdremux|remux|blu-?ray|br-?disk|hdrip|hybridrip|open[ .-]matte|' +
+    'web-?rip|hdtv(?:rip)?|dvdrip|dvd[59]|camrip|x26[45]|h\\.?26[45]|av1|hevc|3d[ -]video');
+  var NON_VIDEO_FORUM_TAG = b('ost|rpg|tps|fps|vsti?');
+
   var VIDEO_FORUM_WHITELIST = ['музыкальное видео', 'видеоклип', 'клип', 'концерт', 'экранизац', 'по играм', 'по книг'];
   var NON_VIDEO_FORUM = ['игр', 'game', 'ps3', 'ps4', 'ps5', 'playstation', 'xbox', 'nintendo', 'switch', 'программ', 'софт', 'soft', 'windows',
     'macos', 'linux', 'драйвер', 'книги и журналы', 'аудиокниг', 'литератур', 'электронные книги', 'комикс', 'музыка (lossless)', 'дискографи',
-    'lossless', 'flac', 'саундтрек', 'музыка mp3', 'обои', 'картинк', 'фотографии', '3d модел'];
+    'lossless', 'flac', 'саундтрек', 'музыка mp3', 'обои', 'картинк', 'фотографии', '3d модел', 'дизайн и графика',
+    'артбук', 'многоавторские серии', 'action (', 'strategy (', 'adventure/quest', 'simulation ('];
 
   function has(list, f) { return list.some(function (k) { return f.indexOf(k) >= 0; }); }
 
   /** Игры, софт, музыка, книги, трейлеры — не кино. */
   function isNonVideo(title, forumCategory) {
-    var cat = forumCategory || '';
+    var cat = (forumCategory || '').trim();
+    if (!cat) {
+      var prefix = /^\s*\{([^}]+)\}/.exec(title);
+      cat = prefix ? prefix[1] : '';
+    }
     if (cat.trim()) {
       var f = cat.toLowerCase();
       if (!has(VIDEO_FORUM_WHITELIST, f)) {
-        if (has(NON_VIDEO_FORUM, f)) return true;
+        if (has(NON_VIDEO_FORUM, f) || NON_VIDEO_FORUM_TAG.test(f)) return true;
         if ((f.indexOf('музык') >= 0 || f.indexOf('music') >= 0) && f.indexOf('видео') < 0 && f.indexOf('клип') < 0 && f.indexOf('концерт') < 0) return true;
         if ((f.indexOf('книг') >= 0 || f.indexOf('book') >= 0) && f.indexOf('экранизац') < 0) return true;
       }
     }
-    if (GAME_STRONG.test(title)) return true;
+    if (GAME_STRONG.test(title) || NON_VIDEO_TITLE.test(title)) return true;
+    // WEB-DL встречается у музыкальных альбомов. Для звуковой дорожки нужен видеомаркер.
+    if (NON_VIDEO_FORMAT.test(title) && !VIDEO_EVIDENCE.test(title)) return true;
     if (isTrailerOrTeaser(title)) return true;
     var m = title.match(GAME_WEAK);
     return !!m && m.length >= 2;
@@ -206,7 +227,7 @@
     var kind = r.kind ? String(r.kind) : 'movie', title = String(r.title || ''), size = Number(r.size) || 0;
     return {
       id: String(r.id), title: title, size: size, seeders: Number(r.seeders) || 0, leechers: Number(r.leechers) || 0,
-      ru: r.ru === true, kind: kind, source: src, date: d, release: parse(title, size, kind),
+      ru: r.ru === true, kind: kind, forum: String(r.forum || ''), source: src, date: d, release: parse(title, size, kind),
       magnet: typeof r.magnet === 'string' && r.magnet.indexOf('magnet:?') === 0 ? r.magnet : null
     };
   }
@@ -280,7 +301,7 @@
 
   /** Фильтр + сортировка. [c]: { query, kind, preset, resolution, onlySeeded, onlyRu, refine, sort }. Не меняет [hits]. */
   function filter(hits, c) {
-    var list = hits.filter(function (h) { return !isNonVideo(h.title) && matches(h, c); });
+    var list = hits.filter(function (h) { return !isNonVideo(h.title, h.forum) && matches(h, c); });
     var order = new Map(list.map(function (h, i) { return [h, i]; })); // sort в Chromium 56 не устойчивый
     var sort = c.sort || 'DEFAULT';
     var cmp;

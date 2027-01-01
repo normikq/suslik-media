@@ -218,9 +218,10 @@ QString RuTracker::kindOf(const QString &forum, const QString &title) {
 }
 
 namespace {
-SearchHit rtHit(const QString &topicId, const QString &title, qint64 size, int seeds, int leeches, const QString &kind,
+SearchHit rtHit(const QString &topicId, const QString &title, qint64 size, int seeds, int leeches, const QString &forum,
                 const QString &date, const std::optional<QString> &magnet) {
-    SearchHit h = SearchHit::make(S("rt_") + topicId, title, size, seeds, leeches, true, kind, S("RuTracker"), date);
+    SearchHit h = SearchHit::make(S("rt_") + topicId, title, size, seeds, leeches, true, RuTracker::kindOf(forum, title), S("RuTracker"), date);
+    h.forum = forum;
     h.magnet = magnet;
     h.topicId = topicId;
     h.localTrackerId = S("rutracker");
@@ -243,7 +244,7 @@ QList<SearchHit> RuTracker::parseHtml(const QString &html) {
     static const auto link2 = ci(S(R"rx(<a\b([^>]*href="[^"]*viewtopic\.php\?t=\d+[^"]*"[^>]*)>([\s\S]*?)</a>)rx"));
     static const QRegularExpression topic(S(R"(viewtopic\.php\?t=(\d+))"));
     static const auto forum1 = ci(S(R"rx(<a\b[^>]*\bclass="gen f"[^>]*>([\s\S]*?)</a>)rx"));
-    static const auto forum2 = ci(S(R"rx(<a\b[^>]*href="[^"]*tracker\.php\?f=\d+[^"]*"[^>]*>([\s\S]*?)</a>)rx"));
+    static const auto forum2 = ci(S(R"rx(<a\b[^>]*href=["'][^"']*(?:tracker|viewforum)\.php\?f=\d+[^"']*["'][^>]*>([\s\S]*?)</a>)rx"));
     static const auto magnetRx = ci(S(R"rx(href="(magnet:\?xt=urn:btih:[^"]+)")rx"));
     static const auto torSize = ci(S(R"rx(class="[^"]*\btor-size\b[^"]*"[^>]*data-ts_text="(\d+)")rx"));
     static const QRegularExpression anySize(S(R"rx(data-ts_text="(\d+)")rx"));
@@ -273,7 +274,6 @@ QList<SearchHit> RuTracker::parseHtml(const QString &html) {
         if (!fm.hasMatch()) fm = forum2.match(r);
         const QString forum = unescapeHtml(fm.hasMatch() ? stripTags(fm.captured(1)).trimmed() : QString());
         if (ReleaseParser::isNonVideo(title, forum)) continue; // игры, программы, музыка, книги
-        const QString kind = kindOf(forum, title);
 
         std::optional<QString> magnet;
         if (const auto mm = magnetRx.match(r); mm.hasMatch()) magnet = unescapeHtml(mm.captured(1)); // в атрибуте «&» записан как &amp;
@@ -292,7 +292,7 @@ QList<SearchHit> RuTracker::parseHtml(const QString &html) {
         while (st.hasNext()) stamp = st.next().captured(1).toLongLong();
         const QString date = stamp > 0 ? QDateTime::fromSecsSinceEpoch(stamp).toString(S("dd.MM.yyyy")) : QString();
 
-        out << rtHit(topicId, title, size, seeds, leeches, kind, date, magnet);
+        out << rtHit(topicId, title, size, seeds, leeches, forum, date, magnet);
     }
     return out;
 }
@@ -311,7 +311,7 @@ QList<SearchHit> RuTracker::parseJsonResults(const QString &jsonStr) {
         if (ReleaseParser::isNonVideo(title, forum)) continue;
         const QString magnet = json::str(o, S("magnet"));
         out << rtHit(topicId, title, json::optLong(o, S("sizeBytes")), int(json::optLong(o, S("seeds"))), int(json::optLong(o, S("leeches"))),
-                     kindOf(forum, title), QString(), magnet.trimmed().isEmpty() ? std::nullopt : std::optional<QString>(magnet));
+                     forum, QString(), magnet.trimmed().isEmpty() ? std::nullopt : std::optional<QString>(magnet));
     }
     return out;
 }
@@ -505,8 +505,24 @@ qint64 Kinozal::parseSize(const QString &text) {
 }
 
 namespace {
-SearchHit kzHit(const QString &topicId, const QString &title, qint64 size, int seeds, int leeches, const QString &date) {
-    SearchHit h = SearchHit::make(S("kz_") + topicId, title, size, seeds, leeches, true, RuTracker::kindOf({}, title), S("Kinozal"), date);
+QString kinozalForum(int categoryId, const QString &label) {
+    // Kinozal хранит номер раздела в onclick значка td.bt.
+    switch (categoryId) {
+    case 1: return S("Музыкальное видео");
+    case 2: return S("Аудиокниги");
+    case 3: case 4: case 5: case 42: return S("Музыка");
+    case 23: return S("Игры");
+    case 32: return S("Программы");
+    case 40: return S("Дизайн и графика");
+    case 41: return S("Книги");
+    default: return label;
+    }
+}
+
+SearchHit kzHit(const QString &topicId, const QString &title, qint64 size, int seeds, int leeches,
+                const QString &date, const QString &forum) {
+    SearchHit h = SearchHit::make(S("kz_") + topicId, title, size, seeds, leeches, true, RuTracker::kindOf(forum, title), S("Kinozal"), date);
+    h.forum = forum;
     h.topicId = topicId;
     h.localTrackerId = S("kinozal");
     return h;
@@ -518,6 +534,9 @@ QList<SearchHit> Kinozal::parseHtml(const QString &html) {
     static const auto markerRx = ci(S(R"rx(class=['"](?:[^'"]*\b)?(?:bt|nam|sl_s)\b)rx"));
     static const auto linkRx = ci(S(R"rx(<a\b[^>]*href=['"]\/?details\.php\?id=(\d+)[^'"]*['"][^>]*>([\s\S]*?)</a>)rx"));
     static const auto tdRx = ci(S(R"rx(<td\b[^>]*>([\s\S]*?)</td>)rx"));
+    static const auto categoryImg = ci(S(R"rx(<td\b[^>]*class=['"][^'"]*\bbt\b[^'"]*['"][^>]*>(?:(?!</td>)[\s\S])*?<img\b([^>]*)>)rx"));
+    static const auto categoryOnClick = ci(S(R"rx(\sonclick=(?:"([^"]*)"|'([^']*)'))rx"));
+    static const auto categoryLabel = ci(S(R"rx(\s(?:title|alt)=(?:"([^"]*)"|'([^']*)'))rx"));
     static const auto seedRx = ci(S(R"rx(class=['"][^'"]*\bsl_s\b[^'"]*['"][^>]*>\s*(\d+))rx"));
     static const auto leechRx = ci(S(R"rx(class=['"][^'"]*\bsl_p\b[^'"]*['"][^>]*>\s*(\d+))rx"));
     static const auto dateRx = QRegularExpression(S(R"(\b(\d{2}\.\d{2}\.\d{4})\b)"));
@@ -532,7 +551,12 @@ QList<SearchHit> Kinozal::parseHtml(const QString &html) {
         if (!lm.hasMatch()) continue;
         const QString topicId = lm.captured(1);
         const QString title = RuTracker::unescapeHtml(stripTags(lm.captured(2))).simplified();
-        if (title.isEmpty() || ReleaseParser::isNonVideo(title)) continue;
+        const QString img = categoryImg.match(r).captured(1);
+        const auto onClick = categoryOnClick.match(img);
+        const auto label = categoryLabel.match(img);
+        const int categoryId = (onClick.captured(1) + onClick.captured(2)).remove(nonDigit).toInt();
+        const QString forum = kinozalForum(categoryId, RuTracker::unescapeHtml(label.captured(1) + label.captured(2)).simplified());
+        if (title.isEmpty() || ReleaseParser::isNonVideo(title, forum)) continue;
 
         QStringList cells;
         auto tds = tdRx.globalMatch(r);
@@ -551,7 +575,7 @@ QList<SearchHit> Kinozal::parseHtml(const QString &html) {
         const auto dm = dateRx.match(rowText);
         const QString date = dm.hasMatch() ? dm.captured(1) : QString();
 
-        out << kzHit(topicId, title, size, seeds, leeches, date);
+        out << kzHit(topicId, title, size, seeds, leeches, date, forum);
     }
     return out;
 }
@@ -566,13 +590,14 @@ QList<SearchHit> Kinozal::parseJsonResults(const QString &jsonStr) {
         const QString topicId = json::str(o, S("topicId")).trimmed();
         if (topicId.isEmpty() || !digits.match(topicId).hasMatch()) continue;
         const QString title = json::str(o, S("title")).simplified();
-        if (title.isEmpty() || ReleaseParser::isNonVideo(title)) continue;
+        const QString forum = kinozalForum(int(json::optLong(o, S("categoryId"))), json::str(o, S("forum")).simplified());
+        if (title.isEmpty() || ReleaseParser::isNonVideo(title, forum)) continue;
         qint64 size = json::optLong(o, S("sizeBytes"));
         if (size <= 0) size = parseSize(json::str(o, S("sizeText")));
         const QString rawDate = json::str(o, S("date")).trimmed();
         const auto dm = dateRx.match(rawDate);
         const QString date = dm.hasMatch() ? dm.captured(1) : rawDate.left(20);
-        out << kzHit(topicId, title, size, int(json::optLong(o, S("seeds"))), int(json::optLong(o, S("leeches"))), date);
+        out << kzHit(topicId, title, size, int(json::optLong(o, S("seeds"))), int(json::optLong(o, S("leeches"))), date, forum);
     }
     return out;
 }
