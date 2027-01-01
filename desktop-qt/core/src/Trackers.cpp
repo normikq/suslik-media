@@ -554,7 +554,7 @@ QList<SearchHit> Kinozal::parseHtml(const QString &html) {
         const QString img = categoryImg.match(r).captured(1);
         const auto onClick = categoryOnClick.match(img);
         const auto label = categoryLabel.match(img);
-        const int categoryId = (onClick.captured(1) + onClick.captured(2)).remove(nonDigit).toInt();
+        const int categoryId = QString(onClick.captured(1) + onClick.captured(2)).remove(nonDigit).toInt();
         const QString forum = kinozalForum(categoryId, RuTracker::unescapeHtml(label.captured(1) + label.captured(2)).simplified());
         if (title.isEmpty() || ReleaseParser::isNonVideo(title, forum)) continue;
 
