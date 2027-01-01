@@ -375,7 +375,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
             seasons << (s.number == 0 ? tx(S("library.spec_materialy"))
                 : tx(S("library.sezon_season_size_ser"), {{"season", QString::number(s.number)}, {"size", QString::number(count)}}));
         }
-    } else if (item.playable.isSeries())
+    } else if (series)
         for (const Season &s : item.playable.seasons)
             seasons << tx(S("library.sezon_season_size_ser"), {{"season", QString::number(s.season)}, {"size", QString::number(s.items.size())}});
     t[S("seasons")] = seasons;
