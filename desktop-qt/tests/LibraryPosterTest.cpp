@@ -43,6 +43,45 @@ private slots:
         qputenv("SUSLIK_APPDIR", m_appDir.path().toUtf8());
     }
 
+    void posterImagePrecedesQueuedLookups() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QString path = QStringLiteral("/api/poster/img/w500/startup-priority.jpg");
+        FakeServer server;
+        server.respond = [&path, &server](const FakeServer::Request &req) {
+            if (req.path == path.toUtf8()) return FakeServer::Response{"HTTP/1.1 200 OK\r\n\r\nimage"};
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\n\r\n{}", server.requests.size() <= 6 ? 30'000 : 0};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        QByteArray image;
+        Library library(api, sync);
+
+        // Fill Qt's six HTTP/1.1 connections and queue another lookup ahead of the image.
+        const QStringList queries{QStringLiteral("Film")};
+        for (int id = 1; id <= 6; ++id) library.posterPath(queries, id);
+        QTRY_COMPARE(server.requests.size(), 6);
+        library.posterPath(queries, 7);
+        library.image(path, [&image](const QByteArray &bytes) { image = bytes; }, false);
+
+        // Release one connection so that only one queued request can run next.
+        const auto finishLookup = [](QTcpSocket *socket) {
+            socket->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            socket->disconnectFromHost();
+        };
+        const auto sockets = server.server.findChildren<QTcpSocket *>();
+        QCOMPARE(sockets.size(), 6);
+        finishLookup(sockets.first());
+        QTRY_VERIFY(server.requests.size() >= 7);
+        QCOMPARE(server.requests.at(6).path, path.toUtf8());
+        QTRY_COMPARE(image, QByteArray("image"));
+        for (auto *socket : sockets.sliced(1)) finishLookup(socket);
+        QTRY_VERIFY(library.m_posterInflight.isEmpty());
+    }
+
     void fillsInYearForCachedPoster() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -1375,7 +1414,7 @@ private slots:
         QVERIFY(!library.m_posterRetryAfter.contains(reqKey));
         QCOMPARE(library.m_classifyTodo.size(), 5);
 
-        // Now complete the NEW session 2 request and verify queue drains up to MAX_POSTER_INFLIGHT (4)
+        // Complete the new session's request and verify the background queue resumes within its limit.
         library.m_classifyInflightIds.remove(newReqId);
         ApiResult okRes;
         okRes.code = 200;
@@ -1387,8 +1426,8 @@ private slots:
         QCOMPARE(library.m_posters.value(key).path, QStringLiteral("/api/poster/img/w500/fresh.jpg"));
         QCOMPARE(library.m_ruTitles.value(key), QStringLiteral("Свежий"));
         library.drainClassifyQueue();
-        QCOMPARE(library.m_classifyInflightIds.size(), 4); // MAX_POSTER_INFLIGHT
-        QCOMPARE(library.m_classifyTodo.size(), 1);
+        QCOMPARE(library.m_classifyInflightIds.size(), 2);
+        QCOMPARE(library.m_classifyTodo.size(), 3);
         QTRY_VERIFY_WITH_TIMEOUT(library.m_classifyTodo.isEmpty() && library.m_classifyInflightIds.isEmpty(), 3000);
         QVERIFY(posterReqNum >= 5);
     }
@@ -1474,7 +1513,7 @@ private slots:
         for (const auto &p : library.m_classifyTodo) if (p.first == 1085) has1085 = true;
         QVERIFY(has1085 || requestedIds.contains(1085) || library.m_posters.contains(posterCacheKey(library.item(1085)->posterQueries.first(), 1085)));
         QTRY_VERIFY_WITH_TIMEOUT(requestedIds.contains(1085), 10000);
-        QVERIFY(maxClassifyInflight <= 4);
+        QVERIFY(maxClassifyInflight <= 2);
     }
 };
 

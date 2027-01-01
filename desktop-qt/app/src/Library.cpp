@@ -43,7 +43,7 @@ constexpr qint64 HERO_TTL_DAYS = 14;
 constexpr int HERO_DETAILS_VERSION = 4;
 constexpr int POSTER_MATCHER_VERSION = 4;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
-constexpr int MAX_POSTER_INFLIGHT = 4;
+constexpr int MAX_BACKGROUND_POSTER_LOOKUPS = 2;
 constexpr int CLASSIFY_BUDGET_PER_INTERVAL = 24;
 constexpr qint64 CLASSIFY_INTERVAL_MS = 2000;
 constexpr int MAX_POSTER_RETRIES = 3;
@@ -1689,7 +1689,7 @@ void Library::downloadImage(const QString &path, const QString &file, int attemp
         }
         const auto waiters = m_imageWaiters.take(path);
         for (const auto &w : waiters) w(r.bytes);
-    });
+    }, QNetworkRequest::HighPriority);
 }
 
 void Library::scheduleClassifyAnimation() {
@@ -1773,7 +1773,7 @@ void Library::drainClassifyQueue() {
         m_classifyBudgetUsed = 0;
     }
     qint64 soonestRetry = 0;
-    while (m_classifyInflightIds.size() < MAX_POSTER_INFLIGHT && m_classifyBudgetUsed < CLASSIFY_BUDGET_PER_INTERVAL && !m_classifyTodo.isEmpty()) {
+    while (m_classifyInflightIds.size() < MAX_BACKGROUND_POSTER_LOOKUPS && m_classifyBudgetUsed < CLASSIFY_BUDGET_PER_INTERVAL && !m_classifyTodo.isEmpty()) {
         int pickIdx = -1;
         for (int i = 0; i < m_classifyTodo.size(); ++i) {
             const auto &cand = m_classifyTodo[i];
@@ -1805,7 +1805,7 @@ void Library::drainClassifyQueue() {
             m_classifyInflightIds.remove(requestId);
             handlePosterResponse(key, reqKey, q, magnetId, revision, sessionGen, requestId, false, r);
             if (sessionGen == m_sessionGeneration && m_auth == 1) drainClassifyQueue();
-        });
+        }, QNetworkRequest::LowPriority);
     }
     if (m_classifyTodo.isEmpty()) {
         if (m_classifyInflightIds.isEmpty()) m_classifyRunning = false;
@@ -1814,7 +1814,7 @@ void Library::drainClassifyQueue() {
     if (m_classifyBudgetUsed >= CLASSIFY_BUDGET_PER_INTERVAL) {
         const qint64 waitMs = std::max<qint64>(100, m_classifyWindowStart + CLASSIFY_INTERVAL_MS - now());
         if (!m_classifyTimer.isActive()) m_classifyTimer.start(int(waitMs));
-    } else if (soonestRetry > 0 && m_classifyInflightIds.size() < MAX_POSTER_INFLIGHT) {
+    } else if (soonestRetry > 0 && m_classifyInflightIds.size() < MAX_BACKGROUND_POSTER_LOOKUPS) {
         const qint64 waitMs = std::max<qint64>(200, soonestRetry - now());
         if (!m_classifyTimer.isActive()) m_classifyTimer.start(int(waitMs));
     }

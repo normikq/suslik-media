@@ -82,7 +82,11 @@ QNetworkRequest ApiClient::request(const QString &pathOrUrl) const {
     return req;
 }
 
-void ApiClient::get(const QString &path, Callback cb) { run(request(path), "GET", {}, Mode::Json, std::move(cb)); }
+void ApiClient::get(const QString &path, Callback cb, QNetworkRequest::Priority priority) {
+    auto req = request(path);
+    req.setPriority(priority);
+    run(req, "GET", {}, Mode::Json, std::move(cb));
+}
 
 void ApiClient::post(const QString &path, const QJsonObject &body, Callback cb) {
     QNetworkRequest req = request(path);
@@ -113,7 +117,11 @@ void ApiClient::postTorrent(const QByteArray &bytes, const QString &filename, Ca
     run(req, "POST", bytes, Mode::Json, std::move(cb));
 }
 
-void ApiClient::bytes(const QString &path, Callback cb) { run(request(path), "GET", {}, Mode::Bytes, std::move(cb)); }
+void ApiClient::bytes(const QString &path, Callback cb, QNetworkRequest::Priority priority) {
+    auto req = request(path);
+    req.setPriority(priority);
+    run(req, "GET", {}, Mode::Bytes, std::move(cb));
+}
 
 void ApiClient::text(const QString &url, Callback cb) {
     QNetworkRequest req{QUrl(url)};

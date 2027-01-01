@@ -702,6 +702,8 @@ class LibraryStore(context: Context) {
 
     // ---- posters: looked up for visible tiles first, then background warmup queue (30d hit / 3d miss) ----
     private val posterGate = Semaphore(4)
+    // Keep permits available for tiles and banners even while the catalog warmup is running.
+    private val backgroundPosterWorkers = 2
     private val posterInflight = HashMap<String, CompletableDeferred<String?>>()
     private val posterMemory = HashMap<String, String?>()
     private val provisionalPosters = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -1325,7 +1327,7 @@ class LibraryStore(context: Context) {
             val batch = queue.subList(offset, end)
             val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
             kotlinx.coroutines.coroutineScope {
-                repeat(minOf(4, batch.size)) {
+                repeat(minOf(backgroundPosterWorkers, batch.size)) {
                     launch {
                         while (gen == sessionGen && authenticated != false) {
                             val idx = nextIndex.getAndIncrement()

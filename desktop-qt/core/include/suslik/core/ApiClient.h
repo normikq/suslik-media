@@ -56,7 +56,7 @@ public:
     /// Запрос к пути API или к полному адресу; cookie, токен и бета-код — только своему серверу.
     QNetworkRequest request(const QString &pathOrUrl) const;
 
-    void get(const QString &path, Callback cb);
+    void get(const QString &path, Callback cb, QNetworkRequest::Priority priority = QNetworkRequest::NormalPriority);
     void post(const QString &path, const QJsonObject &body, Callback cb);
     void put(const QString &path, const QJsonObject &body, Callback cb);
     void del(const QString &path, Callback cb);
@@ -65,7 +65,7 @@ public:
     /// .torrent как на сайте: сырое тело, имя в заголовке.
     void postTorrent(const QByteArray &bytes, const QString &filename, Callback cb);
     /// Файл в result.bytes; 404 / 410 — без ошибки и с пустым телом; нет сети или ошибка сервера — ошибка.
-    void bytes(const QString &path, Callback cb);
+    void bytes(const QString &path, Callback cb, QNetworkRequest::Priority priority = QNetworkRequest::NormalPriority);
     /// Текст по чужому адресу без cookie (20 с); неудача — пустой bytes и ошибка.
     void text(const QString &url, Callback cb);
     /// Любой запрос, собранный через request() (PUT, сырое тело…), ответ — JSON.
