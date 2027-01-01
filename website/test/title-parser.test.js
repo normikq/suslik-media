@@ -604,3 +604,10 @@ test("слова и числа в названиях не принимаются
     for (const [key, value] of Object.entries(markers)) assert.equal(parsed[key], value, name);
   }
 });
+
+test('DCPRip and SDR release tags preserve the title and year', () => {
+  const result = parse('Avengers Doomsday 2026 DCPRip SDR');
+  assert.equal(result.title, 'Avengers Doomsday');
+  assert.equal(result.year, 2026);
+  assert.deepEqual(result.queries, ['Avengers Doomsday']);
+});

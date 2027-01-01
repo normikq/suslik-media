@@ -78,7 +78,7 @@ const RE NAME_SEASON = rx(QStringLiteral(
     R"((?:^|[^a-zа-яё0-9])s(\d{1,2})(?=e\d|[^a-zа-яё0-9]|$)|(?:season|сезон)[ ._:]*(\d{1,2})(?!\d)|(?:^|\D)(\d{1,2})[ ._]*(?:-?(?:й|ый|ий|st|nd|rd|th))?[ ._]*(?:season|сезон)(?![a-zа-яё0-9]))"), true);
 const RE BARE_BRACKETS = rx(QStringLiteral(R"(\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\})"));
 const RE BARE_NOT_SEASON_PASS1 = rx(QStringLiteral(
-    R"((?:2160|1080|720|480|576)[pi]|[xh][ ._-]?26[45]|(?<!\d)\d+(?:[.,]\d+)?[ -]?(?:fps|kbps|mbps|bit|gb|mb)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:[248]k|uhd|3d|av1|hevc|avc|xvid|hdr10?\+?|sdr|dv|dovi|remux|bdrip|bdremux|brrip|web[ ._-]?dl|web[ ._-]?rip|blu[ ._-]?ray|hdtv|dvdrip|aac|ac3|eac3|dts(?:-?hd)?|truehd|atmos|flac|mp3|opus)(?![\p{L}\p{N}])|(?<!\d)(?:19|20)\d{2}(?!\d))"), true);
+    R"((?:2160|1080|720|480|576)[pi]|[xh][ ._-]?26[45]|(?<!\d)\d+(?:[.,]\d+)?[ -]?(?:fps|kbps|mbps|bit|gb|mb)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:[248]k|uhd|3d|av1|hevc|avc|xvid|hdr10?\+?|sdr|dv|dovi|remux|bdrip|dcp[- ]?rip|bdremux|brrip|web[ ._-]?dl|web[ ._-]?rip|blu[ ._-]?ray|hdtv|dvdrip|aac|ac3|eac3|dts(?:-?hd)?|truehd|atmos|flac|mp3|opus)(?![\p{L}\p{N}])|(?<!\d)(?:19|20)\d{2}(?!\d))"), true);
 const RE BARE_NOT_SEASON_AUDIO = rx(QStringLiteral(R"((?:^|[^0-9])[1-9]\.[01](?!\d))"));
 const RE BARE_BRACKET_RELEASE_WORDS = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:rus|eng|jap|jpn|ukr|ger|fra|spa|ita|kor|chi|sub|subs|multi(?:-\d+)?|dub|mvo|dvo|lvo|avo|raw|raws|proper|repack|limited|internal|hybrid|upscale|ai|web|dl|rip|bd|tv|hdr|dolby|vision|amzn|nf|dsnp|hmax|yts|rarbg|p\d+|v\d+|г\.?)(?![\p{L}\p{N}]))"), true);

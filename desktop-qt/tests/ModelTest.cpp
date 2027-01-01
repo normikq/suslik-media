@@ -132,6 +132,7 @@ private slots:
         QCOMPARE(cleanTitle(S("Breaking.Bad.S01.1080p.NF.WEB-DL.DDP5.1.H.264-NTb")), S("Breaking Bad S01"));
         QCOMPARE(cleanTitle(S("Dune.Part.Two.2024.2160p.UHD.Remux.HEVC.DV.HDR10+.mkv")), S("Dune Part Two"));
         QCOMPARE(cleanTitle(S("The Matrix (1999) [BDRip 720p]")), S("The Matrix"));
+        QCOMPARE(cleanTitle(S("Avengers Doomsday 2026 DCPRip SDR")), S("Avengers Doomsday"));
         QCOMPARE(cleanTitle(S("Movie_Title_2021_Proper_Repack")), S("Movie Title"));
         QCOMPARE(cleanTitle(S("Severance.S01E01.480p.WEBRip.x264.mp4")), S("Severance S01E01"));
     }

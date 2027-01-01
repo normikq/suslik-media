@@ -64,6 +64,7 @@ test('cleanTitle', () => {
   assert.equal(M.cleanTitle('Breaking.Bad.S01.1080p.NF.WEB-DL.DDP5.1.H.264-NTb'), 'Breaking Bad S01');
   assert.equal(M.cleanTitle('Dune.Part.Two.2024.2160p.UHD.Remux.HEVC.DV.HDR10+.mkv'), 'Dune Part Two');
   assert.equal(M.cleanTitle('The Matrix (1999) [BDRip 720p]'), 'The Matrix');
+  assert.equal(M.cleanTitle('Avengers Doomsday 2026 DCPRip SDR'), 'Avengers Doomsday');
   assert.equal(M.cleanTitle('Movie_Title_2021_Proper_Repack'), 'Movie Title');
   assert.equal(M.cleanTitle('Severance.S01E01.480p.WEBRip.x264.mp4'), 'Severance S01E01');
   assert.equal(M.cleanTitle(''), 'Untitled');
