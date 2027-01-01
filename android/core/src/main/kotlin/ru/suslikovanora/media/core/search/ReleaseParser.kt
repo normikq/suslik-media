@@ -156,7 +156,7 @@ object ReleaseParser {
     private val FORUM_PREFIX = Regex("""^\s*\{([^}]+)\}""")
 
     private val VIDEO_FORUM_WHITELIST = listOf(
-        "музыкальное видео", "видеоклип", "клип", "концерт", "экранизац", "по играм", "по книг"
+        "музыкальное видео", "видеоклип", "клип", "концерт", "экранизац", "по играм", "по книг", "сериалы по франшизе"
     )
 
     private val NON_VIDEO_FORUM_KEYWORDS = listOf(
@@ -166,7 +166,7 @@ object ReleaseParser {
         "музыка (lossless)", "дискографи", "lossless", "flac", "саундтрек", "музыка mp3",
         "обои", "картинк", "фотографии", "3d модел", "дизайн и графика",
         "артбук", "многоавторские серии", "звуковые библиотеки", "звуковая библиотека",
-        "шрифт", "по для android", "архив кпк", "архив 4apple", "ps vita", "wii u",
+        "шрифт", "по для android", "архив 4apple", "ps vita", "wii u",
         "action (", "strategy (", "adventure/quest", "simulation ("
     )
 
@@ -180,6 +180,7 @@ object ReleaseParser {
             val isWhitelistedVideo = VIDEO_FORUM_WHITELIST.any { f.contains(it) }
             if (!isWhitelistedVideo) {
                 if (NON_VIDEO_FORUM_KEYWORDS.any { f.contains(it) } || NON_VIDEO_FORUM_TAG.containsMatchIn(f)) return true
+                if (f.contains("архив кпк") && !VIDEO_EVIDENCE.containsMatchIn(rawTitle)) return true
                 if ((f.contains("музык") || f.contains("music")) && !f.contains("видео") && !f.contains("клип") && !f.contains("концерт")) return true
                 if ((f.contains("книг") || f.contains("book")) && !f.contains("экранизац")) return true
             }

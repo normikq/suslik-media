@@ -94,11 +94,11 @@
     'web-?rip|hdtv(?:rip)?|dvdrip|dvd[59]|camrip|x26[45]|h\\.?26[45]|av1|hevc|3d[ -]video');
   var NON_VIDEO_FORUM_TAG = b('ost|rpg|tps|fps|vsti?|arcade|add-?on|мод(?:ы|ификаци[а-яё]*)|плагин[а-яё]*');
 
-  var VIDEO_FORUM_WHITELIST = ['музыкальное видео', 'видеоклип', 'клип', 'концерт', 'экранизац', 'по играм', 'по книг'];
+  var VIDEO_FORUM_WHITELIST = ['музыкальное видео', 'видеоклип', 'клип', 'концерт', 'экранизац', 'по играм', 'по книг', 'сериалы по франшизе'];
   var NON_VIDEO_FORUM = ['игр', 'game', 'ps3', 'ps4', 'ps5', 'playstation', 'xbox', 'nintendo', 'switch', 'программ', 'софт', 'soft', 'windows',
     'macos', 'linux', 'драйвер', 'книги и журналы', 'аудиокниг', 'литератур', 'электронные книги', 'комикс', 'музыка (lossless)', 'дискографи',
     'lossless', 'flac', 'саундтрек', 'музыка mp3', 'обои', 'картинк', 'фотографии', '3d модел', 'дизайн и графика',
-    'артбук', 'многоавторские серии', 'звуковые библиотеки', 'звуковая библиотека', 'шрифт', 'по для android', 'архив кпк', 'архив 4apple', 'ps vita', 'wii u', 'action (', 'strategy (', 'adventure/quest', 'simulation ('];
+    'артбук', 'многоавторские серии', 'звуковые библиотеки', 'звуковая библиотека', 'шрифт', 'по для android', 'архив 4apple', 'ps vita', 'wii u', 'action (', 'strategy (', 'adventure/quest', 'simulation ('];
 
   function has(list, f) { return list.some(function (k) { return f.indexOf(k) >= 0; }); }
 
@@ -113,6 +113,7 @@
       var f = cat.toLowerCase();
       if (!has(VIDEO_FORUM_WHITELIST, f)) {
         if (has(NON_VIDEO_FORUM, f) || NON_VIDEO_FORUM_TAG.test(f)) return true;
+        if (f.indexOf('архив кпк') >= 0 && !VIDEO_EVIDENCE.test(title)) return true;
         if ((f.indexOf('музык') >= 0 || f.indexOf('music') >= 0) && f.indexOf('видео') < 0 && f.indexOf('клип') < 0 && f.indexOf('концерт') < 0) return true;
         if ((f.indexOf('книг') >= 0 || f.indexOf('book') >= 0) && f.indexOf('экранизац') < 0) return true;
       }

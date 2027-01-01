@@ -151,7 +151,7 @@ const QRegularExpression &NON_VIDEO_FORUM_TAG() {
     return r;
 }
 
-const QStringList VIDEO_FORUM_WHITELIST = {S("музыкальное видео"), S("видеоклип"), S("клип"), S("концерт"), S("экранизац"), S("по играм"), S("по книг")};
+const QStringList VIDEO_FORUM_WHITELIST = {S("музыкальное видео"), S("видеоклип"), S("клип"), S("концерт"), S("экранизац"), S("по играм"), S("по книг"), S("сериалы по франшизе")};
 const QStringList NON_VIDEO_FORUM_KEYWORDS = {
     S("игр"), S("game"), S("ps3"), S("ps4"), S("ps5"), S("playstation"), S("xbox"), S("nintendo"), S("switch"),
     S("программ"), S("софт"), S("soft"), S("windows"), S("macos"), S("linux"), S("драйвер"),
@@ -159,7 +159,7 @@ const QStringList NON_VIDEO_FORUM_KEYWORDS = {
     S("музыка (lossless)"), S("дискографи"), S("lossless"), S("flac"), S("саундтрек"), S("музыка mp3"),
     S("обои"), S("картинк"), S("фотографии"), S("3d модел"), S("дизайн и графика"),
     S("артбук"), S("многоавторские серии"), S("звуковые библиотеки"), S("звуковая библиотека"),
-    S("шрифт"), S("по для android"), S("архив кпк"), S("архив 4apple"), S("ps vita"), S("wii u"),
+    S("шрифт"), S("по для android"), S("архив 4apple"), S("ps vita"), S("wii u"),
     S("action ("), S("strategy ("), S("adventure/quest"), S("simulation (")};
 
 bool anyIn(const QString &f, const QStringList &words) {
@@ -260,6 +260,7 @@ bool ReleaseParser::isNonVideo(const QString &rawTitle, const QString &forumCate
     if (!f.trimmed().isEmpty()) {
         if (!anyIn(f, VIDEO_FORUM_WHITELIST)) {
             if (anyIn(f, NON_VIDEO_FORUM_KEYWORDS) || has(NON_VIDEO_FORUM_TAG(), f)) return true;
+            if (f.contains(S("архив кпк")) && !has(VIDEO_EVIDENCE(), rawTitle)) return true;
             if ((f.contains(S("музык")) || f.contains(S("music"))) && !f.contains(S("видео")) && !f.contains(S("клип")) && !f.contains(S("концерт")))
                 return true;
             if ((f.contains(S("книг")) || f.contains(S("book"))) && !f.contains(S("экранизац"))) return true;

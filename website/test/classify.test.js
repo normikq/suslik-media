@@ -261,6 +261,11 @@ test("cross-media search applies the same non-video rules in the browser and ser
     assert.equal(isNonVideo(title), false, title);
     assert.notEqual(classify(title), "other", title);
   }
+  assert.equal(isNonVideo("Игра Престолов / Game of Thrones (2011-2019) BDRip 1080p (сезон 1-8, серии 1-73 из 73)", "Игра престолов / Game of Thrones (сериалы по франшизе)"), false);
+  assert.equal(classify("Игра Престолов / Game of Thrones (2011-2019) BDRip 1080p (сезон 1-8, серии 1-73 из 73)", [], "Игра престолов / Game of Thrones (сериалы по франшизе)"), "series");
+  assert.equal(isNonVideo("Симпсоны / The Simpsons (2015) HDTVRip [H.264] [MP4|1280x720]", "Архив КПК и Мобильных устройств"), false);
+  assert.equal(isNonVideo("Брат / Брат 2: Дилогия (1997/2000) WEB-DLRip [H.264] [MP4|1024x576]", "Архив КПК и Мобильных устройств"), false);
+  assert.equal(isNonVideo("Oblivion VPN (Unofficial Warp Client) 6 [Ru/Multi]", "Архив КПК и Мобильных устройств"), true);
 
   const forums = [
     "OST", "OST (Lossless)", "Артбуки", "Многоавторские серии и сборники", "Звуковые библиотеки", "Игры для Android", "Action (TPS)", "Action (FPS)", "Strategy (RTS/TBS/Grand)", "Adventure/Quest", "Simulation (Other)", "RPG", "TPS", "FPS"
