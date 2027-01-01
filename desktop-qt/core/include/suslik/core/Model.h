@@ -193,6 +193,8 @@ CollectionKind collectionKind(int filmCount, const QString &name = {});
 QString pluralRu(int n, const QString &one, const QString &few, const QString &many);
 QString filmCountRu(int count);
 QList<Episode> collectionFilms(const LibraryItem &item);
+/// Основные фильмы сборника для запасной обложки: в порядке окна выбора, без бонусов и дублей, не более limit.
+QList<MFile> collectionFallbackCandidates(const LibraryItem &item, int limit = 3);
 QString cleanCollectionFilmTitle(const QString &raw);
 QString collectionFileTitle(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);
 QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, const std::optional<QString> &baseTitle = std::nullopt);

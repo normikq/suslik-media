@@ -2,7 +2,7 @@
 
 const { parseMediaName, stripEdition, decimalVersionFallback, collectionBaseTitles, collectionMemberTitles, collectionMemberQueries, numberedBilingualFilm, withQueryYear } = require("./title-parser");
 const { titles, resolveTid } = require("./titles");
-const { cachedPoster, cachedCollectionPart } = require("./posters");
+const { cachedPoster, cachedCollectionPart, cachedCollectionCover, collectionRevision } = require("./posters");
 
 const IMG_FILE = /^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
 const hasCyrillic = s => /\p{Script=Cyrillic}/u.test(String(s || ""));
@@ -40,7 +40,7 @@ function buildPosterQueries({ candidates = [], parsedQueries = [], year = null }
   return [...new Set(items.map(query => withQueryYear(query, year)).filter(Boolean))].slice(0, 6);
 }
 
-function resolveRelease({ name, tid, ai: result, collection, kind, year, magnetId = null }) {
+function resolveRelease({ name, tid, ai: result, collection, kind, year, magnetId = null, magnet = null, collectionVideos: videos = null }) {
   const ai = result?.status === "accepted" ? result : null;
   const parsed = parseMediaName(name);
   const target = resolveTid(tid);
@@ -59,21 +59,20 @@ function resolveRelease({ name, tid, ai: result, collection, kind, year, magnetI
     parsedQueries: parsed.queries,
     year: queryYear
   });
-  const cached = posterQueries.length
-    ? cachedPoster(
-      posterQueries,
-      type === "series" ? "tv" : type === "movie" ? "movie" : null,
-      { collectionMagnetId: collection ? magnetId : null }
-    )
-    : null;
-  const poster = cachedPosterPath(tmdb, cached);
-  const titleRu = tmdb?.title_ru || cached?.title_ru || null;
-  const animation = typeof cached?.animation === "boolean"
+  // For collections, read the cover ONLY from the dedicated collection cover cache (never regular movie/tv cache).
+  const cached = collection
+    ? (magnetId && magnet ? cachedCollectionCover({ magnetId, revision: collectionRevision(magnet, ai, videos || []) }) : null)
+    : (posterQueries.length
+      ? cachedPoster(posterQueries, type === "series" ? "tv" : type === "movie" ? "movie" : null)
+      : null);
+  const poster = collection ? cachedPosterPath(null, cached) : cachedPosterPath(tmdb, cached);
+  const titleRu = collection ? (cached?.title_ru || null) : (tmdb?.title_ru || cached?.title_ru || null);
+  const animation = collection ? null : typeof cached?.animation === "boolean"
     ? cached.animation
     : Array.isArray(tmdb?.genres) && tmdb.genres.length > 0
       ? tmdb.genres.includes("мультфильм")
       : null;
-  const lang = tmdb?.originalLanguage || cached?.lang || null;
+  const lang = collection ? null : (tmdb?.originalLanguage || cached?.lang || null);
   const edition = (ai?.edition && ai.edition !== "default" ? ai.edition : null) || parsed.edition || "default";
   const source = (tmdbTitle || (tmdb?.title && title === tmdb.title)) ? "tmdb" : ai?.base ? "ai" : "parser";
   return {

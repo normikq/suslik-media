@@ -20,7 +20,7 @@ const { issueActivityToken, verifyActivityToken, revokeActivityToken } = require
 const vm = require("vm");
 const {
   parseCustomId, catalogKeys, catalogTiles, libraryRoomSig,
-  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow, fetchCollectionPart, scheduleCollectionPartRetry, isFreshPosterEntry
+  usableDownloadName, downloadStateOf, downloadsSummary, buildDownloadRow, fetchCollectionPart, scheduleCollectionPartRetry, isFreshPosterEntry, resolveCollectionFallback
 } = require("../public/activity/activity");
 const searchcore = require("../public/searchcore");
 const model = require("../public/activity/model");
@@ -2490,8 +2490,9 @@ test("Activity reload rejects poster entries from older matcher versions", () =>
   const entry = { at: 1000, p: "/api/poster/img/w500/old.jpg", m: {} };
   assert.equal(isFreshPosterEntry(entry, 5000), false);
   assert.equal(isFreshPosterEntry({ ...entry, v: 2 }, 5000), false);
-  assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, 5000), true);
-  assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, entry.at + 30 * 864e5), false);
+  assert.equal(isFreshPosterEntry({ ...entry, v: 3 }, 5000), false);
+  assert.equal(isFreshPosterEntry({ ...entry, v: 4 }, 5000), true);
+  assert.equal(isFreshPosterEntry({ ...entry, v: 4 }, entry.at + 30 * 864e5), false);
 });
 
 test("Activity model: определение сезонов (Edgerunners, дробные техтеги, Unicode пробелы, tmdb:tv ID)", () => {
@@ -2625,4 +2626,70 @@ test("Activity model: определение сезонов (Edgerunners, дро
     assert.ok(found && found.playable.kind === "series" && found.playable.seasons.length > 0, name);
     assert.deepEqual(found.playable.seasons.map(s => s.season), [exp], name);
   });
+});
+
+test("Activity: сборники группируются по отдельному ключу c| без постера и не склеиваются с сериалами", () => {
+  const mkCol = (id, name, baseTitle, edition) => ({
+    baseTitle,
+    searchText: name.toLowerCase(),
+    playable: {
+      kind: "series",
+      seasons: [{ season: 1, items: [
+        { season: 1, episode: 1, title: "Film A", file: { name: "Film A (2008).mkv", path: "Film A (2008).mkv", size: 2e9 } },
+        { season: 1, episode: 2, title: "Film B", file: { name: "Film B (2010).mkv", path: "Film B (2010).mkv", size: 2e9 } }
+      ] }]
+    },
+    m: { id, name, ready: true, favorite: false, size: 4e9, aiTitle: edition ? { status: "accepted", base: baseTitle, kind: "collection", edition } : null }
+  });
+  const colA = mkCol(1, "Alpha Collection 1080p", "Alpha Collection");
+  const colA4k = mkCol(2, "Alpha Collection 2160p", "Alpha Collection");
+  const colB = mkCol(3, "Beta Collection 1080p", "Beta Collection");
+  const colAExt = mkCol(4, "Alpha Collection Extended", "Alpha Collection", "extended");
+  const seriesA = release(5, "Alpha Collection", "Alpha Collection S01", "series");
+
+  // Same shared poster MUST NOT merge colA and colB
+  assert.deepEqual(catalogKeys(colA, "/shared.jpg"), ["c|alpha collection"]);
+  assert.deepEqual(catalogKeys(colB, "/shared.jpg"), ["c|beta collection"]);
+  assert.deepEqual(catalogKeys(seriesA, "/shared.jpg"), ["s|poster|/shared.jpg", "s|alpha collection"]);
+
+  const grouped = model.groupVersions([colA, colA4k, colB, colAExt, seriesA], () => "/shared.jpg");
+  assert.deepEqual(grouped.shown.map(it => it.m.id), [1, 3, 4, 5]);
+  assert.deepEqual(grouped.versions[1].map(it => it.m.id), [2, 1]);
+  assert.deepEqual(catalogTiles([colA, colA4k, colB, colAExt, seriesA], () => "/shared.jpg", () => true, () => 0).map(it => it.m.id), [1, 3, 4, 5]);
+});
+
+test("Activity: resolveCollectionFallback и TTL matcher v4", async () => {
+  const col = {
+    baseTitle: "MCU",
+    playable: {
+      kind: "series",
+      seasons: [{ season: 1, items: [
+        { season: 1, episode: 1, title: "Bonus", file: { name: "00. Bonus - Making Of.mkv", path: "00. Bonus - Making Of.mkv", size: 1e9 } },
+        { season: 1, episode: 2, title: "Iron Man", file: { name: "01. Iron Man (2008).mkv", path: "01. Iron Man (2008).mkv", size: 4e9 } },
+        { season: 1, episode: 3, title: "Iron Man 4K", file: { name: "Iron.Man.2008.2160p.mkv", path: "Iron.Man.2008.2160p.mkv", size: 4e9 } },
+        { season: 1, episode: 4, title: "Hulk", file: { name: "02. The Incredible Hulk (2008).mkv", path: "02. The Incredible Hulk (2008).mkv", size: 4e9 } },
+        { season: 1, episode: 5, title: "Iron Man 2", file: { name: "03. Iron Man 2 (2010).mkv", path: "03. Iron Man 2 (2010).mkv", size: 4e9 } },
+        { season: 1, episode: 6, title: "Thor", file: { name: "04. Thor (2011).mkv", path: "04. Thor (2011).mkv", size: 4e9 } }
+      ] }]
+    },
+    m: { id: 90, name: "MCU Collection", ready: true, files: [] }
+  };
+  const calls = [];
+  const p = await resolveCollectionFallback(col, {
+    cachedPart: () => null,
+    loadPart: async f => {
+      calls.push(f.path);
+      return f.path.includes("Iron Man 2") ? { poster: "/api/poster/img/w500/im2.jpg" } : { poster: null };
+    }
+  });
+  assert.equal(p, "/api/poster/img/w500/im2.jpg");
+  assert.deepEqual(calls, ["01. Iron Man (2008).mkv", "02. The Incredible Hulk (2008).mkv", "03. Iron Man 2 (2010).mkv"]);
+
+  const now = Date.now();
+  const day = 864e5;
+  assert.equal(isFreshPosterEntry({ m: {}, v: 3, p: null, c: 1, at: now }, now), false);
+  assert.equal(isFreshPosterEntry({ m: {}, v: 4, p: null, c: 1, at: now - 0.5 * day }, now), true);
+  assert.equal(isFreshPosterEntry({ m: {}, v: 4, p: null, c: 1, at: now - 1.1 * day }, now), false);
+  assert.equal(isFreshPosterEntry({ m: {}, v: 4, p: "/api/poster/img/w500/a.jpg", c: 1, at: now - 6 * day }, now), true);
+  assert.equal(isFreshPosterEntry({ m: {}, v: 4, p: "/api/poster/img/w500/a.jpg", c: 1, at: now - 8 * day }, now), false);
 });

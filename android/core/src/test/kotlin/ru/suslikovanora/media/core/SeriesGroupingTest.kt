@@ -409,4 +409,23 @@ class AiTitleSearchGroupingTest {
         assertEquals(listOf(1), seasonInGroup(listOf(singleItem(222, "Show [Deadmau- RAWS]", 4000, ep), singleItem(223, "Show 2 [1080p]", 4000, ep)), 223))
         assertEquals(listOf(1), seasonInGroup(listOf(singleItem(224, "Show 3", 4000, ep), singleItem(225, "Show 2", 4000, ep)), 225))
     }
+
+    @Test
+    fun collectionsGroupByTitleAndEditionNeverBySharedPosterOrSeries() {
+        fun mkCol(id: Long, name: String, base: String, edition: String? = null): LibraryItem {
+            val m = magnet(name, "Film A (2008).mkv" to 2000 * MB, "Film B (2010).mkv" to 2000 * MB)
+                .copy(id = id, aiTitle = AiTitle(base, null, "m", 1, "accepted", kind = "collection", edition = edition))
+            return prepareItems(listOf(m)).single()
+        }
+        val colA = mkCol(1, "Alpha Collection 1080p", "Alpha Collection")
+        val colA4k = mkCol(2, "Alpha Collection 2160p", "Alpha Collection")
+        val colB = mkCol(3, "Beta Collection 1080p", "Beta Collection")
+        val colAExt = mkCol(4, "Alpha Collection Extended", "Alpha Collection", "extended")
+        val ep = (1..4).map { i -> "Alpha.Collection.S01E0$i.mkv" to 400 * MB }
+        val seriesA = prepareItems(listOf(magnet("Alpha Collection S01", *ep.toTypedArray()).copy(id = 5))).single()
+
+        val (shown, versions) = groupVersions(listOf(colA, colA4k, colB, colAExt, seriesA)) { "/api/poster/img/w500/shared.jpg" }
+        assertEquals(listOf(1L, 3L, 4L, 5L), shown.map { it.m.id })
+        assertEquals(listOf(2L, 1L), versions.getValue(1L).map { it.m.id })
+    }
 }

@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   var PART_RETRY_MS = 5000;
-  var POSTER_MATCHER_VERSION = 3;
+  var POSTER_MATCHER_VERSION = 4;
   function parseCustomId(value) {
     if (typeof value !== 'string') return null;
     var match = /^recap:(\d{4})$/.exec(value);
@@ -36,7 +36,8 @@
     return EDITIONS.find(function (ed) { return edition ? ed[0] === edition : ed[1].test(it.m.name); });
   }
   function catalogKeys(it, poster) {
-    var movie = it.playable.kind === 'movie', kind = movie ? 'm' : 's';
+    var movie = it.playable.kind === 'movie', collection = model.isCollection(it.playable, it.m);
+    var kind = movie ? 'm' : collection ? 'c' : 's';
     var plain = it.baseTitle.toLowerCase().replace(/ё/g, 'е');
     var words = /[^\p{L}\p{N}]+/gu;
     var title = plain.replace(SEASON_NOISE, ' ').replace(words, ' ').trim() || plain.replace(words, ' ').trim();
@@ -45,7 +46,8 @@
       title += '|' + ((it.m.meta && it.m.meta.year) || (ai && ai.base && ai.year) || (year ? year[1] : ''));
     }
     var edition = !movie && editionOf(it), suffix = edition ? '|' + edition[0] : '';
-    var keys = poster ? [kind + '|poster|' + poster + suffix] : [];
+    // Обложка сборника и запасной постер фильма не являются ключами группировки.
+    var keys = poster && !collection ? [kind + '|poster|' + poster + suffix] : [];
     keys.push(kind + '|' + title + suffix);
     return keys;
   }
@@ -218,7 +220,8 @@
       buildDownloadRow: buildDownloadRow,
       fetchCollectionPart: fetchCollectionPart,
       scheduleCollectionPartRetry: scheduleCollectionPartRetry,
-      isFreshPosterEntry: isFreshPosterEntry
+      isFreshPosterEntry: isFreshPosterEntry,
+      resolveCollectionFallback: resolveCollectionFallback
     };
     return;
   }
@@ -642,8 +645,27 @@
     if (!match && error) throw error;
     return match;
   }
+  async function resolveCollectionFallback(item, deps) {
+    var candidates = model.collectionFallbackCandidates(item, 3);
+    if (!candidates.length) return null;
+    for (var i = 0; i < candidates.length; i++) {
+      var cached = deps.cachedPart ? deps.cachedPart(candidates[i]) : null;
+      if (cached && typeof cached.poster === 'string' && cached.poster.indexOf('/api/poster/img/') === 0) {
+        return cached.poster;
+      }
+    }
+    for (var j = 0; j < candidates.length; j++) {
+      var data = await deps.loadPart(candidates[j]);
+      if (data && typeof data.poster === 'string' && data.poster.indexOf('/api/poster/img/') === 0) {
+        return data.poster;
+      }
+    }
+    return null;
+  }
   function isFreshPosterEntry(entry, now = Date.now()) {
-    return Boolean(entry && entry.m && (entry.v || 0) >= POSTER_MATCHER_VERSION && now - entry.at < (entry.p ? 30 : 3) * 864e5);
+    if (!entry || !entry.m || (entry.v || 0) < POSTER_MATCHER_VERSION) return false;
+    var ttlDays = entry.c ? (entry.p ? 7 : 1) : (entry.p ? 30 : 3);
+    return now - entry.at < ttlDays * 864e5;
   }
   function scheduleCollectionPartRetry(part, renderPart, schedule = setTimeout, now = Date.now, delay = PART_RETRY_MS) {
     var retryAt = part.retryAt = now() + delay;
@@ -758,14 +780,20 @@
       }, 500);
     }
     function queryKey(it, q) {
-      var scope = model.isCollection(it.playable, it.m) ? 'col:' + it.m.id + '\0' : '';
+      var col = model.isCollection(it.playable, it.m);
+      var scope = col ? 'col:' + it.m.id + '\0' : '';
       return scope + (it.posterType ? it.posterType + '\0' + q : q);
     }
     function itemKey(it) { return queryKey(it, it.posterQueries.join('\n')); }
     function posterUrl(it, q) {
-      return 'api/poster?q=' + encodeURIComponent(q) + (it.posterType ? '&type=' + it.posterType : '') + '&magnetId=' + it.m.id;
+      var col = model.isCollection(it.playable, it.m);
+      return 'api/poster?q=' + encodeURIComponent(q)
+        + (col ? '&scope=collection' : (it.posterType ? '&type=' + it.posterType : ''))
+        + '&magnetId=' + it.m.id;
     }
     function pathOf(it) {
+      // Обложка сборника и запасной постер фильма не участвуют в группировке версий.
+      if (model.isCollection(it.playable, it.m)) return null;
       var qs = it.posterQueries;
       for (var i = 0; i < qs.length; i++) { var k = fresh(queryKey(it, qs[i])); if (k && k.p) return k.p; }
       return null;
@@ -782,18 +810,19 @@
       return {};
     }
     function ask(it, q) {
+      var col = model.isCollection(it.playable, it.m);
       var key = queryKey(it, q), k = fresh(key);
       if (k) return Promise.resolve(k.p);
       if (asking[key]) return asking[key];
       asking[key] = api(posterUrl(it, q)).then(function (r) {
         delete asking[key];
-        if (it.posterType && r.type && r.type !== it.posterType) return null;
+        if (!col && it.posterType && r.type && r.type !== it.posterType) return null;
         var p = typeof r.poster === 'string' && r.poster.indexOf('/api/poster/img/') === 0 ? r.poster : null;
         var v = Number(r.matcher_version) || 0;
         if (!r.lookupUnavailable && !r.provisional && v >= POSTER_MATCHER_VERSION) {
-          known[key] = { p: p, at: Date.now(), v: v, m: p ? {
+          known[key] = { p: p, at: Date.now(), v: v, ...(col ? { c: 1 } : {}), m: p ? {
             r: Number(r.rating) > 0 ? Number(r.rating) : 0, a: r.animation ? 1 : 0, l: typeof r.lang === 'string' ? r.lang : '',
-            y: Number(r.year) || 0, o: typeof r.original === 'string' ? r.original : '', t: r.type === 'tv' ? 'tv' : 'movie',
+            y: Number(r.year) || 0, o: typeof r.original === 'string' ? r.original : '', t: col ? 'collection' : (r.type === 'tv' ? 'tv' : 'movie'),
             u: typeof r.poster_url === 'string' && r.poster_url.indexOf('https://') === 0 ? r.poster_url : '',
             g: Array.isArray(r.genres) ? r.genres.filter(function (x) { return typeof x === 'string'; }).slice(0, 4) : []
           } : {} };
@@ -816,9 +845,66 @@
         return res.blob();
       }).then(function (b) { return URL.createObjectURL(b); });
     }
+    function partSpecFor(it, file) {
+      var meta = file && file.meta;
+      var isAi = meta && meta.source === 'ai' && meta.posterQueries && meta.posterQueries.length > 0;
+      var baseName = (file && file.name) || model.basename((file && file.path) || '');
+      var hasLetter = /[a-zа-яё]/i.test(baseName);
+      var fileName = hasLetter || !(file && file.path) ? baseName : file.path;
+      var queries = isAi ? meta.posterQueries : [fileName];
+      var magnetId = isAi ? null : it.m.id;
+      var fileQuery = isAi ? { query: fileName, magnetId: it.m.id } : null;
+      var key = JSON.stringify([it.m.id, magnetId, fileQuery, queries.map(function (query) { return query.toLowerCase(); })]);
+      return { key: key, queries: queries, magnetId: magnetId, fileQuery: fileQuery };
+    }
+    var fallbackInflight = dict();
+    function cachedCollectionFallbackPath(it) {
+      if (!model.isCollection(it.playable, it.m)) return null;
+      var cands = model.collectionFallbackCandidates(it, 3);
+      for (var i = 0; i < cands.length; i++) {
+        var f = cands[i];
+        if (f.meta && typeof f.meta.poster === 'string' && f.meta.poster.indexOf('/api/poster/img/') === 0) return f.meta.poster;
+        var existing = collectionParts.get(partSpecFor(it, f).key);
+        if (existing && existing.data && typeof existing.data.poster === 'string' && existing.data.poster.indexOf('/api/poster/img/') === 0) {
+          return existing.data.poster;
+        }
+      }
+      return null;
+    }
+    function fetchCollectionFallbackPath(it) {
+      var cached = cachedCollectionFallbackPath(it);
+      if (cached) return Promise.resolve(cached);
+      var fk = 'fb:' + it.m.id;
+      if (fallbackInflight[fk]) return fallbackInflight[fk];
+      fallbackInflight[fk] = resolveCollectionFallback(it, {
+        cachedPart: function (file) {
+          var existing = collectionParts.get(partSpecFor(it, file).key);
+          return existing ? existing.data : (file.meta && file.meta.poster ? { poster: file.meta.poster } : null);
+        },
+        loadPart: function (file) {
+          var spec = partSpecFor(it, file);
+          var existing = collectionParts.get(spec.key);
+          if (existing && existing.data && existing.data.poster) return Promise.resolve(existing.data);
+          return fetchCollectionPart(spec, api).then(function (data) {
+            if (data) {
+              var provisional = Boolean(data.lookupUnavailable || data.provisional);
+              collectionParts.set(spec.key, Object.assign({}, spec, { data: data, provisional: provisional, retryAt: 0, loading: false }));
+            }
+            return data;
+          }).catch(function () { return null; });
+        }
+      }).finally(function () { delete fallbackInflight[fk]; });
+      return fallbackInflight[fk];
+    }
     function load(job) {
       if (job.path) return blobOf(job.path);
-      return hitFor(job.it, 0).then(function (q) { return q ? blobOf(known[queryKey(job.it, q)].p) : null; });
+      return hitFor(job.it, 0).then(function (q) {
+        if (q) return blobOf(known[queryKey(job.it, q)].p);
+        if (!model.isCollection(job.it.playable, job.it.m)) return null;
+        return fetchCollectionFallbackPath(job.it).then(function (fp) {
+          return fp ? blobOf(fp) : null;
+        });
+      });
     }
     // Не больше 300 картинок в памяти (LRU): давно не использованные освобождаются
     var order = [], LIMIT = 300;
@@ -939,7 +1025,14 @@
   }
 
   function applyPoster(el, it, asBg) {
+    var ownerId = String(it.m.id);
+    if (el.dataset.posterOwnerId !== ownerId) {
+      el.dataset.posterOwnerId = ownerId;
+      el.style.backgroundImage = '';
+      if (!asBg) el.classList.remove('has-image');
+    }
     posters.want(it, function (u) {
+      if (el.dataset.posterOwnerId !== ownerId || !u) return;
       el.style.backgroundImage = 'url("' + u + '")';
       if (!asBg) el.classList.add('has-image');
     }, el);

@@ -1009,8 +1009,29 @@ private fun PosterTile(
     val m = item.m
     val playable = item.playable
     val queries = item.posterQueries
-    var poster by remember(m.id, m.tid, queries) { mutableStateOf(store.cachedPoster(queries, m)) }
-    LaunchedEffect(m.id, m.tid, queries) { if (poster == null) poster = store.poster(queries, m) }
+    val isColl = isCollection(playable, m)
+    var poster by remember(m.id, m.tid, queries, isColl) {
+        mutableStateOf(
+            store.cachedPoster(queries, m, collectionScope = isColl)
+                ?: if (isColl) store.cachedCollectionFallbackPoster(item) else null
+        )
+    }
+    LaunchedEffect(m.id, m.tid, queries, isColl) {
+        val cachedOwn = store.cachedPoster(queries, m, collectionScope = isColl)
+        if (cachedOwn != null) {
+            poster = cachedOwn
+            return@LaunchedEffect
+        }
+        if (isColl && poster == null) {
+            poster = store.cachedCollectionFallbackPoster(item)
+        }
+        val own = store.poster(queries, m, collectionScope = isColl)
+        if (own != null) {
+            poster = own
+        } else if (isColl) {
+            store.collectionFallbackPoster(item)?.let { poster = it }
+        }
+    }
 
     val series = playable as? Playable.Series
     var seasonIdx by remember(m.id) { mutableStateOf(0) }
@@ -1119,12 +1140,26 @@ private fun PosterArtwork(
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = source, indication = null, enabled = canPlay, onClick = onPlay)
     ) {
-        if (poster != null) {
+        var shownPoster by remember(m.id) { mutableStateOf<String?>(null) }
+        var failedUrl by remember(m.id, poster) { mutableStateOf(false) }
+        val activeUrl = if (poster != null && !failedUrl) poster else shownPoster
+        if (shownPoster != null && activeUrl != shownPoster) {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(poster).memoryCacheKey(poster).placeholderMemoryCacheKey(poster).crossfade(150).build(),
+                model = ImageRequest.Builder(context).data(shownPoster).memoryCacheKey(shownPoster).crossfade(false).build(),
+                imageLoader = Posters.loader(context),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (activeUrl != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(activeUrl).memoryCacheKey(activeUrl).crossfade(150).build(),
                 imageLoader = Posters.loader(context),
                 contentDescription = tr("library.poster_basetitle", "baseTitle" to baseTitle),
                 contentScale = ContentScale.Crop,
+                onSuccess = { shownPoster = activeUrl },
+                onError = { if (activeUrl == poster) failedUrl = true },
                 modifier = Modifier.fillMaxSize()
             )
         } else {

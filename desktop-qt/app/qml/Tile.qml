@@ -54,6 +54,32 @@ Item {
 
         // Без слоя: фон и затемнения — Rectangle со скруглением, постер — RoundedImage (шейдер по текстуре)
         Rectangle { anchors.fill: parent; radius: 14; color: "#13161F" }
+        Item {
+            id: posterFrame
+            anchors.fill: parent
+            property var ownerId: tile.t && tile.t.id ? tile.t.id : 0
+            property string shownSource: ""
+            readonly property string desiredSource: tile.t && tile.t.poster ? "image://suslik" + tile.t.poster : ""
+            function commitIfReady() {
+                if (desiredSource !== "" && posterLoader.status === Image.Ready && posterLoader.source.toString() === desiredSource)
+                    shownSource = desiredSource
+            }
+            onOwnerIdChanged: {
+                shownSource = ""
+                commitIfReady()
+            }
+            onDesiredSourceChanged: commitIfReady()
+            Image {
+                id: posterLoader
+                anchors.fill: parent
+                visible: false
+                source: posterFrame.desiredSource
+                sourceSize: Qt.size(240, 360)
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true; smooth: true; mipmap: false; cache: true
+                onStatusChanged: if (status === Image.Ready) posterFrame.commitIfReady()
+            }
+        }
         Rectangle {
             anchors.fill: parent
             radius: 14
@@ -64,7 +90,7 @@ Item {
             id: poster
             anchors.fill: parent
             radius: 14
-            source: tile.t.poster ? "image://suslik" + tile.t.poster : ""
+            source: posterFrame.shownSource
             sourceSize: Qt.size(240, 360)
             zoom: tile.hovered && !Theme.simple ? 1.06 : 1
             Behavior on zoom { NumberAnimation { duration: Theme.simple ? 0 : 320; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }

@@ -133,7 +133,12 @@ public:
 
     // ---- постеры ----
     /// Путь картинки сервера (/api/poster/img/…) для плитки, если уже известен; иначе запрашивает и потом повышает version.
-    QString posterPath(const QStringList &queries, qint64 magnetId = 0);
+    QString posterPath(const QStringList &queries, qint64 magnetId = 0, bool collectionScope = false);
+    /// Путь картинки только для показа (для сборника: собственная обложка, иначе первый постер из первых трёх
+    /// основных фильмов без бонусов и дублей). Не записывается в m_posters и не участвует в группировке версий.
+    QString displayPosterPath(const LibraryItem &item);
+    /// Только собственная обложка (из кэша/meta), без запуска запасного поиска по фильмам сборника.
+    QString ownPosterPath(const LibraryItem &item) const;
     static bool isTmdbTid(const QString &tid);
     void lookupWatchTitle(qint64 magnetId, const QString &query, bool series, bool collection,
                           std::function<void(const QString &)> done);
@@ -237,6 +242,12 @@ private:
     void recordAnimation(const QString &key, const QJsonObject &j);
     void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
                      const QString &tid, bool collectionPart = false, qint64 magnetId = 0);
+    QString cachedFilmPoster(const LibraryItem *collectionItem, qint64 magnetId, const MFile &file) const;
+    QString cachedCollectionFallbackPoster(const LibraryItem &item) const;
+    bool ownPosterPending(const LibraryItem &item) const;
+    void startCollectionFallback(const LibraryItem &item);
+    void advanceCollectionFallback(qint64 magnetId);
+    void finishHeroRequest(const QString &key, const QString &poster, bool failed, bool provisional);
     struct Poster {
         QString path;
         std::optional<QString> year; // nullopt у записей старого кеша
@@ -245,7 +256,7 @@ private:
     static Poster cachedPoster(const QString &stored);
     void recordPoster(const QString &key, Poster poster);
     void invalidatePosters(qint64 magnetId, QStringList queries);
-    void lookupPoster(const QString &query, qint64 magnetId);
+    void lookupPoster(const QString &query, qint64 magnetId, bool collectionScope = false);
     void downloadImage(const QString &path, const QString &file, int attempt);
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
@@ -292,6 +303,20 @@ private:
     QSet<QString> m_imagePersist; ///< качающиеся картинки, которые кто-то из ждущих просил положить на диск
     QHash<QString, Hero> m_heroes;
     QSet<QString> m_heroAsked;
+    struct CollectionFallback {
+        QList<MFile> candidates;
+        int nextIndex = 0;
+        bool active = false;
+        bool finished = false;
+        bool hadTransientError = false;
+        QString activeHeroKey;
+        QString poster;
+        qint64 retryAfter = 0;
+        quint64 revision = 0;
+        QString signature;
+    };
+    QHash<qint64, CollectionFallback> m_collectionFallbacks;
+    QHash<QString, QList<qint64>> m_heroFallbackWaiters;
     bool m_classifyScheduled = false;
     QSet<QString> m_mediaAsked;
     std::deque<std::pair<qint64, MFile>> m_mediaQueue;

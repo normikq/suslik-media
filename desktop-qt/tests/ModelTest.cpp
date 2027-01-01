@@ -855,6 +855,47 @@ private slots:
         const LibraryItem ruItem = prepareItems({ruCol}).first();
         QCOMPARE(tileTitle(ruItem, [](const QString &) -> std::optional<QString> { return S("Джуманджи: Зов джунглей"); }), ruItem.baseTitle);
     }
+
+    void collectionFallbackCandidatesSkipsBonusesDuplicatesAndLimitsToThree() {
+        const Magnet col = magnet(500, S("Marvel Cinematic Universe Collection (2008-2025)"), S("Ready"), 4, 50000000000LL, 50000000000LL, {
+            aiFile(0, S("00. Bonus - Making Of.mkv"), 1500),
+            aiFile(1, S("00. Удалённые сцены.mkv"), 1500),
+            aiFile(2, S("Extras/Featurette.mkv"), 1500),
+            aiFile(3, S("01. Iron Man (2008) 1080p.mkv"), 4000),
+            aiFile(4, S("Iron.Man.2008.2160p.HDR.mkv"), 4500),
+            aiFile(5, S("02. The Incredible Hulk (2008).mkv"), 4000),
+            aiFile(6, S("03. Iron Man 2 (2010).mkv"), 4000),
+            aiFile(7, S("04. Thor (2011).mkv"), 4000)
+        });
+        const LibraryItem item = prepareItems({col}).first();
+        QVERIFY(isCollection(item.playable, &item.m));
+        const auto candidates = collectionFallbackCandidates(item);
+        QCOMPARE(candidates.size(), 3);
+        QCOMPARE(candidates[0].path, S("01. Iron Man (2008) 1080p.mkv"));
+        QCOMPARE(candidates[1].path, S("02. The Incredible Hulk (2008).mkv"));
+        QCOMPARE(candidates[2].path, S("03. Iron Man 2 (2010).mkv"));
+
+        // Same title with different years stays distinct (remake).
+        const Magnet remakes = magnet(501, S("Dune Collection"), S("Ready"), 4, 10000000000LL, 10000000000LL, {
+            aiFile(0, S("01. Dune (1984).mkv"), 4000),
+            aiFile(1, S("02. Dune (2021).mkv"), 4000)
+        });
+        const auto remakeCandidates = collectionFallbackCandidates(prepareItems({remakes}).first());
+        QCOMPARE(remakeCandidates.size(), 2);
+        QCOMPARE(remakeCandidates[0].path, S("01. Dune (1984).mkv"));
+        QCOMPARE(remakeCandidates[1].path, S("02. Dune (2021).mkv"));
+
+        // Non-collection returns empty list.
+        const Magnet movie = magnet(502, S("Inception (2010)"), S("Ready"), 4, 4000000000LL, 4000000000LL, {
+            aiFile(0, S("Inception.2010.mkv"), 4000)
+        });
+        QVERIFY(collectionFallbackCandidates(prepareItems({movie}).first()).isEmpty());
+        const Magnet series = magnet(503, S("Show S01"), S("Ready"), 4, 4000000000LL, 4000000000LL, {
+            aiFile(0, S("Show/Show.S01E01.mkv"), 500),
+            aiFile(1, S("Show/Show.S01E02.mkv"), 500)
+        });
+        QVERIFY(collectionFallbackCandidates(prepareItems({series}).first()).isEmpty());
+    }
 };
 
 QTEST_APPLESS_MAIN(ModelTest)

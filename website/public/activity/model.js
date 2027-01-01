@@ -284,7 +284,7 @@
     var ai = m && m.aiTitle;
     if (m && isAuthoritativeMeta(m.meta) && m.meta.kind) return m.meta.kind === 'collection';
     if (ai && ai.status === 'accepted' && ai.base && ai.kind) return ai.kind === 'collection';
-    if (p.seasons[0] && p.seasons[0].items[0] && p.seasons[0].items[0].title != null) return true;
+    if (p.seasons && p.seasons[0] && p.seasons[0].items && p.seasons[0].items[0] && p.seasons[0].items[0].title != null) return true;
     return !!m && COLLECTION_STRONG.test(m.name) && !SERIES_HINT.test(m.name);
   }
 
@@ -788,8 +788,66 @@
     return y ? y + ' год' : '';
   }
 
+  function collectionFilms(item) {
+    if (!item || !isCollection(item.playable, item.m) || item.playable.kind !== 'series') return [];
+    var out = [];
+    (item.playable.seasons || []).forEach(function (s) {
+      (s.items || []).forEach(function (ep) { out.push(ep); });
+    });
+    return out;
+  }
+
+  var COLLECTION_BONUS_PATH = /(?:^|\/)(?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|deleted[ ._-]?scenes?|alternate[ ._-]?endings?|gag[ ._-]?reel|bloopers?|outtakes?|trailers?|teasers?|interviews?|sample|доп[^\/]*|бонус[^\/]*|допы|трейлер[^\/]*|тизер[^\/]*|интервью|удаленн[^\/]*сцен[^\/]*|вырезанн[^\/]*сцен[^\/]*|как[ ._-]*снимали|о[ ._-]*фильме|неудачн[^\/]*дубл[^\/]*)(?:\/|$)/i;
+  var COLLECTION_BONUS_NAME = new RegExp('(^|[^' + WL + '])(?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|deleted[ ._-]?scenes?|alternate[ ._-]?endings?|gag[ ._-]?reel|bloopers?|outtakes?|trailers?|teasers?|interviews?|sample|бонус[a-zа-я]*|доп(?:\\.|олнительн[a-zа-я]*)?[ ._-]*материал[a-zа-я]*|допы|трейлер[a-zа-я]*|тизер[a-zа-я]*|интервью|удаленн[a-zа-я]*[ ._-]*сцен[a-zа-я]*|вырезанн[a-zа-я]*[ ._-]*сцен[a-zа-я]*|как[ ._-]*снимали|о[ ._-]*фильме|неудачн[a-zа-я]*[ ._-]*дубл[a-zа-я]*)(?![' + WL + '])', 'i');
+  var TRACK_PREFIX_JS = /^\s*(?:\[[^\]]*\]\s*|\([^\)]*\)\s*|(?:фильм|серия|часть|part|movie|vol|cd|диск)?\s*\d{1,3}[\s._-]*)+/i;
+
+  function cleanCollectionFilmTitle(raw) {
+    var withoutExt = String(raw || '').replace(EXT, '');
+    var stripped = withoutExt.replace(TRACK_PREFIX_JS, '').trim();
+    return cleanTitle(stripped || withoutExt) || cleanTitle(raw);
+  }
+
+  function isCollectionBonusFile(file) {
+    var p = norm(str(file.path)).toLowerCase().replace(/ё/g, 'е');
+    var base = stripExt(basename(p));
+    var nameBase = stripExt(str(file.name).toLowerCase().replace(/ё/g, 'е'));
+    return EXTRAS.test(p) || SAMPLE.test(p) || COLLECTION_BONUS_PATH.test(p) ||
+      COLLECTION_BONUS_NAME.test(base) || COLLECTION_BONUS_NAME.test(nameBase);
+  }
+
+  /** Основные фильмы сборника для запасной обложки: в порядке окна выбора, без бонусов и дублей. */
+  function collectionFallbackCandidates(item, limit) {
+    var max = limit == null ? 3 : limit;
+    if (max <= 0 || !item || !isCollection(item.playable, item.m)) return [];
+    var out = [], seenPaths = Object.create(null), seenTitles = Object.create(null);
+    var films = collectionFilms(item);
+    for (var i = 0; i < films.length; i++) {
+      var f = films[i].file;
+      if (!f || f.isFolder) continue;
+      var normalizedPath = norm(str(f.path)).toLowerCase();
+      if (!normalizedPath && !str(f.name).trim()) continue;
+      if (isCollectionBonusFile(f)) continue;
+      if (normalizedPath && seenPaths[normalizedPath]) continue;
+
+      var base = str(f.name).trim() || basename(str(f.path));
+      var raw = /[a-zа-яё]/i.test(base) || !f.path ? base : str(f.path);
+      var titleForKey = isAuthoritativeMeta(f.meta) && f.meta.title ? f.meta.title : cleanCollectionFilmTitle(raw);
+      var keyTitle = titleKey(titleForKey);
+      var year = (f.meta && f.meta.year) || extractYear(raw) || extractYear(str(f.path)) || '';
+      var dedupKey = keyTitle ? keyTitle + '|' + year : '';
+      if (dedupKey && seenTitles[dedupKey]) continue;
+
+      if (normalizedPath) seenPaths[normalizedPath] = 1;
+      if (dedupKey) seenTitles[dedupKey] = 1;
+      out.push(f);
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+
   function versionKeys(it, poster) {
-    var kind = it.playable.kind === 'movie' ? 'm' : 's';
+    var collection = isCollection(it.playable, it.m);
+    var kind = it.playable.kind === 'movie' ? 'm' : collection ? 'c' : 's';
     var ai = it.m.aiTitle && it.m.aiTitle.status === 'accepted' ? it.m.aiTitle : null;
     var year = (it.m.meta && it.m.meta.year) || (ai && ai.base && ai.year);
     var y = year ? [null, String(year)] : YEAR_IN_NAME.exec(it.m.name);
@@ -798,8 +856,9 @@
     var ed = (rawEd === 'theatrical' || rawEd === 'extended' || rawEd === 'directors_cut' || rawEd === 'unrated' || rawEd === 'remastered') ? rawEd : '';
     var edKey = ed ? '|' + ed : '';
     var keys = [];
-    if (poster) keys.push(kind + '|poster|' + poster + edKey);
-    keys.push(kind === 'm' ? 'm|' + titleKey(it.baseTitle) + '|' + (y ? y[1] : '') + edKey : 's|' + titleKey(it.baseTitle) + edKey);
+    // Обложка сборника и запасной постер фильма не являются ключами группировки.
+    if (poster && !collection) keys.push(kind + '|poster|' + poster + edKey);
+    keys.push(kind === 'm' ? 'm|' + titleKey(it.baseTitle) + '|' + (y ? y[1] : '') + edKey : kind + '|' + titleKey(it.baseTitle) + edKey);
     return keys;
   }
 
@@ -1069,6 +1128,7 @@
     parseLibrary: parseLibrary, magnet: magnet, mainVideo: mainVideo, buildPlayable: buildPlayable,
     cleanTitle: cleanTitle, titleKey: titleKey, groupVersions: groupVersions, seriesLine: seriesLine, versionLine: versionLine,
     sortVersions: sortVersions, itemYear: itemYear, itemPart: itemPart, isCollection: isCollection, collectionLabel: collectionLabel,
+    collectionFilms: collectionFilms, collectionFallbackCandidates: collectionFallbackCandidates, cleanCollectionFilmTitle: cleanCollectionFilmTitle,
     qualityScore: qualityScore, smartQualityScore: smartQualityScore, buildPartyVariant: buildPartyVariant, itemSeasons: itemSeasons, nameSeason: nameSeason,
     formatBytes: formatBytes, statusRu: statusRu, episodeLabel: episodeLabel,
     prepareItems: prepareItems, matchesLibrarySearch: matchesLibrarySearch, subtitlesFor: subtitlesFor, externalAudioFor: externalAudioFor,

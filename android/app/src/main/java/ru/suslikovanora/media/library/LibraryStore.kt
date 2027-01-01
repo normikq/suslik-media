@@ -621,7 +621,8 @@ class LibraryStore(context: Context) {
         private set
 
     fun posterPathOf(item: LibraryItem): String? =
-        item.posterQueries.firstNotNullOfOrNull { posterPaths[posterCacheKey(it, item.m)] }
+        if (isCollection(item.playable, item.m)) null
+        else item.posterQueries.firstNotNullOfOrNull { posterPaths[posterCacheKey(it, item.m)] }
 
     private data class CachedVersions(
         val items: List<LibraryItem>, val posterVersion: Int, val byId: Map<Long, List<LibraryItem>>
@@ -723,16 +724,26 @@ class LibraryStore(context: Context) {
         return (System.currentTimeMillis() - at < (if (t.isEmpty()) 3L else 30L) * 86_400_000L) to changed
     }
 
-    fun cachedPoster(queries: List<String>, magnet: Magnet? = null): String? {
+    fun cachedPoster(queries: List<String>, magnet: Magnet? = null, collectionScope: Boolean = false): String? {
         for (q in queries) {
-            posterMemory[posterCacheKey(q, magnet)]?.let { return Api.BASE + it }
+            val key = posterCacheKey(q, magnet)
+            val mem = posterMemory[key]
+            if (mem != null) return Api.BASE + mem
+            if (collectionScope) {
+                val stored = posterPrefs.getString(key, null) ?: continue
+                val (at, url, ver) = parseStoredPoster(stored)
+                val ttl = if (url != null) 7L * 86_400_000L else 86_400_000L
+                if (url != null && System.currentTimeMillis() - at < ttl && ver >= minPosterMatcherVersion) {
+                    return Api.BASE + url
+                }
+            }
         }
         return null
     }
 
-    suspend fun poster(queries: List<String>, magnet: Magnet? = null): String? {
+    suspend fun poster(queries: List<String>, magnet: Magnet? = null, collectionScope: Boolean = false): String? {
         for (q in queries) {
-            val url = posterFor(q, magnet)
+            val url = posterFor(q, magnet, collectionScope)
             if (url != null) return (Api.BASE + url).also { markShown(it) }
         }
         return null
@@ -768,20 +779,34 @@ class LibraryStore(context: Context) {
         if (n > 0) ru.suslikovanora.media.AppLog.write("posters: $n picture(s) not shown for 7 days removed from the cache")
     }
 
-    private fun posterLookupPath(query: String, magnet: Magnet?): String {
+    private fun posterLookupPath(query: String, magnet: Magnet?, collectionScope: Boolean = false): String {
         val context = magnet?.let { "&magnetId=${it.id}" }.orEmpty()
-        return "/api/poster?q=" + URLEncoder.encode(query, "UTF-8") + context
+        val scope = if (collectionScope) "&scope=collection" else ""
+        return "/api/poster?q=" + URLEncoder.encode(query, "UTF-8") + context + scope
     }
 
-    private suspend fun posterFor(query: String, magnet: Magnet?): String? {
+    private fun parseStoredPoster(stored: String): Triple<Long, String?, Int> {
+        val at = stored.substringBefore('|').toLongOrNull() ?: 0L
+        val rest = stored.substringAfter('|', "")
+        val parts = rest.split('|')
+        val url = parts.getOrNull(0)?.ifBlank { null }
+        val ver = parts.lastOrNull()?.takeIf { it.startsWith('v') }?.substring(1)?.toIntOrNull() ?: 0
+        return Triple(at, url, ver)
+    }
+
+    private suspend fun posterFor(query: String, magnet: Magnet?, collectionScope: Boolean = false): String? {
         val key = posterCacheKey(query, magnet)
         if (posterMemory.containsKey(key)) return posterMemory[key]
         val stored = posterPrefs.getString(key, null)
         if (stored != null) {
-            val at = stored.substringBefore('|').toLongOrNull() ?: 0L
-            val url = stored.substringAfter('|', "").ifBlank { null }
-            val ttl = if (url != null) 30L * 86_400_000L else 3L * 86_400_000L
-            if (System.currentTimeMillis() - at < ttl) { posterMemory[key] = url; return url }
+            val (at, url, ver) = parseStoredPoster(stored)
+            val ttl = if (collectionScope) {
+                if (url != null) 7L * 86_400_000L else 86_400_000L
+            } else {
+                if (url != null) 30L * 86_400_000L else 3L * 86_400_000L
+            }
+            val versionOk = !collectionScope || ver >= minPosterMatcherVersion
+            if (versionOk && System.currentTimeMillis() - at < ttl) { posterMemory[key] = url; return url }
         }
         // Called from the main thread only (Compose effects), so the in-flight map needs no locking.
         posterInflight[key]?.let { return it.await() }
@@ -790,15 +815,18 @@ class LibraryStore(context: Context) {
         var url: String? = null
         try {
             val j = posterGate.withPermit {
-                Api.get(posterLookupPath(query, magnet))
+                Api.get(posterLookupPath(query, magnet, collectionScope))
             }
             if (!j.optBoolean("lookupUnavailable") && !j.optBoolean("provisional")) {
-                if (j.has("animation")) recordAnimation(key, j)
-                recordTitle(key, j)
+                if (!collectionScope) {
+                    if (j.has("animation")) recordAnimation(key, j)
+                    recordTitle(key, j)
+                }
                 url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
-                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${url.orEmpty()}").apply()
+                val ver = j.optInt("matcher_version", 0).takeIf { it > 0 } ?: minPosterMatcherVersion
+                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${url.orEmpty()}||v$ver").apply()
                 posterMemory[key] = url
-                url?.let { notePoster(key, it) }
+                if (!collectionScope) url?.let { notePoster(key, it) }
             } else {
                 url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
             }
@@ -825,9 +853,11 @@ class LibraryStore(context: Context) {
     private data class CachedHero(val at: Long, val info: HeroInfo)
     private val heroes = java.util.concurrent.ConcurrentHashMap<String, CachedHero>()
     private val heroRefreshAfter = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val heroInflight = HashMap<String, CompletableDeferred<HeroInfo?>>()
+    private val collectionPosterCoordinator = CollectionPosterCoordinator(maxCandidates = 3)
     private val heroCacheSchema = 1
     private val minHeroDetailsVersion = 4
-    private val minPosterMatcherVersion = 3
+    private val minPosterMatcherVersion = 4
 
     private fun parseHero(json: JSONObject): HeroInfo? {
         fun image(key: String) = (json.opt(key) as? String)?.takeIf { it.startsWith("/api/poster/img/") }?.let { Api.BASE + it }
@@ -889,6 +919,44 @@ class LibraryStore(context: Context) {
         return hero(partQueries(file), collectionPart = true, magnet = scopedMagnet)
     }
 
+    /** Cache-only poster lookup for one film of a collection (never starts network requests). */
+    fun cachedFilmPoster(item: LibraryItem, file: MFile): String? {
+        file.meta?.poster?.takeIf { it.startsWith("/api/poster/img/") }?.let { return Api.BASE + it }
+        cachedCollectionHero(file, item.m)?.poster?.takeIf { it.isNotBlank() }?.let { return it }
+        for (q in continueItemPosterQueries(item, file)) {
+            val scopedKey = posterCacheKey(q, item.m)
+            val scoped = posterMemory[scopedKey] ?: posterPaths[scopedKey]
+            if (!scoped.isNullOrBlank()) return Api.BASE + scoped
+            val plainKey = q.lowercase()
+            val plain = posterMemory[plainKey] ?: posterPaths[plainKey]
+            if (!plain.isNullOrBlank()) return Api.BASE + plain
+        }
+        return null
+    }
+
+    /** Cache-only collection fallback poster: first cached poster among first 3 main non-duplicate films. */
+    fun cachedCollectionFallbackPoster(item: LibraryItem): String? {
+        if (!isCollection(item.playable, item.m)) return null
+        return collectionFallbackCandidates(item, 3).firstNotNullOfOrNull { cachedFilmPoster(item, it) }
+    }
+
+    /**
+     * Resolves a display-only fallback poster for a collection using the first 3 main non-duplicate films.
+     * Never writes the result into [posterPaths], [posterMemory], [posterPrefs], [ruTitles], or [Animation].
+     */
+    suspend fun collectionFallbackPoster(item: LibraryItem): String? {
+        if (!isCollection(item.playable, item.m)) return null
+        val candidates = collectionFallbackCandidates(item, 3)
+        if (candidates.isEmpty()) return null
+        val key = "${item.m.id}|${item.m.tid}|${candidates.joinToString("\n") { it.path }}"
+        return collectionPosterCoordinator.resolve(
+            key = key,
+            candidates = candidates,
+            cachedPosterOf = { cachedFilmPoster(item, it) },
+            fetchPosterOf = { file -> collectionHero(file, item.m)?.poster }
+        )
+    }
+
     /** Upgrade old entries while callers keep showing any artwork already in the cache. */
     suspend fun hero(queries: List<String>, season: Int = 0, collectionPart: Boolean = false, magnet: Magnet? = null): HeroInfo? {
         var fallback: HeroInfo? = null
@@ -899,9 +967,18 @@ class LibraryStore(context: Context) {
             if (fallback == null) {
                 fallback = cached ?: if (collectionPart && magnet != null) readHero(heroKey(q, season, true, null))?.info else null
             }
+            val inflight = heroInflight[key]
+            if (inflight != null) {
+                val joined = inflight.await()
+                if (joined != null) return joined
+                continue
+            }
             val now = System.currentTimeMillis()
             if (now < (heroRefreshAfter[key] ?: 0L)) continue
             heroRefreshAfter[key] = now + 60_000L
+            val own = CompletableDeferred<HeroInfo?>()
+            heroInflight[key] = own
+            var result: HeroInfo? = null
             try {
                 val json = posterGate.withPermit {
                     Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") +
@@ -909,6 +986,9 @@ class LibraryStore(context: Context) {
                         magnet?.let { "&magnetId=${it.id}" }.orEmpty())
                 }
                 val provisional = json.optBoolean("lookupUnavailable") || json.optBoolean("provisional")
+                if (provisional && collectionPart) {
+                    heroRefreshAfter[key] = System.currentTimeMillis() + 1_000L
+                }
                 if (!collectionPart && !provisional && json.has("animation")) recordAnimation(posterCacheKey(q, magnet), json)
                 if (!collectionPart && !provisional && magnet != null) {
                     json.optString("poster").takeIf { it.startsWith("/api/poster/img/") }?.let { posterUrl ->
@@ -925,11 +1005,16 @@ class LibraryStore(context: Context) {
                     heroes[key] = CachedHero(at, info)
                     heroPrefs.edit().putString(key, "$at|$json").apply()
                 }
+                result = info
                 return info
             } catch (e: CancellationException) {
                 heroRefreshAfter.remove(key)
                 throw e
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+            } finally {
+                if (heroInflight[key] === own) heroInflight.remove(key)
+                own.complete(result)
+            }
         }
         return fallback
     }

@@ -342,6 +342,12 @@ fun PlaySheet(
         if (item != null && isColl) continueItemPosterQueries(item, target.file) else item?.posterQueries.orEmpty()
     }
     val sheetMagnet = item?.m?.takeUnless { isColl }
+    var ownCollectionPoster by remember(target.magnetId, item?.m?.tid, item?.posterQueries, isColl) {
+        mutableStateOf(if (isColl) store.cachedPoster(item.posterQueries, item.m, collectionScope = true) else null)
+    }
+    var collectionFallback by remember(target.magnetId, item?.m?.tid, item?.posterQueries, isColl) {
+        mutableStateOf(if (isColl) store.cachedCollectionFallbackPoster(item) else null)
+    }
     var fallbackPoster by remember(target.magnetId, item?.m?.tid, target.file.path, sheetQueries) {
         mutableStateOf(item?.let { store.cachedPoster(sheetQueries, sheetMagnet) })
     }
@@ -349,10 +355,30 @@ fun PlaySheet(
         mutableStateOf(if (isColl) null else item?.let { store.cachedHero(sheetQueries, magnet = it.m) })
     }
     val hero = if (isColl) collectionHeroes[target.file.path] else releaseHero
-    val poster = if (isColl) hero?.poster ?: fallbackPoster else fallbackPoster
+    val selectedFilmPoster = if (isColl) hero?.poster ?: fallbackPoster else null
+    val poster = if (isColl) {
+        resolvePlaySheetPoster(ownCollectionPoster, selectedFilmPoster, collectionFallback)
+    } else {
+        fallbackPoster
+    }
+    LaunchedEffect(target.magnetId, item?.m?.tid, item?.posterQueries, isColl) {
+        if (!isColl) return@LaunchedEffect
+        val cachedOwn = store.cachedPoster(item.posterQueries, item.m, collectionScope = true)
+        if (cachedOwn != null) {
+            ownCollectionPoster = cachedOwn
+            return@LaunchedEffect
+        }
+        val own = store.poster(item.posterQueries, item.m, collectionScope = true)
+        if (own != null) {
+            ownCollectionPoster = own
+        } else if (collectionFallback == null) {
+            store.collectionFallbackPoster(item)?.let { collectionFallback = it }
+        }
+    }
     LaunchedEffect(target.magnetId, item?.m?.tid, target.file.path, sheetQueries) {
         if (item == null) return@LaunchedEffect
-        if (poster == null) fallbackPoster = store.poster(sheetQueries, sheetMagnet)
+        val needFilmPoster = if (isColl) selectedFilmPoster == null else fallbackPoster == null
+        if (needFilmPoster) fallbackPoster = store.poster(sheetQueries, sheetMagnet)
         if (!isColl && releaseHero?.hasCurrentSchema != true) store.hero(sheetQueries, magnet = item.m)?.let { releaseHero = it }
     }
 
@@ -418,7 +444,8 @@ fun PlaySheet(
     fun suggestFilm() {
         if (!Party.inRoom || queueLock != null || suggesting) return
         val ref = roomRef()
-        val posterPath = poster?.removePrefix(Api.BASE)
+        val posterPath = resolveRoomSuggestPoster(isColl, ownCollectionPoster, selectedFilmPoster, poster)
+            ?.removePrefix(Api.BASE)
         val year = (hero?.year ?: item?.let { itemYear(it) })?.toIntOrNull()
         suggesting = true
         scope.launch {
@@ -526,12 +553,30 @@ fun PlaySheet(
                     Modifier.fillMaxWidth().heightIn(min = if (backdropReady) 150.dp else 118.dp).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!backdropReady) poster?.let { url ->
-                        Box(Modifier.width(80.dp).height(120.dp).clip(RoundedCornerShape(10.dp)).background(Sm.booth)) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context).data(url).memoryCacheKey(url).build(), imageLoader = Posters.loader(context),
-                                contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
-                            )
+                    if (!backdropReady) {
+                        var shownPoster by remember(target.magnetId) { mutableStateOf<String?>(null) }
+                        var failedUrl by remember(target.magnetId, poster) { mutableStateOf(false) }
+                        val activeUrl = if (poster != null && !failedUrl) poster else shownPoster
+                        if (isColl || activeUrl != null) {
+                            Box(Modifier.width(80.dp).height(120.dp).clip(RoundedCornerShape(10.dp)).background(Sm.booth)) {
+                                if (shownPoster != null && activeUrl != shownPoster) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context).data(shownPoster).memoryCacheKey(shownPoster).crossfade(false).build(),
+                                        imageLoader = Posters.loader(context), contentDescription = null,
+                                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                if (activeUrl != null) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context).data(activeUrl).memoryCacheKey(activeUrl).build(),
+                                        imageLoader = Posters.loader(context), contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        onSuccess = { shownPoster = activeUrl },
+                                        onError = { if (activeUrl == poster) failedUrl = true },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
                         }
                     }
                     Column(Modifier.weight(1f).padding(end = 36.dp)) {

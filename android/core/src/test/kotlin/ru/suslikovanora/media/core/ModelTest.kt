@@ -901,4 +901,56 @@ class ModelTest {
             collectionFilePosterQueries(collection, file.copy(meta = meta.copy(posterQueries = emptyList())))
         )
     }
+
+    @Test
+    fun collectionFallbackCandidatesSkipsBonusesDuplicatesAndLimitsToThree() {
+        val col = Magnet(
+            500L, "Marvel Cinematic Universe Collection (2008-2025)", "Ready", 4, 50_000_000_000L, 50_000_000_000L,
+            listOf(
+                aiFile(0, "00. Bonus - Making Of.mkv", 1500),
+                aiFile(1, "00. Удалённые сцены.mkv", 1500),
+                aiFile(2, "Extras/Featurette.mkv", 1500),
+                aiFile(3, "01. Iron Man (2008) 1080p.mkv", 4000),
+                aiFile(4, "Iron.Man.2008.2160p.HDR.mkv", 4500),
+                aiFile(5, "02. The Incredible Hulk (2008).mkv", 4000),
+                aiFile(6, "03. Iron Man 2 (2010).mkv", 4000),
+                aiFile(7, "04. Thor (2011).mkv", 4000)
+            ),
+            true
+        )
+        val item = prepareItems(listOf(col)).single()
+        assertTrue(isCollection(item.playable, item.m))
+        assertEquals(
+            listOf(
+                "01. Iron Man (2008) 1080p.mkv",
+                "02. The Incredible Hulk (2008).mkv",
+                "03. Iron Man 2 (2010).mkv"
+            ),
+            collectionFallbackCandidates(item).map { it.path }
+        )
+
+        val remakes = Magnet(
+            501L, "Dune Collection", "Ready", 4, 10_000_000_000L, 10_000_000_000L,
+            listOf(aiFile(0, "01. Dune (1984).mkv", 4000), aiFile(1, "02. Dune (2021).mkv", 4000)),
+            true
+        )
+        assertEquals(
+            listOf("01. Dune (1984).mkv", "02. Dune (2021).mkv"),
+            collectionFallbackCandidates(prepareItems(listOf(remakes)).single()).map { it.path }
+        )
+
+        val movie = Magnet(
+            502L, "Inception (2010)", "Ready", 4, 4_000_000_000L, 4_000_000_000L,
+            listOf(aiFile(0, "Inception.2010.mkv", 4000)),
+            true
+        )
+        assertTrue(collectionFallbackCandidates(prepareItems(listOf(movie)).single()).isEmpty())
+
+        val series = Magnet(
+            503L, "Show S01", "Ready", 4, 4_000_000_000L, 4_000_000_000L,
+            listOf(aiFile(0, "Show/Show.S01E01.mkv", 500), aiFile(1, "Show/Show.S01E02.mkv", 500)),
+            true
+        )
+        assertTrue(collectionFallbackCandidates(prepareItems(listOf(series)).single()).isEmpty())
+    }
 }

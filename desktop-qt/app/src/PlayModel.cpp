@@ -230,6 +230,7 @@ QString PlayModel::poster() const {
         const auto hero = m_lib->heroFor(*it);
         return hero ? hero->poster : QString();
     }
+    if (it && m_collection) return m_lib->displayPosterPath(*it);
     return it ? m_lib->posterPath(it->posterQueries, it->m.id) : QString();
 }
 
@@ -685,13 +686,15 @@ void PlayModel::suggestFilm() {
     if (!party || !party->inRoom() || !canSelectFilm()) return;
     const auto *it = item();
     const auto file = currentFile();
-    QString image = poster();
+    QString image;
     int year = m_lib->yearOf(*it).toInt();
     if (m_collection) {
         const auto choice = films().value(m_film).toMap();
         const auto filmPoster = choice.value(S("poster")).toString();
-        if (!filmPoster.isEmpty()) image = filmPoster;
+        image = !filmPoster.isEmpty() ? filmPoster : m_lib->ownPosterPath(*it);
         year = extractYear(fileName(file)).value_or(0);
+    } else {
+        image = poster();
     }
     party->suggest(watchKey(m_id, file), roomTitle(file),
                    fileCanonicalId(*it).value_or(QString()), image, year);

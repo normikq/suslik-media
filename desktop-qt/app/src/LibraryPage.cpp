@@ -255,7 +255,7 @@ QVariantMap LibraryPage::tileOf(const LibraryItem &item, const QList<LibraryItem
     QVariantMap t;
     t[S("id")] = m.id;
     t[S("title")] = m_lib->titleOf(item);
-    t[S("poster")] = const_cast<Library *>(m_lib)->posterPath(item.posterQueries, m.id);
+    t[S("poster")] = const_cast<Library *>(m_lib)->displayPosterPath(item);
     const QString year = m_lib->yearOf(item);
     const QString type = m_lib->typeLabel(item);
     t[S("subtitle")] = year.isEmpty() ? type : year + S(" • ") + type;

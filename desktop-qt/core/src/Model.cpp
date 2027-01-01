@@ -116,6 +116,10 @@ const RE SERIES_HINT = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?|эпизод\p{L}*|s\d{1,2}|ova|ona)(?![\p{L}\p{N}]))"), true);
 const RE EXTRAS = rx(QStringLiteral(
     R"((?:^|/)(?:extras?|bonus|featurettes?|behind[ ._-]?the[ ._-]?scenes|trailers?|доп[^/]*|бонус[^/]*|допы)(?:/|$))"), true);
+const RE COLLECTION_BONUS_PATH = rx(QStringLiteral(
+    R"((?:^|/)(?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|deleted[ ._-]?scenes?|alternate[ ._-]?endings?|gag[ ._-]?reel|bloopers?|outtakes?|trailers?|teasers?|interviews?|sample|доп[^/]*|бонус[^/]*|допы|трейлер[^/]*|тизер[^/]*|интервью|удаленн[^/]*сцен[^/]*|вырезанн[^/]*сцен[^/]*|как[ ._-]*снимали|о[ ._-]*фильме|неудачн[^/]*дубл[^/]*)(?:/|$))"), true);
+const RE COLLECTION_BONUS_NAME = rx(NB + QStringLiteral(
+    R"((?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|deleted[ ._-]?scenes?|alternate[ ._-]?endings?|gag[ ._-]?reel|bloopers?|outtakes?|trailers?|teasers?|interviews?|sample|бонус\p{L}*|доп(?:\.|олнительн\p{L}*)?[ ._-]*материал\p{L}*|допы|трейлер\p{L}*|тизер\p{L}*|интервью|удаленн\p{L}*[ ._-]*сцен\p{L}*|вырезанн\p{L}*[ ._-]*сцен\p{L}*|как[ ._-]*снимали|о[ ._-]*фильме|неудачн\p{L}*[ ._-]*дубл\p{L}*))") + NA, true);
 const RE BLURAY_DIR = rx(QStringLiteral(R"((?:^|/)(?:BDMV|STREAM|VIDEO_TS)(?:/|$))"), true);
 
 const RE EXT = rx(QStringLiteral(R"(\.(?!\d{4}$)[a-z0-9]{2,5}$)"), true);
@@ -841,6 +845,49 @@ QList<Episode> collectionFilms(const LibraryItem &item) {
     return out;
 }
 
+static bool isCollectionBonusFile(const MFile &file) {
+    const QString path = norm(file.path).toLower().replace(QChar(u'ё'), QChar(u'е'));
+    const QString base = substringBeforeLast(substringAfterLast(path, QLatin1Char('/')), QLatin1Char('.'),
+                                             substringAfterLast(path, QLatin1Char('/')));
+    const QString name = file.name.toLower().replace(QChar(u'ё'), QChar(u'е'));
+    const QString nameBase = substringBeforeLast(name, QLatin1Char('.'), name);
+    return contains(EXTRAS, path) || contains(SAMPLE, path) || contains(COLLECTION_BONUS_PATH, path)
+        || contains(COLLECTION_BONUS_NAME, base) || contains(COLLECTION_BONUS_NAME, nameBase);
+}
+
+QList<MFile> collectionFallbackCandidates(const LibraryItem &item, int limit) {
+    QList<MFile> out;
+    if (limit <= 0 || !isCollection(item.playable, &item.m)) return out;
+    QSet<QString> seenPaths;
+    QSet<QString> seenTitles;
+    for (const Episode &ep : collectionFilms(item)) {
+        const MFile &f = ep.file;
+        if (f.isFolder) continue;
+        const QString normalizedPath = norm(f.path).toLower();
+        if (normalizedPath.isEmpty() && isBlank(f.name)) continue;
+        if (isCollectionBonusFile(f)) continue;
+        if (!normalizedPath.isEmpty() && seenPaths.contains(normalizedPath)) continue;
+
+        const QString base = isBlank(f.name) ? basename(f.path) : f.name;
+        const bool hasLetter = std::any_of(base.cbegin(), base.cend(), [](QChar c) { return c.isLetter(); });
+        const QString raw = (hasLetter || f.path.isEmpty()) ? base : f.path;
+        const QString titleForKey = f.meta.authoritative() && !f.meta.title.isEmpty()
+            ? f.meta.title : cleanCollectionFilmTitle(raw);
+        const QString keyTitle = titleKey(titleForKey);
+        const std::optional<int> year = f.meta.year ? f.meta.year
+            : extractYear(raw) ? extractYear(raw) : extractYear(f.path);
+        const QString dedupKey = keyTitle.isEmpty()
+            ? QString() : keyTitle + QLatin1Char('|') + (year ? QString::number(*year) : QString());
+        if (!dedupKey.isEmpty() && seenTitles.contains(dedupKey)) continue;
+
+        if (!normalizedPath.isEmpty()) seenPaths.insert(normalizedPath);
+        if (!dedupKey.isEmpty()) seenTitles.insert(dedupKey);
+        out << f;
+        if (out.size() >= limit) break;
+    }
+    return out;
+}
+
 QString cleanCollectionFilmTitle(const QString &raw) {
     const QString withoutExt = replaced(raw, EXT, QString());
     const QString stripped = replaced(withoutExt, TRACK_PREFIX, QString()).trimmed();
@@ -1041,7 +1088,8 @@ LibraryItem LibraryItem::withAiTitle(const std::optional<AiTitle> &ai) const {
 }
 
 static void fillCachedKeys(LibraryItem &item) {
-    item.groupKind = item.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s");
+    item.groupKind = item.playable.isMovie() ? QStringLiteral("m")
+        : isCollection(item.playable, &item.m) ? QStringLiteral("c") : QStringLiteral("s");
     QString ed;
     if (!item.m.meta.edition.isEmpty()) {
         if (item.m.meta.edition != QLatin1String("default")) ed = item.m.meta.edition;
@@ -1062,7 +1110,7 @@ static void fillCachedKeys(LibraryItem &item) {
         else if (const auto y = YEAR_IN_NAME.match(item.m.name); y.hasMatch()) year = y.captured(0);
         item.groupFallbackKey = QStringLiteral("m|") + titleKey(item.baseTitle) + QLatin1Char('|') + year;
     } else {
-        item.groupFallbackKey = QStringLiteral("s|") + titleKey(item.baseTitle);
+        item.groupFallbackKey = item.groupKind + QLatin1Char('|') + titleKey(item.baseTitle);
     }
     item.cachedVersionKey = CachedVersionKey{
         itemSeasons(item),
@@ -1395,8 +1443,9 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
     for (const LibraryItem &it : list) {
         const QString &base = it.baseTitle;
         if (it.playable.isNone() || !it.m.ready() || isBlank(base)) { shown << it; continue; }
+        const bool collection = isCollection(it.playable, &it.m);
         const QString kind = it.groupKind.isEmpty()
-                                 ? (it.playable.isMovie() ? QStringLiteral("m") : QStringLiteral("s"))
+                                 ? (it.playable.isMovie() ? QStringLiteral("m") : collection ? QStringLiteral("c") : QStringLiteral("s"))
                                  : it.groupKind;
         QString edKey;
         if (grouping != VersionGrouping::AllMovieEditions || !it.playable.isMovie()) {
@@ -1417,7 +1466,8 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
             }
         }
         QStringList keys;
-        if (posterOf)
+        // Обложка сборника и запасной постер фильма не являются ключами группировки.
+        if (posterOf && kind != QLatin1String("c"))
             if (auto p = posterOf(it)) keys << kind + QStringLiteral("|poster|") + *p + edKey;
         if (!it.groupFallbackKey.isEmpty()) {
             keys << it.groupFallbackKey + edKey;
@@ -1428,7 +1478,7 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
             else if (const auto y = YEAR_IN_NAME.match(it.m.name); y.hasMatch()) year = y.captured(0);
             keys << QStringLiteral("m|") + titleKey(base) + QLatin1Char('|') + year + edKey;
         } else {
-            keys << QStringLiteral("s|") + titleKey(base) + edKey;
+            keys << kind + QLatin1Char('|') + titleKey(base) + edKey;
         }
         int group = -1;
         for (const QString &k : keys)

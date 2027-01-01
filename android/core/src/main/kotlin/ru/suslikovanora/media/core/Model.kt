@@ -467,6 +467,53 @@ fun filmCountRu(count: Int): String = "$count " + pluralRu(count, "фильм", 
 fun collectionFilms(item: LibraryItem): List<Episode> =
     if (isCollection(item.playable, item.m)) (item.playable as? Playable.Series)?.seasons?.flatMap { it.items }.orEmpty() else emptyList()
 
+private val COLLECTION_BONUS_PATH = Regex(
+    """(?:^|/)(?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|deleted[ ._-]?scenes?|alternate[ ._-]?endings?|gag[ ._-]?reel|bloopers?|outtakes?|trailers?|teasers?|interviews?|sample|доп[^/]*|бонус[^/]*|допы|трейлер[^/]*|тизер[^/]*|интервью|удаленн[^/]*сцен[^/]*|вырезанн[^/]*сцен[^/]*|как[ ._-]*снимали|о[ ._-]*фильме|неудачн[^/]*дубл[^/]*)(?:/|$)""",
+    IC
+)
+private val COLLECTION_BONUS_NAME = Regex(
+    NB + """(?:extras?|bonus(?:es)?|featurettes?|behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|deleted[ ._-]?scenes?|alternate[ ._-]?endings?|gag[ ._-]?reel|bloopers?|outtakes?|trailers?|teasers?|interviews?|sample|бонус\p{L}*|доп(?:\.|олнительн\p{L}*)?[ ._-]*материал\p{L}*|допы|трейлер\p{L}*|тизер\p{L}*|интервью|удаленн\p{L}*[ ._-]*сцен\p{L}*|вырезанн\p{L}*[ ._-]*сцен\p{L}*|как[ ._-]*снимали|о[ ._-]*фильме|неудачн\p{L}*[ ._-]*дубл\p{L}*)""" + NA,
+    IC
+)
+
+private fun isCollectionBonusFile(file: MFile): Boolean {
+    val path = file.path.replace('\\', '/').lowercase(Locale.ROOT).replace('ё', 'е')
+    val base = path.substringAfterLast('/').substringBeforeLast('.')
+    val nameBase = file.name.lowercase(Locale.ROOT).replace('ё', 'е').substringBeforeLast('.')
+    return EXTRAS.containsMatchIn(path) || SAMPLE.containsMatchIn(path) || COLLECTION_BONUS_PATH.containsMatchIn(path) ||
+        COLLECTION_BONUS_NAME.containsMatchIn(base) || COLLECTION_BONUS_NAME.containsMatchIn(nameBase)
+}
+
+/** Main films of a collection for a fallback cover: picker order, excluding bonuses and duplicates, up to [limit]. */
+fun collectionFallbackCandidates(item: LibraryItem, limit: Int = 3): List<MFile> {
+    if (limit <= 0 || !isCollection(item.playable, item.m)) return emptyList()
+    val out = ArrayList<MFile>(limit)
+    val seenPaths = HashSet<String>()
+    val seenTitles = HashSet<String>()
+    for (ep in collectionFilms(item)) {
+        val f = ep.file
+        if (f.isFolder) continue
+        val normalizedPath = f.path.replace('\\', '/').lowercase(Locale.ROOT)
+        if (normalizedPath.isEmpty() && f.name.isBlank()) continue
+        if (isCollectionBonusFile(f)) continue
+        if (normalizedPath.isNotEmpty() && normalizedPath in seenPaths) continue
+
+        val base = f.name.ifBlank { basename(f.path) }
+        val raw = if (base.any { it.isLetter() } || f.path.isBlank()) base else f.path
+        val titleForKey = f.meta?.takeIf { it.authoritative }?.title ?: cleanCollectionFilmTitle(raw)
+        val keyTitle = titleKey(titleForKey)
+        val year = f.meta?.year ?: extractYear(raw) ?: extractYear(f.path)
+        val dedupKey = if (keyTitle.isEmpty()) "" else "$keyTitle|${year?.toString().orEmpty()}"
+        if (dedupKey.isNotEmpty() && dedupKey in seenTitles) continue
+
+        if (normalizedPath.isNotEmpty()) seenPaths.add(normalizedPath)
+        if (dedupKey.isNotEmpty()) seenTitles.add(dedupKey)
+        out.add(f)
+        if (out.size >= limit) break
+    }
+    return out
+}
+
 val TRACK_PREFIX = Regex(
     """^\s*(?:\[[^\]]*\]\s*|\([^\)]*\)\s*|(?:фильм|серия|часть|part|movie|vol|cd|диск)?\s*\d{1,3}[\s._-]*)+""",
     RegexOption.IGNORE_CASE
@@ -743,7 +790,11 @@ data class LibraryItem(
     val posterQueries: List<String>,
     val searchText: String
 ) {
-    internal val groupKind: String = if (playable is Playable.Movie) "m" else "s"
+    internal val groupKind: String = when {
+        playable is Playable.Movie -> "m"
+        isCollection(playable, m) -> "c"
+        else -> "s"
+    }
     internal val groupEdKey: String = run {
         val aiEd = m.meta?.edition ?: m.aiTitle?.takeIf { a -> a.accepted }?.edition
         val ed = aiEd.takeIf { e ->
@@ -754,7 +805,7 @@ data class LibraryItem(
     internal val groupFallbackKey: String = if (baseTitle.isBlank()) "" else if (groupKind == "m") {
         "m|" + titleKey(baseTitle) + "|" + ((m.meta?.year ?: m.aiTitle?.takeIf { a -> a.accepted }?.year)?.toString() ?: YEAR_IN_NAME.find(m.name)?.value ?: "")
     } else {
-        "s|" + titleKey(baseTitle)
+        "$groupKind|" + titleKey(baseTitle)
     }
     internal val versionKey: VersionKey by lazy(LazyThreadSafetyMode.PUBLICATION) { VersionKey(this) }
 
@@ -1322,7 +1373,7 @@ fun groupVersions(
         if (it.playable is Playable.None || !it.m.ready || base.isBlank()) { shown += it; continue }
         val kind = it.groupKind
         val edKey = if (grouping == VersionGrouping.AllMovieEditions && it.playable is Playable.Movie) "" else it.groupEdKey
-        val p = posterOf(it)
+        val p = if (kind != "c") posterOf(it) else null
         val k1 = if (p != null) "$kind|poster|$p$edKey" else null
         val k2 = it.groupFallbackKey + edKey
         val group = (if (k1 != null) byKey[k1] else null) ?: byKey[k2]

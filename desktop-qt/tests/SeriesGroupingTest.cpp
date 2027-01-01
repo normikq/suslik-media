@@ -505,6 +505,27 @@ private slots:
         QCOMPARE(ids(sortVersions(reversed)), ids(sorted));
         QCOMPARE(itemPart(sorted.first()), std::optional<int>(1));
     }
+
+    void collectionsGroupByTitleAndEditionNeverBySharedPosterOrSeries() {
+        auto mkCol = [](qint64 id, const QString &name, const QString &base, const QString &edition = {}) {
+            Magnet m = mag(name, {{S("Film A (2008).mkv"), 2000 * MB}, {S("Film B (2010).mkv"), 2000 * MB}});
+            m.id = id;
+            AiTitle a = ai(base, std::nullopt, S("collection"));
+            if (!edition.isEmpty()) a.edition = edition;
+            m.aiTitle = a;
+            return one(m);
+        };
+        const auto colA = mkCol(1, S("Alpha Collection 1080p"), S("Alpha Collection"));
+        const auto colA4k = mkCol(2, S("Alpha Collection 2160p"), S("Alpha Collection"));
+        const auto colB = mkCol(3, S("Beta Collection 1080p"), S("Beta Collection"));
+        const auto colAExt = mkCol(4, S("Alpha Collection Extended"), S("Alpha Collection"), S("extended"));
+        const auto seriesA = single(5, S("Alpha Collection S01"), 4000, seasonFiles(1, 400));
+        const PosterOf shared = [](const LibraryItem &) -> std::optional<QString> { return S("/api/poster/img/w500/shared.jpg"); };
+
+        const auto [shown, versions] = groupVersions({colA, colA4k, colB, colAExt, seriesA}, shared);
+        QCOMPARE(ids(shown), (QList<qint64>{1, 3, 4, 5}));
+        QCOMPARE(ids(versions.value(1)), (QList<qint64>{2, 1}));
+    }
 };
 
 QTEST_APPLESS_MAIN(SeriesGroupingTest)

@@ -190,8 +190,31 @@ Sheet {
                     id: cposter
                     width: 132; height: 198
                     radius: 14
+                    readonly property var ownerId: d.open ? m.magnetId : 0
+                    property string shownSource: ""
+                    readonly property string desiredSource: d.open && m.poster ? "image://suslik" + m.poster : ""
+                    function commitIfReady() {
+                        if (d.open && desiredSource !== "" && cposterLoader.status === Image.Ready
+                            && cposterLoader.source.toString() === desiredSource && ownerId === m.magnetId)
+                            shownSource = desiredSource
+                    }
+                    onOwnerIdChanged: {
+                        shownSource = ""
+                        commitIfReady()
+                    }
+                    onDesiredSourceChanged: commitIfReady()
                     Rectangle { anchors.fill: parent; gradient: Gradient { GradientStop { position: 0; color: Theme.glassEdge } GradientStop { position: 1; color: "#10131B" } } }
-                    Image { anchors.fill: parent; source: m.poster ? "image://suslik" + m.poster : ""; sourceSize: Qt.size(310, 490); fillMode: Image.PreserveAspectCrop; asynchronous: true }
+                    Image { anchors.fill: parent; source: cposter.shownSource; sourceSize: Qt.size(310, 490); fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: true }
+                    Image {
+                        id: cposterLoader
+                        anchors.fill: parent
+                        visible: false
+                        source: cposter.desiredSource
+                        sourceSize: Qt.size(310, 490)
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true; cache: true
+                        onStatusChanged: if (status === Image.Ready) cposter.commitIfReady()
+                    }
                 }
                 Rectangle { anchors.fill: cposter; radius: 14; color: "transparent"; border.color: Theme.glassEdge }
                 Column {

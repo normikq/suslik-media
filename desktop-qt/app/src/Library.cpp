@@ -41,7 +41,7 @@ constexpr qint64 POSTER_CAP = 100LL << 20;
 constexpr qint64 POSTER_UNUSED_DAYS = 30;
 constexpr qint64 HERO_TTL_DAYS = 14;
 constexpr int HERO_DETAILS_VERSION = 4;
-constexpr int POSTER_MATCHER_VERSION = 3;
+constexpr int POSTER_MATCHER_VERSION = 4;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
 
 QString S(const char *s) { return QString::fromUtf8(s); }
@@ -582,6 +582,8 @@ void Library::logout() {
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
     m_voiceOvers.clear();
+    m_collectionFallbacks.clear();
+    m_heroFallbackWaiters.clear();
     m_profileStore.put(S("user"), std::nullopt);
     applyProfile(std::nullopt);
     m_sync.setUserId(std::nullopt);
@@ -1089,6 +1091,13 @@ QVariantMap Library::categoryCounts(bool mine) const {
 void Library::invalidatePosters(qint64 magnetId, QStringList queries) {
     ++m_posterRevision[magnetId];
     m_classifyTodo.removeIf([magnetId](const auto &request) { return request.first == magnetId; });
+    if (const auto fb = m_collectionFallbacks.take(magnetId); !fb.activeHeroKey.isEmpty()) {
+        auto it = m_heroFallbackWaiters.find(fb.activeHeroKey);
+        if (it != m_heroFallbackWaiters.end()) {
+            it->removeAll(magnetId);
+            if (it->isEmpty()) m_heroFallbackWaiters.erase(it);
+        }
+    }
     queries.removeDuplicates();
     for (const auto &query : queries) {
         const auto key = posterCacheKey(query, magnetId);
@@ -1160,6 +1169,8 @@ void Library::recordPoster(const QString &key, Poster poster) {
 }
 
 std::optional<QString> Library::posterPathOf(const LibraryItem &item) const {
+    // Обложка сборника и запасной постер фильма не являются ключами группировки.
+    if (isCollection(item.playable, &item.m)) return std::nullopt;
     for (const QString &q : item.posterQueries) {
         const auto it = m_posters.constFind(posterCacheKey(q, item.m.id));
         if (it != m_posters.cend()) return it->path;
@@ -1181,30 +1192,242 @@ QString Library::yearOf(const LibraryItem &item) const {
     return year ? QString::number(*year) : QString();
 }
 
-QString Library::posterPath(const QStringList &queries, qint64 magnetId) {
+QString Library::posterPath(const QStringList &queries, qint64 magnetId, bool collectionScope) {
+    const qint64 hitTtl = (collectionScope ? 7 : 30) * DAY;
+    const qint64 missTtl = (collectionScope ? 1 : 3) * DAY;
     for (const QString &q : queries) {
         const QString key = posterCacheKey(q, magnetId);
         if (const auto it = m_posters.constFind(key); it != m_posters.cend()) {
-            if ((!it->year || it->matcherVersion < POSTER_MATCHER_VERSION) && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
+            const bool stale = collectionScope ? (it->matcherVersion < POSTER_MATCHER_VERSION)
+                                               : (!it->year || it->matcherVersion < POSTER_MATCHER_VERSION);
+            if (stale && !m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
             return it->path;
         }
         const auto stored = m_posterIndex.get(key);
         if (stored) {
             const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
             const Poster poster = cachedPoster(*stored);
-            if (now() - at < (poster.path.isEmpty() ? 3 : 30) * DAY) {
+            const qint64 ttl = poster.path.isEmpty() ? missTtl : hitTtl;
+            if (now() - at < ttl) {
                 if (!poster.path.isEmpty()) {
                     m_posters.insert(key, poster);
-                    if ((!poster.year || poster.matcherVersion < POSTER_MATCHER_VERSION) && !m_posterAsked.contains(key)) lookupPoster(q, magnetId);
+                    const bool stale = collectionScope ? (poster.matcherVersion < POSTER_MATCHER_VERSION)
+                                                       : (!poster.year || poster.matcherVersion < POSTER_MATCHER_VERSION);
+                    if (stale && !m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
                     return poster.path;
+                }
+                // Старые отрицательные записи сборников (matcher < v4) перепроверяются по новому пути scope=collection.
+                if (collectionScope && poster.matcherVersion < POSTER_MATCHER_VERSION) {
+                    if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId, true);
+                    break;
                 }
                 continue; // у этого запроса постера нет: следующий
             }
         }
-        if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId);
+        if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
         break; // ответа ждём по порядку: следующий запрос — только если у этого постера нет
     }
     return {};
+}
+
+QString Library::ownPosterPath(const LibraryItem &item) const {
+    if (item.m.meta.poster.startsWith(QLatin1String("/api/poster/img/"))) return item.m.meta.poster;
+    const bool collection = isCollection(item.playable, &item.m);
+    const qint64 hitTtl = (collection ? 7 : 30) * DAY;
+    const qint64 missTtl = (collection ? 1 : 3) * DAY;
+    for (const QString &q : item.posterQueries) {
+        const QString key = posterCacheKey(q, item.m.id);
+        if (const auto it = m_posters.constFind(key); it != m_posters.cend()) {
+            if (!it->path.isEmpty()) return it->path;
+            continue;
+        }
+        if (const auto stored = m_posterIndex.get(key)) {
+            const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
+            const Poster poster = cachedPoster(*stored);
+            if (now() - at < (poster.path.isEmpty() ? missTtl : hitTtl)) {
+                if (!poster.path.isEmpty()) return poster.path;
+                if (collection && poster.matcherVersion < POSTER_MATCHER_VERSION) break;
+                continue;
+            }
+        }
+        break;
+    }
+    return {};
+}
+
+bool Library::ownPosterPending(const LibraryItem &item) const {
+    const bool collection = isCollection(item.playable, &item.m);
+    const qint64 hitTtl = (collection ? 7 : 30) * DAY;
+    const qint64 missTtl = (collection ? 1 : 3) * DAY;
+    for (const QString &q : item.posterQueries) {
+        const QString key = posterCacheKey(q, item.m.id);
+        if (m_posters.contains(key)) return false;
+        if (const auto stored = m_posterIndex.get(key)) {
+            const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
+            const Poster poster = cachedPoster(*stored);
+            if (now() - at < (poster.path.isEmpty() ? missTtl : hitTtl)) {
+                if (!poster.path.isEmpty()) return false;
+                if (collection && poster.matcherVersion < POSTER_MATCHER_VERSION) return m_posterAsked.contains(key);
+                continue;
+            }
+        }
+        return m_posterAsked.contains(key);
+    }
+    return false;
+}
+
+QString Library::cachedFilmPoster(const LibraryItem *collectionItem, qint64 magnetId, const MFile &file) const {
+    if (file.meta.poster.startsWith(QLatin1String("/api/poster/img/"))) return file.meta.poster;
+    const bool aiFilm = file.meta.source == QLatin1String("ai");
+    const QString heroKey = collectionHeroKey(file, 0, magnetId);
+    if (const auto hit = m_heroes.constFind(heroKey); hit != m_heroes.cend() && !hit->poster.isEmpty())
+        return hit->poster;
+    auto heroPosterFromDisk = [this](const QString &key) -> QString {
+        const auto stored = m_heroIndex.get(key);
+        if (!stored) return {};
+        const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
+        if (now() - at >= HERO_TTL_DAYS * DAY) return {};
+        const QJsonObject j = QJsonDocument::fromJson(after(*stored, QLatin1Char('|')).toUtf8()).object();
+        const QString p = j.value(S("poster")).toString();
+        return p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
+    };
+    if (const QString p = heroPosterFromDisk(heroKey); !p.isEmpty()) return p;
+    if (!aiFilm && magnetId > 0) {
+        const auto queries = collectionHeroQueries(file);
+        if (!queries.isEmpty()) {
+            const QString legacyKey = collectionHeroKey(queries.first(), 0);
+            if (const auto hit = m_heroes.constFind(legacyKey); hit != m_heroes.cend() && !hit->poster.isEmpty())
+                return hit->poster;
+            if (const QString p = heroPosterFromDisk(legacyKey); !p.isEmpty()) return p;
+        }
+    }
+    const QStringList posterQueries = collectionItem
+        ? collectionFilePosterQueries(collectionItem->m, file, collectionItem->baseTitle)
+        : collectionHeroQueries(file);
+    auto posterFromCache = [this](const QString &key) -> QString {
+        if (const auto it = m_posters.constFind(key); it != m_posters.cend() && !it->path.isEmpty())
+            return it->path;
+        if (const auto stored = m_posterIndex.get(key)) {
+            const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
+            const Poster poster = cachedPoster(*stored);
+            if (now() - at < (poster.path.isEmpty() ? 3 : 30) * DAY && !poster.path.isEmpty())
+                return poster.path;
+        }
+        return {};
+    };
+    for (const QString &q : posterQueries) {
+        if (magnetId > 0) {
+            if (const QString p = posterFromCache(posterCacheKey(q, magnetId)); !p.isEmpty()) return p;
+        }
+        if (const QString p = posterFromCache(q.toLower()); !p.isEmpty()) return p;
+    }
+    return {};
+}
+
+QString Library::cachedCollectionFallbackPoster(const LibraryItem &item) const {
+    if (!isCollection(item.playable, &item.m)) return {};
+    const auto candidates = collectionFallbackCandidates(item, 3);
+    for (const MFile &file : candidates) {
+        if (const QString p = cachedFilmPoster(&item, item.m.id, file); !p.isEmpty()) return p;
+    }
+    return {};
+}
+
+QString Library::displayPosterPath(const LibraryItem &item) {
+    const bool collection = isCollection(item.playable, &item.m);
+    const QString own = posterPath(item.posterQueries, item.m.id, collection);
+    if (!own.isEmpty()) return own;
+    if (!collection) return {};
+    if (const QString cached = cachedCollectionFallbackPoster(item); !cached.isEmpty()) return cached;
+    if (const auto it = m_collectionFallbacks.constFind(item.m.id);
+        it != m_collectionFallbacks.cend() && it->revision == m_posterRevision.value(item.m.id) && !it->poster.isEmpty()) {
+        return it->poster;
+    }
+    if (ownPosterPending(item)) return {};
+    startCollectionFallback(item);
+    return m_collectionFallbacks.value(item.m.id).poster;
+}
+
+void Library::startCollectionFallback(const LibraryItem &item) {
+    const qint64 magnetId = item.m.id;
+    const auto candidates = collectionFallbackCandidates(item, 3);
+    if (candidates.isEmpty()) return;
+    QStringList paths;
+    paths.reserve(candidates.size());
+    for (const MFile &f : candidates) paths << f.path;
+    const QString signature = paths.join(QLatin1Char('\n'));
+    const quint64 revision = m_posterRevision.value(magnetId);
+    if (const auto it = m_collectionFallbacks.constFind(magnetId);
+        it != m_collectionFallbacks.cend() && it->revision == revision && it->signature == signature) {
+        if (it->active || !it->poster.isEmpty()) return;
+        if (it->finished && now() < it->retryAfter) return;
+    }
+    CollectionFallback state;
+    state.candidates = candidates;
+    state.revision = revision;
+    state.signature = signature;
+    state.active = true;
+    m_collectionFallbacks.insert(magnetId, state);
+    advanceCollectionFallback(magnetId);
+}
+
+void Library::advanceCollectionFallback(qint64 magnetId) {
+    auto it = m_collectionFallbacks.find(magnetId);
+    if (it == m_collectionFallbacks.end() || !it->active) return;
+    if (it->revision != m_posterRevision.value(magnetId)) {
+        m_collectionFallbacks.erase(it);
+        return;
+    }
+    const LibraryItem *collectionItem = item(magnetId);
+    while (it->nextIndex < it->candidates.size()) {
+        const MFile candidate = it->candidates.at(it->nextIndex++);
+        if (const QString cached = cachedFilmPoster(collectionItem, magnetId, candidate); !cached.isEmpty()) {
+            it->poster = cached;
+            it->active = false;
+            it->finished = true;
+            it->activeHeroKey.clear();
+            emit heroReady();
+            bump();
+            return;
+        }
+        const bool aiFilm = candidate.meta.source == QLatin1String("ai");
+        const QString key = collectionHeroKey(candidate, 0, magnetId);
+        auto &waiters = m_heroFallbackWaiters[key];
+        if (!waiters.contains(magnetId)) waiters << magnetId;
+        it->activeHeroKey = key;
+        if (m_heroAsked.contains(key)) return;
+        m_heroAsked.insert(key);
+        requestHero(collectionHeroQueries(candidate), 0, false, key, 0, QString(), true, aiFilm ? 0 : magnetId);
+        return;
+    }
+    it->active = false;
+    it->finished = true;
+    it->activeHeroKey.clear();
+    it->retryAfter = now() + (it->hadTransientError ? 15000LL : 3600000LL);
+}
+
+void Library::finishHeroRequest(const QString &key, const QString &poster, bool failed, bool provisional) {
+    const auto waiters = m_heroFallbackWaiters.take(key);
+    for (const qint64 magnetId : waiters) {
+        auto it = m_collectionFallbacks.find(magnetId);
+        if (it == m_collectionFallbacks.end() || !it->active) continue;
+        if (it->revision != m_posterRevision.value(magnetId)) {
+            m_collectionFallbacks.erase(it);
+            continue;
+        }
+        if (it->activeHeroKey != key) continue;
+        it->activeHeroKey.clear();
+        if (!poster.isEmpty()) {
+            it->poster = poster;
+            it->active = false;
+            it->finished = true;
+            emit heroReady();
+            bump();
+        } else {
+            if (failed || provisional) it->hadTransientError = true;
+            advanceCollectionFallback(magnetId);
+        }
+    }
 }
 
 bool Library::isTmdbTid(const QString &tid) {
@@ -1228,17 +1451,18 @@ void Library::lookupWatchTitle(qint64 magnetId, const QString &query, bool serie
     });
 }
 
-static QString posterLookupUrl(const QString &query, qint64 magnetId) {
+static QString posterLookupUrl(const QString &query, qint64 magnetId, bool collectionScope = false) {
     QString url = S("/api/poster?q=") + formEncode(query);
     if (magnetId > 0) url += S("&magnetId=") + QString::number(magnetId);
+    if (collectionScope) url += S("&scope=collection");
     return url;
 }
 
-void Library::lookupPoster(const QString &query, qint64 magnetId) {
+void Library::lookupPoster(const QString &query, qint64 magnetId, bool collectionScope) {
     const QString key = posterCacheKey(query, magnetId);
     m_posterAsked.insert(key);
     const auto revision = m_posterRevision.value(magnetId);
-    getWithRetry(m_api, posterLookupUrl(query, magnetId), std::nullopt, [this, key, magnetId, revision](const ApiResult &r) {
+    getWithRetry(m_api, posterLookupUrl(query, magnetId, collectionScope), std::nullopt, [this, key, magnetId, revision, collectionScope](const ApiResult &r) {
         if (revision != m_posterRevision.value(magnetId)) return;
         if (!r.ok()) { m_posterAsked.remove(key); return; }
         const QString p = r.json.value(S("poster")).toString();
@@ -1254,8 +1478,10 @@ void Library::lookupPoster(const QString &query, qint64 magnetId) {
         }
         const int serverVer = r.json.value(S("matcher_version")).toInt();
         const int matcherVersion = serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION;
-        recordAnimation(key, r.json);
-        recordTitle(key, r.json);
+        if (!collectionScope) {
+            recordAnimation(key, r.json);
+            recordTitle(key, r.json);
+        }
         recordPoster(key, {path, r.json.value(S("year")).toVariant().toString(), matcherVersion});
     });
 }
@@ -1597,23 +1823,35 @@ QString Library::backdropFor(qint64 magnetId) {
 
 void Library::requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
                           const QString &tid, bool collectionPart, qint64 magnetId) {
-    if (tid.isEmpty() && index >= queries.size()) return;
+    if (tid.isEmpty() && index >= queries.size()) {
+        if (collectionPart) m_heroAsked.remove(key);
+        finishHeroRequest(key, {}, false, false);
+        return;
+    }
     const QString q = tid.isEmpty() ? queries[index] : QString();
     const QString identity = tid.isEmpty() ? S("&q=") + formEncode(q) : S("&tid=") + formEncode(tid);
     const QString url = S("/api/poster?hero=1&details=credits") + identity + (season > 0 ? S("&season=%1").arg(season) : QString())
         + (collectionPart ? S("&part=1") : QString())
         + (tid.isEmpty() && magnetId > 0 ? S("&magnetId=%1").arg(magnetId) : QString());
-    getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid, collectionPart, magnetId](const ApiResult &r) {
-        const auto tryNextQuery = [&] {
-            if (tid.isEmpty()) requestHero(queries, season, series, key, index + 1, tid, collectionPart, magnetId);
+    const quint64 session = m_sessionGeneration;
+    getWithRetry(m_api, url, std::nullopt, [this, queries, q, season, series, key, index, tid, collectionPart, magnetId, session](const ApiResult &r) {
+        if (session != m_sessionGeneration) return;
+        const auto tryNextQuery = [&](bool failed) {
+            if (tid.isEmpty() && index + 1 < queries.size()) {
+                requestHero(queries, season, series, key, index + 1, tid, collectionPart, magnetId);
+            } else {
+                if (failed && collectionPart) m_heroAsked.remove(key);
+                finishHeroRequest(key, {}, failed, false);
+            }
         };
         if (!r.ok() || (!tid.isEmpty() && r.json.value(S("tid")).toString() != tid)
                     || (tid.isEmpty() && series && r.json.value(S("type")).toString() != S("tv"))) {
-            tryNextQuery();
+            tryNextQuery(!r.ok());
             return;
         }
         const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
         if (provisional) {
+            finishHeroRequest(key, {}, false, true);
             QTimer::singleShot(1000, this, [this, key] {
                 m_heroAsked.remove(key);
                 m_heroes.remove(key);
@@ -1640,7 +1878,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         h.originalTitle = r.json.value(S("original")).toString().trimmed();
         if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty()
             && h.russianTitle.isEmpty() && h.originalTitle.isEmpty() && h.rating <= 0) {
-            tryNextQuery();
+            tryNextQuery(false);
             return;
         }
         if (tid.isEmpty() && !collectionPart && !h.russianTitle.isEmpty()) recordTitle(posterCacheKey(q, magnetId), r.json);
@@ -1653,6 +1891,7 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
                                 {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},
                                 {S("title_ru"), h.russianTitle}, {S("original"), h.originalTitle}};
         m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
+        finishHeroRequest(key, h.poster, false, false);
         emit heroReady();
     });
 }

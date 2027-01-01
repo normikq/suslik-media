@@ -46,7 +46,7 @@ const legacyDetails = (body, runtime) => ({
   at,
   body: { ...body, runtime, details_version: 2, cast: "Actor", country: "France", directors: "Director" }
 });
-const matcherVersion = 3;
+const matcherVersion = 4;
 fs.writeFileSync(path.join(process.env.DATA_DIR, "poster-lookup-cache.json"), JSON.stringify({
   lookup: [
     [harborKey, { at, matcherVersion, body: harbor, ref: { id: 11, media_type: "movie" } }],

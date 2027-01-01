@@ -408,7 +408,7 @@ private slots:
             ++calls;
             const QByteArray body = calls == 1
                 ? firstBody
-                : QByteArray(R"({"poster":"/api/poster/img/w500/confirmed.jpg","title":"Sample","year":"2001","cast":"","country":"","directors":"","details_version":4,"matcher_version":3})");
+                : QByteArray(R"({"poster":"/api/poster/img/w500/confirmed.jpg","title":"Sample","year":"2001","cast":"","country":"","directors":"","details_version":4,"matcher_version":4})");
             return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
         };
         ApiClient api(server.base());
@@ -456,7 +456,7 @@ private slots:
             ++calls;
             const QByteArray body = calls == 1
                 ? R"({"poster":null,"lookupUnavailable":true,"provisional":true})"
-                : R"({"poster":"/api/poster/img/w500/fixed-feature.jpg","title":"Sample","title_ru":"Sample","year":"2001","cast":"Actor","country":"US","directors":"Dir","runtime":106,"details_version":4,"matcher_version":3})";
+                : R"({"poster":"/api/poster/img/w500/fixed-feature.jpg","title":"Sample","title_ru":"Sample","year":"2001","cast":"Actor","country":"US","directors":"Dir","runtime":106,"details_version":4,"matcher_version":4})";
             return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
         };
         ApiClient api(server.base());
@@ -758,6 +758,301 @@ private slots:
             QCOMPARE(library.watchInfo(k102S2)->pos, 440000);
         }
         Store::resetForTests();
+    }
+
+    void collectionFallbackReusesSingleFlightRespectsLimitAndStaysDisplayOnly() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":701,"name":"MCU Collection (2008-2025)","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"00. Bonus - Making Of.mkv","path":"00. Bonus - Making Of.mkv","size":1000000000},
+                {"name":"01. Iron Man (2008).mkv","path":"01. Iron Man (2008).mkv","size":4000000000},
+                {"name":"Iron.Man.2008.2160p.mkv","path":"Iron.Man.2008.2160p.mkv","size":4500000000},
+                {"name":"02. The Incredible Hulk (2008).mkv","path":"02. The Incredible Hulk (2008).mkv","size":4000000000},
+                {"name":"03. Iron Man 2 (2010).mkv","path":"03. Iron Man 2 (2010).mkv","size":4000000000},
+                {"name":"04. Thor (2011).mkv","path":"04. Thor (2011).mkv","size":4000000000}
+             ]},
+            {"id":702,"name":"Different Franchise Collection","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"03. Iron Man 2 (2010).mkv","path":"03. Iron Man 2 (2010).mkv","size":4000000000},
+                {"name":"04. Thor (2011).mkv","path":"04. Thor (2011).mkv","size":4000000000}
+             ]}
+        ]})json";
+
+        QStringList partRequests;
+        int ownCalls = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                const QUrlQuery query(QUrl::fromEncoded(req.path));
+                if (query.queryItemValue(QStringLiteral("part")) == QStringLiteral("1")) {
+                    const QString q = query.queryItemValue(QStringLiteral("q"), QUrl::FullyDecoded).replace(QLatin1Char('+'), QLatin1Char(' '));
+                    const QString mag = query.queryItemValue(QStringLiteral("magnetId"));
+                    partRequests << (mag + QLatin1Char('|') + q);
+                    if (q.contains(QStringLiteral("Iron Man 2"))) {
+                        return FakeServer::Response{
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                            R"({"poster":"/api/poster/img/w500/im2.jpg","title_ru":"Железный человек 2"})",
+                            20
+                        };
+                    }
+                    return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null}", 20};
+                }
+                ++ownCalls;
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null}"};
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(701) && library.item(702));
+
+        const LibraryItem *first = library.item(701);
+        const LibraryItem *second = library.item(702);
+        // Simulate tile + PlayDialog calling displayPosterPath concurrently.
+        QVERIFY(library.displayPosterPath(*first).isEmpty());
+        QVERIFY(library.displayPosterPath(*first).isEmpty());
+        QTRY_COMPARE(library.displayPosterPath(*first), QStringLiteral("/api/poster/img/w500/im2.jpg"));
+        QCOMPARE(ownCalls, int(first->posterQueries.size()));
+        QCOMPARE(partRequests, (QStringList{
+            QStringLiteral("701|01. Iron Man (2008).mkv"),
+            QStringLiteral("701|02. The Incredible Hulk (2008).mkv"),
+            QStringLiteral("701|03. Iron Man 2 (2010).mkv")
+        }));
+
+        // Fallback poster is display-only: never saved to m_posters or used for grouping.
+        QVERIFY(library.posterPathOf(*first).value_or(QString()).isEmpty());
+        QVERIFY(library.ownPosterPath(*first).isEmpty());
+
+        // Second collection with different name gets the same fallback poster image but stays separate in groupVersions.
+        QVERIFY(library.displayPosterPath(*second).isEmpty());
+        QTRY_COMPARE(library.displayPosterPath(*second), QStringLiteral("/api/poster/img/w500/im2.jpg"));
+        const auto [shown, groups] = groupVersions(library.items(), [&](const LibraryItem &it) { return library.posterPathOf(it); },
+                                                   VersionGrouping::AllMovieEditions);
+        QCOMPARE(shown.size(), 2);
+        QVERIFY(groups.isEmpty());
+    }
+
+    void collectionFallbackReplacesWithOwnCoverAndSurvivesTransientError() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QString filmPoster = QStringLiteral("/api/poster/img/w500/ironman.jpg");
+        const QString ownCover = QStringLiteral("/api/poster/img/w500/mcu-collection.jpg");
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":710,"name":"Marvel Cinematic Universe Collection","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"01. Iron Man (2008).mkv","path":"01. Iron Man (2008).mkv","size":4000000000,
+                 "meta":{"source":"tmdb","title":"Iron Man","poster":"/api/poster/img/w500/ironman.jpg"}},
+                {"name":"02. The Incredible Hulk (2008).mkv","path":"02. The Incredible Hulk (2008).mkv","size":4000000000}
+             ]}
+        ]})json";
+
+        int ownCalls = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                ++ownCalls;
+                if (ownCalls == 1)
+                    return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null,\"provisional\":true}"};
+                if (ownCalls == 2)
+                    return FakeServer::Response{"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n{\"error\":\"busy\"}"};
+                return FakeServer::Response{
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                    R"({"poster":"/api/poster/img/w500/mcu-collection.jpg","matcher_version":4})"
+                };
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(710));
+        const LibraryItem *col = library.item(710);
+
+        // Cached film fallback shows immediately even while own cover lookup is pending/provisional.
+        QCOMPARE(library.displayPosterPath(*col), filmPoster);
+        QTRY_COMPARE(ownCalls, 1);
+        QCOMPARE(library.displayPosterPath(*col), filmPoster);
+
+        // Transient failure (503) must not wipe the usable fallback poster.
+        QTRY_VERIFY(ownCalls >= 2);
+        QCOMPARE(library.displayPosterPath(*col), filmPoster);
+
+        // Confirmed own cover replaces the fallback poster.
+        QTRY_COMPARE(library.displayPosterPath(*col), ownCover);
+    }
+
+    void collectionFallbackUsesCachedFilmPosterWithoutNetwork() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QString cachedPoster = QStringLiteral("/api/poster/img/w500/cached-im.jpg");
+        const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":720,"name":"MCU Collection","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"01. Iron Man (2008).mkv","path":"01. Iron Man (2008).mkv","size":4000000000},
+                {"name":"02. The Incredible Hulk (2008).mkv","path":"02. The Incredible Hulk (2008).mkv","size":4000000000}
+             ]}
+        ]})json";
+        Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("magnet:720|part|0|01. iron man (2008).mkv"),
+            stamp + QStringLiteral(R"({"poster":"%1","title_ru":"Железный человек","details":{"cast":"","country":"","directors":"","details_version":4}})")
+                .arg(cachedPoster));
+
+        int posterCalls = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) ++posterCalls;
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(720));
+        for (const QString &q : library.item(720)->posterQueries)
+            Store::of(QStringLiteral("posters")).put(posterCacheKey(q, 720), stamp + QStringLiteral("||v4"));
+        QCOMPARE(library.displayPosterPath(*library.item(720)), cachedPoster);
+        QTest::qWait(50);
+        QCOMPARE(posterCalls, 0);
+    }
+
+    void collectionFallbackIgnoresStaleResponseAfterLogout() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":730,"name":"Stale Test Collection","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"01. Iron Man (2008).mkv","path":"01. Iron Man (2008).mkv","size":4000000000},
+                {"name":"02. The Incredible Hulk (2008).mkv","path":"02. The Incredible Hulk (2008).mkv","size":4000000000}
+             ]}
+        ]})json";
+
+        int partCalls = 0;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                const QUrlQuery query(QUrl::fromEncoded(req.path));
+                if (query.queryItemValue(QStringLiteral("part")) == QStringLiteral("1")) {
+                    ++partCalls;
+                    return FakeServer::Response{
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                        R"({"poster":"/api/poster/img/w500/late.jpg"})",
+                        150
+                    };
+                }
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null}"};
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(730));
+        const LibraryItem snapshot = *library.item(730);
+        QVERIFY(library.displayPosterPath(snapshot).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            library.displayPosterPath(snapshot);
+            return partCalls == 1;
+        })(), 5000);
+        library.logout();
+        QTest::qWait(250);
+        // Late response after logout must not populate hero_cache.
+        QVERIFY(!Store::of(QStringLiteral("hero_cache")).get(QStringLiteral("magnet:730|part|0|01. iron man (2008).mkv")).has_value());
+    }
+
+    void migratesOldV3CollectionNegativeCacheViaScopeCollection() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":740,"name":"Marvel Cinematic Universe Collection","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"01. Iron Man (2008).mkv","path":"01. Iron Man (2008).mkv","size":4000000000},
+                {"name":"02. The Incredible Hulk (2008).mkv","path":"02. The Incredible Hulk (2008).mkv","size":4000000000}
+             ]}
+        ]})json";
+
+        const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('|');
+        const QString cover = QStringLiteral("/api/poster/img/w500/mcu-v4.jpg");
+        bool sawScopeCollection = false;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                const QUrlQuery query(QUrl::fromEncoded(req.path));
+                if (query.queryItemValue(QStringLiteral("scope")) == QStringLiteral("collection")) {
+                    sawScopeCollection = true;
+                    return FakeServer::Response{
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                        R"({"poster":"/api/poster/img/w500/mcu-v4.jpg","type":"collection","scope":"collection","tmdb_collection_id":86311,"tid":null,"matcher_version":4})"
+                    };
+                }
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(740));
+        // Seed stale v3 negative entry for the collection's queries.
+        for (const QString &q : library.item(740)->posterQueries)
+            Store::of(QStringLiteral("posters")).put(posterCacheKey(q, 740), stamp + QStringLiteral("||v3"));
+
+        QVERIFY(library.displayPosterPath(*library.item(740)).isEmpty());
+        QTRY_COMPARE(library.displayPosterPath(*library.item(740)), cover);
+        QVERIFY(sawScopeCollection);
+        // Display-only isolation: grouping posterPathOf stays empty for collections.
+        QVERIFY(!library.posterPathOf(*library.item(740)).has_value());
     }
 };
 
