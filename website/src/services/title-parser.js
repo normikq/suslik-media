@@ -6,7 +6,20 @@ const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]
 const YEAR_RELEASE_GROUP = /((?<=[ ._])(?:19|20)\d{2}|\((?:19|20)\d{2}\))-[a-z][a-z\d._-]*$/i;
 const POST_YEAR_TAG = /^(.+?)([\[(](?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?[\])]|(?<=[\s._])(?:19|20)\d{2})([\s._]+|-)([a-zA-Z]+)([\s._\[(-]*)$/u;
 const ROMAN_NUMERAL = /^(?=[IVXLCDM])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$/;
-const POST_YEAR_LANGUAGES = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\])]?)(?:[\s._-]+(?:multi(?:lang)?|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita)(?![\p{L}\p{N}]))+[\s._-]*$/iu;
+// These labels can also be title words. Match a complete suffix after a date.
+const RELEASE_LABELS = [
+  /ts(?:[ ._-]?rip)?|tc|hd[ ._-]?cam(?:[ ._-]?rip)?|hd[ ._-]?ts|telesync|telecine/u,
+  /multi(?:lang)?|nordic|truefrench|vff|vfq|vfi|vostfr|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita/u,
+  /v[1-9]\d*/u,
+  /ai[ ._-]+upscal(?:e|ed)|upscal(?:e|ed)[ ._-]+ai/u
+];
+const RELEASE_LABEL_SEPARATOR = /[\s._,;+|()[\]{}–—-]+/u.source;
+const RELEASE_DATE = /(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?:\s*[\])])?/iu.source;
+const RELEASE_YEAR_AT_END = new RegExp(`${RELEASE_DATE}\\s*$`, "iu");
+const DATED_RELEASE_LABEL_TAIL = new RegExp(
+  `(${RELEASE_DATE})(?:${RELEASE_LABEL_SEPARATOR}(?:${RELEASE_LABELS.map(label => label.source).join("|")}))+(?:${RELEASE_LABEL_SEPARATOR})?$`,
+  "iu"
+);
 const EPISODE_PAIR = /(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])/iu;
 const SEASON_MARK = /(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезоны?|season)(?!\p{L})/iu;
 const EPISODE_MARK = /(?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизоды?)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}])/iu;
@@ -97,6 +110,17 @@ function cleanTitle(text) {
   return text.replace(/[._]+/g, " ")
     .replace(/[\[\](){}]/g, " ").replace(/^[\s:;,|/–—-]+|[\s:;,|/–—-]+$/g, "")
     .replace(/\s+/g, " ").trim();
+}
+
+function stripReleaseLabels(segment, currentYear, allowStandaloneYear) {
+  const suffix = DATED_RELEASE_LABEL_TAIL.exec(segment);
+  if (!suffix) return segment;
+  const [, date, start, end] = suffix;
+  const title = segment.slice(0, suffix.index);
+  if (!validYearRange(Number(start), Number(end || start), currentYear)
+    || /:\s*[\[(]?\s*$/u.test(title)
+    || (!allowStandaloneYear && !/[\p{L}\p{N}]/u.test(title))) return segment;
+  return title + date;
 }
 
 function stripPostYearTag(segment, hasTech, currentYear) {
@@ -267,14 +291,15 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
         && ![EPISODE_PAIR, SEASON_MARK, EPISODE_MARK, SPECIAL_MARK].some(mark => mark.test(group))) name = name.slice(0, start);
     }
   }
-  name = name.split(/\s+\/\s+/).map(segment => {
+  name = name.split(/\s+\/\s+/).map((segment, index) => {
     // A bit-depth token at the start can belong to the title. Scan past it for release tags.
     const start = LEADING_BIT_TITLE.exec(segment)?.[0].length || 0;
     const tag = segment.slice(start).search(TECH);
     const tech = tag === -1 ? -1 : start + tag;
     const hasTech = tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech));
     const trimmed = hasTech ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
-    return stripPostYearTag(trimmed.trimEnd(), hasTech, currentYear);
+    const withoutLabels = stripReleaseLabels(trimmed.trimEnd(), currentYear, index > 0);
+    return stripPostYearTag(withoutLabels, hasTech, currentYear);
   }).join(" / ");
   // Episode markers are read before removing them from the display name.
   const epPack = RUTOR_EP_PACK.exec(name);
@@ -306,7 +331,8 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     const yearIndex = tailSegments.findIndex(segment => SLASH_YEAR_SEG.test(segment));
     const tailYearMatch = yearIndex >= 0
       ? SLASH_YEAR_SEG.exec(tailSegments[yearIndex])
-      : /\(\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*\)/u.exec(markerSegment);
+      : /\(\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*\)/u.exec(markerSegment)
+        || RELEASE_YEAR_AT_END.exec(markerSegment);
     if (tailYearMatch) {
       const firstYear = Number(tailYearMatch[1]);
       const lastYear = Number(tailYearMatch[2] || tailYearMatch[1]);
@@ -325,11 +351,12 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   }
   for (const [, pattern] of EDITIONS) name = name.replace(pattern, " ");
   const titleSegments = name.split(/\s+\/\s+/)
-    .map(segment => segment.replace(POST_YEAR_SCENE, "").replace(POST_YEAR_LANGUAGES, "").trim())
+    .map((segment, index) => stripReleaseLabels(segment.replace(POST_YEAR_SCENE, "").trim(), currentYear, index > 0))
     .filter(Boolean);
   const slashYearIndex = titleSegments.findIndex((segment, index) => index > 0 && SLASH_YEAR_SEG.test(segment));
   if (slashYearIndex >= 0) {
-    name = titleSegments.filter((segment, index) => index <= slashYearIndex || !KINOZAL_CREDITS_SEG.test(segment)).join(" / ");
+    // In the Kinozal layout, the remaining slash segments are release metadata.
+    name = titleSegments.slice(0, slashYearIndex + 1).join(" / ");
   } else {
     while (titleSegments.length > 1 && KINOZAL_CREDITS_SEG.test(titleSegments.at(-1)) && !/^О$/iu.test(titleSegments.at(-1))) {
       titleSegments.pop();

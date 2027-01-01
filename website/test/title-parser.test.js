@@ -611,3 +611,43 @@ test('DCPRip and SDR release tags preserve the title and year', () => {
   assert.equal(result.year, 2026);
   assert.deepEqual(result.queries, ['Avengers Doomsday']);
 });
+
+test("релизные метки после даты не попадают в поисковые запросы", () => {
+  for (const tag of ["TSRip", "HDCam", "HD-CAM", "NORDiC", "V2", "AI Upscaled", "MULTI VFF"]) {
+    for (const name of [
+      `Example 2024 ${tag}`,
+      `Example.2024.${tag.replaceAll(" ", ".")}.1080p.mkv`,
+      `Example (2024) [${tag}]`,
+      `Пример / Example (2024) ${tag} WEB-DL`
+    ]) {
+      for (const collectionPart of [false, true]) {
+        const parsed = parse(name, { collectionPart });
+        const bilingual = name.startsWith("Пример");
+        assert.equal(parsed.year, 2024, name);
+        assert.equal(parsed.title, bilingual ? "Пример" : "Example", name);
+        assert.deepEqual(parsed.queries, bilingual ? ["Example", "Пример"] : ["Example"], name);
+      }
+    }
+  }
+
+  const series = parse("Example.S01E02.2020-2024.MULTi.VFQ.NORDiC.V3.AI.Upscaled.HDCam");
+  assert.deepEqual([series.title, series.year, series.season, series.episode], ["Example", 2020, 1, 2]);
+  const slash = parse("Пример / Example / 2024 / MULTI VFF / NORDiC / HDCam");
+  assert.equal(slash.year, 2024);
+  assert.deepEqual(slash.queries, ["Example", "Пример"]);
+  const twoYears = parse("Example (1999) Returns (2024) V2");
+  assert.deepEqual([twoYears.title, twoYears.year], ["Example 1999 Returns", 2024]);
+});
+
+test("совпадения с релизными метками в названии сохраняются", () => {
+  for (const [name, title, year] of [
+    ["Nordic Stories V2 (2024)", "Nordic Stories V2", 2024],
+    ["Example V2.1080p.mkv", "Example V2", null],
+    ["Example (2024) Nordic Stories", "Example Nordic Stories", 2024],
+    ["Example 2024 V2 Stories", "Example 2024 V2 Stories", null],
+    ["Example 2035 NORDiC", "Example 2035 NORDiC", null]
+  ]) {
+    const parsed = parse(name);
+    assert.deepEqual([parsed.title, parsed.year], [title, year], name);
+  }
+});
