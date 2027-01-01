@@ -125,9 +125,9 @@ const QRegularExpression &TRAILER() {
 
 // Правила дублируются в ReleaseParser.kt и website/public/searchcore.js.
 const QRegularExpression &NON_VIDEO_TITLE() {
-    static const auto r = uRx(S(R"rx((?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|)rx"
-                                                R"rx(3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|)rx"
-                                                R"rx(аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|ogg\s+vorbis|)rx"
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|ps\s*vita|wii\s*u|xbox(?:\s*(?:360|one|series))?|nsw|nintendo|)rx"
+                                                R"rx(henkaku|loadiine|eshop|wineskin|3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|)rx"
+                                                R"rx(аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|комикс[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|ogg\s+vorbis|)rx"
                                                 R"rx(книжная\s+серия|серия\s+книг|сборк[аи]\s+модов|моддинг[а-яё]*|игров(?:ые|ых)\s+текстур|randomizer|launcher|)rx"
                                                 R"rx(scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|)rx"
                                                 R"rx(build\s+\d+\s*/\s*dlc|mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|(?:pc|рс)\s*[|/]\s*(?:лицензия|license|dlc)|)rx"
@@ -136,7 +136,8 @@ const QRegularExpression &NON_VIDEO_TITLE() {
     return r;
 }
 const QRegularExpression &NON_VIDEO_FORMAT() {
-    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|flac|ape|wavpack|wav|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|)rx"
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|мр3|flac|alac|ape|wavpack|wav|otf|ttf|woff2?|jpe?g|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|v\.?\s*\d+\.\d+|(?:pc|android)\s*$|)rx"
+                                                R"rx((?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|)rx"
                                                 R"rx(kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+\s*\])rx"));
     return r;
 }
@@ -158,6 +159,7 @@ const QStringList NON_VIDEO_FORUM_KEYWORDS = {
     S("музыка (lossless)"), S("дискографи"), S("lossless"), S("flac"), S("саундтрек"), S("музыка mp3"),
     S("обои"), S("картинк"), S("фотографии"), S("3d модел"), S("дизайн и графика"),
     S("артбук"), S("многоавторские серии"), S("звуковые библиотеки"), S("звуковая библиотека"),
+    S("шрифт"), S("по для android"), S("архив кпк"), S("архив 4apple"), S("ps vita"), S("wii u"),
     S("action ("), S("strategy ("), S("adventure/quest"), S("simulation (")};
 
 bool anyIn(const QString &f, const QStringList &words) {

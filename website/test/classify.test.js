@@ -225,6 +225,16 @@ test("cross-media search applies the same non-video rules in the browser and ser
     ["Fallout 2: Restoration Project (2014) [Ru/En] (2.3.3) Mod killap"],
     ["Fallout: Unknown Path (Launcher & Worldmap Randomizer embedded) (2026, RUS, MOD, ver 1.026/1.15/1.02, 02.11.2026) Fallout ET TU (Fallout 1 in 2)"],
     ["Fallout 4 - Локализация игровых текстур от Hiro - Special Edition [+ все DLC] (2016) PC"],
+    ["The Elder Scrolls V: Skyrim - Legendary Edition (2011) XBOX360"],
+    ["Франк Экстанази - Skyrim. История создания великой игры (2023) МР3"],
+    ["Half-Life 2: Episode Two (2007) PC"],
+    ["Half-Life 2: Episode One [v48] (2014) Android"],
+    ["Terraria (2013) [PSVita] [EUR] 3.60 [HENkaku] [License] [En]", "PS Vita"],
+    ["Terraria (2016) [WiiU] [USA] 5.3.2 [Loadiine GX2] [eShop] [En]", "Wii U"],
+    ["Gothic Spirits - Collection (2005-2015) ALAC"],
+    ["ATFType - Wedding Gothic Font Family [OTF, TTF, WOFF2]", "Шрифты"],
+    ["Dark Souls: Desighn Works [1276x1799] (2014) JPG"],
+    ["Комикс - Left 4 Dead: The Sacrifice [01-04] (2010) JPEG"],
   ];
   for (const [title, forum] of rejected) {
     assert.equal(isNonVideo(title, forum), true, title);
