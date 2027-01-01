@@ -174,13 +174,16 @@ private slots:
         QVERIFY(sent3[1].toObject().value(S("seek")).toBool());
         QCOMPARE(sent3[1].toObject().value(S("subState")).toObject().value(S("lang")).toString(), S("ru"));
 
-        // Enqueue a new boundary while attempt 3 is still in flight
-        sync.noteWatchAnchor({S("9|film.mkv"), 38'000, 100'000, 28'200, std::nullopt, 38'000}, true, false, true);
+        // Enqueue a new boundary while attempt 3 is still in flight (including subBoundary and playId)
+        sync.noteWatchAnchor({S("9|film.mkv"), 38'000, 100'000, 28'200, std::nullopt, 38'000, false, SubtitleState::off(), 77, S("play-qt-9")},
+                             false, true, true, true);
         QTRY_COMPARE(srv.requests.size(), 4);
         const auto sent4 = QJsonDocument::fromJson(srv.requests[3].body).object().value(S("watchAnchors")).toArray();
         QCOMPARE(sent4.size(), 1);
         QCOMPARE(sent4[0].toObject().value(S("pos")).toInteger(), 38'000);
-        QVERIFY(sent4[0].toObject().value(S("seq")).toInteger() > sent3[1].toObject().value(S("seq")).toInteger());
+        QCOMPARE(sent4[0].toObject().value(S("seq")).toInteger(), 77);
+        QCOMPARE(sent4[0].toObject().value(S("playId")).toString(), S("play-qt-9"));
+        QVERIFY(sent4[0].toObject().value(S("subBoundary")).toBool());
     }
 };
 

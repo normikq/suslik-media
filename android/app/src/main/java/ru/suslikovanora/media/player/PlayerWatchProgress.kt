@@ -35,6 +35,8 @@ class PlayerWatchProgress(
     private var watchKeys: List<String> = emptyList()
     private var lastPersistAt = 0L
     private var anchoredKey: String? = null
+    private var playId: String = newPlayId()
+    private var nextSeq: Long = 1L
 
     /** The playlist's watch keys, in its order. */
     val keys: List<String> get() = watchKeys
@@ -42,7 +44,13 @@ class PlayerWatchProgress(
     fun beginFile() {
         anchoredKey = null
         lastPersistAt = 0L
+        playId = newPlayId()
+        nextSeq = 1L
     }
+
+    private fun allocateSeq(): Long = nextSeq++
+
+    private fun newPlayId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
 
     fun readIntent(intent: Intent?) {
         beginFile()
@@ -56,6 +64,50 @@ class PlayerWatchProgress(
 
     /** "magnetId|path" of what is playing (watchKeys go in the playlist's order: the whole season). */
     fun currentWatchKey(): String? = watchKeyForQueue(startKey, watchKeys, callback.getCurrentQueueIndex())
+
+    /** Pure state machine binding seek confirmation strictly to engine callbacks for the active command & generation. */
+    internal class SeekTracker(private val toleranceMs: Long = 12_000L, private val keyframeMaxMs: Long = 25_000L) {
+        data class PendingSeek(
+            val id: Long,
+            val generation: Int,
+            val targetMs: Long,
+            val origin: SeekOrigin,
+            val preSeekMs: Long?
+        )
+
+        private var nextId = 1L
+        private var lastConfirmedId = -1L
+        var pending: PendingSeek? = null
+            private set
+
+        fun begin(generation: Int, targetMs: Long, origin: SeekOrigin, preSeekMs: Long?): PendingSeek {
+            val cmd = PendingSeek(nextId++, generation, targetMs, origin, preSeekMs)
+            pending = cmd
+            return cmd
+        }
+
+        /**
+         * Confirm only when the engine explicitly reports seek completion for the current generation
+         * and the reported position plausibly corresponds to the requested target (not a stale callback).
+         */
+        fun confirm(generation: Int, actualPositionMs: Long): PendingSeek? {
+            val p = pending ?: return null
+            if (p.generation != generation || p.id == lastConfirmedId || actualPositionMs < 0L) return null
+            val distToTarget = kotlin.math.abs(actualPositionMs - p.targetMs)
+            if (distToTarget > keyframeMaxMs) return null
+            if (distToTarget > toleranceMs && p.preSeekMs != null) {
+                val distToPre = kotlin.math.abs(actualPositionMs - p.preSeekMs)
+                if (distToTarget >= distToPre) return null
+            }
+            lastConfirmedId = p.id
+            pending = null
+            return p
+        }
+
+        fun invalidate() {
+            pending = null
+        }
+    }
 
     companion object {
         enum class SeekOrigin { USER_DISCRETE, USER_CONTINUOUS, SYSTEM }
@@ -85,12 +137,16 @@ class PlayerWatchProgress(
 
         internal fun watchEntries(
             key: String, playingVariant: String?, time: Long, length: Long, isEnded: Boolean,
-            at: Long, cid: String?, savedLength: Long?, subState: SubtitleState? = null
+            at: Long, cid: String?, savedLength: Long?, subState: SubtitleState? = null,
+            playId: String? = null, seq: Long? = null
         ): List<WatchEntry> {
             val len = length.coerceAtLeast(0L)
             val actual = if (len > 0L) time.coerceIn(0L, len) else time.coerceAtLeast(0L)
             val done = len > 0L && (isEnded || actual > len - 15_000L)
-            val playing = WatchEntry(playingVariant ?: key, if (done) len else actual, len, at, cid, playbackPos = actual, subState = subState)
+            val playing = WatchEntry(
+                playingVariant ?: key, if (done) len else actual, len, at, cid,
+                playbackPos = actual, subState = subState, seq = seq, playId = playId
+            )
             if (playingVariant == null) return listOf(playing)
 
             val mirrorLen = savedLength?.takeIf { it > 0L } ?: len
@@ -155,14 +211,30 @@ class PlayerWatchProgress(
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
         if (!seek && playingKey == anchoredKey) return
         anchoredKey = playingKey
-        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek, subState = subState)
+        CloudSync.noteWatchAnchor(
+            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek,
+            subState = subState, playId = playId, seq = allocateSeq()
+        )
     }
 
     fun notePreSeek(time: Long, length: Long, subState: SubtitleState? = null) {
         val key = currentWatchKey() ?: return
         val cid = callback.getCanonicalId()
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
-        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek = false, subState = subState, progress = true)
+        CloudSync.noteWatchAnchor(
+            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek = false,
+            subState = subState, progress = true, playId = playId, seq = allocateSeq()
+        )
+    }
+
+    fun noteSubtitleBoundary(time: Long, length: Long, subState: SubtitleState) {
+        val key = currentWatchKey() ?: return
+        val cid = callback.getCanonicalId()
+        val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
+        CloudSync.noteWatchAnchor(
+            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek = false,
+            subState = subState, progress = true, subBoundary = true, playId = playId, seq = allocateSeq()
+        )
     }
 
     fun persistPosition(
@@ -198,7 +270,10 @@ class PlayerWatchProgress(
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
             val savedLength = mirroredKey?.let { watchPrefs.getString(wk, null)?.split('|')?.getOrNull(1)?.toLongOrNull() }
-            val entries = watchEntries(wk, mirroredKey, time, length, isEnded, at, cid, savedLength, subState = subState)
+            val entries = watchEntries(
+                wk, mirroredKey, time, length, isEnded, at, cid, savedLength,
+                subState = subState, playId = playId, seq = allocateSeq()
+            )
             watchPrefs.edit().apply {
                 for (entry in entries) putString(entry.key, CloudSync.encodeWatch(entry))
             }.apply()

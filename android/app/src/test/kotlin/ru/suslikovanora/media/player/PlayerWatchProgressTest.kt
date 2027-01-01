@@ -95,4 +95,35 @@ class PlayerWatchProgressTest {
         assertEquals(sub, playing.subState)
         assertNull(mirror.subState)
     }
+
+    @Test fun seekTrackerConfirmsOnlyMatchingEngineCallbackNeverDuplicateOrStale() {
+        val tracker = PlayerWatchProgress.SeekTracker(toleranceMs = 12_000L, keyframeMaxMs = 25_000L)
+        val origin = PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE
+
+        // 100s -> 110s: duplicate callback ignored, stale generation rejected
+        tracker.begin(generation = 1, targetMs = 110_000L, origin = origin, preSeekMs = 100_000L)
+        assertNull(tracker.confirm(generation = 0, actualPositionMs = 110_000L))
+        val ok1 = tracker.confirm(generation = 1, actualPositionMs = 110_000L)
+        assertEquals(110_000L, ok1?.targetMs)
+        assertNull(tracker.confirm(generation = 1, actualPositionMs = 110_000L))
+
+        // Rewind 110s -> 100s (also valid while paused)
+        tracker.begin(generation = 1, targetMs = 100_000L, origin = origin, preSeekMs = 110_000L)
+        val ok2 = tracker.confirm(generation = 1, actualPositionMs = 100_000L)
+        assertEquals(100_000L, ok2?.targetMs)
+
+        // Superseded seek: late callback near old preSeekMs rejected, real target accepted
+        tracker.begin(generation = 2, targetMs = 150_000L, origin = origin, preSeekMs = 100_000L)
+        assertNull(tracker.confirm(generation = 2, actualPositionMs = 100_000L))
+        assertEquals(150_000L, tracker.confirm(generation = 2, actualPositionMs = 150_000L)?.targetMs)
+
+        // Seek to 0 is valid
+        tracker.begin(generation = 2, targetMs = 0L, origin = origin, preSeekMs = 15_000L)
+        assertEquals(0L, tracker.confirm(generation = 2, actualPositionMs = 0L)?.targetMs)
+
+        // Invalidated on episode switch / cancel
+        tracker.begin(generation = 2, targetMs = 60_000L, origin = origin, preSeekMs = 40_000L)
+        tracker.invalidate()
+        assertNull(tracker.confirm(generation = 2, actualPositionMs = 60_000L))
+    }
 }

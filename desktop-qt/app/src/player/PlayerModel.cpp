@@ -26,6 +26,7 @@
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUuid>
 #include <QSignalBlocker>
 #include <QVariantAnimation>
 #include <algorithm>
@@ -144,6 +145,7 @@ PlayerModel::PlayerModel(QObject *parent)
     connect(this, &PlayerModel::entryChanged, this, &PlayerModel::refreshHeading);
     connect(m_engine, &MpvEngine::stateChanged, this, &PlayerModel::onEngineState);
     connect(m_engine, &MpvEngine::timeChanged, this, [this] { if (m_engine->loaded()) evTime(m_engine->timeMs()); });
+    connect(m_engine, &MpvEngine::seekDone, this, &PlayerModel::evSeekDone);
     connect(m_engine, &MpvEngine::lengthChanged, this, [this] {
         const qint64 l = m_engine->lengthMs();
         if (l > 0 && !m_switching) {
@@ -1187,23 +1189,13 @@ void PlayerModel::evTime(qint64 t) {
         m_time = t;
         emit timeChanged();
     }
-    if (m_awaitingSeekConfirm) {
-        const bool near = std::abs(t - m_seekConfirmTarget) <= 12000;
-        const bool settled = !m_engine->paused() && !m_engine->buffering()
-            && std::abs(t - m_seekConfirmTarget) <= 25000 && t != m_lastMeasuredMs;
-        if (near || settled) {
-            m_awaitingSeekConfirm = false;
-            m_lastMeasuredMs = t;
-            m_hasMeasured = true;
-            syncWatchAnchor(t, true);
-            m_lastReportedSubState = actualSubtitleState();
-        }
-    } else if (!m_scrubbing && !m_pendingSeek && t > 0 && !m_engine->buffering()) {
+    // Ordinary time ticks must never confirm a pending seek anchor; only MpvEngine::seekDone() does.
+    if (!m_awaitingSeekConfirm && !m_scrubbing && !m_pendingSeek && t > 0 && !m_engine->buffering()) {
         m_lastMeasuredMs = t;
         m_hasMeasured = true;
         if (const auto sub = actualSubtitleState()) {
             if (m_lastReportedSubState && *m_lastReportedSubState != *sub) {
-                syncWatchAnchor(t, false, true);
+                syncWatchAnchor(t, false, true, false, true);
             }
             m_lastReportedSubState = sub;
         }
@@ -1322,6 +1314,23 @@ void PlayerModel::seekTo(qint64 t) {
     doSeek(m_time);
 }
 
+void PlayerModel::evSeekDone(qint64 positionMs) {
+    if (!m_open || m_closing || m_switching || !m_engine->loaded() || !m_awaitingSeekConfirm) return;
+    if (m_seekGeneration != m_gen || m_seekCmdId == m_confirmedSeekCmdId || positionMs < 0) return;
+    const qint64 distToTarget = std::abs(positionMs - m_seekConfirmTarget);
+    if (distToTarget > 25000) return;
+    if (distToTarget > 12000 && m_seekPreMs && distToTarget >= std::abs(positionMs - *m_seekPreMs)) return;
+    m_confirmedSeekCmdId = m_seekCmdId;
+    m_awaitingSeekConfirm = false;
+    m_seekPreMs.reset();
+    m_lastMeasuredMs = positionMs;
+    m_hasMeasured = true;
+    m_time = m_lastGood = positionMs;
+    emit timeChanged();
+    syncWatchAnchor(positionMs, true);
+    m_lastReportedSubState = actualSubtitleState();
+}
+
 void PlayerModel::doSeek(qint64 t, SeekOrigin origin) {
     if (t < m_length) m_endCut = false;
     const qint64 target = m_length > 0 ? std::clamp<qint64>(t, 0, std::max<qint64>(0, m_length - 2000)) : std::max<qint64>(0, t);
@@ -1333,6 +1342,12 @@ void PlayerModel::doSeek(qint64 t, SeekOrigin origin) {
             if (m_hasMeasured) syncWatchAnchor(m_lastMeasuredMs, false, true);
             m_awaitingSeekConfirm = true;
             m_seekConfirmTarget = target;
+            m_seekPreMs = m_hasMeasured ? std::optional<qint64>(m_lastMeasuredMs) : std::nullopt;
+            m_seekGeneration = m_gen;
+            ++m_seekCmdId;
+        } else {
+            m_awaitingSeekConfirm = false;
+            m_seekPreMs.reset();
         }
     }
     m_lastGood = target;
@@ -2184,15 +2199,22 @@ void PlayerModel::resetWatchMeasurement() {
     m_hasMeasured = false;
     m_awaitingSeekConfirm = false;
     m_seekConfirmTarget = 0;
+    m_seekPreMs.reset();
+    m_seekGeneration = 0;
+    m_playId = QUuid::createUuid().toString(QUuid::Id128).left(16);
+    m_nextSeq = 1;
     m_lastReportedSubState.reset();
 }
 
-void PlayerModel::syncWatchAnchor(qint64 t, bool seek, bool progress, bool urgent) {
+void PlayerModel::syncWatchAnchor(qint64 t, bool seek, bool progress, bool urgent, bool subBoundary) {
     const QString key = watchKey();
     if (!m_lib || key.isEmpty()) return;
     const auto [playingKey, cid] = watchTarget(key, canMirrorWatch(key));
     const qint64 len = fileLength();
-    m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t, false, actualSubtitleState()}, seek, progress, urgent);
+    if (m_playId.isEmpty()) m_playId = QUuid::createUuid().toString(QUuid::Id128).left(16);
+    m_lib->sync().noteWatchAnchor(
+        {playingKey, t, len, now(), cid, t, false, actualSubtitleState(), m_nextSeq++, m_playId},
+        seek, progress, urgent, subBoundary);
 }
 
 void PlayerModel::observeRatePlayback(qint64 position, qint64 at, bool playing) {
@@ -2232,8 +2254,11 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     const qint64 at = now();
     const bool mirror = key == watchKey() && canMirrorWatch(key);
     const auto [playingKey, cid] = watchTarget(key, mirror);
+    if (key == watchKey() && m_playId.isEmpty()) m_playId = QUuid::createUuid().toString(QUuid::Id128).left(16);
+    const std::optional<QString> playId = key == watchKey() ? std::optional<QString>(m_playId) : std::nullopt;
+    const std::optional<qint64> seq = key == watchKey() ? std::optional<qint64>(m_nextSeq++) : std::nullopt;
     m_lib->noteWatch(playingKey, done ? len : t, len, cid, at, done ? std::min(t, len) : t, false,
-                     key == watchKey() ? actualSubtitleState() : std::nullopt);
+                     key == watchKey() ? actualSubtitleState() : std::nullopt, playId, seq);
     if (playingKey != key) {
         if (mirror) {
             const auto existing = m_lib->watchInfo(key);

@@ -172,12 +172,18 @@ object CloudSync {
         seek: Boolean,
         subState: SubtitleState? = null,
         progress: Boolean = false,
-        urgent: Boolean = false
+        urgent: Boolean = false,
+        subBoundary: Boolean = false,
+        playId: String? = null,
+        seq: Long? = null
     ) {
         synchronized(watchAnchors) {
             if (!started || !WatchSync.eligible(userId)) return
-            val entry = WatchEntry(key, pos, len, System.currentTimeMillis(), cid, playbackPos = pos, subState = subState)
-            watchAnchors.enqueue(entry, seek = seek, progress = progress)
+            val entry = WatchEntry(
+                key, pos, len, System.currentTimeMillis(), cid,
+                playbackPos = pos, subState = subState, seq = seq, playId = playId
+            )
+            watchAnchors.enqueue(entry, seek = seek, progress = progress, subBoundary = subBoundary)
         }
         if (urgent) kick()
     }

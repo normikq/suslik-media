@@ -298,9 +298,10 @@ private:
     void doSeek(qint64 t, SeekOrigin origin = SeekOrigin::UserContinuous);
     void observeRatePlayback(qint64 position, qint64 at, bool playing);
     void savePos(qint64 t, qint64 len, int i = -1);
-    void syncWatchAnchor(qint64 t, bool seek = false, bool progress = false, bool urgent = false);
+    void syncWatchAnchor(qint64 t, bool seek = false, bool progress = false, bool urgent = false, bool subBoundary = false);
     std::optional<core::SubtitleState> actualSubtitleState() const;
     void resetWatchMeasurement();
+    void evSeekDone(qint64 positionMs);
     bool canMirrorWatch(const QString &key) const;
     std::pair<QString, std::optional<QString>> watchTarget(const QString &key, bool mirror) const;
     qint64 savedPos(int i) const;
@@ -398,6 +399,12 @@ private:
     bool m_hasMeasured = false;
     bool m_awaitingSeekConfirm = false;
     qint64 m_seekConfirmTarget = 0;
+    std::optional<qint64> m_seekPreMs;
+    quint64 m_seekCmdId = 0;
+    quint64 m_confirmedSeekCmdId = 0;
+    quint64 m_seekGeneration = 0;
+    QString m_playId;
+    qint64 m_nextSeq = 1;
     std::optional<core::SubtitleState> m_lastReportedSubState;
     std::optional<core::MediaMarkers> m_serverMarkers;
     bool m_markersAsked = false;

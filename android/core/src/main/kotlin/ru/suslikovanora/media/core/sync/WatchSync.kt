@@ -30,12 +30,13 @@ data class SubtitleState(
     }
 }
 
-/** Элемент упорядоченной очереди границ воспроизведения (якоря и pre-seek прогресс). */
+/** Элемент упорядоченной очереди границ воспроизведения (якоря, pre-seek прогресс и смена субтитров). */
 data class WatchAnchorEvent(
     val entry: WatchEntry,
     val seek: Boolean = false,
     val progress: Boolean = false,
-    val seq: Long = 0L
+    val seq: Long = 0L,
+    val subBoundary: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("key", entry.key)
@@ -47,7 +48,9 @@ data class WatchAnchorEvent(
             if (entry.playbackPos != null) put("playbackPos", entry.playbackPos)
             if (seek) put("seek", true)
             if (progress) put("progress", true)
+            if (subBoundary) put("subBoundary", true)
             if (seq > 0L) put("seq", seq)
+            if (!entry.playId.isNullOrBlank()) put("playId", entry.playId)
             entry.subState?.takeIf { it.state != "unknown" }?.let { put("subState", it.toJson()) }
         }
 }
@@ -57,9 +60,21 @@ class OrderedAnchorQueue(private val maxSize: Int = 128) {
     private val items = ArrayList<WatchAnchorEvent>()
     private var nextSeq = 1L
 
-    fun enqueue(entry: WatchEntry, seek: Boolean = false, progress: Boolean = false): WatchAnchorEvent {
-        val event = WatchAnchorEvent(entry.copy(seq = nextSeq), seek = seek, progress = progress, seq = nextSeq)
-        nextSeq++
+    fun enqueue(
+        entry: WatchEntry,
+        seek: Boolean = false,
+        progress: Boolean = false,
+        subBoundary: Boolean = false
+    ): WatchAnchorEvent {
+        val assignedSeq = entry.seq ?: nextSeq++
+        if (assignedSeq >= nextSeq) nextSeq = assignedSeq + 1L
+        val event = WatchAnchorEvent(
+            entry.copy(seq = assignedSeq),
+            seek = seek,
+            progress = progress,
+            seq = assignedSeq,
+            subBoundary = subBoundary
+        )
         items.add(event)
         while (items.size > maxSize) items.removeAt(0)
         return event
@@ -92,7 +107,8 @@ data class WatchEntry(
     val playbackPos: Long? = null,
     val mirrored: Boolean = false,
     val subState: SubtitleState? = null,
-    val seq: Long? = null
+    val seq: Long? = null,
+    val playId: String? = null
 )
 
 /**
@@ -227,6 +243,7 @@ class WatchSync(private val store: SyncStore) {
                     if (it.playbackPos != null) obj.put("playbackPos", it.playbackPos)
                     if (it.mirrored) obj.put("mirrored", true)
                     if (it.seq != null) obj.put("seq", it.seq)
+                    if (!it.playId.isNullOrBlank()) obj.put("playId", it.playId)
                     it.subState?.takeIf { s -> s.state != "unknown" }?.let { s -> obj.put("subState", s.toJson()) }
                     put(obj)
                 }

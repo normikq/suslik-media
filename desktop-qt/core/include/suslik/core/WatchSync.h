@@ -46,6 +46,7 @@ struct WatchEntry {
     bool mirrored = false;
     std::optional<SubtitleState> subState = std::nullopt;
     std::optional<qint64> seq = std::nullopt;
+    std::optional<QString> playId = std::nullopt;
     bool operator==(const WatchEntry &) const = default;
 };
 

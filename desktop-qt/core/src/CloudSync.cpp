@@ -141,8 +141,9 @@ void CloudSync::setUserId(const std::optional<QString> &id) {
 }
 
 void CloudSync::noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid,
-                          std::optional<qint64> playbackPos, bool mirrored, const std::optional<SubtitleState> &subState) {
-    const WatchEntry entry{key, pos, len, at, cid, playbackPos, mirrored, subState};
+                          std::optional<qint64> playbackPos, bool mirrored, const std::optional<SubtitleState> &subState,
+                          const std::optional<QString> &playId, std::optional<qint64> seq) {
+    const WatchEntry entry{key, pos, len, at, cid, playbackPos, mirrored, subState, seq, playId};
     m_store.putWatch(entry);
     if (WatchSync::eligible(m_user)) m_sync->noteWatch(entry);
 }
@@ -155,17 +156,20 @@ bool CloudSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
     return m_sync->resetLocalWatch(key, requestedAt);
 }
 
-void CloudSync::noteWatchAnchor(const WatchEntry &entry, bool seek, bool progress, bool urgent) {
+void CloudSync::noteWatchAnchor(const WatchEntry &entry, bool seek, bool progress, bool urgent, bool subBoundary) {
     if (!WatchSync::eligible(m_user)) return;
     constexpr qsizetype MAX_ANCHORS = 128;
-    const qint64 seq = m_nextAnchorSeq++;
+    const qint64 seq = entry.seq.value_or(m_nextAnchorSeq);
+    if (seq >= m_nextAnchorSeq) m_nextAnchorSeq = seq + 1;
     QJsonObject anchor{{QStringLiteral("key"), entry.key}, {QStringLiteral("pos"), entry.pos},
                        {QStringLiteral("len"), entry.len}, {QStringLiteral("at"), entry.at},
                        {QStringLiteral("seq"), seq}};
     if (entry.cid) anchor.insert(QStringLiteral("cid"), *entry.cid);
     if (entry.playbackPos) anchor.insert(QStringLiteral("playbackPos"), *entry.playbackPos);
+    if (entry.playId && !entry.playId->isEmpty()) anchor.insert(QStringLiteral("playId"), *entry.playId);
     if (seek) anchor.insert(QStringLiteral("seek"), true);
     if (progress) anchor.insert(QStringLiteral("progress"), true);
+    if (subBoundary) anchor.insert(QStringLiteral("subBoundary"), true);
     if (entry.subState && entry.subState->state != QLatin1String("unknown"))
         anchor.insert(QStringLiteral("subState"), entry.subState->toJson());
     m_watchAnchors.append(anchor);

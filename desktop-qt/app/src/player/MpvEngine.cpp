@@ -140,6 +140,7 @@ void MpvEngine::onEvent(const mpv_event &ev) {
     switch (ev.event_id) {
     case MPV_EVENT_FILE_LOADED: {
         m_loaded = true;
+        m_seeking = false;
         if (m_pendingSeekMs) {
             const qint64 seekMs = *m_pendingSeekMs;
             m_pendingSeekMs.reset();
@@ -152,9 +153,15 @@ void MpvEngine::onEvent(const mpv_event &ev) {
         emit stateChanged();
         break;
     }
+    case MPV_EVENT_SEEK:
+        if (m_loaded) m_seeking = true;
+        break;
     case MPV_EVENT_PLAYBACK_RESTART:
         updateVideoSize();
-        emit seekDone();
+        if (m_seeking && m_loaded) {
+            m_seeking = false;
+            emit seekDone(timeMs());
+        }
         emit stateChanged();
         break;
     case MPV_EVENT_PROPERTY_CHANGE:
@@ -169,6 +176,7 @@ void MpvEngine::onEvent(const mpv_event &ev) {
         break;
     }
     case MPV_EVENT_END_FILE: {
+        m_seeking = false;
         const auto *e = static_cast<mpv_event_end_file *>(ev.data);
         if (e->reason == MPV_END_FILE_REASON_EOF) emit finished();
         else if (e->reason == MPV_END_FILE_REASON_ERROR) emit failed(QString::fromUtf8(mpv::api()->error_string(e->error)));
@@ -363,7 +371,7 @@ void MpvEngine::stop() {
     if (m_h) command({S("stop")});
     // сеанс кончился: прежние время, дорожки, главы и размер кадра больше не действуют
     ++m_openGen;
-    m_loaded = m_playingSent = m_cacheWait = false;
+    m_loaded = m_playingSent = m_cacheWait = m_seeking = false;
     m_pendingSeekMs.reset();
     m_time = m_length = 0;
     m_cachePercent = 0;

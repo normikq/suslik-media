@@ -931,3 +931,131 @@ test("A1: __smart__ не попадает в числитель subtitleShare в
   const agg = recap.aggregate(evs, uid, year);
   assert.equal(agg.subtitleShare, 0.5);
 });
+
+test("A1 регрессия (audit): subtitleShare 20/30, разбивка по языкам и неизменность totalWatchedSec при разбиении", () => {
+  const year = 2050;
+  const t0 = Date.UTC(year, 1, 10, 12, 0, 0);
+  const uSplit = "u_98101";
+  const uPlain = "u_98102";
+  const kSplit = "98101|SplitShare.mkv";
+  const kPlain = "98102|PlainShare.mkv";
+
+  sync.apply(uSplit, { watchAnchors: [{ key: kSplit, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }] }, t0);
+  sync.apply(uSplit, { watch: [{ key: kSplit, pos: 10_000, len: 3_600_000, at: t0 + 10_000, seq: 2, subState: { state: "on", lang: "ru" } }] }, t0 + 10_000);
+  sync.apply(uSplit, { watchAnchors: [{ key: kSplit, pos: 20_000, len: 3_600_000, at: t0 + 20_000, seq: 3, progress: true, subBoundary: true, subState: { state: "off" } }] }, t0 + 20_000);
+  sync.apply(uSplit, { watch: [{ key: kSplit, pos: 30_000, len: 3_600_000, at: t0 + 30_000, seq: 4, subState: { state: "off" } }] }, t0 + 30_000);
+
+  sync.apply(uPlain, { watchAnchors: [{ key: kPlain, pos: 0, len: 3_600_000, at: t0 }] }, t0);
+  sync.apply(uPlain, { watch: [{ key: kPlain, pos: 30_000, len: 3_600_000, at: t0 + 30_000 }] }, t0 + 30_000);
+
+  stats.flushStatsSync();
+  const splitEvs = readYearEvents(year).filter(e => e.uid === uSplit && e.type === "watch");
+  const plainEvs = readYearEvents(year).filter(e => e.uid === uPlain && e.type === "watch");
+  const aggSplit = recap.aggregate(splitEvs, uSplit, year);
+  const aggPlain = recap.aggregate(plainEvs, uPlain, year);
+  assert.equal(aggSplit.totalWatchedSec, 30);
+  assert.equal(aggSplit.totalWatchedSec, aggPlain.totalWatchedSec);
+  assert.equal(aggSplit.subtitleShare, 20 / 30);
+  assert.deepEqual(aggSplit.subtitles.map(x => [x.key, x.watchedSec]), [["ru", 20]]);
+});
+
+test("A6 регрессия (audit): 120+120+120=360с, перезапуск, два источника одного dev, legacy, 2x, скачок и A6+A7", async () => {
+  const year = 2051;
+  const MIN = 60_000;
+  const t1200 = Date.UTC(year, 2, 1, 12, 0, 0);
+
+  // 1. Full 360s table with server restart between batch 1 and batch 2 + replay of every packet
+  const u1 = "u_98201";
+  const k1 = "98201|Clock360.mkv";
+  const p1 = "play-360";
+  const b1 = {
+    watchAnchors: [{ key: k1, pos: 0, len: 3_600_000, at: t1200 + 5 * MIN, seq: 1, playId: p1 }],
+    watch: [{ key: k1, pos: 120_000, len: 3_600_000, at: t1200 + 7 * MIN, seq: 2, playId: p1 }]
+  };
+  const b2 = { watch: [{ key: k1, pos: 240_000, len: 3_600_000, at: t1200 + 9 * MIN, seq: 3, playId: p1 }] };
+  const b3 = { watch: [{ key: k1, pos: 360_000, len: 3_600_000, at: t1200 + 11 * MIN, seq: 4, playId: p1 }] };
+
+  sync.apply(u1, b1, t1200 + 2 * MIN, { dev: "desktop-qt", tz: "Europe/Moscow" });
+  sync.apply(u1, b1, t1200 + 3 * MIN, { dev: "desktop-qt", tz: "Europe/Moscow" }); // replay after lost HTTP response
+  for (const w of pendingWriters) if (w.flushAsync) await w.flushAsync(); else w.flush();
+  sync._reload(); // simulated server restart
+  sync.apply(u1, b2, t1200 + 4 * MIN + 15_000, { dev: "desktop-qt", tz: "Europe/Moscow" }); // slight 15s delay
+  sync.apply(u1, b2, t1200 + 4 * MIN + 30_000, { dev: "desktop-qt", tz: "Europe/Moscow" }); // replay
+  sync.apply(u1, b3, t1200 + 6 * MIN, { dev: "desktop-qt", tz: "Europe/Moscow" });
+  sync.apply(u1, b3, t1200 + 6 * MIN + 5_000, { dev: "desktop-qt", tz: "Europe/Moscow" }); // replay
+  assert.equal(sync.getProgress(u1, k1).at, t1200 + 6 * MIN);
+  assert.equal(sync.getProgress(u1, k1).pos, 360_000);
+
+  // 2. Two sources on same dev & account: normal clock source does NOT break skewed source
+  const u2 = "u_98202";
+  const k2 = "98202|TwoSources.mkv";
+  sync.apply(u2, {
+    watchAnchors: [{ key: k2, pos: 0, len: 3_600_000, at: t1200 + 5 * MIN, seq: 1, playId: "skew-src" }],
+    watch: [{ key: k2, pos: 120_000, len: 3_600_000, at: t1200 + 7 * MIN, seq: 2, playId: "skew-src" }]
+  }, t1200 + 2 * MIN, { dev: "android" });
+  // Bad future tick from another playId must NOT close skew-src's session!
+  sync.apply(u2, {
+    watch: [{ key: k2, pos: 900_000, len: 3_600_000, at: t1200 + 25 * MIN, seq: 1, playId: "bad-src" }]
+  }, t1200 + 3 * MIN, { dev: "android" });
+  sync.apply(u2, {
+    watch: [{ key: k2, pos: 240_000, len: 3_600_000, at: t1200 + 9 * MIN, seq: 3, playId: "skew-src" }]
+  }, t1200 + 4 * MIN, { dev: "android" });
+
+  // 3. Suspicious jump vs real 2x after clock correction
+  const u3 = "u_98203";
+  const k3 = "98203|RateAfterSkew.mkv";
+  sync.apply(u3, {
+    watchAnchors: [{ key: k3, pos: 0, len: 3_600_000, at: t1200 + 5 * MIN, seq: 1, playId: "p-2x" }],
+    watch: [{ key: k3, pos: 240_000, len: 3_600_000, at: t1200 + 7 * MIN, seq: 2, playId: "p-2x" }]
+  }, t1200 + 2 * MIN, { dev: "desktop-qt" });
+  sync.apply(u3, {
+    watch: [{ key: k3, pos: 480_000, len: 3_600_000, at: t1200 + 9 * MIN, seq: 3, playId: "p-2x" }]
+  }, t1200 + 4 * MIN, { dev: "desktop-qt" });
+  // Huge jump of +1000s in 120s must NOT be credited
+  sync.apply(u3, {
+    watch: [{ key: k3, pos: 1_480_000, len: 3_600_000, at: t1200 + 11 * MIN, seq: 4, playId: "p-2x" }]
+  }, t1200 + 6 * MIN, { dev: "desktop-qt" });
+
+  // 4. Combined A6 + A7: corrected clock + pre-seek progress + confirmed seek anchor + post-seek tick
+  const u4 = "u_98204";
+  const k4 = "98204|A6PlusA7.mkv";
+  sync.apply(u4, {
+    watchAnchors: [{ key: k4, pos: 0, len: 3_600_000, at: t1200 + 5 * MIN, seq: 1, playId: "p-combo" }],
+    watch: [{ key: k4, pos: 120_000, len: 3_600_000, at: t1200 + 7 * MIN, seq: 2, playId: "p-combo" }]
+  }, t1200 + 2 * MIN, { dev: "android" });
+  sync.apply(u4, {
+    watchAnchors: [
+      { key: k4, pos: 130_000, playbackPos: 130_000, len: 3_600_000, at: t1200 + 7 * MIN + 10_000, seq: 3, progress: true, playId: "p-combo" },
+      { key: k4, pos: 180_000, playbackPos: 180_000, len: 3_600_000, at: t1200 + 7 * MIN + 10_000, seq: 4, seek: true, playId: "p-combo" }
+    ],
+    watch: [{ key: k4, pos: 210_000, playbackPos: 210_000, len: 3_600_000, at: t1200 + 7 * MIN + 40_000, seq: 5, playId: "p-combo" }]
+  }, t1200 + 2 * MIN + 40_000, { dev: "android" });
+
+  // 5. Legacy format without playId: continues when unambiguously continuous on same dev & key
+  const uLegacy = "u_98205";
+  const kLegacy = "98205|LegacyCont.mkv";
+  sync.apply(uLegacy, {
+    watchAnchors: [{ key: kLegacy, pos: 0, len: 3_600_000, at: t1200 + 5 * MIN }],
+    watch: [{ key: kLegacy, pos: 120_000, len: 3_600_000, at: t1200 + 7 * MIN }]
+  }, t1200 + 2 * MIN, { dev: "android" });
+  sync.apply(uLegacy, {
+    watch: [{ key: kLegacy, pos: 240_000, len: 3_600_000, at: t1200 + 9 * MIN }]
+  }, t1200 + 4 * MIN, { dev: "android" });
+  // Mid-playback clock jump (+8m instead of +5m -> normAt > serverNow) rejected conservatively
+  sync.apply(uLegacy, {
+    watch: [{ key: kLegacy, pos: 360_000, len: 3_600_000, at: t1200 + 14 * MIN }]
+  }, t1200 + 6 * MIN, { dev: "android" });
+
+  stats.flushStatsSync();
+  const byUid = uid => readYearEvents(year).filter(e => e.uid === uid && e.type === "watch");
+  // Restart flushed the first session [0, 120s]=120s; reloaded timeline continued [120s, 360s]=240s => exact 360s total
+  assert.deepEqual(byUid(u1).map(e => [e.ts - t1200, e.endTs - t1200, e.watchedSec]), [
+    [0, 2 * MIN, 120],
+    [2 * MIN, 6 * MIN, 240]
+  ]);
+  assert.equal(byUid(u1).reduce((s, e) => s + e.watchedSec, 0), 360);
+  assert.deepEqual(byUid(u2).map(e => [e.watchedSec]), [[240]]);
+  assert.deepEqual(byUid(u3).map(e => [e.watchedSec]), [[480]]);
+  assert.deepEqual(byUid(u4).map(e => [e.watchedSec]), [[130], [30]]);
+  assert.deepEqual(byUid(uLegacy).map(e => [e.watchedSec]), [[240]]);
+});

@@ -250,3 +250,40 @@ test("A1: spu __smart__ round-trips unchanged between devices", () => {
   const delta = changesSince(U, 0, now);
   assert.equal(delta.tracks[0].spu, "__smart__");
 });
+
+test("A6 регрессия: продолжение учёта одиночными тиками после коррекции часов (+5 мин -> 120 + 120 + 120 = 360с)", () => {
+  _reset();
+  const MIN = 60_000;
+  const base = 1_000 * DAY + 12 * 60 * MIN; // 12:00
+  const key = "600|ClockCont.mkv";
+  const playId = "play-a6-1";
+
+  // 12:05 -> 12:07 at serverNow 12:02 => 12:00 -> 12:02 (120s)
+  assert.deepEqual(apply(U, {
+    watchAnchors: [{ key, pos: 0, len: 3_600_000, at: base + 5 * MIN, seq: 1, playId }],
+    watch: [{ key, pos: 120_000, len: 3_600_000, at: base + 7 * MIN, seq: 2, playId }]
+  }, base + 2 * MIN, { dev: "desktop-qt" }), { watch: 1, tracks: 0 });
+  assert.equal(getProgress(U, key).at, base + 2 * MIN);
+
+  // Single tick 12:09 at serverNow 12:04 (with slight 10s network delay -> 12:04:10) => normalized 12:04:00 (not stretched!)
+  const r2 = apply(U, {
+    watch: [{ key, pos: 240_000, len: 3_600_000, at: base + 9 * MIN, seq: 3, playId }]
+  }, base + 4 * MIN + 10_000, { dev: "desktop-qt" });
+  assert.deepEqual(r2, { watch: 1, tracks: 0 });
+  assert.equal(getProgress(U, key).at, base + 4 * MIN);
+  const c2 = changesSince(U, base + 4 * MIN + 10_000, base + 4 * MIN + 10_000);
+  assert.equal(c2.watch[0].at, base + 4 * MIN);
+
+  // Retry of tick 2 must be deduplicated
+  assert.deepEqual(apply(U, {
+    watch: [{ key, pos: 240_000, len: 3_600_000, at: base + 9 * MIN, seq: 3, playId }]
+  }, base + 5 * MIN, { dev: "desktop-qt" }), { watch: 0, tracks: 0 });
+
+  // Single tick 12:11 at serverNow 12:06 => normalized 12:06:00
+  const r3 = apply(U, {
+    watch: [{ key, pos: 360_000, len: 3_600_000, at: base + 11 * MIN, seq: 4, playId }]
+  }, base + 6 * MIN, { dev: "desktop-qt" });
+  assert.deepEqual(r3, { watch: 1, tracks: 0 });
+  assert.equal(getProgress(U, key).at, base + 6 * MIN);
+  assert.equal(getProgress(U, key).pos, 360_000);
+});

@@ -585,8 +585,13 @@ class MpvEngine(private val context: Context) : PlayerEngine {
                 }
                 MPVLib.MPV_EVENT_PLAYBACK_RESTART -> {
                     if (!current()) return
+                    val wasSeeking = seeking
                     seeking = false
                     if (bufferingSent && !pausedForCache) { bufferingSent = false; post { buffering(100f) } }
+                    if (wasSeeking) {
+                        val pos = (timePos * 1000.0).toLong().coerceAtLeast(0L)
+                        post { seekCompleted(pos) }
+                    }
                     if (loaded && !pause && !playingSent) { playingSent = true; post { playing() } }
                 }
                 MPVLib.MPV_EVENT_VIDEO_RECONFIG -> if (current()) readVideoParams()

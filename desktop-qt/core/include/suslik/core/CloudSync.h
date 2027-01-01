@@ -49,10 +49,12 @@ public:
     /// Сохранить прогресс в "watch" и поставить в очередь синхронизации.
     void noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid = std::nullopt,
                    std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false,
-                   const std::optional<SubtitleState> &subState = std::nullopt);
+                   const std::optional<SubtitleState> &subState = std::nullopt,
+                   const std::optional<QString> &playId = std::nullopt,
+                   std::optional<qint64> seq = std::nullopt);
     /// Начальная позиция для истории, без изменения сохранённого прогресса.
     bool resetLocalWatch(const QString &key, qint64 requestedAt);
-    void noteWatchAnchor(const WatchEntry &entry, bool seek = false, bool progress = false, bool urgent = true);
+    void noteWatchAnchor(const WatchEntry &entry, bool seek = false, bool progress = false, bool urgent = true, bool subBoundary = false);
     /// Выбрали дорожку (filmKey — "m<id>"; общий выбор "*" отмечается здесь же). Уже записано в "player_ui".
     void noteTrack(const QString &filmKey, const std::optional<QString> &audio, const std::optional<QString> &spu,
                    const std::optional<QString> &cid = std::nullopt, const std::optional<QString> &quality = std::nullopt);

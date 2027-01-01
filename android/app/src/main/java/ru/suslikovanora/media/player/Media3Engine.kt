@@ -399,7 +399,10 @@ class Media3Engine(private val context: Context) : PlayerEngine {
             if (d > 0L && d != lengthSent) { lengthSent = d; listener?.lengthChanged() }
         }
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-            listener?.timeChanged() // a seek is confirmed at once, also while paused
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                listener?.seekCompleted(newPosition.positionMs.coerceAtLeast(0L))
+            }
+            listener?.timeChanged() // update UI at once, also while paused
         }
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (forced169) view.post { applyForcedAspect() }

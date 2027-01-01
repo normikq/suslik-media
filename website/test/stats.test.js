@@ -2419,7 +2419,7 @@ test("A1 Stage 4: фактические субтитры, приоритет н
   }, t0 + 60_000);
   assert.equal(sync.getTracks(u3, "m97913").spu, "Русские");
 
-  // 4. unknown state at open + ru -> off -> en transition within a single playback session
+  // 4. unknown state at open + ru -> off -> en transition observed on ticks (credit prior interval, then switch)
   const u4 = "u_97914";
   const k4 = "97914|SwitchSubs.mkv";
   sync.apply(u4, {
@@ -2434,6 +2434,9 @@ test("A1 Stage 4: фактические субтитры, приоритет н
   sync.apply(u4, {
     watch: [{ key: k4, pos: 180_000, len: 3_600_000, at: t0 + 180_000, subState: { state: "on", lang: "en", label: "English" } }]
   }, t0 + 180_000);
+  sync.apply(u4, {
+    watch: [{ key: k4, pos: 240_000, len: 3_600_000, at: t0 + 240_000, subState: { state: "on", lang: "en", label: "English" } }]
+  }, t0 + 240_000);
 
   // 5. Validation: oversized/control strings ignored safely, enabled with unknown lang/label -> "other"
   assert.equal(stats.normalizeSubState({ state: "bogus" }), null);
@@ -2447,14 +2450,15 @@ test("A1 Stage 4: фактические субтитры, приоритет н
   assert.deepEqual(byUid(u3).map(e => e.sub), [null]);
   const ev4 = byUid(u4);
   assert.deepEqual(ev4.map(e => [e.watchedSec, e.sub]), [
-    [60, "ru"],
-    [60, null],
-    [60, "en"]
+    [60, null], // 0..60s while state was unknown
+    [60, "ru"], // 60..120s under ru
+    [60, null], // 120..180s under off
+    [60, "en"]  // 180..240s under en
   ]);
-  assert.equal(ev4.reduce((s, e) => s + e.watchedSec, 0), 180);
+  assert.equal(ev4.reduce((s, e) => s + e.watchedSec, 0), 240);
   const agg4 = recap.aggregate(ev4, u4, year);
-  assert.equal(agg4.totalWatchedSec, 180);
-  assert.equal(agg4.subtitleShare, 120 / 180);
+  assert.equal(agg4.totalWatchedSec, 240);
+  assert.equal(agg4.subtitleShare, 120 / 240);
   assert.deepEqual(agg4.subtitles.map(x => [x.key, x.watchedSec]), [["en", 60], ["ru", 60]]);
 
   // 6. End-to-end raw HTTP POST /api/sync with old request (sidecar: null, no new fields) + new request -> recap
@@ -2462,6 +2466,7 @@ test("A1 Stage 4: фактические субтитры, приоритет н
   const e2eNow = Date.now();
   const e2eYear = new Date(e2eNow).getUTCFullYear();
   const e2eStart = e2eNow - 120_000;
+  const e2eMid = e2eNow - 60_000;
   const app = express();
   app.use(express.json({ limit: "20kb" }));
   app.use((req, res, next) => { req.session = { authenticated: true, uid: e2eUser }; req.activity = true; next(); });
@@ -2486,15 +2491,114 @@ test("A1 Stage 4: фактические субтитры, приоритет н
   });
   assert.deepEqual(oldResp.accepted, { watch: 1, tracks: 1 });
   assert.equal(oldResp.tracks[0].spu, "__smart__");
-  const newResp = await postRaw({
+  // First observation of confirmed en-US at e2eMid attributes prior 60s to unknown (null) and opens en segment
+  const midResp = await postRaw({
     since: oldResp.now,
+    watch: [{ key: "97915|OldClient.mkv", pos: 60_000, len: 3_600_000, at: e2eMid, subState: { state: "on", lang: "en-US" } }]
+  });
+  assert.deepEqual(midResp.accepted, { watch: 1, tracks: 0 });
+  const newResp = await postRaw({
+    since: midResp.now,
     watch: [{ key: "97915|OldClient.mkv", pos: 120_000, len: 3_600_000, at: e2eNow, subState: { state: "on", lang: "en-US" } }]
   });
   assert.deepEqual(newResp.accepted, { watch: 1, tracks: 0 });
   stats.flushStatsSync();
   const ev5 = events(e2eYear).filter(e => e.uid === e2eUser && e.type === "watch");
-  assert.equal(ev5.length, 1);
-  assert.equal(ev5[0].watchedSec, 120);
-  assert.equal(ev5[0].sub, "en");
-  assert.equal(recap.aggregate(ev5, e2eUser, e2eYear).subtitleShare, 1);
+  assert.deepEqual(ev5.map(e => [e.watchedSec, e.sub]), [[60, null], [60, "en"]]);
+  assert.equal(recap.aggregate(ev5, e2eUser, e2eYear).subtitleShare, 0.5);
+});
+
+test("A1 регрессия: атрибуция субтитров [0,20] ru + [20,30] off, общий лимит 23с при чередовании и неизменность при 2x", () => {
+  const year = 2060;
+  const t0 = Date.UTC(year, 0, 10, 12, 0, 0);
+
+  // 1a. Explicit subBoundary at t=20: ru [0, 20] = 20s, off [20, 30] = 10s
+  const u1 = "u_98001";
+  const k1 = "98001|SubBoundary.mkv";
+  sync.apply(u1, {
+    watchAnchors: [{ key: k1, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }]
+  }, t0);
+  sync.apply(u1, {
+    watch: [{ key: k1, pos: 10_000, len: 3_600_000, at: t0 + 10_000, seq: 2, subState: { state: "on", lang: "ru" } }]
+  }, t0 + 10_000);
+  sync.apply(u1, {
+    watchAnchors: [{ key: k1, pos: 20_000, len: 3_600_000, at: t0 + 20_000, seq: 3, progress: true, subBoundary: true, subState: { state: "off" } }]
+  }, t0 + 20_000);
+  // Duplicate boundary retry must not create extra segment or seconds
+  sync.apply(u1, {
+    watchAnchors: [{ key: k1, pos: 20_000, len: 3_600_000, at: t0 + 20_000, seq: 3, progress: true, subBoundary: true, subState: { state: "off" } }]
+  }, t0 + 20_000);
+  sync.apply(u1, {
+    watch: [{ key: k1, pos: 30_000, len: 3_600_000, at: t0 + 30_000, seq: 4, subState: { state: "off" } }]
+  }, t0 + 30_000);
+
+  // 1b. Without separate boundary (observed on ordinary tick at t=20): ru [0, 20] = 20s, off [20, 30] = 10s
+  const u2 = "u_98002";
+  const k2 = "98002|SubTick.mkv";
+  sync.apply(u2, {
+    watchAnchors: [{ key: k2, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }]
+  }, t0);
+  sync.apply(u2, {
+    watch: [{ key: k2, pos: 10_000, len: 3_600_000, at: t0 + 10_000, seq: 2, subState: { state: "on", lang: "ru" } }]
+  }, t0 + 10_000);
+  sync.apply(u2, {
+    watch: [{ key: k2, pos: 20_000, len: 3_600_000, at: t0 + 20_000, seq: 3, subState: { state: "off" } }]
+  }, t0 + 20_000);
+  sync.apply(u2, {
+    watch: [{ key: k2, pos: 30_000, len: 3_600_000, at: t0 + 30_000, seq: 4, subState: { state: "off" } }]
+  }, t0 + 30_000);
+
+  // 2. Continuous rate limit: 10 ticks of 1s advancing pos by 4s/tick with alternating ru/off must cap at floor(2.1*10+2)=23
+  const uConst = "u_98003";
+  const uAlt = "u_98004";
+  const kConst = "98003|ConstRate.mkv";
+  const kAlt = "98004|AltRate.mkv";
+  sync.apply(uConst, { watchAnchors: [{ key: kConst, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }] }, t0);
+  sync.apply(uAlt, { watchAnchors: [{ key: kAlt, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }] }, t0);
+  for (let i = 1; i <= 10; i++) {
+    sync.apply(uConst, { watch: [{ key: kConst, pos: i * 4_000, len: 3_600_000, at: t0 + i * 1_000, seq: i + 1, subState: { state: "on", lang: "ru" } }] }, t0 + i * 1_000);
+    const sub = i % 2 === 1 ? { state: "off" } : { state: "on", lang: "ru" };
+    sync.apply(uAlt, { watch: [{ key: kAlt, pos: i * 4_000, len: 3_600_000, at: t0 + i * 1_000, seq: i + 1, subState: sub }] }, t0 + i * 1_000);
+  }
+
+  // 2x normal playback with alternating subs still credits 100% (20s in 10s)
+  const u2x = "u_98005";
+  const k2x = "98005|Rate2x.mkv";
+  sync.apply(u2x, { watchAnchors: [{ key: k2x, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }] }, t0);
+  for (let i = 1; i <= 10; i++) {
+    const sub = i % 2 === 1 ? { state: "off" } : { state: "on", lang: "ru" };
+    sync.apply(u2x, { watch: [{ key: k2x, pos: i * 2_000, len: 3_600_000, at: t0 + i * 1_000, seq: i + 1, subState: sub }] }, t0 + i * 1_000);
+  }
+
+  // Missing subState inside active session must NOT turn off subs; ru -> off -> en splits cleanly
+  const uGap = "u_98006";
+  const kGap = "98006|SubGap.mkv";
+  sync.apply(uGap, { watchAnchors: [{ key: kGap, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }] }, t0);
+  sync.apply(uGap, { watch: [{ key: kGap, pos: 10_000, len: 3_600_000, at: t0 + 10_000, seq: 2 }] }, t0 + 10_000);
+  sync.apply(uGap, { watch: [{ key: kGap, pos: 20_000, len: 3_600_000, at: t0 + 20_000, seq: 3, subState: { state: "off" } }] }, t0 + 20_000);
+  sync.apply(uGap, { watch: [{ key: kGap, pos: 30_000, len: 3_600_000, at: t0 + 30_000, seq: 4, subState: { state: "on", lang: "en" } }] }, t0 + 30_000);
+  sync.apply(uGap, { watch: [{ key: kGap, pos: 40_000, len: 3_600_000, at: t0 + 40_000, seq: 5, subState: { state: "on", lang: "en" } }] }, t0 + 40_000);
+
+  // Rewind protection survives subtitle split
+  const uRew = "u_98007";
+  const kRew = "98007|SubRewind.mkv";
+  sync.apply(uRew, { watchAnchors: [{ key: kRew, pos: 0, len: 3_600_000, at: t0, seq: 1, subState: { state: "on", lang: "ru" } }] }, t0);
+  sync.apply(uRew, { watch: [{ key: kRew, pos: 60_000, len: 3_600_000, at: t0 + 60_000, seq: 2, subState: { state: "off" } }] }, t0 + 60_000);
+  sync.apply(uRew, { watch: [{ key: kRew, pos: 30_000, len: 3_600_000, at: t0 + 70_000, seq: 3, subState: { state: "on", lang: "en" } }] }, t0 + 70_000);
+  sync.apply(uRew, { watch: [{ key: kRew, pos: 60_000, len: 3_600_000, at: t0 + 100_000, seq: 4, subState: { state: "on", lang: "en" } }] }, t0 + 100_000);
+
+  stats.flushStatsSync();
+  const byUid = uid => events(year).filter(e => e.uid === uid && e.type === "watch");
+  const shape = uid => byUid(uid).map(e => [e.ts - t0, e.endTs - t0, e.watchedSec, e.sub]);
+
+  assert.deepEqual(shape(u1), [[0, 20_000, 20, "ru"], [20_000, 30_000, 10, null]]);
+  assert.deepEqual(shape(u2), [[0, 20_000, 20, "ru"], [20_000, 30_000, 10, null]]);
+
+  const constTotal = byUid(uConst).reduce((s, e) => s + e.watchedSec, 0);
+  const altTotal = byUid(uAlt).reduce((s, e) => s + e.watchedSec, 0);
+  assert.equal(constTotal, 23);
+  assert.equal(altTotal, 23);
+  assert.equal(byUid(u2x).reduce((s, e) => s + e.watchedSec, 0), 20);
+  assert.deepEqual(shape(uGap), [[0, 20_000, 20, "ru"], [20_000, 30_000, 10, null], [30_000, 40_000, 10, "en"]]);
+  assert.equal(byUid(uRew).reduce((s, e) => s + e.watchedSec, 0), 60);
 });

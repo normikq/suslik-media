@@ -72,6 +72,8 @@ interface EngineListener {
     fun videoOutput(count: Int) {}
     fun buffering(percent: Float) {}
     fun timeChanged() {}
+    /** Engine confirmed that a seek finished at the actual [positionMs] (distinct from ordinary time ticks). */
+    fun seekCompleted(positionMs: Long) {}
     fun lengthChanged() {}
     /**
      * Этот движок не может сыграть файл (кодек, контейнер, ошибка декодера; Media3 при неподдерживаемом звуке играет

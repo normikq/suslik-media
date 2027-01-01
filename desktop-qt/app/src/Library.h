@@ -175,7 +175,9 @@ public:
     /// Плеер: место в файле (в медиатеку и в облако).
     void noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid = std::nullopt,
                    qint64 atMs = 0, std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false,
-                   const std::optional<core::SubtitleState> &subState = std::nullopt);
+                   const std::optional<core::SubtitleState> &subState = std::nullopt,
+                   const std::optional<QString> &playId = std::nullopt,
+                   std::optional<qint64> seq = std::nullopt);
     CloudSync &sync() const { return m_sync; }
     std::optional<std::pair<MFile, WatchInfo>> lastWatched(const Magnet &m) const;
     /// Раздачи, у которых что-то смотрели не раньше since (мс): один проход по прогрессу вместо обхода всех файлов

@@ -2139,7 +2139,9 @@ void Library::resetWatchProgress(const QString &tid, qint64 magnetId, const QStr
 
 void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::optional<QString> &cid, qint64 atMs,
                         std::optional<qint64> playbackPos, bool mirrored,
-                        const std::optional<core::SubtitleState> &subState) {
+                        const std::optional<core::SubtitleState> &subState,
+                        const std::optional<QString> &playId,
+                        std::optional<qint64> seq) {
     const qint64 at = atMs > 0 ? atMs : QDateTime::currentMSecsSinceEpoch();
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
     if (!effCid) {
@@ -2150,7 +2152,7 @@ void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::o
             }
         }
     }
-    m_sync.noteWatch(key, pos, std::max<qint64>(len, 0), at, effCid, playbackPos, mirrored, subState);
+    m_sync.noteWatch(key, pos, std::max<qint64>(len, 0), at, effCid, playbackPos, mirrored, subState, playId, seq);
 }
 
 std::optional<std::pair<MFile, WatchInfo>> Library::lastWatched(const Magnet &m) const {

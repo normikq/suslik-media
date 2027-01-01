@@ -108,7 +108,7 @@ signals:
     void opened();
     void finished();
     void failed(const QString &message);
-    void seekDone();
+    void seekDone(qint64 positionMs);
 
 private:
     void drain();
@@ -123,7 +123,7 @@ private:
 
     mpv::Handle m_h;
     bool m_failedStart = false;
-    bool m_loaded = false, m_pause = false, m_cacheWait = false, m_playingSent = false;
+    bool m_loaded = false, m_pause = false, m_cacheWait = false, m_playingSent = false, m_seeking = false;
     int m_cachePercent = 100;
     double m_time = 0, m_length = 0;
     qint64 m_lastTimeSignal = 0;

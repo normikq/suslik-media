@@ -96,7 +96,7 @@ class PlayerActivity : ComponentActivity() {
     private var lastMeasuredPos = 0L
     private var lastMeasuredLen = 0L
     private var hasMeasuredPos = false
-    private var awaitingSeekAnchor = false
+    private val seekTracker = PlayerWatchProgress.SeekTracker(SEEK_CONFIRM_TOLERANCE_MS, 25_000L)
     private var lastReportedSubState: ru.suslikovanora.media.core.sync.SubtitleState? = null
     private var tapSeekTarget: Long? = null             // accumulated double-tap target, applied after a short pause
     private var tapSeekStart = 0L
@@ -189,10 +189,6 @@ class PlayerActivity : ComponentActivity() {
             lastMeasuredPos = t
             lastMeasuredLen = len
             hasMeasuredPos = true
-            if (awaitingSeekAnchor) {
-                awaitingSeekAnchor = false
-                watchProgress.noteAnchor(t, len, seek = true, subState = actualSubtitleState(p))
-            }
             return@Runnable
         }
         if (kotlin.math.abs(t - target) > SEEK_CONFIRM_TOLERANCE_MS) {
@@ -395,8 +391,12 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         override fun timeChanged() = timeOrLengthChanged(lengthChanged = false)
+        override fun seekCompleted(positionMs: Long) = onEngineSeekCompleted(positionMs)
         override fun lengthChanged() = timeOrLengthChanged(lengthChanged = true)
-        override fun unsupported(reason: String) = fallBackToMpv(reason)
+        override fun unsupported(reason: String) {
+            if (keptOnStop) needsReload = true
+            else fallBackToMpv(reason)
+        }
     }
 
     /**
@@ -438,8 +438,29 @@ class PlayerActivity : ComponentActivity() {
         hasMeasuredPos = false
         lastMeasuredPos = 0L
         lastMeasuredLen = 0L
-        awaitingSeekAnchor = false
+        seekTracker.invalidate()
         lastReportedSubState = null
+    }
+
+    private fun onEngineSeekCompleted(actualMs: Long) {
+        val owner = player ?: return
+        if (keptOnStop || waitingForEpisodeVariant) return
+        val confirmed = seekTracker.confirm(owner.generation, actualMs) ?: return
+        pendingSeekPos = null
+        handler.removeCallbacks(seekWatchdogRunnable)
+        val len = lengthOf(owner)
+        val pos = actualMs.coerceAtLeast(0L)
+        lastTime = pos
+        playbackPosition = pos
+        lastMeasuredPos = pos
+        lastMeasuredLen = len
+        hasMeasuredPos = true
+        val subState = actualSubtitleState(owner)
+        if (confirmed.origin != PlayerWatchProgress.Companion.SeekOrigin.SYSTEM) {
+            watchProgress.noteAnchor(pos, len, seek = true, subState = subState)
+            if (subState != null) lastReportedSubState = subState
+        }
+        updateProgress(force = true)
     }
 
     private fun timeOrLengthChanged(lengthChanged: Boolean) {
@@ -459,15 +480,10 @@ class PlayerActivity : ComponentActivity() {
                     lastMeasuredLen = len
                     hasMeasuredPos = true
                     val subState = actualSubtitleState(owner)
-                    if (awaitingSeekAnchor) {
-                        awaitingSeekAnchor = false
-                        watchProgress.noteAnchor(t, len, seek = true, subState = subState)
-                    } else {
-                        watchProgress.noteAnchor(t, len, subState = subState)
-                    }
+                    watchProgress.noteAnchor(t, len, subState = subState)
                     if (subState != null) {
                         if (lastReportedSubState != null && subState != lastReportedSubState) {
-                            watchProgress.notePreSeek(t, len, subState = subState)
+                            watchProgress.noteSubtitleBoundary(t, len, subState)
                         }
                         lastReportedSubState = subState
                     }
@@ -475,18 +491,15 @@ class PlayerActivity : ComponentActivity() {
                 maybePersist(t)
             } else if (kotlin.math.abs(t - pending) <= SEEK_CONFIRM_TOLERANCE_MS ||
                        (owner.isPlaying && !buffering && lastTime != t && kotlin.math.abs(t - pending) <= 25_000L)) {
-                pendingSeekPos = null
-                handler.removeCallbacks(seekWatchdogRunnable)
-                lastTime = t
-                playbackPosition = t
-                lastMeasuredPos = t
-                lastMeasuredLen = len
-                hasMeasuredPos = true
-                if (awaitingSeekAnchor) {
-                    awaitingSeekAnchor = false
-                    val subState = actualSubtitleState(owner)
-                    watchProgress.noteAnchor(t, len, seek = true, subState = subState)
-                    if (subState != null) lastReportedSubState = subState
+                // Ordinary ticks may clear the UI wait, but only seekCompleted() confirms a stats seek anchor.
+                if (seekTracker.pending == null) {
+                    pendingSeekPos = null
+                    handler.removeCallbacks(seekWatchdogRunnable)
+                    lastTime = t
+                    playbackPosition = t
+                    lastMeasuredPos = t
+                    lastMeasuredLen = len
+                    hasMeasuredPos = true
                 }
             }
         }
@@ -1617,7 +1630,9 @@ class PlayerActivity : ComponentActivity() {
             if (hasMeasuredPos) {
                 watchProgress.notePreSeek(lastMeasuredPos, length, actualSubtitleState(p))
             }
-            awaitingSeekAnchor = true
+            seekTracker.begin(p.generation, t, origin, if (hasMeasuredPos) lastMeasuredPos else null)
+        } else {
+            seekTracker.invalidate()
         }
         p.seekTo(t)
         hasSeekedOk = true

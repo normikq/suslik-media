@@ -330,7 +330,7 @@ function isFreshAnchor(session) {
 }
 
 function saveSession(session) {
-  const { prevAtMs, receivedAt, lastProgress, isAnchor, lastSeq, ...event } = session;
+  const { prevAtMs, receivedAt, lastProgress, isAnchor, lastSeq, cont, subConfirmed, playId, ...event } = session;
   if (event.watchedSec > 0) enqueue(event);
 }
 
@@ -410,6 +410,8 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const key = deviceKey(uid, dev, fileKey);
   let session = sessions.get(key);
   if (meta.noCredit) {
+    // A rejected tick from a different playback instance must not close another source's session.
+    if (session && session.playId && meta.playId && session.playId !== meta.playId) return;
     if (session && next.a >= session.prevAtMs) {
       saveSession(session);
       sessions.delete(key);
@@ -419,6 +421,7 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   if (session && next.a < session.prevAtMs) return;
   if (session && next.a === session.prevAtMs && meta.seq != null && session.lastSeq != null && meta.seq <= session.lastSeq) return;
   const subState = normalizeSubState(meta.subState);
+  const hasSubState = subState !== null;
   const mirrored = next.mirrored || isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev);
   if (mirrored) {
     if (session && next.a > session.prevAtMs) {
@@ -449,12 +452,15 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     }
     closeOtherUnitSessions(uid, fileKey, titleId, episode, next.a, dev, null);
     const maxPosSec = Math.max(posSec, maxPosBeforeSeek ?? posSec);
+    const cont = { startTs: next.a, totalWatchedSec: 0, maxPosSec };
     sessions.set(key, {
       type: "watch", uid, fileKey, tid, ...episode,
       ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
       lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos, maxPosBeforeSeek },
       watchedSec: 0, maxPosSec, durSec, isAnchor: true,
+      subConfirmed: hasSubState, cont,
       ...(meta.seq != null ? { lastSeq: meta.seq } : {}),
+      ...(meta.playId ? { playId: meta.playId } : {}),
       ...trackMeta(tracks, fileKey, magnetId, subState), dev, tz: normalizeTz(meta.tz)
     });
     recordUnitProgress(uid, dev, unitKey, next.a, maxPosSec, receivedAt);
@@ -471,25 +477,6 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     sessions.delete(key);
     session = null;
   }
-  const nextMeta = trackMeta(tracks, fileKey, magnetId, subState);
-  if (session && subState && !isFreshAnchor(session) && session.watchedSec > 0 && nextMeta.sub !== session.sub) {
-    // Close the previous interval under the subtitle state that applied to it,
-    // preserving maxPosSec continuity across the split.
-    const splitAt = session.prevAtMs;
-    const splitMaxPos = session.maxPosSec;
-    const splitLastProgress = session.lastProgress;
-    const splitDur = session.durSec;
-    saveSession(session);
-    session = {
-      type: "watch", uid, fileKey, tid, ...episode,
-      ts: splitAt, endTs: splitAt, prevAtMs: splitAt, receivedAt,
-      lastProgress: splitLastProgress,
-      watchedSec: 0, maxPosSec: splitMaxPos, durSec: splitDur, isAnchor: false,
-      ...(session.lastSeq != null ? { lastSeq: session.lastSeq } : {}),
-      ...nextMeta, dev, tz: normalizeTz(meta.tz)
-    };
-    sessions.set(key, session);
-  }
   if (!session) {
     const unitState = lastUnitProgress.get(deviceKey(uid, dev, unitKey));
     const oldDev = normalizeDevice(old?.dev);
@@ -499,14 +486,24 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
       && receivedAt - unitState.receivedAt < 900_000 && next.a > unitState.prevAtMs && next.a - unitState.prevAtMs <= 1800_000
       ? { a: unitState.prevAtMs, p: unitState.maxPosSec * 1000 } : null;
     const anchor = validUnit && (!validOld || validUnit.a > validOld.a) ? validUnit : (validOld || next);
+    const initialMax = Math.floor((anchor.playbackPos ?? anchor.p) / 1000);
+    const cont = { startTs: anchor.a, totalWatchedSec: 0, maxPosSec: initialMax };
     session = {
       type: "watch", uid, fileKey, tid, ...episode,
       ts: anchor.a, endTs: anchor.a, prevAtMs: anchor.a,
-      watchedSec: 0, maxPosSec: Math.floor((anchor.playbackPos ?? anchor.p) / 1000), durSec: null
+      watchedSec: 0, maxPosSec: initialMax, durSec: null,
+      subConfirmed: false, cont,
+      ...(meta.playId ? { playId: meta.playId } : {})
     };
     sessions.set(key, session);
   }
-  const delta = posSec - session.maxPosSec;
+  const cont = session.cont ||= { startTs: session.ts, totalWatchedSec: session.watchedSec, maxPosSec: session.maxPosSec };
+  const nextMeta = trackMeta(tracks, fileKey, magnetId, subState);
+  // Preserve last confirmed subtitle state when telemetry is temporarily absent inside an active session.
+  const effectiveSub = hasSubState ? nextMeta.sub : (session.subConfirmed ? session.sub : nextMeta.sub);
+  if (meta.subBoundary && next.a === session.prevAtMs && (!hasSubState || effectiveSub === session.sub)) return;
+
+  const delta = posSec - cont.maxPosSec;
   const wallDeltaSec = (next.a - session.prevAtMs) / 1000;
   if (delta > 0) {
     const maxDelta = Math.floor(wallDeltaSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC);
@@ -514,20 +511,48 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     const snappedEnd = next.playbackPos == null && next.l > 0 && next.p === next.l
       && delta - COMPLETION_SNAP_SEC <= maxDelta;
     if (wallDeltaSec > 0 && (delta <= maxDelta || snappedEnd)) {
-      const totalWallSec = Math.max(0, (next.a - session.ts) / 1000);
+      const totalWallSec = Math.max(0, (next.a - cont.startTs) / 1000);
       const maxTotalWatched = Math.floor(totalWallSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC);
-      session.watchedSec = Math.min(session.watchedSec + Math.min(delta, maxDelta), maxTotalWatched);
+      const nextTotalWatched = Math.min(cont.totalWatchedSec + Math.min(delta, maxDelta), maxTotalWatched);
+      const credit = Math.max(0, nextTotalWatched - cont.totalWatchedSec);
+      cont.totalWatchedSec = nextTotalWatched;
+      session.watchedSec += credit;
     }
-    session.maxPosSec = posSec;
+    cont.maxPosSec = posSec;
   }
-  Object.assign(session, nextMeta, {
+  // Credit the interval up to next.a under the segment's existing subtitle state first.
+  const prevSub = session.sub;
+  const hadConfirmedSub = session.subConfirmed;
+  const keepSegmentSub = hasSubState && !isFreshAnchor(session) && session.watchedSec > 0 && effectiveSub !== prevSub;
+  Object.assign(session, {
+    audio: nextMeta.audio,
+    qual: nextMeta.qual,
+    sub: keepSegmentSub ? prevSub : effectiveSub,
+    subConfirmed: keepSegmentSub ? hadConfirmedSub : (hasSubState || session.subConfirmed),
     prevAtMs: next.a, endTs: next.a, receivedAt, isAnchor: false,
+    maxPosSec: cont.maxPosSec,
     ...(meta.seq != null ? { lastSeq: meta.seq } : {}),
+    ...(meta.playId ? { playId: meta.playId } : {}),
     lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
     durSec: durSec ?? session.durSec, dev,
     tz: normalizeTz(meta.tz)
   });
-  recordUnitProgress(uid, dev, unitKey, next.a, session.maxPosSec, receivedAt);
+  recordUnitProgress(uid, dev, unitKey, next.a, cont.maxPosSec, receivedAt);
+  // After crediting up to next.a, close the previous segment and start the new one with the SAME cont cap.
+  if (keepSegmentSub) {
+    saveSession(session);
+    sessions.set(key, {
+      type: "watch", uid, fileKey, tid, ...episode,
+      ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
+      lastProgress: session.lastProgress,
+      watchedSec: 0, maxPosSec: cont.maxPosSec, durSec: session.durSec, isAnchor: false,
+      sub: effectiveSub, subConfirmed: true, cont,
+      audio: nextMeta.audio, qual: nextMeta.qual,
+      ...(meta.seq != null ? { lastSeq: meta.seq } : {}),
+      ...(meta.playId ? { playId: meta.playId } : {}),
+      dev, tz: normalizeTz(meta.tz)
+    });
+  }
 }
 
 function onPartySegment(event) {
@@ -826,13 +851,17 @@ async function optOut(uid, value, now = Date.now()) {
   return saved;
 }
 
+function cutoffFor(uid) {
+  return Math.max(anchorsAfter.get(uid) ?? -Infinity, cutoffs.get(uid) ?? -Infinity);
+}
+
 function health() {
   return { enabled, activeWatchSessions: sessions.size, activeRoomSegments: roomHooks.count(), counters: { ...counters } };
 }
 
 module.exports = {
   enabled, isOwner, canRecord, validateTz, requestMeta, normalizeDevice, rawTid, resolveTid, identify, linkAlias,
-  upsertTitleFromTmdb, clockConflict, onWatchProgress, onAction, onPartySegment, onPartyPick, setRoomHooks,
+  upsertTitleFromTmdb, clockConflict, cutoffFor, onWatchProgress, onAction, onPartySegment, onPartyPick, setRoomHooks,
   flushStatsSync, flushJournal, expireSessions, forgetUser, optOut, health, counters, titles,
   readEvents, eventFiles, eventTime, filesSignature, loadCutoffs, cutoffs,
   classifySubtitleLang, normalizeSubState,
