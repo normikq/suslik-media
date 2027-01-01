@@ -129,10 +129,11 @@ const QRegularExpression &NON_VIDEO_TITLE() {
                                                 R"rx(henkaku|loadiine|eshop|wineskin|3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|)rx"
                                                 R"rx(аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|комикс[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|ogg\s+vorbis|)rx"
                                                 R"rx(книжная\s+серия|серия\s+книг|сборк[аи]\s+модов|моддинг[а-яё]*|игров(?:ые|ых)\s+текстур|randomizer|launcher|)rx"
-                                                R"rx(scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|)rx"
+                                                R"rx(repack\s*/\s*mod|license\s*/\s*mod|без\s+таблетки|multi\d+|codex|razor1911|tenoke|skidrow|elamigos|voices38|)rx"
+                                                R"rx((?:scene|license)\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38|gog|steam)|)rx"
                                                 R"rx(build\s+\d+\s*/\s*dlc|mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|(?:pc|рс)\s*[|/]\s*(?:лицензия|license|dlc)|)rx"
                                                 R"rx(русификатор[а-яё]*|portable(?=\s*\])|switch(?=\s*[\])])|)rx"
-                                                R"rx([pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_))rx"));
+                                                R"rx([pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_)|/\s*dlc\b)rx"));
     return r;
 }
 const QRegularExpression &NON_VIDEO_FORMAT() {

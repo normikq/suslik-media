@@ -79,14 +79,15 @@
   function isTrailerOrTeaser(title) { return TRAILER_OR_TEASER.test(title); }
 
   // Правила дублируются в ReleaseParser.kt и Search.cpp.
-  var NON_VIDEO_TITLE = b('m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|ps\\s*vita|wii\\s*u|xbox(?:\\s*(?:360|one|series))?|nsw|nintendo|' +
+  var NON_VIDEO_TITLE = re('(?:' + L_ + '(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|ps\\s*vita|wii\\s*u|xbox(?:\\s*(?:360|one|series))?|nsw|nintendo|' +
     'henkaku|loadiine|eshop|wineskin|3d[\\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|' +
     'аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|комикс[а-яё]*|lossless|320\\s*kbps|24[\\s-]*bits?|hi[\\s-]*res|ogg\\s+vorbis|' +
     'книжная\\s+серия|серия\\s+книг|сборк[аи]\\s+модов|моддинг[а-яё]*|игров(?:ые|ых)\\s+текстур|randomizer|launcher|' +
-    'scene\\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|' +
+    'repack\\s*/\\s*mod|license\\s*/\\s*mod|без\\s+таблетки|multi\\d+|codex|razor1911|tenoke|skidrow|elamigos|voices38|' +
+    '(?:scene|license)\\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38|gog|steam)|' +
     'build\\s+\\d+\\s*/\\s*dlc|mod\\s+by|modapk[a-z0-9]*|offline\\s+v\\d+(?:\\.\\d+)+|(?:pc|рс)\\s*[|/]\\s*(?:лицензия|license|dlc)|' +
     'русификатор[а-яё]*|portable(?=\\s*\\])|switch(?=\\s*[\\])])|' +
-    '[pl]\\]\\s*\\[(?:rus?|eng)(?:\\s*[+/]\\s*(?:rus?|eng|\\d+))+(?=\\s*\\])');
+    '[pl]\\]\\s*\\[(?:rus?|eng)(?:\\s*[+/]\\s*(?:rus?|eng|\\d+))+(?=\\s*\\]))' + R_ + '|/\\s*dlc' + R + ')');
   var NON_VIDEO_FORMAT = re('(?:' + L_ + '(?:mp3|мр3|flac|alac|ape|wavpack|wav|otf|ttf|woff2?|jpe?g|\\d{2,3}\\s*kbps|steam|mod|ver\\.?\\s*\\d+\\.\\d+|v\\.?\\s*\\d+\\.\\d+|(?:pc|android)\\s*$|' +
     '(?:docx?|txt|rtf)(?=\\s*(?:$|[,\\]|/)]))|web-?dl\\b.*\\btracks|' +
     'kontakt(?=\\s*[\\])])|rus?\\]\\s*\\([lp](?=\\))|(?:power|symphonic)\\s+metal)' + R_ + '|\\[\\s*(?:rus?|eng)(?:\\s*[+/]\\s*(?:rus?|eng|\\d+))+\\s*\\])');

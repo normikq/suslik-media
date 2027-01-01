@@ -235,6 +235,10 @@ test("cross-media search applies the same non-video rules in the browser and ser
     ["ATFType - Wedding Gothic Font Family [OTF, TTF, WOFF2]", "Шрифты"],
     ["Dark Souls: Desighn Works [1276x1799] (2014) JPG"],
     ["Комикс - Left 4 Dead: The Sacrifice [01-04] (2010) JPEG"],
+    ["The Elder Scrolls V: Skyrim Reloaded 2016 4k nextgen (2013-2016) [Ru] (1.9.32.0.8/2.7final/dlc) Repack/Mod MaxiFaxi"],
+    ["The Elder Scrolls V: Skyrim (2021) [Ru/Multi] (1.6.318.0.8) License CODEX [Anniversary Edition]"],
+    ["[Без таблетки] The Elder Scrolls V: Skyrim (L) [Multi4\\+] 2011"],
+    ["The Elder Scrolls V: Skyrim (2011) [En] (1.0) License Razor1911"],
   ];
   for (const [title, forum] of rejected) {
     assert.equal(isNonVideo(title, forum), true, title);
