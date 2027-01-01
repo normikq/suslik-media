@@ -38,6 +38,16 @@ class ModelTest : public QObject {
 
     static std::optional<QString> firstTitle(const Playable &p) { return p.seasons.value(0).items.value(0).title; }
 
+
+    static void checkReleaseQueries(const QString &name, const QStringList &expected) {
+        const auto release = magnet(1, name, S("Ready"), 4, 0, 0, {});
+        auto queries = prepareItems({release}).first().posterQueries;
+        auto sorted = expected;
+        queries.sort();
+        sorted.sort();
+        QCOMPARE(queries, sorted);
+    }
+
 private slots:
     void posterGenreRequiresAnimationAndOriginalLanguage() {
         const auto classify = [](bool animated, const QString &lang) {
@@ -129,12 +139,12 @@ private slots:
     // 2. cleanTitle
     void cleanTitleStripsReleaseTagsAndYears() {
         QCOMPARE(cleanTitle(S("Inception.2010.1080p.BluRay.x264-SPARKS.mkv")), S("Inception"));
-        QCOMPARE(cleanTitle(S("Breaking.Bad.S01.1080p.NF.WEB-DL.DDP5.1.H.264-NTb")), S("Breaking Bad S01"));
+        QCOMPARE(cleanTitle(S("Breaking.Bad.S01.1080p.NF.WEB-DL.DDP5.1.H.264-NTb")), S("Breaking Bad"));
         QCOMPARE(cleanTitle(S("Dune.Part.Two.2024.2160p.UHD.Remux.HEVC.DV.HDR10+.mkv")), S("Dune Part Two"));
         QCOMPARE(cleanTitle(S("The Matrix (1999) [BDRip 720p]")), S("The Matrix"));
         QCOMPARE(cleanTitle(S("Avengers Doomsday 2026 DCPRip SDR")), S("Avengers Doomsday"));
         QCOMPARE(cleanTitle(S("Movie_Title_2021_Proper_Repack")), S("Movie Title"));
-        QCOMPARE(cleanTitle(S("Severance.S01E01.480p.WEBRip.x264.mp4")), S("Severance S01E01"));
+        QCOMPARE(cleanTitle(S("Severance.S01E01.480p.WEBRip.x264.mp4")), S("Severance"));
     }
 
     void cleanTitleEdgeCases() {
@@ -456,6 +466,105 @@ private slots:
         auto renamed = *proposal;
         renamed.base = S("Новое название");
         QVERIFY(!item.withAiTitle(renamed).m.meta.authoritative());
+    }
+
+
+    void releaseNameParserMatchesServerFixtures() {
+        for (const QString &tag : {S("TSRip"), S("HDCam"), S("HD-CAM"), S("NORDiC"), S("V2"), S("AI Upscaled"),
+                                  S("MULTI VFF"), S("MULTi VFQ NORDiC V3 AI Upscaled HDCam")}) {
+            const QString dotted = QString(tag).replace(QLatin1Char(' '), QLatin1Char('.'));
+            const QList<QPair<QString, QString>> cases{
+                {S("Example 2024 %1").arg(tag), S("Example")},
+                {S("Example.2024.%1.1080p.mkv").arg(dotted), S("Example")},
+                {S("Example (2024) [%1]").arg(tag), S("Example")},
+                {S("Пример / Example (2024) %1 WEB-DL").arg(tag), S("Пример")}
+            };
+            for (const auto &[name, title] : cases) {
+                QCOMPARE(cleanTitle(name), title);
+                QCOMPARE(extractYear(name).value_or(0), 2024);
+            }
+        }
+        struct Case { QString name, title; int year; };
+        const QList<Case> cases{
+            {S("Солдат (1998. Soldier).mkv"), S("Солдат"), 1998},
+            {S("Убить пересмешника (1962. To Kill a Mockingbird).mkv"), S("Убить пересмешника"), 1962},
+            {S("Гражданин Кейн (1941. Citizen Kane).mkv"), S("Гражданин Кейн"), 1941},
+            {S("Проект X. Дорвались (2012. Project X) [Extended Cut] 1080p.mkv"), S("Проект X Дорвались Project X"), 2012},
+            {S("Хроники (1917 год).mkv"), S("Хроники 1917 год"), 0},
+            {S("Example.S01E02.2020-2024.MULTi.VFQ.NORDiC.V3.AI.Upscaled.HDCam"), S("Example"), 2020},
+            {S("Пример / Example / 2024 / MULTI VFF / NORDiC / HDCam"), S("Пример"), 2024},
+            {S("Example (1999) Returns (2024) V2"), S("Example 1999 Returns"), 2024},
+            {S("Nordic Stories V2 (2024)"), S("Nordic Stories V2"), 2024},
+            {S("Example V2.1080p.mkv"), S("Example V2"), 0},
+            {S("Example (2024) Nordic Stories"), S("Example Nordic Stories"), 2024},
+            {S("Example 2024 V2 Stories"), S("Example 2024 V2 Stories"), 0},
+            {S("Example 2090 NORDiC"), S("Example 2090 NORDiC"), 0},
+            {S("[REC].2007.x264.BDRip.mkv"), S("REC"), 2007},
+            {S("[REC] (2007).mkv"), S("REC"), 2007},
+            {S("[Group] [REC] [2007] [1080p].mkv"), S("REC"), 2007},
+            {S("The.Mule.2018.Lic.BDREMUX.2160p.HDR.seleZen.mkv"), S("The Mule"), 2018},
+            {S("Scream.2022.Lic.BDRip.1080p.seleZen.mkv"), S("Scream"), 2022},
+            {S("The.Housemaid.2025.D.BDRip.1080p.seleZen.mkv"), S("The Housemaid"), 2025},
+            {S("Spider-Man.Into.the.Spider-Verse.2018.Local.BDRip.1080p.seleZen.mkv"), S("Spider-Man Into the Spider-Verse"), 2018},
+            {S("The Great Dictator.1940.CC. BDRemux. rutracker.mkv"), S("The Great Dictator"), 1940},
+            {S("Once.Upon.a.Time.in.America.1984.Extended.Cut.Jaskier.mkv"), S("Once Upon a Time in America"), 1984},
+            {S("City Lights.1931.Criterion Collection.BD-Rip.1080p-WiKi.mkv"), S("City Lights"), 1931},
+            {S("Requiem for a Dream.2000.BD.Rip.1080p.mkv"), S("Requiem for a Dream"), 2000},
+            {S("American Beauty.1999.BD.Rip.1080p.mkv"), S("American Beauty"), 1999},
+            {S("Resident.Evil.The.Final.Chapter.2017.Lic.BDRip.1080.ExKinoRay.mkv"), S("Resident Evil The Final Chapter"), 2017},
+            {S("The.Worst.Person.in.the.World.2021.UK.MUBI.BDRemux.1080p-rutracker.mkv"), S("The Worst Person in the World"), 2021},
+            {S("Eternal.Sunshine.of.the.Spotless.Mind.2004.Kino.Lorber.UHD.BDRemux.2160p"), S("Eternal Sunshine of the Spotless Mind"), 2004},
+            {S("When.Harry.Met.Sally.1989.Shout.Factory.BDRemux.1080p"), S("When Harry Met Sally"), 1989},
+            {S("Страх.и.ненависть.в.Лас-Вегасе.Fear.and.Loathing.in.Las.Vegas.1998.Arrow.Films.BDRip-HEVC.1080p"), S("Страх и ненависть в Лас-Вегасе"), 1998},
+            {S("Славные.парни.Goodfellas.1990.25th.Anniversary.BDRip-HEVC.1080p"), S("Славные парни Goodfellas"), 1990},
+            {S("Leon Director's cut - Леон 1994 4К.mkv"), S("Леон"), 1994},
+            {S("Апгрейд. 2018. 1080р. HEVC. 10bit. (1).mkv"), S("Апгрейд"), 2018},
+            {S("LOTR Return of the King Open Matte Hybrid 1080p.mkv"), S("LOTR Return of the King"), 0},
+            {S("LOTR Two Towers Open Matte Hybrid 1080p.mkv"), S("LOTR Two Towers"), 0},
+            {S("LOTR the Fellowship of the Ring (2001) custom Open Matte Hybrid 1080p.mkv"), S("LOTR the Fellowship of the Ring"), 2001},
+            {S("The Local Hero.1983.BD-Rip.mkv"), S("The Local Hero"), 1983},
+            {S("Open Matte.2024.1080p.mkv"), S("Open Matte"), 2024},
+            {S("Ayda!.S01.2026.WEB-DL.2160p.SDR"), S("Ayda!"), 2026},
+            {S("[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad"), S("Cyberpunk Edgerunners"), 2022},
+            {S("U.kraya.bezdny.S01.2024.WEB-DL.1080p"), S("U kraya bezdny"), 2024},
+            {S("Blade.Runner.2099.S01.1080p"), S("Blade Runner 2099"), 0},
+            {S("Blade.Runner.2099.S01.2026.1080p"), S("Blade Runner 2099"), 2026},
+            {S("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD5 | IMAX Edition | Custom"), S("Миссия невыполнима: Последствия"), 2018},
+            {S("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD9+DVD5 | IMAX Edition | Custom"), S("Миссия невыполнима: Последствия"), 2018},
+            {S("Дюна: Часть вторая / Dune: Part Two (2024) WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio"), S("Дюна: Часть вторая"), 2024},
+            {S("Дюна: Часть вторая / Dune: Part Two (2024) | WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio"), S("Дюна: Часть вторая"), 2024},
+            {S("Дюна: Часть вторая / Dune: Part Two (2024) / WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio"), S("Дюна: Часть вторая"), 2024}
+        };
+        for (const auto &[name, title, year] : cases) {
+            QVERIFY2(cleanTitle(name) == title, qPrintable(name + S(" -> ") + cleanTitle(name)));
+            QVERIFY2(extractYear(name).value_or(0) == year, qPrintable(name));
+        }
+    }
+
+    void releasePostersUseCleanAliasesAndCollectionFileDates() {
+        checkReleaseQueries(S("Пример / Example / 2024 / MULTI VFF / NORDiC / HDCam"),
+            {S("Example"), S("Пример")});
+        checkReleaseQueries(S("Страх.и.ненависть.в.Лас-Вегасе.Fear.and.Loathing.in.Las.Vegas.1998.Arrow.Films.BDRip-HEVC.1080p"),
+            {S("Fear and Loathing in Las Vegas"), S("Страх и ненависть в Лас-Вегасе"), S("Страх и ненависть в Лас-Вегасе Fear and Loathing in Las Vegas")});
+        checkReleaseQueries(S("Славные.парни.Goodfellas.1990.25th.Anniversary.BDRip-HEVC.1080p"),
+            {S("Славные парни Goodfellas"), S("Goodfellas"), S("Славные парни")});
+        checkReleaseQueries(S("Leon Director's cut - Леон 1994 4К.mkv"),
+            {S("Leon"), S("Леон"), S("Leon - Леон")});
+        checkReleaseQueries(S("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD5 | IMAX Edition | Custom"),
+            {S("Mission: Impossible - Fallout"), S("Миссия невыполнима: Последствия")});
+        checkReleaseQueries(S("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD9+DVD5 | IMAX Edition | Custom"),
+            {S("Mission: Impossible - Fallout"), S("Миссия невыполнима: Последствия")});
+        checkReleaseQueries(S("Дюна: Часть вторая / Dune: Part Two (2024) WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio"),
+            {S("Dune: Part Two"), S("Дюна: Часть вторая")});
+        checkReleaseQueries(S("Дюна: Часть вторая / Dune: Part Two (2024) | WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio"),
+            {S("Dune: Part Two"), S("Дюна: Часть вторая")});
+        checkReleaseQueries(S("Дюна: Часть вторая / Dune: Part Two (2024) / WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio"),
+            {S("Dune: Part Two"), S("Дюна: Часть вторая")});
+        const QString name = S("[REC].2007.x264.BDRip.mkv");
+        const auto file = aiFile(1, name, 4000);
+        const auto collection = magnet(1, S("Horror Collection"), S("Ready"), 4, 4000, 4000, {file});
+        QCOMPARE(cleanCollectionFilmTitle(name), S("REC"));
+        QCOMPARE(collectionFilePosterQueries(collection, file).first(), S("REC (2007)"));
     }
 
     void numbersInTitlesArePreservedForPosterSearch() {

@@ -193,11 +193,11 @@ class ModelTest {
     @Test
     fun cleanTitleStripsReleaseTagsAndYears() {
         assertEquals("Inception", cleanTitle("Inception.2010.1080p.BluRay.x264-SPARKS.mkv"))
-        assertEquals("Breaking Bad S01", cleanTitle("Breaking.Bad.S01.1080p.NF.WEB-DL.DDP5.1.H.264-NTb"))
+        assertEquals("Breaking Bad", cleanTitle("Breaking.Bad.S01.1080p.NF.WEB-DL.DDP5.1.H.264-NTb"))
         assertEquals("Dune Part Two", cleanTitle("Dune.Part.Two.2024.2160p.UHD.Remux.HEVC.DV.HDR10+.mkv"))
         assertEquals("The Matrix", cleanTitle("The Matrix (1999) [BDRip 720p]"))
         assertEquals("Movie Title", cleanTitle("Movie_Title_2021_Proper_Repack"))
-        assertEquals("Severance S01E01", cleanTitle("Severance.S01E01.480p.WEBRip.x264.mp4"))
+        assertEquals("Severance", cleanTitle("Severance.S01E01.480p.WEBRip.x264.mp4"))
     }
 
     @Test
@@ -649,6 +649,109 @@ class ModelTest {
         assertEquals("collection", a.kind)
         assertTrue(a.stale)
         assertNull(parseAiTitle(JSONObject("""{"base":"X","kind":"trilogy","status":"suggested"}"""))!!.kind)
+    }
+
+
+    @Test
+    fun releaseNameParserMatchesServerFixtures() {
+        for (tag in listOf("TSRip", "HDCam", "HD-CAM", "NORDiC", "V2", "AI Upscaled", "MULTI VFF",
+            "MULTi VFQ NORDiC V3 AI Upscaled HDCam")) {
+            for ((name, title) in listOf(
+                "Example 2024 $tag" to "Example",
+                "Example.2024.${tag.replace(' ', '.')}.1080p.mkv" to "Example",
+                "Example (2024) [$tag]" to "Example",
+                "Пример / Example (2024) $tag WEB-DL" to "Пример"
+            )) {
+                assertEquals(title, cleanTitle(name), name)
+                assertEquals(2024, extractYear(name), name)
+            }
+        }
+        val cases = listOf(
+            Triple("Солдат (1998. Soldier).mkv", "Солдат", 1998),
+            Triple("Убить пересмешника (1962. To Kill a Mockingbird).mkv", "Убить пересмешника", 1962),
+            Triple("Гражданин Кейн (1941. Citizen Kane).mkv", "Гражданин Кейн", 1941),
+            Triple("Проект X. Дорвались (2012. Project X) [Extended Cut] 1080p.mkv", "Проект X Дорвались Project X", 2012),
+            Triple("Хроники (1917 год).mkv", "Хроники 1917 год", null),
+            Triple("Example.S01E02.2020-2024.MULTi.VFQ.NORDiC.V3.AI.Upscaled.HDCam", "Example", 2020),
+            Triple("Пример / Example / 2024 / MULTI VFF / NORDiC / HDCam", "Пример", 2024),
+            Triple("Example (1999) Returns (2024) V2", "Example 1999 Returns", 2024),
+            Triple("Nordic Stories V2 (2024)", "Nordic Stories V2", 2024),
+            Triple("Example V2.1080p.mkv", "Example V2", null),
+            Triple("Example (2024) Nordic Stories", "Example Nordic Stories", 2024),
+            Triple("Example 2024 V2 Stories", "Example 2024 V2 Stories", null),
+            Triple("Example 2090 NORDiC", "Example 2090 NORDiC", null),
+            Triple("[REC].2007.x264.BDRip.mkv", "REC", 2007),
+            Triple("[REC] (2007).mkv", "REC", 2007),
+            Triple("[Group] [REC] [2007] [1080p].mkv", "REC", 2007),
+            Triple("The.Mule.2018.Lic.BDREMUX.2160p.HDR.seleZen.mkv", "The Mule", 2018),
+            Triple("Scream.2022.Lic.BDRip.1080p.seleZen.mkv", "Scream", 2022),
+            Triple("The.Housemaid.2025.D.BDRip.1080p.seleZen.mkv", "The Housemaid", 2025),
+            Triple("Spider-Man.Into.the.Spider-Verse.2018.Local.BDRip.1080p.seleZen.mkv", "Spider-Man Into the Spider-Verse", 2018),
+            Triple("The Great Dictator.1940.CC. BDRemux. rutracker.mkv", "The Great Dictator", 1940),
+            Triple("Once.Upon.a.Time.in.America.1984.Extended.Cut.Jaskier.mkv", "Once Upon a Time in America", 1984),
+            Triple("City Lights.1931.Criterion Collection.BD-Rip.1080p-WiKi.mkv", "City Lights", 1931),
+            Triple("Requiem for a Dream.2000.BD.Rip.1080p.mkv", "Requiem for a Dream", 2000),
+            Triple("American Beauty.1999.BD.Rip.1080p.mkv", "American Beauty", 1999),
+            Triple("Resident.Evil.The.Final.Chapter.2017.Lic.BDRip.1080.ExKinoRay.mkv", "Resident Evil The Final Chapter", 2017),
+            Triple("The.Worst.Person.in.the.World.2021.UK.MUBI.BDRemux.1080p-rutracker.mkv", "The Worst Person in the World", 2021),
+            Triple("Eternal.Sunshine.of.the.Spotless.Mind.2004.Kino.Lorber.UHD.BDRemux.2160p", "Eternal Sunshine of the Spotless Mind", 2004),
+            Triple("When.Harry.Met.Sally.1989.Shout.Factory.BDRemux.1080p", "When Harry Met Sally", 1989),
+            Triple("Страх.и.ненависть.в.Лас-Вегасе.Fear.and.Loathing.in.Las.Vegas.1998.Arrow.Films.BDRip-HEVC.1080p", "Страх и ненависть в Лас-Вегасе", 1998),
+            Triple("Славные.парни.Goodfellas.1990.25th.Anniversary.BDRip-HEVC.1080p", "Славные парни Goodfellas", 1990),
+            Triple("Leon Director's cut - Леон 1994 4К.mkv", "Леон", 1994),
+            Triple("Апгрейд. 2018. 1080р. HEVC. 10bit. (1).mkv", "Апгрейд", 2018),
+            Triple("LOTR Return of the King Open Matte Hybrid 1080p.mkv", "LOTR Return of the King", null),
+            Triple("LOTR Two Towers Open Matte Hybrid 1080p.mkv", "LOTR Two Towers", null),
+            Triple("LOTR the Fellowship of the Ring (2001) custom Open Matte Hybrid 1080p.mkv", "LOTR the Fellowship of the Ring", 2001),
+            Triple("The Local Hero.1983.BD-Rip.mkv", "The Local Hero", 1983),
+            Triple("Open Matte.2024.1080p.mkv", "Open Matte", 2024),
+            Triple("Ayda!.S01.2026.WEB-DL.2160p.SDR", "Ayda!", 2026),
+            Triple("[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad", "Cyberpunk Edgerunners", 2022),
+            Triple("U.kraya.bezdny.S01.2024.WEB-DL.1080p", "U kraya bezdny", 2024),
+            Triple("Blade.Runner.2099.S01.1080p", "Blade Runner 2099", null),
+            Triple("Blade.Runner.2099.S01.2026.1080p", "Blade Runner 2099", 2026),
+            Triple("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD5 | IMAX Edition | Custom", "Миссия невыполнима: Последствия", 2018),
+            Triple("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD9+DVD5 | IMAX Edition | Custom", "Миссия невыполнима: Последствия", 2018),
+            Triple("Дюна: Часть вторая / Dune: Part Two (2024) WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio", "Дюна: Часть вторая", 2024),
+            Triple("Дюна: Часть вторая / Dune: Part Two (2024) | WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio", "Дюна: Часть вторая", 2024),
+            Triple("Дюна: Часть вторая / Dune: Part Two (2024) / WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio", "Дюна: Часть вторая", 2024)
+        )
+        for ((name, title, year) in cases) {
+            assertEquals(title, cleanTitle(name), name)
+            assertEquals(year, extractYear(name), name)
+        }
+    }
+
+    @Test
+    fun releasePostersUseCleanAliasesAndCollectionFileDates() {
+        assertReleaseQueries("Пример / Example / 2024 / MULTI VFF / NORDiC / HDCam",
+            listOf("Example", "Пример"))
+        assertReleaseQueries("Страх.и.ненависть.в.Лас-Вегасе.Fear.and.Loathing.in.Las.Vegas.1998.Arrow.Films.BDRip-HEVC.1080p",
+            listOf("Fear and Loathing in Las Vegas", "Страх и ненависть в Лас-Вегасе", "Страх и ненависть в Лас-Вегасе Fear and Loathing in Las Vegas"))
+        assertReleaseQueries("Славные.парни.Goodfellas.1990.25th.Anniversary.BDRip-HEVC.1080p",
+            listOf("Славные парни Goodfellas", "Goodfellas", "Славные парни"))
+        assertReleaseQueries("Leon Director's cut - Леон 1994 4К.mkv",
+            listOf("Leon", "Леон", "Leon - Леон"))
+        assertReleaseQueries("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD5 | IMAX Edition | Custom",
+            listOf("Mission: Impossible - Fallout", "Миссия невыполнима: Последствия"))
+        assertReleaseQueries("Миссия невыполнима: Последствия / Mission: Impossible - Fallout (2018) DVD9+DVD5 | IMAX Edition | Custom",
+            listOf("Mission: Impossible - Fallout", "Миссия невыполнима: Последствия"))
+        assertReleaseQueries("Дюна: Часть вторая / Dune: Part Two (2024) WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio",
+            listOf("Dune: Part Two", "Дюна: Часть вторая"))
+        assertReleaseQueries("Дюна: Часть вторая / Dune: Part Two (2024) | WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio",
+            listOf("Dune: Part Two", "Дюна: Часть вторая"))
+        assertReleaseQueries("Дюна: Часть вторая / Dune: Part Two (2024) / WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio",
+            listOf("Dune: Part Two", "Дюна: Часть вторая"))
+        val name = "[REC].2007.x264.BDRip.mkv"
+        val file = MFile(1, name, name, false, 4_000L, "http://link")
+        val collection = Magnet(1, "Horror Collection", "", 4, 4_000L, 4_000L, listOf(file), false)
+        assertEquals("REC", cleanCollectionFilmTitle(name))
+        assertEquals("REC (2007)", collectionFilePosterQueries(collection, file).first())
+    }
+
+    private fun assertReleaseQueries(name: String, expected: List<String>) {
+        val magnet = Magnet(1, name, "", 4, 0L, 0L, emptyList(), false)
+        assertEquals(expected.toSet(), prepareItems(listOf(magnet)).single().posterQueries.toSet(), name)
     }
 
     @Test

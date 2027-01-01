@@ -532,7 +532,8 @@ val TRACK_PREFIX = Regex(
 
 fun cleanCollectionFilmTitle(raw: String): String {
     val withoutExt = raw.replace(EXT, "")
-    val stripped = withoutExt.replace(TRACK_PREFIX, "").trim()
+    val stripped = stripLeadingGroups(withoutExt).replace(TRACK_PREFIX, "").trim()
+    if (withoutExt.startsWith('[') && stripLeadingGroups(withoutExt).startsWith('[')) return cleanTitle(withoutExt)
     val cleaned = cleanTitle(stripped.ifBlank { withoutExt })
     return cleaned.ifBlank { cleanTitle(raw) }
 }
@@ -572,8 +573,8 @@ fun collectionFilePosterQueries(m: Magnet, file: MFile, baseTitle: String = clea
     }
     val raw = file.name.ifBlank { file.path.substringAfterLast('/') }
     val withoutExt = raw.replace(EXT, "")
-    val year = YEAR_IN_NAME.find(withoutExt)?.value ?: YEAR_IN_NAME.find(file.path)?.value
-    val film = cleanTitle(withoutExt.replace(TRACK_PREFIX, "").trim().ifBlank { withoutExt }).split('/').map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+    val year = extractYear(withoutExt) ?: extractYear(file.path.substringBeforeLast('/', ""))
+    val film = cleanCollectionFilmTitle(withoutExt).split('/').map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
     val base = collectionBase(baseTitle)
     val withYear = { q: String -> if (year != null) "$q ($year)" else q }
     val out = LinkedHashSet<String>()
@@ -718,14 +719,231 @@ private val TAGS = Regex(
     """\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$""",
     RegexOption.IGNORE_CASE
 )
-/** Release name -> plain title for the poster search (same as the site's escapeTitle). */
-fun cleanTitle(value: String): String {
-    var s = value.ifBlank { "Untitled" }.replace(EXT, "").replace(DOTS, " ")
-    s = s.replace(TAGS, "")
-    releaseYearMatch(s)?.let { s = s.take(it.range.first) }
-    s = s.replace(BRACKETS, " ").replace(SPACES, " ").trim()
-    return s.ifBlank { value.replace(DOTS, " ").trim() }
+// Release grammar shared with website/src/services/title-parser.js.
+private val TITLE_TECH = Regex("""(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[piр]|[248][kк]|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:[ ._-]?(?:rip|[59]))?|hd(?:tv(?:rip)?|rip)|(?:dcp|cam)[ ._-]?rip|sdr|bd[ ._-]?(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])""", IC)
+private val RELEASE_LABEL_SEPARATOR = """[\s._,;+|()\[\]{}–—-]+"""
+private val RELEASE_DATE = """(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?:\s*[\])])?"""
+private val OPEN_MATTE_TAIL = Regex("""[\s._(\[–—-]+(?:custom[ ._-]+)?open[ ._-]+matte(?:[ ._-]+hybrid)?[\s._()\[\]–—-]*$""", IC)
+private val LEADING_BIT_TITLE = Regex("""^\d+[ ._-]?bit(?![\p{L}\p{N}])""", IC)
+private val SLASH_YEAR_SEG = Regex("""^[\[(]?\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*[\])]?$""", IC)
+private val TITLE_EPISODE_PAIR = Regex("""(?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}])""", IC)
+private val TITLE_SEASON_MARK = Regex("""(?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезоны?|season)(?!\p{L})""", IC)
+private val TITLE_EPISODE_MARK = Regex("""(?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизоды?)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}])""", IC)
+private val TITLE_RUTOR_EP_PACK = Regex("""[\[(]\s*(?:(\d{1,2})\s*[xх]\s*)?(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?(?:\s+сери[яий])?\s+из\s+(?:\d{1,3}|xx|\?+)\s*[\])]""", IC)
+private val TITLE_SPECIAL_MARK = Regex("""(?<![\p{L}\p{N}])(?:specials?|спецвыпуск(?:и)?|ova|oad|ona)(?!\p{L})[ ._-]*(\d{1,3})?(?=\s*(?:[\[\])]|$))""", IC)
+private val POST_YEAR_TAG = Regex("""^(.+?)([\[(](?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?[\])]|(?<=[\s._])(?:19|20)\d{2})([\s._]+|-)([a-zA-Z]+)([\s._\[(-]*)$""", IC)
+private val ROMAN_NUMERAL = Regex("""^(?=[IVXLCDM])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$""")
+private val RELEASE_LABELS = """ts(?:[ ._-]?rip)?|tc|hd[ ._-]?cam(?:[ ._-]?rip)?|hd[ ._-]?ts|telesync|telecine|multi(?:lang)?|nordic|truefrench|vff|vfq|vfi|vostfr|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita|v[1-9]\d*|ai[ ._-]+upscal(?:e|ed)|upscal(?:e|ed)[ ._-]+ai|lic|local|d|cc|jaskier|red[ ._-]+head[ ._-]+sound|\d{1,3}(?:st|nd|rd|th)[ ._-]+anniversary|criterion[ ._-]+collection|(?:uk[ ._-]+)?mubi|kino[ ._-]+lorber|arrow[ ._-]+films|shout[ ._-]+factory|(?:custom[ ._-]+)?open[ ._-]+matte|hybrid|imax(?:[ ._-]+edition)?"""
+private val TITLE_EDITION = Regex("""(?<![\p{L}\p{N}])(?:(?:the[ ._-]+)?(?:director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|assembly[ ._-]+cut|ultimate[ ._-]+cut)|redux|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия|(?:the[ ._-]+)?(?:extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition))|расширенная[ ._-]+версия|полная[ ._-]+версия|(?:the[ ._-]+)?theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия|unrated|uncut[ ._-]+(?:cut|edition|version)|(?<=[\p{L}\p{N}][\s._(\[-]+)uncut|без[ ._-]+цензуры|remaster(?:ed)?)(?![\p{L}\p{N}])""", IC)
+private val DATED_SCENE = Regex("""((?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()\[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:dcp|tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$""", IC)
+private val TITLE_YEAR = Regex("""[\[(]\s*((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?![\p{L}\p{N}])""", IC)
+private val LEADING_GROUPS = Regex("""^(?:\[[^\]]+\][ ._-]*)+""")
+private val GROUP_TOKEN = Regex("""\[([^\]]+)\]""")
+private val STARTING_YEAR = Regex("""^[\[(]?\s*(?:19|20)\d{2}(?![\p{L}\p{N}])""")
+private val TECH_PREFIX_END = Regex("""(?:\s*\|+\s*|(?<![\p{L}\p{N}])\d+\s*[xх]\s*)$""")
+private val WORD_CHAR = Regex("""[\p{L}\p{N}]""")
+private val RELEASE_SLASH = Regex("""\s+/\s+""")
+private val YEAR_END_PUNCT = Regex("""^[\s._,;:\[\](){}–—-]*$""")
+private val YEAR_COLON = Regex(""":\s*[\[(]?\s*$""")
+private val TITLE_METADATA = Regex("""\s*\[\s*((?:19|20)\d{2})(?=[,;–—-])[^\]]*\]""")
+private val TITLE_CREDITS = Regex("""\s*\((?:[^()]|\([^()]*\))*\)\s*$""")
+private val DASH_TITLES = Regex("""^([^\d]+?)\s+[–—-]\s+([^\d]+?)$""")
+private val CYRILLIC = Regex("""\p{IsCyrillic}""")
+private val LATIN = Regex("""\p{IsLatin}""")
+private val MIXED_TITLES = Regex("""^([^\p{IsLatin}:]*\p{IsCyrillic}(?:\s+\d+)?)\s+([A-Za-z][^\p{IsCyrillic}]*)$""")
+private val DOT_BILINGUAL = Regex("""\p{IsCyrillic}\.(?:\d+\.)?[A-Za-z]""")
+private val RELEASE_GROUP_CODE = Regex("""^[A-Z]{2,5}$""")
+private val RELEASE_GROUP_LONG_CODE = Regex("""^[A-Z]{2,12}$""")
+private val RELEASE_GROUP_CAMEL = Regex("""^(?=.{4,20}$)[A-Z][a-z]+(?:[A-Z][a-z]+)+$""")
+private val RELEASE_GROUP_TITLE_WORD = Regex("""^(?:part|vol|volume|book|chapter|episode|season|final|live)$""", IC)
+private val YEAR_DASH_BEFORE = Regex("""\s+[–—-]\s*$""")
+private val YEAR_DASH_AFTER = Regex("""^\s*[–—-]\s+""")
+private val RELEASE_CREDIT = Regex("""^\s*[\[(]\s*(?:от\s|by\s|перевод|озвуч|закадр|дубляж|лицензи|многоголос|одноголос|авторск|профессиональн|любительск|субтитр|itunes|kinozal|rutor|nnmclub)[^\])]*[\])]\s*$""", IC)
+
+
+private val TECH_ONLY = Regex("""^(?:${TITLE_TECH.pattern}(?:$RELEASE_LABEL_SEPARATOR)?)+$""", IC)
+private val POST_TECH_DATE = Regex("""^(?:${TITLE_TECH.pattern}$RELEASE_LABEL_SEPARATOR)+($RELEASE_DATE)(?=$RELEASE_LABEL_SEPARATOR|$)""", IC)
+private val RELEASE_YEAR_AT_END = Regex("""$RELEASE_DATE[\s._()\[\]{}–—-]*$""", IC)
+private val DATED_PAREN_TITLE = Regex("""^([^()\[\]]+)\(\s*((?:19|20)\d{2})\.\s*([^()\[\]]+)\)""")
+private val PAREN_TITLE = Regex("""^([^()]+?)\s*\(\s*([^()]+?)\s*\)\s*$""")
+private val EMPTY_GROUP_TAIL = Regex("""(?:\s*(?:\[\s*\]|\(\s*\)|\[|\())+\s*$""")
+private val DASH_EPISODE = Regex("""\s(?:~\s*\d{1,3}|[-–]\s*(?:0\d|\d{2,3}|\d(?=v\d|\s*[-–~]\s*\d{1,3})))(?:v\d)?(?=[\s\[\]()_-]|$)""", IC)
+private val DATED_RELEASE_LABEL_TAIL = Regex(
+    """($RELEASE_DATE)(?:$RELEASE_LABEL_SEPARATOR(?:$RELEASE_LABELS))+(?:$RELEASE_LABEL_SEPARATOR)?$""", IC
+)
+
+private data class ReleaseName(val title: String, val year: Int?, val aliases: List<String> = emptyList())
+
+private fun validReleaseYear(start: String, end: String = ""): Int? =
+    start.toIntOrNull()?.takeIf { it <= (end.toIntOrNull() ?: it) && (end.toIntOrNull() ?: it) <= LATEST_YEAR }
+
+private fun stripLeadingGroups(name: String): String {
+    val groups = LEADING_GROUPS.find(name) ?: return name
+    val rest = name.substring(groups.range.last + 1)
+    if (rest.isNotEmpty() && !STARTING_YEAR.containsMatchIn(rest) && !TECH_ONLY.matches(rest)) return rest
+    val title = GROUP_TOKEN.findAll(groups.value).lastOrNull {
+        !SLASH_YEAR_SEG.matches(it.value) && TITLE_TECH.find(it.groupValues[1])?.range?.first != 0
+    }
+    return title?.let { name.substring(it.range.first) } ?: name
 }
+
+private fun stripReleaseLabels(segment: String, afterSlash: Boolean): String {
+    val suffix = DATED_RELEASE_LABEL_TAIL.find(segment) ?: return segment
+    val (_, date, start, end) = suffix.groupValues
+    val prefix = segment.substring(0, suffix.range.first)
+    if (validReleaseYear(start, end) == null || YEAR_COLON.containsMatchIn(prefix)
+        || (!afterSlash && !WORD_CHAR.containsMatchIn(prefix))) return segment
+    return prefix + date
+}
+
+private fun stripUnknownReleaseGroup(segment: String, hasTech: Boolean): String {
+    val match = POST_YEAR_TAG.matchEntire(segment) ?: return segment
+    val (prefix, date, separator, label, tail) = match.destructured
+    val bracketed = date.startsWith('(') || date.startsWith('[')
+    val year = SLASH_YEAR_SEG.matchEntire(date) ?: return segment
+    if (validReleaseYear(year.groupValues[1], year.groupValues[2]) == null || !WORD_CHAR.containsMatchIn(prefix)
+        || (!bracketed && (YEAR_COLON.containsMatchIn(prefix) || YEAR_BRACKETED.containsMatchIn(prefix)))
+        || (separator == "-" && !bracketed && !prefix.endsWith('.') && !prefix.endsWith('_'))
+        || (!hasTech && (bracketed || tail.any { !it.isWhitespace() && it != '.' && it != '_' }))
+        || ROMAN_NUMERAL.matches(label) || TITLE_SPECIAL_MARK.matches(label)
+        || COLLECTION_WORDS.matches(label) || RELEASE_GROUP_TITLE_WORD.matches(label)) return segment
+    return if (RELEASE_GROUP_CODE.matches(label) || (hasTech && RELEASE_GROUP_LONG_CODE.matches(label))
+        || RELEASE_GROUP_CAMEL.matches(label)) prefix + date else segment
+}
+
+private fun releaseAliases(title: String, sceneName: String, datedSceneLabels: Boolean): Pair<String, List<String>> {
+    val slash = title.split('/').map(String::trim)
+    val ru = slash.firstOrNull { CYRILLIC.containsMatchIn(it) }
+    val en = slash.firstOrNull { LATIN.containsMatchIn(it) && !CYRILLIC.containsMatchIn(it) }
+    if (slash.size > 1 && ru != null && en != null) return ru to listOf(en, ru)
+    DASH_TITLES.matchEntire(title)?.let { match ->
+        val sides = match.groupValues.drop(1).map(String::trim)
+        val cyr = sides.firstOrNull { CYRILLIC.containsMatchIn(it) && !LATIN.containsMatchIn(it) }
+        val lat = sides.firstOrNull { LATIN.containsMatchIn(it) && !CYRILLIC.containsMatchIn(it) }
+        if (cyr != null && lat != null && sides.all { !SPACES.containsMatchIn(it) } && lat.length >= 2
+            && !ROMAN_NUMERAL.matches(lat)) return cyr to listOf(lat, cyr, title)
+    }
+    MIXED_TITLES.matchEntire(title)?.let { match ->
+        val (localized, original) = match.destructured
+        if (original.contains(' ')) return localized to listOf(original, localized, title)
+        if (datedSceneLabels && localized.contains(' ') && original.length >= 5 && original.first().isLetter()
+            && DOT_BILINGUAL.containsMatchIn(sceneName) && !ROMAN_NUMERAL.matches(original)) {
+            return title to listOf(title, original, localized)
+        }
+    }
+    return title to emptyList()
+}
+
+private fun alternateScripts(left: String, right: String): Boolean {
+    val leftCyr = CYRILLIC.containsMatchIn(left)
+    val rightCyr = CYRILLIC.containsMatchIn(right)
+    return (leftCyr && !rightCyr && LATIN.containsMatchIn(right))
+        || (rightCyr && !leftCyr && LATIN.containsMatchIn(left))
+}
+
+private fun parseReleaseName(value: String): ReleaseName {
+    val sceneName = java.text.Normalizer.normalize(value.ifBlank { "Untitled" }, java.text.Normalizer.Form.NFKC)
+        .replace(VIDEO_EXT, "").trim()
+    var name = stripLeadingGroups(sceneName)
+    val metadata = TITLE_METADATA.find(name)
+    val metadataYear = metadata?.let { validReleaseYear(it.groupValues[1]) }
+    if (metadata != null) {
+        name = name.substring(0, metadata.range.first).trimEnd()
+        val credits = TITLE_CREDITS.find(name)
+        if (credits != null && !SLASH_YEAR_SEG.matches(credits.value.trim()) && !TITLE_SEASON_MARK.containsMatchIn(credits.value)
+            && !TITLE_EPISODE_PAIR.containsMatchIn(credits.value) && !TITLE_EPISODE_MARK.containsMatchIn(credits.value)
+            && !TITLE_SPECIAL_MARK.containsMatchIn(credits.value)) name = name.substring(0, credits.range.first)
+    }
+
+    val segments = mutableListOf<String>()
+    var datedSceneLabels = false
+    for ((index, segment) in name.split(RELEASE_SLASH).withIndex()) {
+        val techStart = LEADING_BIT_TITLE.find(segment)?.value?.length ?: 0
+        val tech = TITLE_TECH.find(segment, techStart)?.range?.first ?: -1
+        if (index > 0 && tech == 0 && '|' in segment) break
+        val hasTech = tech > 0 && WORD_CHAR.containsMatchIn(segment.substring(0, tech))
+        val tail = if (hasTech) segment.substring(tech) else ""
+        var title = if (hasTech) segment.substring(0, tech).replace(TECH_PREFIX_END, "") else segment
+        if (hasTech) {
+            val date = POST_TECH_DATE.find(tail)?.groupValues?.get(1)
+            if (date != null && (TITLE_SEASON_MARK.containsMatchIn(title) || TITLE_EPISODE_PAIR.containsMatchIn(title))
+                && !RELEASE_YEAR_AT_END.containsMatchIn(title)) title += " $date"
+            title = title.replace(OPEN_MATTE_TAIL, "").ifEmpty { title }
+        }
+        val trimmed = title.trimEnd()
+        val withoutLabels = stripReleaseLabels(trimmed, index > 0)
+        datedSceneLabels = datedSceneLabels || (hasTech && withoutLabels != trimmed)
+        title = stripUnknownReleaseGroup(withoutLabels, hasTech)
+        title = stripReleaseLabels(title.replace(TITLE_EDITION, " ").replace(DATED_SCENE, "$1").trim(), index > 0)
+        if (title.isNotEmpty()) segments += title
+        if ('|' in tail) break
+    }
+
+    val slashIndex = segments.indexOfFirst { SLASH_YEAR_SEG.matches(it) }.takeIf { it > 0 }
+    val slashYear = slashIndex?.let { SLASH_YEAR_SEG.matchEntire(segments[it]) }?.let {
+        validReleaseYear(it.groupValues[1], it.groupValues[2])
+    }
+    var releaseYear: Int? = null
+    var seasonYear: Int? = null
+    val titles = mutableListOf<String>()
+    for (segment in segments.take(slashIndex ?: segments.size)) {
+        var title = segment.replace(TITLE_RUTOR_EP_PACK, " ")
+        val dashEpisode = DASH_EPISODE.find(title)?.takeUnless {
+            STARTING_YEAR.containsMatchIn(title.substring(it.range.last + 1)) || metadataYear != null
+        }
+        val marker = listOfNotNull(TITLE_EPISODE_PAIR.find(title), TITLE_SEASON_MARK.find(title),
+            TITLE_EPISODE_MARK.find(title) ?: dashEpisode, TITLE_SPECIAL_MARK.find(title)).minByOrNull { it.range.first }
+        if (marker != null) {
+            val tail = title.substring(marker.range.last + 1)
+            val date = TITLE_YEAR.findAll(tail).firstOrNull {
+                it.groupValues[1].isNotEmpty() || YEAR_END_PUNCT.matches(tail.substring(it.range.last + 1))
+            }
+            seasonYear = date?.let {
+                validReleaseYear(it.groupValues[1].ifEmpty { it.groupValues[3] }, it.groupValues[2].ifEmpty { it.groupValues[4] })
+            } ?: seasonYear
+            title = title.substring(0, marker.range.first)
+        }
+        DATED_PAREN_TITLE.find(title)?.let { date ->
+            val (outer, year, inner) = date.destructured
+            if (alternateScripts(outer, inner) && validReleaseYear(year) != null) {
+                releaseYear = year.toInt()
+                title = "$outer($inner)" + title.substring(date.range.last + 1)
+            }
+        }
+        // Confirm the date by its position, so a four-digit title number can stay before it.
+        val years = TITLE_YEAR.findAll(title).filter {
+            val before = title.substring(0, it.range.first)
+            val after = title.substring(it.range.last + 1)
+            WORD_CHAR.containsMatchIn(before) && (it.groupValues[1].isNotEmpty() || it.groupValues[4].isNotEmpty()
+                || YEAR_END_PUNCT.matches(after) || (YEAR_DASH_BEFORE.containsMatchIn(before) && YEAR_DASH_AFTER.containsMatchIn(after)))
+                && validReleaseYear(it.groupValues[1].ifEmpty { it.groupValues[3] }, it.groupValues[2].ifEmpty { it.groupValues[4] }) != null
+        }.toList()
+        val date = years.lastOrNull { it.groupValues[1].isNotEmpty() } ?: years.lastOrNull()
+        if (date != null) {
+            releaseYear = validReleaseYear(date.groupValues[1].ifEmpty { date.groupValues[3] }, date.groupValues[2].ifEmpty { date.groupValues[4] })
+            val before = title.substring(0, date.range.first)
+            val after = title.substring(date.range.last + 1)
+            title = if (YEAR_DASH_BEFORE.containsMatchIn(before) && YEAR_DASH_AFTER.containsMatchIn(after))
+                before.replace(YEAR_DASH_BEFORE, " - ") + after.replace(YEAR_DASH_AFTER, "") else "$before $after"
+        }
+        title = title.replace(TITLE_CREDITS) { if (RELEASE_CREDIT.matches(it.value)) "" else it.value }
+            .replace(EMPTY_GROUP_TAIL, "")
+        PAREN_TITLE.matchEntire(title.trim())?.let { match ->
+            val (outer, inner) = match.destructured
+            if (alternateScripts(outer, inner) && !(LATIN.containsMatchIn(outer) && LATIN.containsMatchIn(inner))) {
+                title = "$outer / $inner"
+            }
+        }
+        title = title.replace(DOTS, " ").replace(BRACKETS, " ").replace(BARE_EDGE_PUNCT, "").replace(SPACES, " ").trim()
+        if (title.isNotEmpty()) titles += title
+    }
+    val clean = titles.joinToString(" / ").ifBlank { sceneName.replace(DOTS, " ").replace(BRACKETS, " ").trim().ifBlank { "Untitled" } }
+    val (title, aliases) = releaseAliases(clean, sceneName, datedSceneLabels)
+    return ReleaseName(title, metadataYear ?: slashYear ?: releaseYear ?: seasonYear, aliases)
+}
+
+/** Release name -> plain title for the poster search. */
+fun cleanTitle(value: String): String = parseReleaseName(value).title
 
 private val SEASON_NOISE = Regex(
     """(?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}])""",
@@ -857,7 +1075,8 @@ private fun posterQueriesOf(m: Magnet, base: String, playable: Playable): List<S
     } else null
     val aiQuery = ai?.posterQuery
     val first = year?.let { "${aiQuery ?: base} ($it)" } ?: aiQuery
-    return listOfNotNull(first, base, aiQuery, mainName?.let(::cleanTitle)).distinct()
+    val aliases = if (m.meta?.title == null && ai == null) parseReleaseName(m.name).aliases else emptyList()
+    return (listOfNotNull(first, base, aiQuery, mainName?.let(::cleanTitle)) + aliases).distinct()
 }
 
 fun prepareItems(list: List<Magnet>): List<LibraryItem> = list.map { m ->
@@ -943,7 +1162,6 @@ fun seriesLine(p: Playable.Series): String {
 
 private val YEAR_IN_NAME = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
 private val YEAR_BRACKETED = Regex("""[(\[{](19\d{2}|20\d{2})[)\]}]""")
-private val YEAR_TOKEN = Regex("""(?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?:\s*г\.?)?(?![\p{L}\p{N}])""", IC)
 private val SEASON_RANGE_REGEX = Regex(
     """(?:season|сезон)[s\p{L}]*[\s._-]*(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})|(\d{1,2})[\s._-]*[-–][\s._-]*(\d{1,2})[\s._-]*(?:season|сезон)[s\p{L}]*""",
     IC
@@ -959,14 +1177,8 @@ data class VersionSection(
     val items: List<LibraryItem>
 )
 
-private fun releaseYearMatch(name: String): MatchResult? =
-    YEAR_BRACKETED.findAll(name).firstOrNull { it.groupValues[1].toInt() <= LATEST_YEAR }
-        ?: YEAR_TOKEN.findAll(name).firstOrNull {
-            it.groupValues[1].toInt() <= LATEST_YEAR && name.take(it.range.first).isNotBlank()
-        }
-
-/** A bracketed year takes priority. A year at the start can be the film's title. */
-fun extractYear(name: String): Int? = releaseYearMatch(name)?.groupValues?.get(1)?.toInt()
+/** Reads the date from the same release layout used for the title. */
+fun extractYear(name: String): Int? = parseReleaseName(name).year
 
 fun releaseYear(item: LibraryItem): Int? {
     item.m.meta?.year?.let { return it }

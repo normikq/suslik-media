@@ -127,7 +127,6 @@ const RE BLURAY_DIR = rx(QStringLiteral(R"((?:^|/)(?:BDMV|STREAM|VIDEO_TS)(?:/|$
 const RE EXT = rx(QStringLiteral(R"(\.(?!\d{4}$)[a-z0-9]{2,5}$)"), true);
 const RE TAGS = rx(QStringLiteral(
     R"(\b(2160p|1080p|720p|480p|4k|8k|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|bdrip|bdremux|remux|hdr10?\+?|dv|dovi|hevc|h\.?265|x265|h\.?264|x264|aac|dts|ddp?5?\.?1|proper|repack|extended|limited|internal|amzn|nf|dsnp|hmax|yts|rarbg)\b.*$)"), true);
-const RE YEAR_TOKEN = rx(QStringLiteral(R"((?<![\p{L}\p{N}])(19\d{2}|20\d{2})(?:\s*г\.?)?(?![\p{L}\p{N}]))"), true);
 
 const RE SEASON_NOISE = rx(QStringLiteral(
     R"((?<![\p{L}\p{N}])(?:\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*(?:сезон\p{L}*|season\p{L}*)|(?:сезон\p{L}*|season\p{L}*|серии|серия|series|episodes?)\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?|s\d{1,2}(?:\s*[-–]?\s*[se]\d{1,3})?|complete|полный|полностью|(?:сезон\p{L}*|season\p{L}*|серии|episodes))(?![\p{L}\p{N}]))"), true);
@@ -147,19 +146,276 @@ constexpr int MAX_FILM_QUERIES = 6;
 
 int latestYear() { return QDate::currentDate().year() + 2; }
 
-QRegularExpressionMatch releaseYearMatch(const QString &name) {
-    auto bracketed = YEAR_BRACKETED.globalMatch(name);
-    while (bracketed.hasNext()) {
-        const auto match = bracketed.next();
-        if (match.captured(1).toInt() <= latestYear()) return match;
-    }
-    auto tokens = YEAR_TOKEN.globalMatch(name);
+// Release grammar shared with website/src/services/title-parser.js.
+const RE TITLE_TECH = rx(QStringLiteral(R"re((?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[piр]|[248][kк]|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:[ ._-]?(?:rip|[59]))?|hd(?:tv(?:rip)?|rip)|(?:dcp|cam)[ ._-]?rip|sdr|bd[ ._-]?(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}]))re"), true);
+const QString RELEASE_LABEL_SEPARATOR = QStringLiteral(R"re([\s._,;+|()[\]{}–—-]+)re");
+const QString RELEASE_DATE = QStringLiteral(R"re((?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?:\s*[\])])?)re");
+const RE OPEN_MATTE_TAIL = rx(QStringLiteral(R"re([\s._([–—-]+(?:custom[ ._-]+)?open[ ._-]+matte(?:[ ._-]+hybrid)?[\s._()[\]–—-]*$)re"), true);
+const RE LEADING_BIT_TITLE = rx(QStringLiteral(R"re(^\d+[ ._-]?bit(?![\p{L}\p{N}]))re"), true);
+const RE SLASH_YEAR_SEG = rx(QStringLiteral(R"re(^[\[(]?\s*((?:19|20)\d{2})(?:\s*[–—-]\s*((?:19|20)\d{2}))?\s*[\])]?$)re"), true);
+const RE TITLE_EPISODE_PAIR = rx(QStringLiteral(R"re((?<![\p{L}\p{N}])[sс](\d{1,2})[ ._-]*e(\d{1,3})(?!\d)|(?<![\p{L}\p{N}])(\d{1,2})x(\d{2,3})(?![\p{L}\p{N}]))re"), true);
+const RE TITLE_SEASON_MARK = rx(QStringLiteral(R"re((?<![\p{L}\p{N}])(?:[sс]|seasons?|сезоны?)[ ._:-]*(\d{1,2})(?![\p{L}\p{N}])(?:[ .]*[-–][ .]*[sс]?\d{1,2})?|(?<!\d)(\d{1,2})(?:\s*[-–]\s*\d{1,2})?[ ._-]*(?:й[ ._-]*)?(?:сезоны?|season)(?!\p{L}))re"), true);
+const RE TITLE_EPISODE_MARK = rx(QStringLiteral(R"re((?<![\p{L}\p{N}])(?:e|episodes?|серия|серии|эпизоды?)[ ._:-]*(\d{1,3})(?![\p{L}\p{N}]))re"), true);
+const RE TITLE_RUTOR_EP_PACK = rx(QStringLiteral(R"re([\[(]\s*(?:(\d{1,2})\s*[xх]\s*)?(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?(?:\s+сери[яий])?\s+из\s+(?:\d{1,3}|xx|\?+)\s*[\])])re"), true);
+const RE TITLE_SPECIAL_MARK = rx(QStringLiteral(R"re((?<![\p{L}\p{N}])(?:specials?|спецвыпуск(?:и)?|ova|oad|ona)(?!\p{L})[ ._-]*(\d{1,3})?(?=\s*(?:[\[\])]|$)))re"), true);
+const RE POST_YEAR_TAG = rx(QStringLiteral(R"re(^(.+?)([\[(](?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?[\])]|(?<=[\s._])(?:19|20)\d{2})([\s._]+|-)([a-zA-Z]+)([\s._\[(-]*)$)re"), true);
+const RE ROMAN_NUMERAL = rx(QStringLiteral(R"re(^(?=[IVXLCDM])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$)re"));
+const QString RELEASE_LABELS = QStringLiteral(R"re(ts(?:[ ._-]?rip)?|tc|hd[ ._-]?cam(?:[ ._-]?rip)?|hd[ ._-]?ts|telesync|telecine|multi(?:lang)?|nordic|truefrench|vff|vfq|vfi|vostfr|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita|v[1-9]\d*|ai[ ._-]+upscal(?:e|ed)|upscal(?:e|ed)[ ._-]+ai|lic|local|d|cc|jaskier|red[ ._-]+head[ ._-]+sound|\d{1,3}(?:st|nd|rd|th)[ ._-]+anniversary|criterion[ ._-]+collection|(?:uk[ ._-]+)?mubi|kino[ ._-]+lorber|arrow[ ._-]+films|shout[ ._-]+factory|(?:custom[ ._-]+)?open[ ._-]+matte|hybrid|imax(?:[ ._-]+edition)?)re");
+const RE TITLE_EDITION = rx(QStringLiteral(R"re((?<![\p{L}\p{N}])(?:(?:the[ ._-]+)?(?:director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|assembly[ ._-]+cut|ultimate[ ._-]+cut)|redux|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия|(?:the[ ._-]+)?(?:extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition))|расширенная[ ._-]+версия|полная[ ._-]+версия|(?:the[ ._-]+)?theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия|unrated|uncut[ ._-]+(?:cut|edition|version)|(?<=[\s._(\[-])uncut|без[ ._-]+цензуры|remaster(?:ed)?)(?![\p{L}\p{N}]))re"), true);
+const RE DATED_SCENE = rx(QStringLiteral(R"re(((?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:dcp|tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$)re"), true);
+const RE TITLE_YEAR = rx(QStringLiteral(R"re([\[(]\s*((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?![\p{L}\p{N}]))re"), true);
+const RE LEADING_GROUPS = rx(QStringLiteral(R"re(^(?:\[[^\]]+\][ ._-]*)+)re"));
+const RE GROUP_TOKEN = rx(QStringLiteral(R"re(\[([^\]]+)\])re"));
+const RE STARTING_YEAR = rx(QStringLiteral(R"re(^[\[(]?\s*(?:19|20)\d{2}(?![\p{L}\p{N}]))re"));
+const RE TECH_PREFIX_END = rx(QStringLiteral(R"re((?:\s*\|+\s*|(?<![\p{L}\p{N}])\d+\s*[xх]\s*)$)re"));
+const RE WORD_CHAR = rx(QStringLiteral(R"re([\p{L}\p{N}])re"));
+const RE RELEASE_SLASH = rx(QStringLiteral(R"re(\s+/\s+)re"));
+const RE YEAR_END_PUNCT = rx(QStringLiteral(R"re(^[\s._,;:\[\](){}–—-]*$)re"));
+const RE YEAR_COLON = rx(QStringLiteral(R"re(:\s*[\[(]?\s*$)re"));
+const RE TITLE_METADATA = rx(QStringLiteral(R"re(\s*\[\s*((?:19|20)\d{2})(?=[,;–—-])[^\]]*\])re"));
+const RE TITLE_CREDITS = rx(QStringLiteral(R"re(\s*\((?:[^()]|\([^()]*\))*\)\s*$)re"));
+const RE DASH_TITLES = rx(QStringLiteral(R"re(^([^\d]+?)\s+[–—-]\s+([^\d]+?)$)re"));
+const RE CYRILLIC = rx(QStringLiteral(R"re(\p{Cyrillic})re"));
+const RE LATIN = rx(QStringLiteral(R"re(\p{Latin})re"));
+const RE MIXED_TITLES = rx(QStringLiteral(R"re(^([^\p{Latin}:]*\p{Cyrillic}(?:\s+\d+)?)\s+([A-Za-z][^\p{Cyrillic}]*)$)re"));
+const RE DOT_BILINGUAL = rx(QStringLiteral(R"re(\p{Cyrillic}\.(?:\d+\.)?[A-Za-z])re"));
+const RE RELEASE_GROUP_CODE = rx(QStringLiteral(R"re(^[A-Z]{2,5}$)re"));
+const RE RELEASE_GROUP_LONG_CODE = rx(QStringLiteral(R"re(^[A-Z]{2,12}$)re"));
+const RE RELEASE_GROUP_CAMEL = rx(QStringLiteral(R"re(^(?=.{4,20}$)[A-Z][a-z]+(?:[A-Z][a-z]+)+$)re"));
+const RE RELEASE_GROUP_TITLE_WORD = rx(QStringLiteral(R"re(^(?:part|vol|volume|book|chapter|episode|season|final|live)$)re"), true);
+const RE YEAR_DASH_BEFORE = rx(QStringLiteral(R"re(\s+[–—-]\s*$)re"));
+const RE YEAR_DASH_AFTER = rx(QStringLiteral(R"re(^\s*[–—-]\s+)re"));
+const RE RELEASE_CREDIT = rx(QStringLiteral(R"re(^\s*[\[(]\s*(?:от\s|by\s|перевод|озвуч|закадр|дубляж|лицензи|многоголос|одноголос|авторск|профессиональн|любительск|субтитр|itunes|kinozal|rutor|nnmclub)[^\])]*[\])]\s*$)re"), true);
+
+
+const RE TECH_ONLY = rx(QStringLiteral("^(?:") + TITLE_TECH.pattern() + QStringLiteral("(?:")
+    + RELEASE_LABEL_SEPARATOR + QStringLiteral(")?)+$"), true);
+const RE POST_TECH_DATE = rx(QStringLiteral("^(?:") + TITLE_TECH.pattern() + RELEASE_LABEL_SEPARATOR
+    + QStringLiteral(")+(") + RELEASE_DATE + QStringLiteral(")(?=") + RELEASE_LABEL_SEPARATOR + QStringLiteral("|$)"), true);
+const RE RELEASE_YEAR_AT_END = rx(RELEASE_DATE + QStringLiteral(R"re([\s._()\[\]{}–—-]*$)re"), true);
+const RE DATED_PAREN_TITLE = rx(QStringLiteral(R"re(^([^()\[\]]+)\(\s*((?:19|20)\d{2})\.\s*([^()\[\]]+)\))re"));
+const RE PAREN_TITLE = rx(QStringLiteral(R"re(^([^()]+?)\s*\(\s*([^()]+?)\s*\)\s*$)re"));
+const RE EMPTY_GROUP_TAIL = rx(QStringLiteral(R"re((?:\s*(?:\[\s*\]|\(\s*\)|\[|\())+\s*$)re"));
+const RE DASH_EPISODE = rx(QStringLiteral(R"re(\s(?:~\s*\d{1,3}|[-–]\s*(?:0\d|\d{2,3}|\d(?=v\d|\s*[-–~]\s*\d{1,3})))(?:v\d)?(?=[\s\[\]()_-]|$))re"), true);
+const RE DATED_RELEASE_LABEL_TAIL = rx(QLatin1Char('(') + RELEASE_DATE + QStringLiteral(")(?:")
+    + RELEASE_LABEL_SEPARATOR + QStringLiteral("(?:") + RELEASE_LABELS + QStringLiteral("))+(?:")
+    + RELEASE_LABEL_SEPARATOR + QStringLiteral(")?$"), true);
+
+struct ReleaseName {
+    QString title;
+    std::optional<int> year;
+    QStringList aliases;
+};
+
+std::optional<int> validReleaseYear(const QString &start, const QString &end = {}) {
+    const int first = start.toInt();
+    const int last = end.isEmpty() ? first : end.toInt();
+    if (first < 1900 || first > last || last > latestYear()) return std::nullopt;
+    return first;
+}
+
+QString stripLeadingGroups(const QString &name) {
+    const auto groups = LEADING_GROUPS.match(name);
+    if (!groups.hasMatch()) return name;
+    const QString rest = name.mid(groups.capturedEnd());
+    if (!rest.isEmpty() && !contains(STARTING_YEAR, rest) && !contains(TECH_ONLY, rest)) return rest;
+    qsizetype start = 0;
+    auto tokens = GROUP_TOKEN.globalMatch(groups.captured());
     while (tokens.hasNext()) {
-        const auto match = tokens.next();
-        if (match.captured(1).toInt() <= latestYear() && !name.left(match.capturedStart()).trimmed().isEmpty())
-            return match;
+        const auto token = tokens.next();
+        if (!contains(SLASH_YEAR_SEG, token.captured()) && TITLE_TECH.match(token.captured(1)).capturedStart() != 0)
+            start = token.capturedStart();
     }
-    return {};
+    return name.mid(start);
+}
+
+QString stripReleaseLabels(const QString &segment, bool afterSlash) {
+    const auto suffix = DATED_RELEASE_LABEL_TAIL.match(segment);
+    if (!suffix.hasMatch()) return segment;
+    const QString prefix = segment.left(suffix.capturedStart());
+    if (!validReleaseYear(suffix.captured(2), suffix.captured(3)) || contains(YEAR_COLON, prefix)
+        || (!afterSlash && !contains(WORD_CHAR, prefix))) return segment;
+    return prefix + suffix.captured(1);
+}
+
+QString stripUnknownReleaseGroup(const QString &segment, bool hasTech) {
+    const auto match = POST_YEAR_TAG.match(segment);
+    if (!match.hasMatch()) return segment;
+    const QString prefix = match.captured(1), date = match.captured(2), separator = match.captured(3);
+    const QString label = match.captured(4), tail = match.captured(5);
+    const bool bracketed = date.startsWith(QLatin1Char('(')) || date.startsWith(QLatin1Char('['));
+    const auto year = SLASH_YEAR_SEG.match(date);
+    if (!validReleaseYear(year.captured(1), year.captured(2)) || !contains(WORD_CHAR, prefix)
+        || (!bracketed && (contains(YEAR_COLON, prefix) || contains(YEAR_BRACKETED, prefix)))
+        || (separator == QLatin1Char('-') && !bracketed && !prefix.endsWith(QLatin1Char('.')) && !prefix.endsWith(QLatin1Char('_')))
+        || (!hasTech && (bracketed || std::any_of(tail.cbegin(), tail.cend(), [](QChar c) {
+            return !c.isSpace() && c != QLatin1Char('.') && c != QLatin1Char('_');
+        })))
+        || contains(ROMAN_NUMERAL, label) || contains(TITLE_SPECIAL_MARK, label)
+        || contains(COLLECTION_WORDS, label) || contains(RELEASE_GROUP_TITLE_WORD, label)) return segment;
+    return (contains(RELEASE_GROUP_CODE, label) || (hasTech && contains(RELEASE_GROUP_LONG_CODE, label))
+        || contains(RELEASE_GROUP_CAMEL, label)) ? prefix + date : segment;
+}
+
+ReleaseName releaseAliases(const QString &title, std::optional<int> year, const QString &sceneName, bool datedSceneLabels) {
+    const QStringList slash = title.split(QLatin1Char('/'));
+    QString ru, en;
+    for (const QString &part : slash) {
+        if (ru.isEmpty() && contains(CYRILLIC, part)) ru = part.trimmed();
+        if (en.isEmpty() && contains(LATIN, part) && !contains(CYRILLIC, part)) en = part.trimmed();
+    }
+    if (slash.size() > 1 && !ru.isEmpty() && !en.isEmpty()) return {ru, year, {en, ru}};
+    if (const auto dash = DASH_TITLES.match(title); dash.hasMatch()) {
+        QString cyr, lat;
+        for (const QString &part : {dash.captured(1).trimmed(), dash.captured(2).trimmed()}) {
+            if (contains(SPACES, part)) continue;
+            if (contains(CYRILLIC, part) && !contains(LATIN, part)) cyr = part;
+            if (contains(LATIN, part) && !contains(CYRILLIC, part)) lat = part;
+        }
+        if (!cyr.isEmpty() && lat.size() >= 2 && !contains(ROMAN_NUMERAL, lat)) return {cyr, year, {lat, cyr, title}};
+    }
+    if (const auto mixed = MIXED_TITLES.match(title); mixed.hasMatch()) {
+        const QString localized = mixed.captured(1), original = mixed.captured(2);
+        if (original.contains(QLatin1Char(' '))) return {localized, year, {original, localized, title}};
+        if (datedSceneLabels && localized.contains(QLatin1Char(' ')) && original.size() >= 5
+            && contains(DOT_BILINGUAL, sceneName) && !contains(ROMAN_NUMERAL, original))
+            return {title, year, {title, original, localized}};
+    }
+    return {title, year, {}};
+}
+
+std::optional<int> matchedTitleYear(const QRegularExpressionMatch &date) {
+    return validReleaseYear(ifBlank(date.captured(1), date.captured(3)), ifBlank(date.captured(2), date.captured(4)));
+}
+
+bool alternateScripts(const QString &left, const QString &right) {
+    const bool leftCyr = contains(CYRILLIC, left), rightCyr = contains(CYRILLIC, right);
+    return (leftCyr && !rightCyr && contains(LATIN, right)) || (rightCyr && !leftCyr && contains(LATIN, left));
+}
+
+ReleaseName parseReleaseName(const QString &value) {
+    const QString sceneName = replaced(ifBlank(value, QStringLiteral("Untitled")).normalized(QString::NormalizationForm_KC),
+                                      VIDEO_EXT, QString()).trimmed();
+    QString name = stripLeadingGroups(sceneName);
+    const auto metadata = TITLE_METADATA.match(name);
+    const auto metadataYear = validReleaseYear(metadata.captured(1));
+    if (metadata.hasMatch()) {
+        name.truncate(metadata.capturedStart());
+        name = name.trimmed();
+        const auto credits = TITLE_CREDITS.match(name);
+        const QString group = credits.captured().trimmed();
+        if (credits.hasMatch() && !contains(SLASH_YEAR_SEG, group) && !contains(TITLE_SEASON_MARK, group)
+            && !contains(TITLE_EPISODE_PAIR, group) && !contains(TITLE_EPISODE_MARK, group)
+            && !contains(TITLE_SPECIAL_MARK, group)) name.truncate(credits.capturedStart());
+    }
+
+    QStringList segments;
+    bool datedSceneLabels = false;
+    bool afterSlash = false;
+    for (const QString &segment : name.split(RELEASE_SLASH)) {
+        const auto techStart = LEADING_BIT_TITLE.match(segment).captured().size();
+        const auto tech = TITLE_TECH.match(segment, techStart).capturedStart();
+        if (afterSlash && tech == 0 && segment.contains(QLatin1Char('|'))) break;
+        const bool hasTech = tech > 0 && contains(WORD_CHAR, segment.left(tech));
+        const QString tail = hasTech ? segment.mid(tech) : QString();
+        QString title = hasTech ? replaced(segment.left(tech), TECH_PREFIX_END, QString()) : segment;
+        if (hasTech) {
+            const QString date = POST_TECH_DATE.match(tail).captured(1);
+            if (!date.isEmpty() && (contains(TITLE_SEASON_MARK, title) || contains(TITLE_EPISODE_PAIR, title))
+                && !contains(RELEASE_YEAR_AT_END, title)) title += QLatin1Char(' ') + date;
+            title = ifBlank(replaced(title, OPEN_MATTE_TAIL, QString()), title);
+        }
+        // Keep leading delimiters for date and title boundaries, dropping only right whitespace.
+        while (!title.isEmpty() && title.back().isSpace()) title.chop(1);
+        const QString withoutLabels = stripReleaseLabels(title, afterSlash);
+        datedSceneLabels = datedSceneLabels || (hasTech && withoutLabels != title);
+        title = stripUnknownReleaseGroup(withoutLabels, hasTech);
+        title = stripReleaseLabels(replaced(replaced(title, TITLE_EDITION, QStringLiteral(" ")),
+                                           DATED_SCENE, QStringLiteral("\\1")).trimmed(), afterSlash);
+        if (!title.isEmpty()) segments << title;
+        if (tail.contains(QLatin1Char('|'))) break;
+        afterSlash = true;
+    }
+
+    std::optional<int> slashYear, releaseYear, seasonYear;
+    for (qsizetype i = 0; i < segments.size(); ++i) {
+        const auto date = SLASH_YEAR_SEG.match(segments[i]);
+        if (!date.hasMatch()) continue;
+        if (i > 0) {
+            slashYear = validReleaseYear(date.captured(1), date.captured(2));
+            segments = segments.mid(0, i);
+        }
+        break;
+    }
+    QStringList titles;
+    for (const QString &segment : segments) {
+        QString title = replaced(segment, TITLE_RUTOR_EP_PACK, QStringLiteral(" "));
+        auto marker = TITLE_EPISODE_MARK.match(title);
+        if (!marker.hasMatch() && !metadataYear) {
+            const auto dash = DASH_EPISODE.match(title);
+            if (dash.hasMatch() && !contains(STARTING_YEAR, title.mid(dash.capturedEnd()))) marker = dash;
+        }
+        for (const RE *pattern : {&TITLE_EPISODE_PAIR, &TITLE_SEASON_MARK, &TITLE_EPISODE_MARK, &TITLE_SPECIAL_MARK}) {
+            const auto candidate = pattern->match(title);
+            if (candidate.hasMatch() && (!marker.hasMatch() || candidate.capturedStart() < marker.capturedStart()))
+                marker = candidate;
+        }
+        if (marker.hasMatch()) {
+            const QString tail = title.mid(marker.capturedEnd());
+            auto dates = TITLE_YEAR.globalMatch(tail);
+            while (dates.hasNext()) {
+                const auto date = dates.next();
+                if (date.captured(1).isEmpty() && !contains(YEAR_END_PUNCT, tail.mid(date.capturedEnd()))) continue;
+                if (const auto year = matchedTitleYear(date)) seasonYear = year;
+                break;
+            }
+            title.truncate(marker.capturedStart());
+        }
+        const auto parenDate = DATED_PAREN_TITLE.match(title);
+        if (parenDate.hasMatch() && alternateScripts(parenDate.captured(1), parenDate.captured(3))) {
+            if (const auto year = validReleaseYear(parenDate.captured(2))) {
+                releaseYear = year;
+                title = parenDate.captured(1) + QLatin1Char('(') + parenDate.captured(3) + QLatin1Char(')')
+                    + title.mid(parenDate.capturedEnd());
+            }
+        }
+        // Confirm the date by its position, so a four-digit title number can stay before it.
+        QRegularExpressionMatch plain, bracketed;
+        auto dates = TITLE_YEAR.globalMatch(title);
+        while (dates.hasNext()) {
+            const auto candidate = dates.next();
+            const QString before = title.left(candidate.capturedStart()), after = title.mid(candidate.capturedEnd());
+            if (!contains(WORD_CHAR, before) || !matchedTitleYear(candidate)) continue;
+            if (!candidate.captured(1).isEmpty()) bracketed = candidate;
+            else if (!candidate.captured(4).isEmpty() || contains(YEAR_END_PUNCT, after)
+                     || (contains(YEAR_DASH_BEFORE, before) && contains(YEAR_DASH_AFTER, after))) plain = candidate;
+        }
+        const auto date = bracketed.hasMatch() ? bracketed : plain;
+        if (date.hasMatch()) {
+            releaseYear = matchedTitleYear(date);
+            const QString before = title.left(date.capturedStart()), after = title.mid(date.capturedEnd());
+            title = contains(YEAR_DASH_BEFORE, before) && contains(YEAR_DASH_AFTER, after)
+                ? replaced(before, YEAR_DASH_BEFORE, QStringLiteral(" - ")) + replaced(after, YEAR_DASH_AFTER, QString())
+                : before + QLatin1Char(' ') + after;
+        }
+        const auto credits = TITLE_CREDITS.match(title);
+        if (contains(RELEASE_CREDIT, credits.captured())) title.truncate(credits.capturedStart());
+        title = replaced(title, EMPTY_GROUP_TAIL, QString());
+        const auto aliases = PAREN_TITLE.match(title.trimmed());
+        if (aliases.hasMatch()) {
+            const QString outer = aliases.captured(1), inner = aliases.captured(2);
+            if (alternateScripts(outer, inner) && !(contains(LATIN, outer) && contains(LATIN, inner)))
+                title = outer + QStringLiteral(" / ") + inner;
+        }
+        title = replaced(replaced(replaced(replaced(title, DOTS, QStringLiteral(" ")), BRACKETS, QStringLiteral(" ")),
+                                  BARE_EDGE_PUNCT, QString()), SPACES, QStringLiteral(" ")).trimmed();
+        if (!title.isEmpty()) titles << title;
+    }
+    const QString clean = ifBlank(titles.join(QStringLiteral(" / ")),
+        ifBlank(replaced(replaced(sceneName, DOTS, QStringLiteral(" ")), BRACKETS, QStringLiteral(" ")).trimmed(),
+                QStringLiteral("Untitled")));
+    const auto year = metadataYear ? metadataYear : slashYear ? slashYear : releaseYear ? releaseYear : seasonYear;
+    return releaseAliases(clean, year, sceneName, datedSceneLabels);
 }
 
 /// Естественный порядок: «Episode 2» раньше «Episode 10» (как localeCompare с numeric: true).
@@ -435,6 +691,7 @@ QStringList posterQueriesOf(const Magnet &m, const QString &base, const Playable
     out << base;
     if (year && aiQuery) out << *aiQuery;
     if (main) out << cleanTitle(mainName);
+    if (m.meta.title.isEmpty() && !ai) out << parseReleaseName(m.name).aliases;
     out.removeDuplicates();
     return out;
 }
@@ -905,7 +1162,9 @@ QList<MFile> collectionFallbackCandidates(const LibraryItem &item, int limit) {
 
 QString cleanCollectionFilmTitle(const QString &raw) {
     const QString withoutExt = replaced(raw, EXT, QString());
-    const QString stripped = replaced(withoutExt, TRACK_PREFIX, QString()).trimmed();
+    const QString withoutGroups = stripLeadingGroups(withoutExt);
+    if (withoutExt.startsWith(QLatin1Char('[')) && withoutGroups.startsWith(QLatin1Char('['))) return cleanTitle(withoutExt);
+    const QString stripped = replaced(withoutGroups, TRACK_PREFIX, QString()).trimmed();
     const QString cleaned = cleanTitle(ifBlank(stripped, withoutExt));
     return ifBlank(cleaned, cleanTitle(raw));
 }
@@ -930,14 +1189,13 @@ QStringList collectionFilePosterQueries(const Magnet &m, const MFile &file, cons
     const QString baseTitle = baseTitleOpt.value_or(cleanTitle(m.name));
     const QString raw = fileRawName(file);
     const QString withoutExt = replaced(raw, EXT, QString());
-    std::optional<QString> year;
-    if (auto y = YEAR_IN_NAME.match(withoutExt); y.hasMatch()) year = y.captured(0);
-    else if (auto y2 = YEAR_IN_NAME.match(file.path); y2.hasMatch()) year = y2.captured(0);
+    auto year = extractYear(withoutExt);
+    if (!year) year = extractYear(substringBeforeLast(file.path, QLatin1Char('/'), QString()));
     QString film;
-    for (const QString &part : cleanTitle(ifBlank(replaced(withoutExt, TRACK_PREFIX, QString()).trimmed(), withoutExt)).split(QLatin1Char('/')))
+    for (const QString &part : cleanCollectionFilmTitle(withoutExt).split(QLatin1Char('/')))
         if (!isBlank(part.trimmed())) { film = part.trimmed(); break; }
     const QString base = collectionBase(baseTitle);
-    auto withYear = [&](const QString &q) { return year ? QStringLiteral("%1 (%2)").arg(q, *year) : q; };
+    auto withYear = [&](const QString &q) { return year ? QStringLiteral("%1 (%2)").arg(q).arg(*year) : q; };
     QStringList out;
     auto add = [&](const QString &q) { if (!out.contains(q)) out << q; };
     if (!isBlank(film)) { add(withYear(film)); add(film); }
@@ -1019,13 +1277,7 @@ Playable applyAiTitle(const Playable &p, const Magnet &m) {
     return out;
 }
 
-QString cleanTitle(const QString &value) {
-    QString s = replaced(replaced(ifBlank(value, QStringLiteral("Untitled")), EXT, QString()), DOTS, QStringLiteral(" "));
-    s = replaced(s, TAGS, QString());
-    if (const auto year = releaseYearMatch(s); year.hasMatch()) s.truncate(year.capturedStart());
-    s = replaced(replaced(s, BRACKETS, QStringLiteral(" ")), SPACES, QStringLiteral(" ")).trimmed();
-    return ifBlank(s, replaced(value, DOTS, QStringLiteral(" ")).trimmed());
-}
+QString cleanTitle(const QString &value) { return parseReleaseName(value).title; }
 
 QString titleKey(const QString &baseTitle) {
     const QString plain = baseTitle.toLower().replace(QChar(u'ё'), QChar(u'е'));
@@ -1232,10 +1484,7 @@ QString seriesLine(const Playable &p) {
     return range + episodesRu(eps);
 }
 
-std::optional<int> extractYear(const QString &name) {
-    if (const auto match = releaseYearMatch(name); match.hasMatch()) return match.captured(1).toInt();
-    return std::nullopt;
-}
+std::optional<int> extractYear(const QString &name) { return parseReleaseName(name).year; }
 
 std::optional<int> releaseYear(const LibraryItem &item) {
     if (item.m.meta.year) return item.m.meta.year;
