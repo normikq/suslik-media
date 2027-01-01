@@ -81,7 +81,7 @@ public:
     /// Инфо-хеш раздачи Kinozal (get_srv_details.php + details.php); пусто — не вышло.
     void resolveKinozalHash(const QString &baseUrl, const QString &topicId, const core::CookieList &cookies, QObject *ctx,
                             std::function<void(QString infoHash)> cb);
-    /// Вошли ли на Kinozal (имя пользователя); обновлённые cookie — в updatedCookie.
+    /// Сессия Kinozal на /my.php (имя пользователя); обновлённые cookie — в updatedCookie.
     void checkKinozalConnection(const QString &baseUrl, const core::CookieList &cookies, QObject *ctx,
                                 std::function<void(bool ok, QString message, QString updatedCookie)> cb);
     /// Сессия Kinozal, уже сохранённая в профиле этого браузера.

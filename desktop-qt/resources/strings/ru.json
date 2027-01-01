@@ -966,6 +966,7 @@
   "trackers.tip_login_button": " (нажмите «🔑 Войти через {browser}»)",
   "trackers.cloudflare_check": "Проверка защиты: используйте вход через браузер или официальное зеркало{tip}",
   "trackers.authorized_as": "✓ Авторизован как {user}{note}",
+  "trackers.kz_authorized_as": "✓ Сессия Kinozal подтверждена для {user}{note}. Проверка Cloudflare для страницы выдачи выполняется при поиске.",
   "trackers.note_from_via": " · вход из {from}, проверка через {via}",
   "trackers.failed_check_response": "Не удалось проверить ответ трекера",
   "trackers.connection_error": "Ошибка подключения",

@@ -64,6 +64,10 @@ QString userFromPage(const QString &html, const QString &uid) {
     return {};
 }
 
+QString authorizationStatus(const QString &user) {
+    return tx(S("trackers.kz_authorized_as"), {{"user", user}, {"note", browserNote()}});
+}
+
 void testDirect(const QString &base, const QString &cookie, QObject *ctx, std::function<void(bool, QString)> cb) {
     QString uid;
     for (const auto &[k, v] : Kinozal::parseCookieMap(cookie))
@@ -84,7 +88,7 @@ void testDirect(const QString &base, const QString &cookie, QObject *ctx, std::f
                 return;
             }
             if (const QString user = userFromPage(html, uid); !user.isEmpty()) {
-                cb(true, tx(S("trackers.authorized_as"), {{"user", user}, {"note", browserNote()}}));
+                cb(true, authorizationStatus(user));
                 return;
             }
             cb(false, tx(S("trackers.failed_check_response")));
@@ -156,7 +160,7 @@ void testConnection(QObject *ctx, std::function<void(bool, QString)> cb) {
             [guard, base, c, cb](bool ok, const QString &message, const QString &updated) {
                 if (ok) {
                     if (!updated.isEmpty()) Kinozal::setCookie(updated);
-                    cb(true, tx(S("trackers.authorized_as"), {{"user", message}, {"note", browserNote()}}));
+                    cb(true, authorizationStatus(message));
                     return;
                 }
                 const bool rejected = message.contains(S("Сессия не принята")) || message.contains(tx(S("trackers.session_rejected")));

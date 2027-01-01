@@ -23,6 +23,10 @@ class TrackerSettingsModel : public QObject {
     Q_PROPERTY(bool kzBusy READ kzBusy NOTIFY changed)
     Q_PROPERTY(QString kzBrowserStatus READ kzBrowserStatus NOTIFY changed)
     Q_PROPERTY(int kzBrowserStatusKind READ kzBrowserStatusKind NOTIFY changed)
+    Q_PROPERTY(int kzSelected READ kzSelected WRITE setKzSelected NOTIFY changed)
+    Q_PROPERTY(QString kzBrowserName READ kzBrowserName NOTIFY changed)
+    Q_PROPERTY(bool kzSelectedChromium READ kzSelectedChromium NOTIFY changed)
+    Q_PROPERTY(bool kzSelectedFirefox READ kzSelectedFirefox NOTIFY changed)
     Q_PROPERTY(bool kzTesting READ kzTesting NOTIFY changed)
     Q_PROPERTY(QString kzTestStatus READ kzTestStatus NOTIFY changed)
     Q_PROPERTY(bool kzTestOk READ kzTestOk NOTIFY changed)
@@ -68,6 +72,11 @@ public:
     bool kzBusy() const { return m_kzBusy; }
     QString kzBrowserStatus() const { return m_kzBrowserStatus; }
     int kzBrowserStatusKind() const { return m_kzBrowserStatusKind; }
+    int kzSelected() const { return m_kzSelected; }
+    void setKzSelected(int i) { m_kzSelected = i; m_kzBrowserStatus.clear(); emit changed(); }
+    QString kzBrowserName() const;
+    bool kzSelectedChromium() const;
+    bool kzSelectedFirefox() const;
     bool kzTesting() const { return m_kzTesting; }
     QString kzTestStatus() const { return m_kzTestStatus; }
     bool kzTestOk() const { return m_kzTestOk; }
@@ -112,6 +121,7 @@ private:
     void saveAll();
     void captured(BrowserType t, const QString &cookie);
     void capturedKinozal(BrowserType t, const QString &cookie);
+    std::optional<BrowserType> browserTypeAt(int index) const;
 
     bool m_rtEnabled = false;
     QString m_rtUrl, m_rtCookie;
@@ -126,6 +136,7 @@ private:
     QList<DetectedBrowser> m_browsers;
     bool m_scanned = false;
     int m_selected = -1;
+    int m_kzSelected = -1;
     bool m_busy = false;
     QString m_browserStatus;
     int m_browserStatusKind = 2;

@@ -93,17 +93,37 @@ QVariantList TrackerSettingsModel::browsers() const {
     return out;
 }
 
+std::optional<BrowserType> TrackerSettingsModel::browserTypeAt(int index) const {
+    if (index < 0 || index >= m_browsers.size()) return std::nullopt;
+    return m_browsers[index].type;
+}
+
 QString TrackerSettingsModel::browserName() const {
-    if (m_selected < 0 || m_selected >= m_browsers.size()) return tx(S("trackers.browser_fallback"));
-    return Browsers::displayName(m_browsers[m_selected].type);
+    const auto type = browserTypeAt(m_selected);
+    return type ? Browsers::displayName(*type) : tx(S("trackers.browser_fallback"));
 }
 
 bool TrackerSettingsModel::selectedChromium() const {
-    return m_selected >= 0 && m_selected < m_browsers.size() && Browsers::isChromium(m_browsers[m_selected].type);
+    const auto type = browserTypeAt(m_selected);
+    return type && Browsers::isChromium(*type);
 }
 
 bool TrackerSettingsModel::selectedFirefox() const {
-    return m_selected >= 0 && m_selected < m_browsers.size() && m_browsers[m_selected].type == BrowserType::FIREFOX;
+    return browserTypeAt(m_selected) == BrowserType::FIREFOX;
+}
+
+QString TrackerSettingsModel::kzBrowserName() const {
+    const auto type = browserTypeAt(m_kzSelected);
+    return type ? Browsers::displayName(*type) : tx(S("trackers.browser_fallback"));
+}
+
+bool TrackerSettingsModel::kzSelectedChromium() const {
+    const auto type = browserTypeAt(m_kzSelected);
+    return type && Browsers::isChromium(*type);
+}
+
+bool TrackerSettingsModel::kzSelectedFirefox() const {
+    return browserTypeAt(m_kzSelected) == BrowserType::FIREFOX;
 }
 
 QVariantList TrackerSettingsModel::sources() const {
@@ -123,15 +143,23 @@ void TrackerSettingsModel::scan() {
         if (!self) return;
         self->m_browsers = detectBrowsers();
         self->m_scanned = true;
-        const auto source = Browsers::fromKey(RuTracker::cookieSource());
         const BrowserType pref = BrowserBridge::preferredType();
-        int pick = -1;
-        for (int i = 0; source && i < self->m_browsers.size() && pick < 0; ++i)
-            if (self->m_browsers[i].type == *source) pick = i;
-        for (int i = 0; i < self->m_browsers.size() && pick < 0; ++i)
-            if (self->m_browsers[i].type == pref) pick = i;
-        if (pick < 0 && !self->m_browsers.isEmpty()) pick = 0;
-        self->m_selected = pick;
+        const auto pick = [&](const QString &cookieSource) {
+            const auto source = Browsers::fromKey(cookieSource);
+            int fallback = self->m_browsers.isEmpty() ? -1 : 0;
+            bool foundPreferred = false;
+            for (int i = 0; i < self->m_browsers.size(); ++i) {
+                const auto type = self->m_browsers[i].type;
+                if (source == type) return i;
+                if (!foundPreferred && type == pref) {
+                    fallback = i;
+                    foundPreferred = true;
+                }
+            }
+            return fallback;
+        };
+        self->m_selected = pick(RuTracker::cookieSource());
+        self->m_kzSelected = pick(Kinozal::cookieSource());
         emit self->changed();
     });
 }
@@ -249,10 +277,10 @@ void TrackerSettingsModel::capturedKinozal(BrowserType t, const QString &cookie)
 }
 
 void TrackerSettingsModel::captureKinozal() {
-    if (m_kzBusy || m_selected < 0 || m_selected >= m_browsers.size()) return;
-    const DetectedBrowser target = m_browsers[m_selected];
+    if (m_kzBusy || !browserTypeAt(m_kzSelected)) return;
+    const DetectedBrowser target = m_browsers[m_kzSelected];
     const QString name = Browsers::displayName(target.type);
-    PlayerLog::write(S("[trackers] TrackerSettingsModel::captureKinozal() selected=%1, browser=%2").arg(m_selected).arg(name));
+    PlayerLog::write(S("[trackers] TrackerSettingsModel::captureKinozal() selected=%1, browser=%2").arg(m_kzSelected).arg(name));
     m_kzBusy = true;
     m_kzBrowserStatus.clear();
     emit changed();

@@ -8,6 +8,7 @@
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -29,6 +30,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QWebSocket>
+#include <algorithm>
 #include <atomic>
 #include <deque>
 
@@ -511,6 +513,10 @@ QString jsQuote(const QString &s) {
     return QString::fromUtf8(a.mid(1, a.size() - 2));
 }
 
+int timeoutWithin(const QDeadlineTimer &deadline, int timeoutMs) {
+    return deadline.isForever() ? timeoutMs : int(std::min<qint64>(deadline.remainingTime(), timeoutMs));
+}
+
 } // namespace
 
 // ---- рабочий поток ----
@@ -538,17 +544,12 @@ public:
 
     void scheduleStop() {
         m_stopRequested = true;
-        if (!m_running && m_queue.empty()) {
-            m_stopRequested = false;
-            stopInternal();
-        }
+        if (!m_running) pump();
     }
 
     void shutdownNow() {
         aborting = true;
-        m_stopRequested = true;
-        m_queue.clear();
-        stopInternal(false);
+        if (!m_running) pump();
     }
 
     // ---- задания (поток браузера) ----
@@ -854,29 +855,30 @@ public:
 
     SearchOut searchKinozal(const QString &baseUrl, const QString &query, const CookieList &cookies) {
         QElapsedTimer clock; clock.start();
-        const auto over = [&] { return clock.elapsed() > 25000 || aborting; };
+        const QDeadlineTimer deadline(25000);
         QString err;
-        const int port = ensureRunning(&err);
+        const int port = ensureRunning(&err, deadline);
         if (!port) {
-            PlayerLog::write(S("[trackers] kinozal search: browser unavailable: %1").arg(err));
+            PlayerLog::write(S("[trackers] kinozal search: browser unavailable after %1ms: %2").arg(clock.elapsed()).arg(err));
             return {std::nullopt, {}};
         }
-        Tab tab(this, port);
+        Tab tab(this, port, deadline);
         if (!tab.ok) {
-            PlayerLog::write(S("[trackers] kinozal search: failed to open CDP tab (port %1, http=%2)").arg(port).arg(tab.httpCode));
+            PlayerLog::write(S("[trackers] kinozal search: failed to open CDP tab after %1ms (port %2, http=%3)")
+                                 .arg(clock.elapsed()).arg(port).arg(tab.httpCode));
             return {std::nullopt, {}};
         }
-        setCookies(tab, baseUrl, cookies, false);
+        setCookies(tab, baseUrl, cookies, false, deadline);
 
-        const QString target = trimSlash(baseUrl) + S("/browse.php?s=") + QString::fromLatin1(Cp1251::urlEncode(query)) +
+        const QString base = trimSlash(baseUrl);
+        const QString target = base + S("/browse.php?s=") + QString::fromLatin1(Cp1251::urlEncode(query)) +
                                S("&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
-        const auto nr = tab.cdp.send(S("Page.navigate"), {{S("url"), target}}, 10000);
-        QString navNote = nr ? nr->value(S("result")).toObject().value(S("errorText")).toString() : S("nav-timeout");
-        if (navNote.isEmpty()) navNote = S("ok");
 
         static const QString js = S(R"js((() => {
   if (location.protocol === 'chrome-error:') return '__NETERR__';
   if (/just a moment|один момент|attention required|access denied|sorry, you have been blocked|подождите/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, #cf-wrapper, #cf-error-details, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
+  const login = document.readyState === 'complete' && document.querySelector('input[name="password"]') && !document.querySelector('a[href*="userdetails.php"], a[href*="logout"]');
+  if (!location.pathname.endsWith('/browse.php')) return login ? '__LOGIN__' : '';
   if (document.readyState !== 'complete' && !document.querySelector('table.t_peer, tr.bg')) return '';
   const rows = document.querySelectorAll('table.t_peer tr.bg, table.t_peer tr.first, tr.bg');
   if (rows && rows.length > 0) {
@@ -902,27 +904,78 @@ public:
     return JSON.stringify(items);
   }
   const body = document.body ? document.body.innerText : '';
-  if (document.querySelector('input[name="password"]') && !document.querySelector('a[href*="userdetails.php"], a[href*="logout"]')) return '__LOGIN__';
+  if (login) return '__LOGIN__';
   if (body.includes('Нет активных раздач') || body.includes('Ничего не найдено') || document.querySelector('table.t_peer, form[action*="browse.php"]')) return '[]';
   return '';
 })())js");
-        QString last;
-        for (int attempt = 0; attempt < 28 && !over(); ++attempt) {
-            if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) break;
-            sleepMs(400);
-            const QString v = evalString(tab.cdp, js);
-            if (v == S("__LOGIN__")) return {std::nullopt, S("куки не приняты — обновите вход Kinozal в «Трекеры»")};
-            if (v == S("__NETERR__")) {
-                PlayerLog::write(S("[trackers] kinozal search: browser network error (%1)").arg(pageSummary(tab.cdp)));
-                return {std::nullopt, {}};
+        // Один бюджет для обоих переходов на browse.php и прогрева между ними.
+        const auto remaining = [&](int limit) { return timeoutWithin(deadline, limit); };
+        const auto connected = [&] {
+            return !aborting && !deadline.hasExpired() && tab.cdp.ws.state() == QAbstractSocket::ConnectedState;
+        };
+        const auto navigate = [&](const QString &url, int timeoutMs) {
+            if (connected()) tab.cdp.send(S("Page.navigate"), {{S("url"), url}}, remaining(timeoutMs));
+        };
+        bool sawChallenge = false;
+        bool warmedUp = false;
+        const auto finish = [&](const QString &status, SearchOut result = {}) -> SearchOut {
+            QString clearance = S("unknown");
+            if (!aborting) {
+                const auto r = tab.cdp.send(S("Network.getCookies"), {{S("urls"), QJsonArray{target}}}, 400);
+                const auto applicableCookies = r ? r->value(S("result")).toObject().value(S("cookies")) : QJsonValue();
+                if (applicableCookies.isArray()) {
+                    clearance = S("absent");
+                    for (const auto &entry : applicableCookies.toArray()) {
+                        if (entry.toObject().value(S("name")).toString() == S("cf_clearance")) {
+                            clearance = S("present");
+                            m_saveKinozalClearance = true;
+                            break;
+                        }
+                    }
+                }
             }
-            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return {v, {}};
-            if (!v.isEmpty()) last = v;
+            const auto count = result.json ? QJsonDocument::fromJson(result.json->toUtf8()).array().size() : 0;
+            PlayerLog::write(S("[trackers] kinozal search: %1 after %2ms, challenge=%3, warmup=%4, hits=%5, cf_clearance=%6")
+                                 .arg(status).arg(clock.elapsed()).arg(sawChallenge).arg(warmedUp).arg(count).arg(clearance));
+            return result;
+        };
+
+        const QDeadlineTimer initialPage(11500);
+        navigate(target, 5000);
+        QElapsedTimer challengeClock;
+        while (connected()) {
+            const QString v = evalString(tab.cdp, js, remaining(1000));
+            if (v == S("__LOGIN__"))
+                return finish(S("session rejected"), {std::nullopt, S("куки не приняты — обновите вход Kinozal в «Трекеры»")});
+            if (v == S("__NETERR__")) return finish(S("browser network error"));
+            if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return finish(S("ok"), {v, {}});
+            if (v == S("__CF__")) {
+                sawChallenge = true;
+                m_saveKinozalClearance = true;
+                if (!challengeClock.isValid()) challengeClock.start();
+                if (!warmedUp && challengeClock.elapsed() >= 5000 && connected()) {
+                    warmedUp = true;
+                    navigate(base + S("/my.php"), 2000);
+                    const QDeadlineTimer warmup(1500);
+                    while (connected() && !warmup.hasExpired()) {
+                        static const QString ready = S(R"js(
+                            document.readyState === 'complete' && /\/(my|login)\.php$/.test(location.pathname) ? 'ready' : ''
+                        )js");
+                        if (evalString(tab.cdp, ready, remaining(250)) == S("ready")) break;
+                        if (connected()) sleepMs(remaining(150));
+                    }
+                    navigate(target, 5000);
+                    continue;
+                }
+            }
+            if (!sawChallenge && initialPage.hasExpired()) break;
+            if (connected()) sleepMs(remaining(400));
         }
-        PlayerLog::write(S("[trackers] kinozal search: no results after %1ms (nav=%2, last=%3, %4)")
-                             .arg(clock.elapsed()).arg(navNote, last.isEmpty() ? S("empty") : last, pageSummary(tab.cdp)));
-        if (last == S("__CF__")) return {std::nullopt, S("Cloudflare не пропустил проверку — повторите поиск позже")};
-        return {std::nullopt, {}};
+        if (aborting) return finish(S("cancelled"));
+        if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) return finish(S("CDP disconnected"));
+        if (sawChallenge)
+            return finish(S("challenge timeout"), {std::nullopt, S("Cloudflare не завершил проверку Kinozal в фоновом браузере — повторите поиск позже")});
+        return finish(S("page timeout"));
     }
 
     QString resolveKinozalHash(const QString &baseUrl, const QString &topicId, const CookieList &cookies) {
@@ -966,10 +1019,13 @@ public:
         for (const auto &[k, v] : cookies)
             if (k == S("uid")) { uid = v; break; }
         tab.cdp.send(S("Page.navigate"), {{S("url"), trimSlash(baseUrl) + S("/my.php")}});
+        // /my.php проверяет сессию Kinozal. Доступ к /browse.php проверяется при поиске.
         const QString js = S(R"js((() => {
+  if (location.protocol === 'chrome-error:') return '__NETERR__';
   if (/just a moment|один момент/i.test(document.title) || document.querySelector('#challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return '__CF__';
   if (document.readyState !== 'complete') return '';
   if (document.querySelector('input[name="password"], form[action*="takelogin"]')) return '__LOGIN__';
+  if (!location.pathname.endsWith('/my.php')) return '';
   const uid = %1;
   if (uid) {
     const selfLink = document.querySelector('a[href*="userdetails.php?id=' + uid + '"]');
@@ -981,9 +1037,10 @@ public:
     const anyUser = document.querySelector('a[href*="userdetails.php"]');
     return 'USER:' + (anyUser && anyUser.innerText.trim() ? anyUser.innerText.trim() : 'Kinozal');
   }
-  return '__LOGIN__';
+  return '';
 })())js").arg(jsQuote(uid));
-        for (int i = 0; i < 28 && !aborting; ++i) {
+        bool challenged = false;
+        for (int i = 0; i < 28 && !aborting && tab.cdp.ws.state() == QAbstractSocket::ConnectedState; ++i) {
             sleepMs(500);
             const QString v = evalString(tab.cdp, js);
             if (v.startsWith(S("USER:"))) {
@@ -993,7 +1050,10 @@ public:
                 return {true, v.mid(5).trimmed(), updated};
             }
             if (v == S("__LOGIN__")) return {false, S("Сессия не принята (обновите вход Kinozal в %1)").arg(BrowserBridge::activeBrowserName()), {}};
+            if (v == S("__NETERR__")) break;
+            if (v == S("__CF__")) challenged = true;
         }
+        if (challenged) return {false, S("Cloudflare не завершил проверку страницы авторизации Kinozal"), {}};
         return {false, S("Не удалось проверить авторизацию (таймаут ответа)"), {}};
     }
 
@@ -1201,13 +1261,15 @@ private:
 
     /// Новая вкладка (закрывается сама).
     struct Tab {
-        Tab(Worker *w, int port) : w(w), port(port) {
-            const auto r = w->http(S("http://127.0.0.1:%1/json/new?about:blank").arg(port), "PUT", 3000);
+        Tab(Worker *w, int port, QDeadlineTimer deadline = QDeadlineTimer::Forever) : w(w), port(port) {
+            if (deadline.hasExpired()) return;
+            const auto r = w->http(S("http://127.0.0.1:%1/json/new?about:blank").arg(port), "PUT", timeoutWithin(deadline, 3000));
             httpCode = r.code;
             if (!r.ok || r.code != 200) return;
             const auto o = QJsonDocument::fromJson(r.body).object();
             id = o.value(S("id")).toString();
-            ok = !id.isEmpty() && cdp.open(o.value(S("webSocketDebuggerUrl")).toString());
+            ok = !id.isEmpty() && !deadline.hasExpired() &&
+                 cdp.open(o.value(S("webSocketDebuggerUrl")).toString(), timeoutWithin(deadline, 5000));
         }
         ~Tab() {
             cdp.close();
@@ -1228,8 +1290,8 @@ private:
         return !ws.isEmpty() && cdp.open(ws);
     }
 
-    static QString evalString(Cdp &cdp, const QString &js) {
-        const auto r = cdp.send(S("Runtime.evaluate"), {{S("expression"), js}, {S("returnByValue"), true}});
+    static QString evalString(Cdp &cdp, const QString &js, int timeoutMs = 7000) {
+        const auto r = cdp.send(S("Runtime.evaluate"), {{S("expression"), js}, {S("returnByValue"), true}}, timeoutMs);
         return r ? r->value(S("result")).toObject().value(S("result")).toObject().value(S("value")).toString() : QString();
     }
 
@@ -1309,7 +1371,8 @@ private:
 
     static QString trimSlash(QString s) { while (s.endsWith(QLatin1Char('/'))) s.chop(1); return s; }
 
-    void setCookies(Tab &tab, const QString &baseUrl, const CookieList &cookies, bool withUrl) {
+    void setCookies(Tab &tab, const QString &baseUrl, const CookieList &cookies, bool withUrl,
+                    QDeadlineTimer deadline = QDeadlineTimer::Forever) {
         const QString domain = QLatin1Char('.') + RuTracker::cookieDomain(baseUrl);
         for (const auto &[k, v] : cookies) {
             // cf_clearance и __cf_bm привязаны к TLS/UA-отпечатку конкретного браузера: не затираем ими собственный профиль Edge/Chrome
@@ -1318,7 +1381,8 @@ private:
                 continue;
             QJsonObject c{{S("name"), k}, {S("value"), v}, {S("domain"), domain}, {S("path"), S("/")}};
             if (withUrl) c.insert(S("url"), trimSlash(baseUrl) + QLatin1Char('/'));
-            tab.cdp.send(S("Network.setCookie"), c);
+            if (deadline.hasExpired()) break;
+            tab.cdp.send(S("Network.setCookie"), c, timeoutWithin(deadline, 7000));
         }
     }
 
@@ -1330,7 +1394,7 @@ private:
         return r.ok && r.code == 200;
     }
 
-    int ensureRunning(QString *err) {
+    int ensureRunning(QString *err, QDeadlineTimer deadline = QDeadlineTimer::Forever) {
         m_idle.stop();
         BrowserType type = BrowserBridge::preferredType();
         QString exe = Browsers::executable(type);
@@ -1352,9 +1416,10 @@ private:
         }
         m_port = port;
         PlayerLog::write(S("[trackers] background %1 started (pid %2)").arg(Browsers::displayName(type)).arg(m_proc.pid));
-        for (int i = 0; i < 30 && !aborting; ++i) { // до 6 с
-            sleepMs(200);
-            const auto r = http(S("http://127.0.0.1:%1/json/version").arg(port), "GET", 1000);
+        for (int i = 0; i < 30 && !aborting && !deadline.hasExpired(); ++i) {
+            sleepMs(timeoutWithin(deadline, 200));
+            if (deadline.hasExpired()) break;
+            const auto r = http(S("http://127.0.0.1:%1/json/version").arg(port), "GET", timeoutWithin(deadline, 1000));
             if (r.ok && r.code == 200) return port;
         }
         PlayerLog::write(S("[trackers] background %1 did not respond on CDP port %2 (running=%3)")
@@ -1375,33 +1440,38 @@ private:
                 if (cdp.open(QJsonDocument::fromJson(r.body).object().value(S("webSocketDebuggerUrl")).toString(), 500)) {
                     cdp.ws.sendTextMessage(S(R"({"id":1,"method":"Browser.close"})"));
                     cdp.ws.flush();
-                    m_proc.waitExit(500);
+                    m_proc.waitExit(m_saveKinozalClearance ? 2500 : 500);
                 }
             }
         }
         if (m_proc.pid) PlayerLog::write(S("[trackers] background browser closed"));
         m_proc.kill();
         m_port = 0;
+        m_saveKinozalClearance = false;
     }
 
     void pump() {
         m_running = true;
-        while (!m_queue.empty()) {
+        while (!aborting && (!m_queue.empty() || m_stopRequested)) {
+            if (m_queue.empty()) {
+                // CDP крутит события и может принять новое задание во время закрытия профиля.
+                stopInternal();
+                continue;
+            }
             auto job = std::move(m_queue.front());
             m_queue.pop_front();
             m_idle.stop();
             job();
         }
-        m_running = false;
-        if (!aborting) {
-            if (m_stopRequested) {
-                m_stopRequested = false;
-                stopInternal();
-            } else {
-                // Браузер закрывается через 15 с без нового поиска
-                m_idle.start(IDLE_SHUTDOWN_MS);
-            }
+        if (aborting) {
+            m_queue.clear();
+            stopInternal(m_saveKinozalClearance);
+            QThread::currentThread()->quit();
+        } else {
+            // Браузер закрывается через 15 с без нового поиска
+            if (m_port) m_idle.start(IDLE_SHUTDOWN_MS);
         }
+        m_running = false;
     }
 
     QNetworkAccessManager *m_nam = nullptr;
@@ -1410,6 +1480,7 @@ private:
     QTimer m_idle;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
+    bool m_saveKinozalClearance = false;
 };
 
 // ---- снаружи ----
@@ -1567,10 +1638,9 @@ void BrowserBridge::shutdown() {
     if (!m_thread) return;
     m_worker->aborting = true;
     QMetaObject::invokeMethod(m_worker, [w = m_worker] { w->shutdownNow(); }, Qt::QueuedConnection);
-    m_thread->quit();
     // Долгое задание (вход) замечает aborting за полсекунды; не дождались — браузер всё равно закроется с программой
     // (Job Object закрывается вместе с процессом)
-    if (m_thread->wait(2000)) {
+    if (m_thread->wait(4000)) {
         delete m_thread;
     }
     m_worker = nullptr;

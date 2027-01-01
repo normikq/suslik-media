@@ -282,7 +282,7 @@ Item {
                             spacing: 6
                             Repeater {
                                 model: m.browsers
-                                delegate: Chip { text: modelData; on: m.selected === index; onClicked: m.selected = index }
+                                delegate: Chip { text: modelData; on: m.kzSelected === index; onClicked: m.kzSelected = index }
                             }
                         }
                         Item { width: 1; height: 10 }
@@ -291,9 +291,9 @@ Item {
                             spacing: 10
                             OutlineButton {
                                 id: kzCaptureBtn
-                                text: m.kzBusy ? (m.selectedChromium ? Ui.tx("trackers.waiting_login", { browser: m.browserName }) : Ui.tx("trackers.reading"))
-                                               : (m.selectedChromium ? Ui.tx("trackers.btn_login_via", { browser: m.browserName })
-                                                                     : Ui.tx("trackers.btn_take_from", { browser: m.browserName }))
+                                text: m.kzBusy ? (m.kzSelectedChromium ? Ui.tx("trackers.waiting_login", { browser: m.kzBrowserName }) : Ui.tx("trackers.reading"))
+                                               : (m.kzSelectedChromium ? Ui.tx("trackers.btn_login_via", { browser: m.kzBrowserName })
+                                                                       : Ui.tx("trackers.btn_take_from", { browser: m.kzBrowserName }))
                                 onClicked: m.captureKinozal()
                             }
                             Text {
@@ -306,8 +306,8 @@ Item {
                                 font.family: Theme.onest; font.pixelSize: 13
                             }
                         }
-                        Note { visible: m.selectedChromium; topPadding: 6; text: Ui.tx("trackers.v20_hint", { browser: m.browserName }) }
-                        Note { visible: m.selectedFirefox; topPadding: 6; text: Ui.tx("trackers.firefox_hint") }
+                        Note { visible: m.kzSelectedChromium; topPadding: 6; text: Ui.tx("trackers.v20_hint", { browser: m.kzBrowserName }) }
+                        Note { visible: m.kzSelectedFirefox; topPadding: 6; text: Ui.tx("trackers.firefox_hint") }
                     }
                     Item { width: 1; height: 16 }
 
