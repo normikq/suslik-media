@@ -134,14 +134,14 @@ object ReleaseParser {
     private val NON_VIDEO_TITLE = uRegex(
         """(?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|""" +
         """3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|""" +
-        """аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|""" +
-        """книжная\s+серия|серия\s+книг|scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg)|""" +
-        """mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|pc\s*[|/]\s*(?:лицензия|license)|""" +
+        """аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|ogg\s+vorbis|""" +
+        """книжная\s+серия|серия\s+книг|scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|""" +
+        """build\s+\d+\s*/\s*dlc|mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|(?:pc|рс)\s*[|/]\s*(?:лицензия|license|dlc)|""" +
         """русификатор[а-яё]*|portable(?=\s*\])|switch(?=\s*[\])])|""" +
         """[pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_)"""
     )
     private val NON_VIDEO_FORMAT = uRegex(
-        """(?:\b|_)(?:mp3|flac|ape|wavpack|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|""" +
+        """(?:\b|_)(?:mp3|flac|ape|wavpack|wav|\d{2,3}\s*kbps|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|""" +
         """kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)"""
     )
     private val VIDEO_EVIDENCE = uRegex(
@@ -149,7 +149,7 @@ object ReleaseParser {
         """web-?rip|hdtv(?:rip)?|dvdrip|dvd[59]|camrip|x26[45]|h\.?26[45]|av1|hevc|3d[ -]video)(?:\b|_)"""
     )
     private val NON_VIDEO_FORUM_TAG = uRegex(
-        """(?:\b|_)(?:ost|rpg|tps|fps|vsti?)(?:\b|_)"""
+        """(?:\b|_)(?:ost|rpg|tps|fps|vsti?|arcade)(?:\b|_)"""
     )
     private val FORUM_PREFIX = Regex("""^\s*\{([^}]+)\}""")
 
@@ -163,7 +163,8 @@ object ReleaseParser {
         "книги и журналы", "аудиокниг", "литератур", "электронные книги", "комикс",
         "музыка (lossless)", "дискографи", "lossless", "flac", "саундтрек", "музыка mp3",
         "обои", "картинк", "фотографии", "3d модел", "дизайн и графика",
-        "артбук", "многоавторские серии", "action (", "strategy (", "adventure/quest", "simulation ("
+        "артбук", "многоавторские серии", "звуковые библиотеки", "звуковая библиотека",
+        "action (", "strategy (", "adventure/quest", "simulation ("
     )
 
     /**

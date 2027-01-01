@@ -215,6 +215,12 @@ test("cross-media search applies the same non-video rules in the browser and ser
     ["Arcane Tales - Ancestral War - 2025 (Power Metal / Symphonic Metal)"],
     ["Librarian: Tidy Up the Arcane Library", "Adventure/Quest"],
     ["{Adventure/Quest} Librarian: Tidy Up the Arcane Library"],
+    ["Звуковые библиотеки - Boom Library - Magic - Arcane Forces [WAV]", "Звуковые библиотеки"],
+    ["Boom Library - Magic - Arcane Forces [WAV]"],
+    ["Mass Effect 2 Arrival (2011) РС | DLC"],
+    ["Mortal Kombat 1 (2023) [Ru/Multi] (Build 17941244/dlc) Scene voices38", "Arcade"],
+    ["Def Leppard - Diamond Star Halos (2022) [OGG Vorbis|480 Kbps] <Rock, Hard Rock, Pop Rock>", "Rock"],
+    ["Mass Effect: Andromeda (2017) WEBRip [H.264/1080p-LQ] [Трейлер#2]", "Игровое видео"],
   ];
   for (const [title, forum] of rejected) {
     assert.equal(isNonVideo(title, forum), true, title);
@@ -243,7 +249,7 @@ test("cross-media search applies the same non-video rules in the browser and ser
   }
 
   const forums = [
-    "OST", "OST (Lossless)", "Артбуки", "Многоавторские серии и сборники", "Игры для Android", "Action (TPS)", "Action (FPS)", "Strategy (RTS/TBS/Grand)", "Adventure/Quest", "Simulation (Other)", "RPG", "TPS", "FPS"
+    "OST", "OST (Lossless)", "Артбуки", "Многоавторские серии и сборники", "Звуковые библиотеки", "Игры для Android", "Action (TPS)", "Action (FPS)", "Strategy (RTS/TBS/Grand)", "Adventure/Quest", "Simulation (Other)", "RPG", "TPS", "FPS"
   ];
   for (const forum of forums) {
     const title = "Arcane Season 2 WEB-DL";
