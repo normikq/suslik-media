@@ -43,6 +43,25 @@ constexpr qint64 HERO_TTL_DAYS = 14;
 constexpr int HERO_DETAILS_VERSION = 4;
 constexpr int POSTER_MATCHER_VERSION = 4;
 constexpr int AI_IDS_PER_CALL = 10; // предел сервера (routes/aititle.js MAX_IDS)
+constexpr int MAX_POSTER_INFLIGHT = 4;
+constexpr int CLASSIFY_BUDGET_PER_INTERVAL = 24;
+constexpr qint64 CLASSIFY_INTERVAL_MS = 2000;
+constexpr int MAX_POSTER_RETRIES = 3;
+
+QString posterReqKey(const QString &query, qint64 magnetId, bool collectionScope) {
+    return (collectionScope ? QStringLiteral("c|") : QStringLiteral("m|")) + posterCacheKey(query, magnetId);
+}
+
+bool isRetryablePosterError(const ApiResult &r) {
+    return r.code == 429 || r.code == 502 || r.code == 503 || r.code == 504 ||
+           r.error.kind == ApiError::Kind::Timeout || r.error.kind == ApiError::Kind::Network;
+}
+
+qint64 posterRetryDelayMs(int attempt) {
+    if (attempt <= 1) return 5000;
+    if (attempt == 2) return 15000;
+    return 45000;
+}
 
 QString S(const char *s) { return QString::fromUtf8(s); }
 
@@ -142,6 +161,8 @@ Library::Library(ApiClient &api, CloudSync &sync, QObject *parent)
     connect(&m_pollTimer, &QTimer::timeout, this, &Library::pollDeviceAuth);
     m_eventsReconnect.setSingleShot(true);
     connect(&m_eventsReconnect, &QTimer::timeout, this, &Library::openEvents);
+    m_classifyTimer.setSingleShot(true);
+    connect(&m_classifyTimer, &QTimer::timeout, this, &Library::drainClassifyQueue);
 }
 
 Library::~Library() {
@@ -152,9 +173,6 @@ void Library::bump() {
     // Любое изменение медиатеки (флаги «Моё»/«Избранное», названия, постеры) делает версии versionsOf() устаревшими
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
-    // Несколько изменений подряд — один пересчёт страниц.
-    // Не чаще раза в 400 мс: фоновые ответы (жанры, постеры, названия — каждые 120 мс) иначе пересобирали
-    // страницы медиатеки несколько раз в секунду.
     if (m_quiet) { m_quietDirty = true; return; } // пачка ответов: пересчёт один раз в конце
     if (m_bumpQueued) return;
     m_bumpQueued = true;
@@ -165,6 +183,61 @@ void Library::bump() {
         ++m_version;
         emit versionChanged();
     });
+}
+
+void Library::bumpVisual() {
+    if (m_visualBumpQueued) return;
+    m_visualBumpQueued = true;
+    const qint64 wait = std::max<qint64>(0, m_visualBumpAt + 250 - QDateTime::currentMSecsSinceEpoch());
+    QTimer::singleShot(int(wait), this, [this] {
+        m_visualBumpQueued = false;
+        m_visualBumpAt = QDateTime::currentMSecsSinceEpoch();
+        ++m_visualVersion;
+        emit visualChanged();
+    });
+}
+
+void Library::commitStructuralSnapshot(bool automatic) {
+    m_catalogSnapshot.posters.clear();
+    m_catalogSnapshot.posters.reserve(m_posters.size());
+    for (auto it = m_posters.cbegin(); it != m_posters.cend(); ++it) {
+        if (!it->path.isEmpty() && !it->collectionCover)
+            m_catalogSnapshot.posters.insert(it.key(), it->path);
+    }
+    m_catalogSnapshot.ruTitles = m_ruTitles;
+    m_catalogSnapshot.genres = m_genres;
+    m_sameEditionGroups.reset();
+    m_allMovieEditionGroups.reset();
+    m_pendingRefinements = false;
+    m_autoRefineQueued = false;
+    m_bumpAt = now();
+    ++m_version;
+    emit structuralSnapshotPublished(automatic);
+    emit versionChanged();
+}
+
+void Library::markRefinementDirty() {
+    m_pendingRefinements = true;
+    bumpVisual();
+    if (m_userInteracted || m_autoRefinedPublished || m_autoRefineQueued) return;
+    m_autoRefineQueued = true;
+    const quint64 sessionGen = m_sessionGeneration;
+    QTimer::singleShot(600, this, [this, sessionGen] {
+        if (sessionGen != m_sessionGeneration || !m_autoRefineQueued) return;
+        m_autoRefineQueued = false;
+        if (m_userInteracted || m_autoRefinedPublished || !m_pendingRefinements) return;
+        m_autoRefinedPublished = true;
+        commitStructuralSnapshot(true);
+    });
+}
+
+void Library::markCatalogInteracted() {
+    m_userInteracted = true;
+}
+
+void Library::applyPendingRefinements() {
+    if (!m_pendingRefinements) return;
+    commitStructuralSnapshot(false);
 }
 
 void Library::setStatus(const QString &s, int kind) {
@@ -366,7 +439,7 @@ void Library::publishPrepared(QList<LibraryItem> updated, QList<Magnet> voiceOve
     m_items = std::move(updated);
     m_hasLibrary = true;
     seedFromMeta(m_items);
-    bump();
+    commitStructuralSnapshot(false);
 }
 
 void Library::seedFromMeta(const QList<LibraryItem> &items) {
@@ -379,7 +452,8 @@ void Library::seedFromMeta(const QList<LibraryItem> &items) {
         if (meta.poster.isEmpty() && !meta.animation.has_value() && title.isEmpty()) continue;
         const QString key = posterCacheKey(item.posterQueries.first(), item.m.id);
         if (meta.poster.startsWith(QLatin1String("/api/poster/img/")) && !m_posters.contains(key)) {
-            Poster p{meta.poster, meta.year ? std::optional<QString>(QString::number(*meta.year)) : std::nullopt};
+            const bool isColl = meta.kind == QLatin1String("collection") || isCollection(item.playable, &item.m);
+            Poster p{meta.poster, meta.year ? std::optional<QString>(QString::number(*meta.year)) : std::nullopt, 0, isColl};
             m_posters.insert(key, p);
             m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + p.path
                                   + QLatin1Char('|') + p.year.value_or(QString()));
@@ -584,6 +658,25 @@ void Library::logout() {
     m_voiceOvers.clear();
     m_collectionFallbacks.clear();
     m_heroFallbackWaiters.clear();
+    m_catalogSnapshot = {};
+    m_posters.clear();
+    m_provisionalPosters.clear();
+    m_ruTitles.clear();
+    m_genres.clear();
+    m_posterAsked.clear();
+    m_posterInflight.clear();
+    m_posterAttempts.clear();
+    m_posterRetryAfter.clear();
+    m_classifyTodo.clear();
+    m_classifyTimer.stop();
+    m_classifyScheduled = false;
+    m_classifyRunning = false;
+    m_classifyInflightIds.clear();
+    m_classifyBudgetUsed = 0;
+    m_autoRefinedPublished = false;
+    m_userInteracted = false;
+    m_pendingRefinements = false;
+    m_autoRefineQueued = false;
     m_profileStore.put(S("user"), std::nullopt);
     applyProfile(std::nullopt);
     m_sync.setUserId(std::nullopt);
@@ -616,6 +709,7 @@ void Library::refresh() {
         m_refreshQueued = true;
         return;
     }
+    applyPendingRefinements();
     if (m_auth == -1) {
         const bool hasSnapshot = m_hasLibrary || m_restoringSnapshot;
         const bool hasCreds = (m_api.deviceToken().has_value() && !m_api.deviceToken()->isEmpty()) || !m_api.cookieHeader().isEmpty();
@@ -1009,7 +1103,7 @@ void Library::saveAiDecisions(const QVariantMap &decisions) {
 
 // ---- категории и подписи ----
 bool Library::isAnime(const LibraryItem &item) const {
-    const auto genre = itemGenre(item, m_genres, item.m.id);
+    const auto genre = itemGenre(item, m_catalogSnapshot.genres, item.m.id);
     if (genre == PosterGenre::Anime) return true;
     if (genre == PosterGenre::Cartoon) return false;
     const QString text = (item.m.name + QLatin1Char(' ') + item.baseTitle).toLower();
@@ -1020,7 +1114,7 @@ bool Library::isAnime(const LibraryItem &item) const {
 
 bool Library::isCartoon(const LibraryItem &item) const {
     if (cartoonRe().match(item.m.name).hasMatch() || cartoonRe().match(item.baseTitle).hasMatch()) return true;
-    return itemGenre(item, m_genres, item.m.id) != PosterGenre::Other;
+    return itemGenre(item, m_catalogSnapshot.genres, item.m.id) != PosterGenre::Other;
 }
 
 Category Library::category(const LibraryItem &item) const {
@@ -1049,8 +1143,8 @@ QString Library::typeLabel(const LibraryItem &item) const {
 
 QString Library::titleOf(const LibraryItem &item, const QString &originalTitle) const {
     return tileTitle(item, [this, &item](const QString &q) -> std::optional<QString> {
-        const auto it = m_ruTitles.constFind(posterCacheKey(q, item.m.id));
-        return it == m_ruTitles.cend() ? std::nullopt : std::optional<QString>(*it);
+        const auto it = m_catalogSnapshot.ruTitles.constFind(posterCacheKey(q, item.m.id));
+        return it == m_catalogSnapshot.ruTitles.cend() ? std::nullopt : std::optional<QString>(*it);
     }, originalTitle);
 }
 
@@ -1101,29 +1195,43 @@ void Library::invalidatePosters(qint64 magnetId, QStringList queries) {
     queries.removeDuplicates();
     for (const auto &query : queries) {
         const auto key = posterCacheKey(query, magnetId);
+        const auto reqM = S("m|") + key;
+        const auto reqC = S("c|") + key;
         m_posters.remove(key);
+        m_provisionalPosters.remove(key);
         m_posterAsked.remove(key);
+        if (const quint64 oldM = m_posterInflight.take(reqM)) m_classifyInflightIds.remove(oldM);
+        if (const quint64 oldC = m_posterInflight.take(reqC)) m_classifyInflightIds.remove(oldC);
+        m_posterAttempts.remove(reqM);
+        m_posterAttempts.remove(reqC);
+        m_posterRetryAfter.remove(reqM);
+        m_posterRetryAfter.remove(reqC);
         m_genres.remove(key);
         m_ruTitles.remove(key);
+        m_catalogSnapshot.posters.remove(key);
+        m_catalogSnapshot.genres.remove(key);
+        m_catalogSnapshot.ruTitles.remove(key);
         m_posterIndex.put(key, std::nullopt);
         m_animIndex.put(key, std::nullopt);
         m_titleIndex.put(key, std::nullopt);
     }
 }
 
-void Library::noteTitle(const QString &key, const QString &t) {
+bool Library::noteTitle(const QString &key, const QString &t) {
     if (t.isEmpty()) {
-        if (m_ruTitles.remove(key)) bump();
-    } else if (m_ruTitles.value(key) != t) {
-        m_ruTitles.insert(key, t);
-        bump();
+        return m_ruTitles.remove(key);
     }
+    if (m_ruTitles.value(key) != t) {
+        m_ruTitles.insert(key, t);
+        return true;
+    }
+    return false;
 }
 
-void Library::recordTitle(const QString &key, const QJsonObject &j) {
+bool Library::recordTitle(const QString &key, const QJsonObject &j) {
     const QString t = j.contains(S("title_ru")) && !j.value(S("title_ru")).isNull() ? j.value(S("title_ru")).toString().trimmed() : QString();
     m_titleIndex.put(key, QString::number(now()) + QLatin1Char('|') + t);
-    noteTitle(key, t);
+    return noteTitle(key, t);
 }
 
 bool Library::titleKnown(const QString &key) {
@@ -1135,12 +1243,16 @@ bool Library::titleKnown(const QString &key) {
     return now() - at < (t.isEmpty() ? 3 : 30) * DAY;
 }
 
-void Library::recordAnimation(const QString &key, const QJsonObject &j) {
-    if (!j.value(S("animation")).isBool()) return;
+bool Library::recordAnimation(const QString &key, const QJsonObject &j) {
+    if (!j.value(S("animation")).isBool()) return false;
     const auto code = posterGenreCode(j);
     const auto genre = posterGenre(code);
     m_animIndex.put(key, QString::number(now()) + QLatin1Char('|') + code);
-    if (m_genres.value(key) != genre) { m_genres.insert(key, genre); bump(); }
+    if (m_genres.value(key) != genre) {
+        m_genres.insert(key, genre);
+        return true;
+    }
+    return false;
 }
 
 Library::Poster Library::cachedPoster(const QString &stored) {
@@ -1155,25 +1267,29 @@ Library::Poster Library::cachedPoster(const QString &stored) {
     return {path, year, matcherVersion};
 }
 
-void Library::recordPoster(const QString &key, Poster poster) {
+bool Library::recordPoster(const QString &key, Poster poster) {
     const Poster previous = m_posters.value(key);
     if (poster.path.isEmpty() && !previous.path.isEmpty()) {
         poster.path = previous.path;
         poster.year = previous.year.value_or(QString());
+        poster.collectionCover = poster.collectionCover || previous.collectionCover;
     }
     const QString verSuffix = poster.matcherVersion > 0 ? S("|v") + QString::number(poster.matcherVersion) : QString();
     m_posterIndex.put(key, QString::number(now()) + QLatin1Char('|') + poster.path
                           + QLatin1Char('|') + poster.year.value_or(QString()) + verSuffix);
-    if (!poster.path.isEmpty()) m_posters.insert(key, poster);
-    if (previous.path != poster.path || previous.year != poster.year || poster.path.isEmpty()) bump();
+    if (!poster.path.isEmpty()) {
+        m_provisionalPosters.remove(key);
+        m_posters.insert(key, poster);
+    }
+    return previous.path != poster.path || previous.year != poster.year;
 }
 
 std::optional<QString> Library::posterPathOf(const LibraryItem &item) const {
     // Обложка сборника и запасной постер фильма не являются ключами группировки.
     if (isCollection(item.playable, &item.m)) return std::nullopt;
     for (const QString &q : item.posterQueries) {
-        const auto it = m_posters.constFind(posterCacheKey(q, item.m.id));
-        if (it != m_posters.cend()) return it->path;
+        const auto it = m_catalogSnapshot.posters.constFind(posterCacheKey(q, item.m.id));
+        if (it != m_catalogSnapshot.posters.cend()) return *it;
     }
     return std::nullopt;
 }
@@ -1197,7 +1313,8 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId, bool co
     const qint64 missTtl = (collectionScope ? 1 : 3) * DAY;
     for (const QString &q : queries) {
         const QString key = posterCacheKey(q, magnetId);
-        if (const auto it = m_posters.constFind(key); it != m_posters.cend()) {
+        const auto it = m_posters.constFind(key);
+        if (it != m_posters.cend()) {
             const bool stale = collectionScope ? (it->matcherVersion < POSTER_MATCHER_VERSION)
                                                : (!it->year || it->matcherVersion < POSTER_MATCHER_VERSION);
             if (stale && !m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
@@ -1206,7 +1323,8 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId, bool co
         const auto stored = m_posterIndex.get(key);
         if (stored) {
             const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
-            const Poster poster = cachedPoster(*stored);
+            Poster poster = cachedPoster(*stored);
+            poster.collectionCover = collectionScope;
             const qint64 ttl = poster.path.isEmpty() ? missTtl : hitTtl;
             if (now() - at < ttl) {
                 if (!poster.path.isEmpty()) {
@@ -1219,13 +1337,13 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId, bool co
                 // Старые отрицательные записи сборников (matcher < v4) перепроверяются по новому пути scope=collection.
                 if (collectionScope && poster.matcherVersion < POSTER_MATCHER_VERSION) {
                     if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId, true);
-                    break;
+                    return m_provisionalPosters.value(key);
                 }
                 continue; // у этого запроса постера нет: следующий
             }
         }
         if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
-        break; // ответа ждём по порядку: следующий запрос — только если у этого постера нет
+        return m_provisionalPosters.value(key); // временный постер показываем, но не сохраняем в снимок
     }
     return {};
 }
@@ -1458,31 +1576,79 @@ static QString posterLookupUrl(const QString &query, qint64 magnetId, bool colle
     return url;
 }
 
+void Library::schedulePosterRetry(const QString &reqKey, qint64 magnetId, const QString &query, bool collectionScope) {
+    if (m_auth == 0) return;
+    const int attempt = m_posterAttempts.value(reqKey) + 1;
+    m_posterAttempts.insert(reqKey, attempt);
+    if (attempt > MAX_POSTER_RETRIES) return;
+    const qint64 retryAt = now() + posterRetryDelayMs(attempt);
+    m_posterRetryAfter.insert(reqKey, retryAt);
+    if (!collectionScope) {
+        const QPair<qint64, QString> entry{magnetId, query};
+        if (!m_classifyTodo.contains(entry)) m_classifyTodo.append(entry);
+        if (!m_classifyTimer.isActive() && m_auth == 1) {
+            m_classifyTimer.start(int(posterRetryDelayMs(attempt)));
+        }
+    }
+}
+
+void Library::handlePosterResponse(const QString &key, const QString &reqKey, const QString &query,
+                                   qint64 magnetId, quint64 revision, quint64 sessionGen,
+                                   quint64 requestId, bool collectionScope, const ApiResult &r) {
+    // Проверяем принадлежность ответа текущей сессии, ревизии и конкретному запросу ДО любого изменения состояния.
+    if (sessionGen != m_sessionGeneration || m_auth == 0 || revision != m_posterRevision.value(magnetId)) return;
+    if (m_posterInflight.value(reqKey) != requestId) return;
+    m_posterInflight.remove(reqKey);
+    if (!r.ok()) {
+        m_posterAsked.remove(key);
+        if (isRetryablePosterError(r)) {
+            schedulePosterRetry(reqKey, magnetId, query, collectionScope);
+        }
+        return;
+    }
+    const QString p = r.json.value(S("poster")).toString();
+    const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
+    const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
+    if (provisional) {
+        m_posterAsked.remove(key);
+        // Сохраняем подтверждённые метаданные; временный постер показываем только вне структурного снимка.
+        if (!path.isEmpty() && !m_posters.contains(key)) {
+            m_provisionalPosters.insert(key, path);
+            bumpVisual();
+        }
+        schedulePosterRetry(reqKey, magnetId, query, collectionScope);
+        return;
+    }
+    m_posterAttempts.remove(reqKey);
+    m_posterRetryAfter.remove(reqKey);
+    m_provisionalPosters.remove(key);
+    const int serverVer = r.json.value(S("matcher_version")).toInt();
+    const int matcherVersion = serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION;
+    bool changed = false;
+    if (!collectionScope) {
+        changed |= recordAnimation(key, r.json);
+        changed |= recordTitle(key, r.json);
+    }
+    changed |= recordPoster(key, {path, r.json.value(S("year")).toVariant().toString(), matcherVersion, collectionScope});
+    if (changed) {
+        if (collectionScope) bumpVisual();
+        else markRefinementDirty();
+    }
+}
+
 void Library::lookupPoster(const QString &query, qint64 magnetId, bool collectionScope) {
     const QString key = posterCacheKey(query, magnetId);
+    const QString reqKey = posterReqKey(query, magnetId, collectionScope);
+    if (m_posterInflight.contains(reqKey)) return; // объединяем с активным фоновым/видимым запросом
+    if (const qint64 retryAt = m_posterRetryAfter.value(reqKey); retryAt > now()) return;
+    const quint64 requestId = ++m_nextPosterRequestId;
     m_posterAsked.insert(key);
+    m_posterInflight.insert(reqKey, requestId);
     const auto revision = m_posterRevision.value(magnetId);
-    getWithRetry(m_api, posterLookupUrl(query, magnetId, collectionScope), std::nullopt, [this, key, magnetId, revision, collectionScope](const ApiResult &r) {
-        if (revision != m_posterRevision.value(magnetId)) return;
-        if (!r.ok()) { m_posterAsked.remove(key); return; }
-        const QString p = r.json.value(S("poster")).toString();
-        const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
-        const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
-        if (provisional) {
-            m_posterAsked.remove(key);
-            if (!path.isEmpty() && !m_posters.contains(key)) {
-                m_posters.insert(key, {path, r.json.value(S("year")).toVariant().toString(), 0});
-                bump();
-            }
-            return;
-        }
-        const int serverVer = r.json.value(S("matcher_version")).toInt();
-        const int matcherVersion = serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION;
-        if (!collectionScope) {
-            recordAnimation(key, r.json);
-            recordTitle(key, r.json);
-        }
-        recordPoster(key, {path, r.json.value(S("year")).toVariant().toString(), matcherVersion});
+    const auto sessionGen = m_sessionGeneration;
+    m_api.get(posterLookupUrl(query, magnetId, collectionScope),
+              [this, key, reqKey, query, magnetId, revision, sessionGen, requestId, collectionScope](const ApiResult &r) {
+        handlePosterResponse(key, reqKey, query, magnetId, revision, sessionGen, requestId, collectionScope, r);
     });
 }
 
@@ -1526,8 +1692,10 @@ void Library::downloadImage(const QString &path, const QString &file, int attemp
 void Library::scheduleClassifyAnimation() {
     if (m_classifyScheduled) return;
     m_classifyScheduled = true;
+    const quint64 sessionGen = m_sessionGeneration;
     // Даём 2.5 с видимым плиткам первого экрана и баннерам забрать HTTP/1.1-сокеты без конкуренции с фоном
-    QTimer::singleShot(2500, this, [this] {
+    QTimer::singleShot(2500, this, [this, sessionGen] {
+        if (sessionGen != m_sessionGeneration) return;
         m_classifyScheduled = false;
         if (m_auth != 0) classifyAnimation();
     });
@@ -1535,27 +1703,34 @@ void Library::scheduleClassifyAnimation() {
 
 void Library::classifyAnimation(bool cacheOnly) {
     QList<QPair<qint64, QString>> todo, legacy;
+    bool loadedFromCache = false;
     for (const auto &item : m_items) {
         if (!item.m.ready()) continue;
         bool genreKnown = isCartoon(item) || isAnime(item);
         bool posterKnown = false;
         const auto &meta = item.m.meta;
-        bool titleFresh = meta.authoritative() && !meta.title.isEmpty();
+        bool titleFresh = meta.authoritative() && (!meta.title.isEmpty() || !meta.titleRu.isEmpty());
         for (const QString &q : item.posterQueries) {
             const QString key = posterCacheKey(q, item.m.id);
             if (titleKnown(key)) titleFresh = true;
             if (const auto v = m_animIndex.get(key)) {
                 const auto code = after(*v, QLatin1Char('|'));
                 const auto age = now() - before(*v, QLatin1Char('|')).toLongLong();
-                m_genres.insert(key, posterGenre(code));
+                const auto genre = posterGenre(code);
+                if (m_genres.value(key) != genre) {
+                    m_genres.insert(key, genre);
+                    loadedFromCache = true;
+                }
                 // Старый кеш не знает язык. Обновляем именно тот запрос, где нашли анимацию.
                 if (code == QLatin1String("1") || age >= (code == QLatin1String("1|") ? 3 : 60) * DAY)
                     legacy.append({item.m.id, q});
                 genreKnown = true;
             }
             if (const auto p = m_posterIndex.get(key)) {
-                const Poster poster = cachedPoster(*p);
+                Poster poster = cachedPoster(*p);
+                poster.collectionCover = isCollection(item.playable, &item.m);
                 if (poster.path.startsWith(QLatin1String("/api/poster/img/"))) {
+                    if (m_posters.value(key).path != poster.path) loadedFromCache = true;
                     m_posters.insert(key, poster);
                     posterKnown = true;
                 }
@@ -1564,75 +1739,89 @@ void Library::classifyAnimation(bool cacheOnly) {
         if ((!genreKnown || !posterKnown || !titleFresh) && !item.posterQueries.isEmpty())
             todo.append({item.m.id, item.posterQueries.first()});
     }
-    bump();
+    if (loadedFromCache) {
+        if (cacheOnly) commitStructuralSnapshot(false);
+        else markRefinementDirty();
+    }
     if (cacheOnly) return;
     todo = legacy + todo;
     m_classifyTodo.clear();
     QSet<QString> queued;
     for (const auto &request : todo) {
-        const QString key = posterCacheKey(request.second, request.first);
-        if (queued.contains(key)) continue;
-        queued.insert(key);
+        const QString reqKey = posterReqKey(request.second, request.first, false);
+        if (queued.contains(reqKey)) continue;
+        queued.insert(reqKey);
         m_classifyTodo.append(request);
-        if (m_classifyTodo.size() >= 80) break;
     }
-    if (m_classifyRunning) return; // идущая цепочка возьмёт новый список
+    m_classifyWindowStart = now();
+    m_classifyBudgetUsed = 0;
     m_classifyRunning = true;
-    m_classifyBumpAt = now();
-    constexpr int MAX_CLASSIFY_INFLIGHT = 4;
-    // Небольшой пул из 3–4 параллельных запросов после загрузки видимого экрана, обновление UI раз в ~2 с и в конце.
-    auto step = std::make_shared<std::function<void()>>();
-    *step = [this, weak = std::weak_ptr<std::function<void()>>(step)] {
-        const auto step = weak.lock();
-        if (!step) { m_classifyRunning = false; return; }
-        while (m_classifyInflight < MAX_CLASSIFY_INFLIGHT && !m_classifyTodo.isEmpty() && m_auth == 1) {
-            const auto [magnetId, q] = m_classifyTodo.takeFirst();
-            const QString key = posterCacheKey(q, magnetId);
-            const auto revision = m_posterRevision.value(magnetId);
-            ++m_classifyInflight;
-            m_api.get(posterLookupUrl(q, magnetId), [this, key, magnetId, revision, step](const ApiResult &r) {
-                --m_classifyInflight;
-                if (r.ok() && revision == m_posterRevision.value(magnetId)) {
-                    ++m_quiet;
-                    const QString p = r.json.value(S("poster")).toString();
-                    const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
-                    if (!provisional) {
-                        const int serverVer = r.json.value(S("matcher_version")).toInt();
-                        const int matcherVersion = serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION;
-                        if (p.startsWith(QLatin1String("/api/poster/img/")))
-                            recordPoster(key, {p, r.json.value(S("year")).toVariant().toString(), matcherVersion});
-                        recordAnimation(key, r.json);
-                        recordTitle(key, r.json);
-                    }
-                    --m_quiet;
-                }
-                const bool done = m_classifyTodo.isEmpty() && m_classifyInflight == 0;
-                const qint64 t = now();
-                if (m_quietDirty && (done || t - m_classifyBumpAt >= 2000)) {
-                    m_quietDirty = false;
-                    m_classifyBumpAt = t;
-                    bump();
-                }
-                if (done || m_auth != 1) {
-                    if (m_classifyInflight == 0) m_classifyRunning = false;
-                    return;
-                }
-                (*step)();
-            });
+    drainClassifyQueue();
+}
+
+void Library::drainClassifyQueue() {
+    if (m_auth != 1) {
+        m_classifyRunning = false;
+        return;
+    }
+    const qint64 t = now();
+    if (t - m_classifyWindowStart >= CLASSIFY_INTERVAL_MS) {
+        m_classifyWindowStart = t;
+        m_classifyBudgetUsed = 0;
+    }
+    qint64 soonestRetry = 0;
+    while (m_classifyInflightIds.size() < MAX_POSTER_INFLIGHT && m_classifyBudgetUsed < CLASSIFY_BUDGET_PER_INTERVAL && !m_classifyTodo.isEmpty()) {
+        int pickIdx = -1;
+        for (int i = 0; i < m_classifyTodo.size(); ++i) {
+            const auto &cand = m_classifyTodo[i];
+            const QString reqKey = posterReqKey(cand.second, cand.first, false);
+            const qint64 retryAt = m_posterRetryAfter.value(reqKey);
+            if (retryAt > t) {
+                if (soonestRetry == 0 || retryAt < soonestRetry) soonestRetry = retryAt;
+                continue;
+            }
+            pickIdx = i;
+            break;
         }
-        if (m_classifyInflight == 0 && (m_classifyTodo.isEmpty() || m_auth != 1)) {
-            m_classifyRunning = false;
-            if (m_quietDirty) { m_quietDirty = false; m_classifyBumpAt = now(); bump(); }
-        }
-    };
-    m_classifyStep = step; // держит цепочку живой
-    (*step)();
+        if (pickIdx < 0) break;
+        const auto [magnetId, q] = m_classifyTodo.takeAt(pickIdx);
+        const QString key = posterCacheKey(q, magnetId);
+        const QString reqKey = posterReqKey(q, magnetId, false);
+        if (m_posterInflight.contains(reqKey)) continue; // уже идёт запрос (например, от видимой плитки)
+        const quint64 requestId = ++m_nextPosterRequestId;
+        const auto revision = m_posterRevision.value(magnetId);
+        const auto sessionGen = m_sessionGeneration;
+        m_posterAsked.insert(key);
+        m_posterInflight.insert(reqKey, requestId);
+        m_classifyInflightIds.insert(requestId);
+        ++m_classifyBudgetUsed;
+        m_api.get(posterLookupUrl(q, magnetId),
+                  [this, key, reqKey, q, magnetId, revision, sessionGen, requestId](const ApiResult &r) {
+            if (sessionGen != m_sessionGeneration || m_auth != 1) return;
+            if (revision != m_posterRevision.value(magnetId) || m_posterInflight.value(reqKey) != requestId) return;
+            m_classifyInflightIds.remove(requestId);
+            handlePosterResponse(key, reqKey, q, magnetId, revision, sessionGen, requestId, false, r);
+            if (sessionGen == m_sessionGeneration && m_auth == 1) drainClassifyQueue();
+        });
+    }
+    if (m_classifyTodo.isEmpty()) {
+        if (m_classifyInflightIds.isEmpty()) m_classifyRunning = false;
+        return;
+    }
+    if (m_classifyBudgetUsed >= CLASSIFY_BUDGET_PER_INTERVAL) {
+        const qint64 waitMs = std::max<qint64>(100, m_classifyWindowStart + CLASSIFY_INTERVAL_MS - now());
+        if (!m_classifyTimer.isActive()) m_classifyTimer.start(int(waitMs));
+    } else if (soonestRetry > 0 && m_classifyInflightIds.size() < MAX_POSTER_INFLIGHT) {
+        const qint64 waitMs = std::max<qint64>(200, soonestRetry - now());
+        if (!m_classifyTimer.isActive()) m_classifyTimer.start(int(waitMs));
+    }
 }
 
 void Library::refreshTags(int round) {
     if (round >= 40 || m_auth == 0) return;
-    m_api.get(S("/api/tags"), [this, round](const ApiResult &r) {
-        if (!r.ok()) return;
+    const quint64 sessionGen = m_sessionGeneration;
+    m_api.get(S("/api/tags"), [this, round, sessionGen](const ApiResult &r) {
+        if (!r.ok() || sessionGen != m_sessionGeneration || m_auth == 0) return;
         const QJsonObject tags = r.json.value(S("tags")).toObject();
         for (auto it = tags.begin(); it != tags.end(); ++it) {
             bool ok = false;
@@ -1649,9 +1838,13 @@ void Library::refreshTags(int round) {
             if (!ok || !it.value().isObject()) continue;
             m_serverProfiles.insert(id, core::parsePartyVariant(it.value().toObject()));
         }
-        bump();
+        bumpVisual();
         // сервер разбирает новые фильмы по одному в фоне: пока остались — спросить ещё
-        if (r.json.value(S("pending")).toInt() > 0) QTimer::singleShot(30000, this, [this, round] { refreshTags(round + 1); });
+        if (r.json.value(S("pending")).toInt() > 0) {
+            QTimer::singleShot(30000, this, [this, round, sessionGen] {
+                if (sessionGen == m_sessionGeneration && m_auth != 0) refreshTags(round + 1);
+            });
+        }
     });
 }
 
@@ -1852,14 +2045,16 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
         if (provisional) {
             finishHeroRequest(key, {}, false, true);
-            QTimer::singleShot(1000, this, [this, key] {
+            QTimer::singleShot(1000, this, [this, key, session] {
+                if (session != m_sessionGeneration || m_auth == 0) return;
                 m_heroAsked.remove(key);
                 m_heroes.remove(key);
                 emit heroReady();
             });
             return;
         }
-        if (tid.isEmpty() && !collectionPart) recordAnimation(posterCacheKey(q, magnetId), r.json);
+        bool metaChanged = false;
+        if (tid.isEmpty() && !collectionPart) metaChanged |= recordAnimation(posterCacheKey(q, magnetId), r.json);
         auto img = [&](const char *k) {
             const QString v = r.json.value(S(k)).toString();
             return v.startsWith(QLatin1String("/api/poster/img/")) ? v : QString();
@@ -1881,11 +2076,14 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
             tryNextQuery(false);
             return;
         }
-        if (tid.isEmpty() && !collectionPart && !h.russianTitle.isEmpty()) recordTitle(posterCacheKey(q, magnetId), r.json);
+        if (tid.isEmpty() && !collectionPart && !h.russianTitle.isEmpty()) metaChanged |= recordTitle(posterCacheKey(q, magnetId), r.json);
         if (tid.isEmpty() && !collectionPart && magnetId > 0 && !q.isEmpty() && !h.poster.isEmpty()) {
+            const auto *entry = item(magnetId);
+            const bool isColl = entry && isCollection(entry->playable, &entry->m);
             const int serverVer = r.json.value(S("matcher_version")).toInt();
-            recordPoster(posterCacheKey(q, magnetId), {h.poster, h.year, serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION});
+            metaChanged |= recordPoster(posterCacheKey(q, magnetId), {h.poster, h.year, serverVer > 0 ? serverVer : POSTER_MATCHER_VERSION, isColl});
         }
+        if (metaChanged) markRefinementDirty();
         m_heroes.insert(key, h);
         const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
                                 {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},

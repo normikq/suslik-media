@@ -953,4 +953,132 @@ class ModelTest {
         )
         assertTrue(collectionFallbackCandidates(prepareItems(listOf(series)).single()).isEmpty())
     }
+
+    @Test
+    fun librarySortingTitleCollationNumbersYoAndUnicode() {
+        val shuffled = listOf(
+            "Avatar",
+            "Жук",
+            "Фильм 10",
+            "Ёж",
+            "Еда",
+            "Фильм 2",
+            "101 далматинец",
+            "аватар",
+            "12 обезьян",
+            "alpha"
+        )
+        val sorted = shuffled.sortedWith(Comparator { a, b -> compareLibraryTitles(a, b) })
+        assertEquals(
+            listOf(
+                "12 обезьян",
+                "101 далматинец",
+                "аватар",
+                "Еда",
+                "Ёж",
+                "Жук",
+                "Фильм 2",
+                "Фильм 10",
+                "alpha",
+                "Avatar"
+            ),
+            sorted
+        )
+        assertEquals(0, compareLibraryTitles("Ёж", "Е\u0308ж"))
+        assertEquals(0, compareLibraryTitles("ёж", "е\u0308ж"))
+        assertEquals(0, compareLibraryTitles("Йод", "И\u0306од"))
+        assertEquals(0, compareLibraryTitles("Café", "Cafe\u0301"))
+        assertEquals(0, compareLibraryTitles("Фильм 02", "Фильм 2"))
+        assertTrue(compareLibraryTitles("Е", "Ё") < 0)
+        assertTrue(compareLibraryTitles("Ё", "Ж") < 0)
+    }
+
+    @Test
+    fun librarySortingAllModesPartialDatesShuffleAndLegacyServer() {
+        fun makeMovie(
+            id: Long, name: String, size: Long, fav: Boolean, addedAt: Long?,
+            mine: Boolean = false, edition: String? = null
+        ) = Magnet(
+            id = id, name = name, status = "Ready", statusCode = 4, size = size, downloaded = size,
+            files = listOf(MFile(0, "$name.mkv", "$name.mkv", false, size, "https://host/$id")),
+            canRemove = true, favorite = fav, mine = mine, addedAt = addedAt,
+            meta = edition?.let { MediaMeta(null, null, null, null, it, "tmdb", emptyList()) }
+        )
+
+        val parsed = parseLibrary(JSONObject("""
+        {
+          "magnets": [
+            { "id": 1, "name": "Old Server Movie", "statusCode": 4 },
+            { "id": 2, "name": "Valid Date Movie", "statusCode": 4, "addedAt": 1700000000000 },
+            { "id": 3, "name": "Zero Date Movie", "statusCode": 4, "addedAt": 0 },
+            { "id": 4, "name": "Negative Date Movie", "statusCode": 4, "addedAt": -5 },
+            { "id": 5, "name": "String Date Movie", "statusCode": 4, "addedAt": "1700000000000" }
+          ]
+        }
+        """))
+        assertEquals(5, parsed.size)
+        assertNull(parsed[0].addedAt)
+        assertEquals(1700000000000L, parsed[1].addedAt)
+        assertNull(parsed[2].addedAt)
+        assertNull(parsed[3].addedAt)
+        assertNull(parsed[4].addedAt)
+
+        val legacyItems = prepareItems(listOf(
+            makeMovie(10L, "Film A", 1000L, false, null),
+            makeMovie(50L, "Film A", 2000L, false, null),
+            makeMovie(30L, "Film B", 5000L, false, null)
+        ))
+        val legacyRes = groupAndSortLibrary(legacyItems, LibrarySort.Newest, { it.baseTitle }, { null }, VersionGrouping.AllMovieEditions)
+        assertFalse(legacyRes.hasAddedAt)
+        assertEquals(listOf(10L, 30L), legacyRes.shown.map { it.m.id })
+
+        val base = listOf(
+            makeMovie(20L, "Ёж 2020", 500L, false, 1000L, mine = true),
+            makeMovie(10L, "Ёж 2020", 9000L, true, 3000L, mine = false, edition = "extended"),
+            makeMovie(40L, "Еда 2020", 3000L, false, 2000L, mine = true),
+            makeMovie(30L, "Alpha 2020", 9000L, false, null, mine = true),
+            makeMovie(60L, "Film 10 2020", 1000L, false, null, mine = true),
+            makeMovie(50L, "Film 2 2020", 1000L, true, 2000L, mine = true)
+        )
+        val ordered = prepareItems(base)
+        val permuted = prepareItems(listOf(base[4], base[1], base[5], base[0], base[3], base[2]))
+
+        val rTitle1 = groupAndSortLibrary(ordered, LibrarySort.Title, { it.baseTitle })
+        val rTitle2 = groupAndSortLibrary(permuted, LibrarySort.Title, { it.baseTitle })
+        assertTrue(rTitle1.hasAddedAt)
+        assertEquals(listOf(40L, 10L, 30L, 50L, 60L), rTitle1.shown.map { it.m.id })
+        assertEquals(rTitle1.shown.map { it.m.id }, rTitle2.shown.map { it.m.id })
+        assertEquals(rTitle1.versions.getValue(10L).map { it.m.id }, rTitle2.versions.getValue(10L).map { it.m.id })
+
+        val sameEd = groupVersions(canonicalLibraryOrder(ordered), VersionGrouping.SameEdition)
+        assertEquals(6, sameEd.first.size)
+
+        val rNew1 = groupAndSortLibrary(ordered, LibrarySort.Newest, { it.baseTitle })
+        val rNew2 = groupAndSortLibrary(permuted, LibrarySort.Newest, { it.baseTitle })
+        assertEquals(listOf(10L, 40L, 50L, 60L, 30L), rNew1.shown.map { it.m.id })
+        assertEquals(rNew1.shown.map { it.m.id }, rNew2.shown.map { it.m.id })
+
+        val rSize1 = groupAndSortLibrary(ordered, LibrarySort.Size, { it.baseTitle })
+        val rSize2 = groupAndSortLibrary(permuted, LibrarySort.Size, { it.baseTitle })
+        assertEquals(listOf(10L, 30L, 40L, 50L, 60L), rSize1.shown.map { it.m.id })
+        assertEquals(rSize1.shown.map { it.m.id }, rSize2.shown.map { it.m.id })
+
+        val rFav1 = groupAndSortLibrary(ordered, LibrarySort.Favorites, { it.baseTitle })
+        val rFav2 = groupAndSortLibrary(permuted, LibrarySort.Favorites, { it.baseTitle })
+        assertEquals(listOf(10L, 50L, 40L, 30L, 60L), rFav1.shown.map { it.m.id })
+        assertEquals(rFav1.shown.map { it.m.id }, rFav2.shown.map { it.m.id })
+
+        assertEquals(rTitle1.versions.getValue(10L).map { it.m.id }, rNew1.versions.getValue(10L).map { it.m.id })
+        assertEquals(rTitle1.versions.getValue(10L).map { it.m.id }, rSize1.versions.getValue(10L).map { it.m.id })
+        assertEquals(rTitle1.versions.getValue(10L).map { it.m.id }, rFav1.versions.getValue(10L).map { it.m.id })
+
+        val mineFiltered = ordered.filter { it.m.mine }
+        assertEquals(listOf(40L, 50L, 20L, 60L, 30L), groupAndSortLibrary(mineFiltered, LibrarySort.Newest, { it.baseTitle }).shown.map { it.m.id })
+        assertEquals(listOf(50L, 40L, 20L, 30L, 60L), groupAndSortLibrary(mineFiltered, LibrarySort.Favorites, { it.baseTitle }).shown.map { it.m.id })
+
+        val searchFiltered = ordered.filter { matchesLibrarySearch(it, it.baseTitle, "еж") }
+        val rSearch = groupAndSortLibrary(searchFiltered, LibrarySort.Title, { it.baseTitle })
+        assertEquals(listOf(10L), rSearch.shown.map { it.m.id })
+        assertEquals(2, rSearch.versions.getValue(10L).size)
+    }
 }

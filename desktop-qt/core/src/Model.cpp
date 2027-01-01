@@ -8,8 +8,10 @@
 #include <QSet>
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <map>
 #include <tuple>
+#include <vector>
 
 // Регулярные выражения — те же, что в Model.kt. PCRE2 без UCP ведёт себя как Java здесь: \d, \s, \b — только ASCII,
 // а [\p{L}\p{N}] и регистр без учёта (в UTF-режиме) — по всему Юникоду, как Kotlin с IGNORE_CASE (UNICODE_CASE).
@@ -400,6 +402,7 @@ QString searchTextOf(const Magnet &m) {
     for (const MFile &f : m.files) paths << f.path;
     QString s = m.name + QLatin1Char('\n') + paths.join(QLatin1Char('\n'));
     if (!m.meta.title.isEmpty()) s += QLatin1Char('\n') + m.meta.title + QLatin1Char('\n') + m.meta.original;
+    if (!m.meta.titleRu.isEmpty()) s += QLatin1Char('\n') + m.meta.titleRu;
     if (const AiTitle *ai = m.acceptedAi()) s += QLatin1Char('\n') + ai->base + QLatin1Char('\n') + ai->original.value_or(QString());
     return s.toLower();
 }
@@ -617,6 +620,13 @@ QList<Magnet> parseLibrary(const QJsonObject &json) {
         g.canRemove = optBool(m, QStringLiteral("canRemove"), true);
         g.favorite = optBool(m, QStringLiteral("favorite"), false);
         g.mine = optBool(m, QStringLiteral("mine"), false);
+        if (const QJsonValue av = m.value(QLatin1String("addedAt")); av.isDouble()) {
+            const double d = av.toDouble();
+            if (std::isfinite(d) && d > 0.0 && d < 9e15 && std::trunc(d) == d) {
+                const qint64 v = qint64(d);
+                if (v > 0) g.addedAt = v;
+            }
+        }
         const QJsonValue ai = m.value(QLatin1String("aiTitle"));
         if (ai.isObject()) {
             const QJsonObject aiObj = ai.toObject();
@@ -1039,15 +1049,21 @@ QString statusRu(const Magnet &m) {
 QString tileTitle(const LibraryItem &item, const std::function<std::optional<QString>(const QString &)> &ruTitleOf,
                   const QString &originalTitle) {
     static const RE cyrillic(QStringLiteral(R"(\p{Cyrillic})"));
-    if (item.m.meta.authoritative() && !item.m.meta.title.isEmpty()) return item.m.meta.title;
+    if (item.m.meta.authoritative()) {
+        if (!isBlank(item.m.meta.titleRu)) return item.m.meta.titleRu.trimmed();
+        if (!item.m.meta.title.isEmpty()) return item.m.meta.title;
+    }
     if (item.m.acceptedAi()) return item.baseTitle;
     if (isCollection(item.playable, &item.m)) {
         if (!contains(cyrillic, item.baseTitle)) {
+            if (!isBlank(item.m.meta.titleRu) && contains(cyrillic, item.m.meta.titleRu))
+                return item.m.meta.titleRu.trimmed();
             for (const QString &q : item.posterQueries)
                 if (auto t = ruTitleOf(q.toLower()); t && contains(cyrillic, *t)) return *t;
         }
         return item.baseTitle;
     }
+    if (!isBlank(item.m.meta.titleRu)) return item.m.meta.titleRu.trimmed();
     for (const QString &q : item.posterQueries)
         if (auto t = ruTitleOf(q.toLower()); t && !isBlank(*t)) return *t;
     return !isBlank(originalTitle) ? originalTitle.trimmed() : item.baseTitle;
@@ -1547,6 +1563,166 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
     for (const auto &g : groups)
         if (g.size() > 1) versions.insert(g.first().m.id, sortVersions(g));
     return {shown, versions};
+}
+
+namespace {
+
+bool isSortSpace(uint cp) {
+    return cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x0B || cp == 0x0C ||
+           cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+bool isSortPunct(uint cp) {
+    return (cp >= 0x21 && cp <= 0x2F) || (cp >= 0x3A && cp <= 0x40) || (cp >= 0x5B && cp <= 0x60) || (cp >= 0x7B && cp <= 0x7E) ||
+           cp == 0x00AB || cp == 0x00BB || cp == 0x00B7 || cp == 0x2013 || cp == 0x2014 || cp == 0x2018 || cp == 0x2019 ||
+           cp == 0x201C || cp == 0x201D || cp == 0x201E || cp == 0x2022 || cp == 0x2026;
+}
+
+std::pair<int, int> sortCharRank(uint cp) {
+    if (isSortSpace(cp)) return {0, 0x20};
+    if (isSortPunct(cp)) return {0, int(cp)};
+    if (cp >= 0x0400 && cp <= 0x052F) {
+        if (cp >= 0x0430 && cp <= 0x0435) return {2, int(cp - 0x0430)};
+        if (cp == 0x0451) return {2, 6};
+        if (cp >= 0x0436 && cp <= 0x044F) return {2, int(cp - 0x0436 + 7)};
+        return {2, 1000 + int(cp)};
+    }
+    if (cp >= 0x61 && cp <= 0x7A) return {3, int(cp - 0x61)};
+    if (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) return {3, 1000 + int(cp)};
+    return {4, int(cp)};
+}
+
+} // namespace
+
+LibraryTitleKey buildLibraryTitleKey(const QString &title) {
+    const QString norm = title.normalized(QString::NormalizationForm_C).toLower().normalized(QString::NormalizationForm_C);
+    LibraryTitleKey key;
+    qsizetype i = 0;
+    const qsizetype len = norm.size();
+    while (i < len) {
+        uint cp = norm.at(i).unicode();
+        qsizetype step = 1;
+        if (QChar::isHighSurrogate(ushort(cp)) && i + 1 < len && QChar::isLowSurrogate(norm.at(i + 1).unicode())) {
+            cp = QChar::surrogateToUcs4(ushort(cp), norm.at(i + 1).unicode());
+            step = 2;
+        }
+        if (cp >= 0x30 && cp <= 0x39) {
+            qsizetype j = i + step;
+            while (j < len) {
+                const ushort c = norm.at(j).unicode();
+                if (c < 0x30 || c > 0x39) break;
+                ++j;
+            }
+            QString digits = norm.mid(i, j - i);
+            qsizetype nz = 0;
+            while (nz < digits.size() && digits.at(nz) == QLatin1Char('0')) ++nz;
+            if (nz > 0) digits.remove(0, nz);
+            key.tokens.append(LibraryTitleToken{true, 1, 0, digits});
+            i = j;
+            continue;
+        }
+        const auto [groupRank, subRank] = sortCharRank(cp);
+        key.tokens.append(LibraryTitleToken{false, groupRank, subRank, {}});
+        i += step;
+    }
+    return key;
+}
+
+int compareLibraryTitleKeys(const LibraryTitleKey &a, const LibraryTitleKey &b) {
+    const qsizetype n = std::min(a.tokens.size(), b.tokens.size());
+    for (qsizetype i = 0; i < n; ++i) {
+        const auto &x = a.tokens[i];
+        const auto &y = b.tokens[i];
+        if (x.groupRank != y.groupRank) return x.groupRank - y.groupRank;
+        if (x.isNumber && y.isNumber) {
+            if (x.digits.size() != y.digits.size()) return int(x.digits.size() - y.digits.size());
+            if (const int c = x.digits.compare(y.digits); c != 0) return c;
+        } else if (x.subRank != y.subRank) {
+            return x.subRank - y.subRank;
+        }
+    }
+    return int(a.tokens.size() - b.tokens.size());
+}
+
+int compareLibraryTitles(const QString &a, const QString &b) {
+    return compareLibraryTitleKeys(buildLibraryTitleKey(a), buildLibraryTitleKey(b));
+}
+
+QList<LibraryItem> canonicalLibraryOrder(QList<LibraryItem> list) {
+    std::stable_sort(list.begin(), list.end(), [](const LibraryItem &a, const LibraryItem &b) {
+        if (a.m.id != b.m.id) return a.m.id < b.m.id;
+        if (const int c = a.m.name.compare(b.m.name); c != 0) return c < 0;
+        return a.m.size > b.m.size;
+    });
+    return list;
+}
+
+LibrarySortKey buildLibrarySortKey(const LibraryItem &item, const QList<LibraryItem> &group, const QString &displayTitle) {
+    LibrarySortKey key;
+    key.stableId = item.m.id;
+    key.titleKey = buildLibraryTitleKey(displayTitle);
+    const QList<LibraryItem> members = group.isEmpty() ? QList<LibraryItem>{item} : group;
+    key.maxVersionId = item.m.id;
+    key.maxSize = item.m.size;
+    for (const LibraryItem &v : members) {
+        if (v.m.addedAt && *v.m.addedAt > 0) {
+            if (!key.maxAddedAt || *v.m.addedAt > *key.maxAddedAt) key.maxAddedAt = *v.m.addedAt;
+        }
+        if (v.m.id > key.maxVersionId) key.maxVersionId = v.m.id;
+        if (v.m.size > key.maxSize) key.maxSize = v.m.size;
+        if (v.m.favorite) key.anyFavorite = true;
+    }
+    return key;
+}
+
+SortedLibraryResult groupAndSortLibrary(
+    const QList<LibraryItem> &filtered,
+    LibrarySort sort,
+    const std::function<QString(const LibraryItem &)> &titleOf,
+    const PosterOf &posterOf,
+    VersionGrouping grouping) {
+    const QList<LibraryItem> canonical = canonicalLibraryOrder(filtered);
+    auto [shown, versions] = groupVersions(canonical, posterOf, grouping);
+    std::vector<std::pair<LibrarySortKey, int>> entries;
+    entries.reserve(size_t(shown.size()));
+    bool hasAddedAt = false;
+    for (int i = 0; i < shown.size(); ++i) {
+        const LibraryItem &it = shown[i];
+        const auto vit = versions.constFind(it.m.id);
+        const QList<LibraryItem> grp = (vit != versions.cend() && !vit->isEmpty()) ? *vit : QList<LibraryItem>{it};
+        const QString title = titleOf ? titleOf(it) : it.baseTitle;
+        LibrarySortKey key = buildLibrarySortKey(it, grp, title);
+        if (key.maxAddedAt.has_value()) hasAddedAt = true;
+        entries.emplace_back(std::move(key), i);
+    }
+    std::stable_sort(entries.begin(), entries.end(), [sort](const auto &ea, const auto &eb) {
+        const auto &a = ea.first;
+        const auto &b = eb.first;
+        switch (sort) {
+        case LibrarySort::Newest: {
+            const bool aHas = a.maxAddedAt.has_value();
+            const bool bHas = b.maxAddedAt.has_value();
+            if (aHas != bHas) return aHas;
+            if (aHas && *a.maxAddedAt != *b.maxAddedAt) return *a.maxAddedAt > *b.maxAddedAt;
+            if (!aHas && a.maxVersionId != b.maxVersionId) return a.maxVersionId > b.maxVersionId;
+            return a.stableId < b.stableId;
+        }
+        case LibrarySort::Size:
+            if (a.maxSize != b.maxSize) return a.maxSize > b.maxSize;
+            return a.stableId < b.stableId;
+        case LibrarySort::Favorites:
+            if (a.anyFavorite != b.anyFavorite) return a.anyFavorite;
+            break;
+        case LibrarySort::Title:
+            break;
+        }
+        if (const int c = compareLibraryTitleKeys(a.titleKey, b.titleKey); c != 0) return c < 0;
+        return a.stableId < b.stableId;
+    });
+    QList<LibraryItem> sortedShown;
+    sortedShown.reserve(shown.size());
+    for (const auto &entry : entries) sortedShown << shown[entry.second];
+    return {sortedShown, versions, hasAddedAt};
 }
 
 const Episode *SeasonOptions::episodeFor(qint64 id, int episode) const {

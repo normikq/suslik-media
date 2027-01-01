@@ -25,7 +25,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
 import org.json.JSONObject
+import ru.suslikovanora.media.AppLog
 import ru.suslikovanora.media.net.Api
+import java.io.EOFException
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -91,7 +93,7 @@ class LibraryStore(context: Context) {
         private val sharedListeners = LinkedHashSet<() -> Unit>()
         private var eventsJob: Job? = null
         private var refreshJob: Job? = null
-        @Volatile private var eventsCall: Call? = null
+        private var eventsCall: Call? = null // owned by eventsScope on Main
         @Volatile private var lastEventRev = 0L
 
         fun addSharedListener(listener: () -> Unit) {
@@ -136,29 +138,29 @@ class LibraryStore(context: Context) {
             var failures = 0
             while (eventsScope.isActive && activeStores.isNotEmpty()) {
                 val target = activeStores.lastOrNull { it.authenticated != false } ?: break
+                val request = Request.Builder()
+                    .url(Api.BASE + "/api/library/events")
+                    .header("Accept", "text/event-stream")
+                    .header("Accept-Encoding", "identity")
+                    .get()
+                    .build()
+                val call = eventsClient.newCall(request)
+                eventsCall = call
                 try {
                     withContext(Dispatchers.IO) {
-                        val req = Request.Builder()
-                            .url(Api.BASE + "/api/library/events")
-                            .header("Accept", "text/event-stream")
-                            .header("Accept-Encoding", "identity")
-                            .get()
-                            .build()
-                        val call = eventsClient.newCall(req)
-                        eventsCall = call
                         call.execute().use { res ->
                             if (!isActive) return@use
                             if (res.code == 401 || res.code == 403 || res.code == 404) {
                                 throw StopEventsException()
                             }
                             if (!res.isSuccessful) throw Api.HttpError(res.code, res.body?.string().orEmpty())
-                            failures = 0
                             val src = res.body?.source() ?: throw java.io.IOException("no body")
                             while (isActive) {
-                                val line = src.readUtf8Line() ?: break
+                                val line = src.readUtf8Line() ?: throw EOFException("library events stream closed")
                                 if (!line.startsWith("data:")) continue
                                 val payload = line.substring(5).trim()
                                 val obj = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                                failures = 0
                                 val ev = obj.optString("event")
                                 val rev = obj.optLong("rev", 0L)
                                 if (ev == "init" && rev > 0L) {
@@ -180,13 +182,14 @@ class LibraryStore(context: Context) {
                     break
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     if (!eventsScope.isActive || activeStores.isEmpty()) break
-                    val step = failures.coerceAtMost(4)
-                    failures++
-                    delay(2000L shl step)
+                    val retryMs = 2000L shl failures.coerceAtMost(4)
+                    failures = (failures + 1).coerceAtMost(4)
+                    AppLog.write("[events] ${e.javaClass.simpleName} · reconnect in $retryMs ms")
+                    delay(retryMs)
                 } finally {
-                    eventsCall = null
+                    if (eventsCall === call) eventsCall = null
                 }
                 if (target.authenticated == false) break
             }
@@ -256,11 +259,11 @@ class LibraryStore(context: Context) {
         Animation.version++
     }
 
-    private fun recordAnimation(key: String, j: JSONObject, bump: Boolean = true) {
-        val animation = j.opt("animation") as? Boolean ?: return
+    private fun recordAnimation(key: String, j: JSONObject, bump: Boolean = true): Boolean {
+        val animation = j.opt("animation") as? Boolean ?: return false
         val code = posterGenreCode(animation, j.opt("lang") as? String)
         animPrefs.edit().putString(key, "${System.currentTimeMillis()}|$code").apply()
-        Animation.record(key, code, bump)
+        return Animation.record(key, code, bump)
     }
 
     var magnets by mutableStateOf<List<Magnet>>(emptyList())
@@ -270,6 +273,55 @@ class LibraryStore(context: Context) {
         private set
     var metadataVersion by mutableStateOf(0)
         private set
+    /** Grows when structural catalog state changes (items, favorites, committed snapshot). */
+    var structuralVersion by mutableStateOf(0)
+        private set
+    /** Grows on visual updates (images, tags) without re-sorting, regrouping, or repaginating. */
+    var visualVersion by mutableStateOf(0)
+        private set
+    var lastSnapshotAutomatic by mutableStateOf(false)
+        private set
+
+    private var autoRefinedPublished = false
+    private var userInteracted = false
+    private var pendingRefinements = false
+    private var autoRefineJob: Job? = null
+
+    @Volatile private var catalogPosters: Map<String, String> = emptyMap()
+    @Volatile private var catalogRuTitles: Map<String, String> = emptyMap()
+
+    fun markCatalogInteracted() {
+        userInteracted = true
+    }
+
+    fun applyPendingRefinements() {
+        if (!pendingRefinements) return
+        commitStructuralSnapshot(automatic = false)
+    }
+
+    private fun commitStructuralSnapshot(automatic: Boolean = false) {
+        autoRefineJob?.cancel()
+        autoRefineJob = null
+        catalogPosters = HashMap(posterPaths)
+        catalogRuTitles = HashMap(ruTitles)
+        pendingRefinements = false
+        lastSnapshotAutomatic = automatic
+        structuralVersion++
+    }
+
+    private fun markRefinementDirty() {
+        pendingRefinements = true
+        visualVersion++
+        if (userInteracted || autoRefinedPublished || autoRefineJob?.isActive == true) return
+        val gen = sessionGen
+        autoRefineJob = eventsScope.launch {
+            delay(600L)
+            if (gen != sessionGen || authenticated == false) return@launch
+            if (userInteracted || autoRefinedPublished || !pendingRefinements) return@launch
+            autoRefinedPublished = true
+            commitStructuralSnapshot(automatic = true)
+        }
+    }
 
     private suspend fun publish(all: List<Magnet>) {
         guessedTags.clear()
@@ -282,6 +334,7 @@ class LibraryStore(context: Context) {
         sharedRevision++
         localSharedRevision = sharedRevision
         seedFromMeta(prepared)
+        commitStructuralSnapshot(automatic = false)
         metadataVersion++
         for (l in sharedListeners.toList()) l()
     }
@@ -377,10 +430,12 @@ class LibraryStore(context: Context) {
     private fun showFavorite(id: Long, on: Boolean) {
         magnets = magnets.map { if (it.id == id) it.copy(favorite = on) else it }
         items = items.map { if (it.m.id == id) it.copy(m = it.m.copy(favorite = on)) else it }
+        structuralVersion++
     }
     private fun showMine(ids: Set<Long>, on: Boolean) {
         magnets = magnets.map { if (it.id in ids) it.copy(mine = on) else it }
         items = items.map { if (it.m.id in ids) it.copy(m = it.m.copy(mine = on)) else it }
+        structuralVersion++
     }
 
     /** Favourite on/off for this device; the list updates at once, the server keeps it per device cookie. */
@@ -526,6 +581,22 @@ class LibraryStore(context: Context) {
         saveCachedProfile(null)
         CloudSync.userId = null
         sessionGen++
+        autoRefineJob?.cancel()
+        autoRefineJob = null
+        autoRefinedPublished = false
+        userInteracted = false
+        pendingRefinements = false
+        catalogPosters = emptyMap()
+        catalogRuTitles = emptyMap()
+        posterPaths.clear()
+        posterMemory.clear()
+        provisionalPosters.clear()
+        ruTitles.clear()
+        synchronized(posterInflight) { posterInflight.clear() }
+        posterAttempts.clear()
+        posterRetryAfter.clear()
+        for (job in posterRetryJobs.values) job.cancel()
+        posterRetryJobs.clear()
         pairing = null
         authenticated = false
         stopEvents(resetRev = true)
@@ -535,6 +606,7 @@ class LibraryStore(context: Context) {
         sharedItems = emptyList()
         sharedRevision++
         localSharedRevision = sharedRevision
+        structuralVersion++
         loadedOnce = false
         refreshQueued = false
         withContext(Dispatchers.IO) { snapshotLock.withLock { runCatching { snapshotFile.delete() } } }
@@ -549,6 +621,7 @@ class LibraryStore(context: Context) {
             refreshQueued = true
             return
         }
+        applyPendingRefinements()
         loading = true
         val gen = sessionGen
         status = tr("library.zagruzka_torrentov_i_faylov"); statusKind = StatusKind.Info
@@ -601,6 +674,7 @@ class LibraryStore(context: Context) {
         Api.post("/api/magnets/${m.id}/${if (m.downloading) "cancel" else "delete"}")
         magnets = magnets.filter { it.id != m.id }
         items = items.filter { it.m.id != m.id }
+        structuralVersion++
         patchSnapshot { arr -> for (i in arr.length() - 1 downTo 0) if (arr.optJSONObject(i)?.optLong("id") == m.id) arr.remove(i) }
         removedListeners.forEach { it(m.id) }
         null
@@ -610,10 +684,17 @@ class LibraryStore(context: Context) {
         Api.describe(e)
     }
 
-    // ---- posters: looked up only for tiles on screen, remembered for 30 days (3 days for "no poster") ----
+    // ---- posters: looked up for visible tiles first, then background warmup queue (30d hit / 3d miss) ----
     private val posterGate = Semaphore(4)
     private val posterInflight = HashMap<String, CompletableDeferred<String?>>()
     private val posterMemory = HashMap<String, String?>()
+    private val provisionalPosters = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val posterRetryJobs = HashMap<String, Job>()
+    private val posterAttempts = HashMap<String, Int>()
+    private val posterRetryAfter = HashMap<String, Long>()
+    private val maxPosterRetries = MAX_POSTER_RETRIES
+    private val classifyBudgetPerInterval = 24
+    private val classifyIntervalMs = 2_000L
 
     /** Poster path per query: films with the same poster are one film (versions are merged by it, see groupVersions). */
     private val posterPaths = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -622,10 +703,10 @@ class LibraryStore(context: Context) {
 
     fun posterPathOf(item: LibraryItem): String? =
         if (isCollection(item.playable, item.m)) null
-        else item.posterQueries.firstNotNullOfOrNull { posterPaths[posterCacheKey(it, item.m)] }
+        else item.posterQueries.firstNotNullOfOrNull { catalogPosters[posterCacheKey(it, item.m)] }
 
     private data class CachedVersions(
-        val items: List<LibraryItem>, val posterVersion: Int, val byId: Map<Long, List<LibraryItem>>
+        val items: List<LibraryItem>, val structuralVersion: Int, val byId: Map<Long, List<LibraryItem>>
     )
     private val cachedVersions = java.util.concurrent.ConcurrentHashMap<VersionGrouping, CachedVersions>()
 
@@ -633,13 +714,13 @@ class LibraryStore(context: Context) {
         if (items.isEmpty()) ensureLoadedSync()
         val all = items
         if (all.isEmpty()) return emptyList()
-        val pVer = posterVersion
-        val cached = cachedVersions[grouping]?.takeIf { it.items === all && it.posterVersion == pVer }
+        val sVer = structuralVersion
+        val cached = cachedVersions[grouping]?.takeIf { it.items === all && it.structuralVersion == sVer }
         if (cached != null) return cached.byId[magnetId].orEmpty()
         val (_, versionsMap) = groupVersions(all, grouping, ::posterPathOf)
         val byId = all.associateTo(HashMap(all.size)) { it.m.id to listOf(it) }
         for (group in versionsMap.values) for (version in group) byId[version.m.id] = group
-        cachedVersions[grouping] = CachedVersions(all, pVer, byId)
+        cachedVersions[grouping] = CachedVersions(all, sVer, byId)
         return byId[magnetId].orEmpty()
     }
 
@@ -697,8 +778,10 @@ class LibraryStore(context: Context) {
 
     // The Russian title TMDB has for a poster query (the server's title_ru): a tile shows it unless the AI's one was accepted
     private val ruTitles = java.util.concurrent.ConcurrentHashMap<String, String>()
-    /** What the tile says under the poster (see [tileTitle]). */
-    fun titleOf(item: LibraryItem): String = tileTitle(item) { ruTitles[posterCacheKey(it, item.m)] }
+    /** What the tile says under the poster (reads frozen structural snapshot for stable sorting & search). */
+    fun titleOf(item: LibraryItem): String = tileTitle(item) { catalogRuTitles[posterCacheKey(it, item.m)] }
+    /** Visual caption shown on a tile (updates immediately even while structural reordering is deferred). */
+    fun displayTitleOf(item: LibraryItem): String = tileTitle(item) { ruTitles[posterCacheKey(it, item.m)] }
     /** Grows when a title changes: the sorted / searched list depends on them. */
     var titleVersion by mutableStateOf(0)
         private set
@@ -719,9 +802,8 @@ class LibraryStore(context: Context) {
     private fun titleKnown(key: String, bump: Boolean = true): Pair<Boolean, Boolean> {
         val v = titlePrefs.getString(key, null) ?: return false to false
         val t = v.substringAfter('|', "")
-        val at = v.substringBefore('|').toLongOrNull() ?: 0L
         val changed = if (t.isNotEmpty()) noteTitle(key, t, bump) else false
-        return (System.currentTimeMillis() - at < (if (t.isEmpty()) 3L else 30L) * 86_400_000L) to changed
+        return isTitleCacheFresh(v, System.currentTimeMillis()) to changed
     }
 
     fun cachedPoster(queries: List<String>, magnet: Magnet? = null, collectionScope: Boolean = false): String? {
@@ -729,12 +811,15 @@ class LibraryStore(context: Context) {
             val key = posterCacheKey(q, magnet)
             val mem = posterMemory[key]
             if (mem != null) return Api.BASE + mem
+            val confirmed = posterPaths[key]
+            if (confirmed != null) return Api.BASE + confirmed
+            val prov = provisionalPosters[key]
+            if (prov != null) return Api.BASE + prov
             if (collectionScope) {
                 val stored = posterPrefs.getString(key, null) ?: continue
-                val (at, url, ver) = parseStoredPoster(stored)
-                val ttl = if (url != null) 7L * 86_400_000L else 86_400_000L
-                if (url != null && System.currentTimeMillis() - at < ttl && ver >= minPosterMatcherVersion) {
-                    return Api.BASE + url
+                val parsed = parseStoredPosterEntry(stored)
+                if (parsed.url != null && isPosterCacheFresh(parsed, true, minPosterMatcherVersion, System.currentTimeMillis())) {
+                    return Api.BASE + parsed.url
                 }
             }
         }
@@ -785,58 +870,123 @@ class LibraryStore(context: Context) {
         return "/api/poster?q=" + URLEncoder.encode(query, "UTF-8") + context + scope
     }
 
-    private fun parseStoredPoster(stored: String): Triple<Long, String?, Int> {
-        val at = stored.substringBefore('|').toLongOrNull() ?: 0L
-        val rest = stored.substringAfter('|', "")
-        val parts = rest.split('|')
-        val url = parts.getOrNull(0)?.ifBlank { null }
-        val ver = parts.lastOrNull()?.takeIf { it.startsWith('v') }?.substring(1)?.toIntOrNull() ?: 0
-        return Triple(at, url, ver)
+    private fun posterReqKey(query: String, magnet: Magnet?, collectionScope: Boolean): String =
+        (if (collectionScope) "c|" else "m|") + posterCacheKey(query, magnet)
+
+    private fun isRetryablePosterError(e: Exception): Boolean = when (e) {
+        is Api.HttpError -> e.code == 429 || e.code == 502 || e.code == 503 || e.code == 504
+        is java.net.SocketTimeoutException, is java.io.IOException -> true
+        else -> false
     }
 
-    private suspend fun posterFor(query: String, magnet: Magnet?, collectionScope: Boolean = false): String? {
-        val key = posterCacheKey(query, magnet)
-        if (posterMemory.containsKey(key)) return posterMemory[key]
-        val stored = posterPrefs.getString(key, null)
-        if (stored != null) {
-            val (at, url, ver) = parseStoredPoster(stored)
-            val ttl = if (collectionScope) {
-                if (url != null) 7L * 86_400_000L else 86_400_000L
-            } else {
-                if (url != null) 30L * 86_400_000L else 3L * 86_400_000L
-            }
-            val versionOk = !collectionScope || ver >= minPosterMatcherVersion
-            if (versionOk && System.currentTimeMillis() - at < ttl) { posterMemory[key] = url; return url }
+    private fun recordPosterRetry(
+        reqKey: String,
+        query: String,
+        magnet: Magnet?,
+        collectionScope: Boolean,
+        genreNeeded: Boolean
+    ) {
+        val gen = sessionGen
+        val attempt = (posterAttempts[reqKey] ?: 0) + 1
+        posterAttempts[reqKey] = attempt
+        if (attempt > maxPosterRetries) return
+        val delayMs = posterRetryDelayMs(attempt)
+        posterRetryAfter[reqKey] = System.currentTimeMillis() + delayMs
+        if (posterRetryJobs[reqKey]?.isActive == true) return
+        val job = eventsScope.launch {
+            delay(delayMs)
+            posterRetryJobs.remove(reqKey)
+            if (gen != sessionGen || authenticated == false) return@launch
+            posterFor(query, magnet, collectionScope = collectionScope, refreshMetadata = !collectionScope, genreNeeded = genreNeeded)
         }
-        // Called from the main thread only (Compose effects), so the in-flight map needs no locking.
-        posterInflight[key]?.let { return it.await() }
-        val own = CompletableDeferred<String?>()
-        posterInflight[key] = own
-        var url: String? = null
+        posterRetryJobs[reqKey] = job
+    }
+
+    private suspend fun posterFor(
+        query: String,
+        magnet: Magnet?,
+        collectionScope: Boolean = false,
+        refreshMetadata: Boolean = false,
+        genreNeeded: Boolean = true
+    ): String? {
+        val key = posterCacheKey(query, magnet)
+        val reqKey = posterReqKey(query, magnet, collectionScope)
+        val gen = sessionGen
+        val now = System.currentTimeMillis()
+
+        // Separate artwork availability from metadata freshness (missing Russian title / expired genre).
+        val storedPoster = posterPrefs.getString(key, null)?.let(::parseStoredPosterEntry)
+        val freshStoredPoster = storedPoster?.takeIf { isPosterCacheFresh(it, collectionScope, minPosterMatcherVersion, now) }
+        val imageFresh = freshStoredPoster != null || posterMemory.containsKey(key)
+        val cachedUrl = posterMemory[key] ?: freshStoredPoster?.url?.also { posterMemory[key] = it } ?: posterPaths[key]
+
+        val titleFresh = collectionScope || isTitleCacheFresh(titlePrefs.getString(key, null), now)
+        val genreFresh = collectionScope || !genreNeeded || isGenreCacheFresh(animPrefs.getString(key, null), now)
+        val metaFresh = titleFresh && genreFresh
+
+        val retryAt = posterRetryAfter[reqKey] ?: 0L
+        if (!shouldFetchPoster(imageFresh, metaFresh, refreshMetadata, retryAt, now)) {
+            return cachedUrl ?: provisionalPosters[key]
+        }
+
+        // Deduplicate concurrent visible-tile and background warmup requests on the same key.
+        val (own, existing) = synchronized(posterInflight) {
+            val active = posterInflight[reqKey]
+            if (active != null) null to active
+            else CompletableDeferred<String?>().also { posterInflight[reqKey] = it } to null
+        }
+        if (existing != null) return existing.await()
+
+        val deferred = own!!
+        var url: String? = posterPaths[key] ?: provisionalPosters[key]
         try {
             val j = posterGate.withPermit {
                 Api.get(posterLookupPath(query, magnet, collectionScope))
             }
-            if (!j.optBoolean("lookupUnavailable") && !j.optBoolean("provisional")) {
-                if (!collectionScope) {
-                    if (j.has("animation")) recordAnimation(key, j)
-                    recordTitle(key, j)
+            if (gen != sessionGen || authenticated == false) return url
+            val provisional = j.optBoolean("lookupUnavailable") || j.optBoolean("provisional")
+            val found = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
+            if (provisional) {
+                // Keep confirmed metadata untouched; display provisional artwork without blocking delayed retries.
+                if (found != null && !posterPaths.containsKey(key)) {
+                    provisionalPosters[key] = found
+                    url = found
+                    visualVersion++
                 }
-                url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
-                val ver = j.optInt("matcher_version", 0).takeIf { it > 0 } ?: minPosterMatcherVersion
-                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${url.orEmpty()}||v$ver").apply()
-                posterMemory[key] = url
-                if (!collectionScope) url?.let { notePoster(key, it) }
+                recordPosterRetry(reqKey, query, magnet, collectionScope, genreNeeded)
             } else {
-                url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
+                posterAttempts.remove(reqKey)
+                posterRetryAfter.remove(reqKey)
+                posterRetryJobs.remove(reqKey)?.cancel()
+                provisionalPosters.remove(key)
+                var changed = false
+                if (!collectionScope) {
+                    if (j.has("animation")) {
+                        changed = recordAnimation(key, j, bump = false) || changed
+                    }
+                    changed = recordTitle(key, j, bump = false) || changed
+                }
+                val ver = j.optInt("matcher_version", 0).takeIf { it > 0 } ?: minPosterMatcherVersion
+                val persistUrl = found ?: posterPaths[key]
+                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${persistUrl.orEmpty()}||v$ver").apply()
+                posterMemory[key] = persistUrl
+                url = persistUrl
+                if (!collectionScope && persistUrl != null) {
+                    changed = notePoster(key, persistUrl, bump = false) || changed
+                }
+                if (changed) markRefinementDirty()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // network error: not remembered, retried next time
+            if (gen == sessionGen && authenticated != false && isRetryablePosterError(e)) {
+                recordPosterRetry(reqKey, query, magnet, collectionScope, genreNeeded)
+            }
         } finally {
-            posterInflight.remove(key)
-            own.complete(url)
+            synchronized(posterInflight) {
+                if (posterInflight[reqKey] === deferred) posterInflight.remove(reqKey)
+            }
+            deferred.complete(url)
         }
         return url
     }
@@ -979,25 +1129,36 @@ class LibraryStore(context: Context) {
             val own = CompletableDeferred<HeroInfo?>()
             heroInflight[key] = own
             var result: HeroInfo? = null
+            val gen = sessionGen
             try {
                 val json = posterGate.withPermit {
                     Api.get("/api/poster?hero=1&q=" + URLEncoder.encode(q, "UTF-8") +
                         (if (collectionPart) "&part=1" else if (season > 0) "&season=$season" else "") +
                         magnet?.let { "&magnetId=${it.id}" }.orEmpty())
                 }
+                if (gen != sessionGen || authenticated == false) return null
                 val provisional = json.optBoolean("lookupUnavailable") || json.optBoolean("provisional")
                 if (provisional && collectionPart) {
                     heroRefreshAfter[key] = System.currentTimeMillis() + 1_000L
                 }
-                if (!collectionPart && !provisional && json.has("animation")) recordAnimation(posterCacheKey(q, magnet), json)
+                var metaChanged = false
+                if (!collectionPart && !provisional && json.has("animation")) {
+                    metaChanged = recordAnimation(posterCacheKey(q, magnet), json, bump = false) || metaChanged
+                }
+                if (!collectionPart && !provisional && json.has("title_ru") && !json.isNull("title_ru")) {
+                    metaChanged = recordTitle(posterCacheKey(q, magnet), json, bump = false) || metaChanged
+                }
                 if (!collectionPart && !provisional && magnet != null) {
                     json.optString("poster").takeIf { it.startsWith("/api/poster/img/") }?.let { posterUrl ->
                         val pKey = posterCacheKey(q, magnet)
-                        posterPrefs.edit().putString(pKey, "${System.currentTimeMillis()}|$posterUrl").apply()
+                        val ver = json.optInt("matcher_version", 0).takeIf { it > 0 } ?: minPosterMatcherVersion
+                        posterPrefs.edit().putString(pKey, "${System.currentTimeMillis()}|$posterUrl||v$ver").apply()
                         synchronized(posterMemory) { posterMemory[pKey] = posterUrl }
-                        notePoster(pKey, posterUrl)
+                        provisionalPosters.remove(pKey)
+                        metaChanged = notePoster(pKey, posterUrl, bump = false) || metaChanged
                     }
                 }
+                if (metaChanged) markRefinementDirty()
                 val info = parseHero(json) ?: continue
                 if (!provisional) {
                     json.put("_android_hero_schema", heroCacheSchema)
@@ -1030,8 +1191,11 @@ class LibraryStore(context: Context) {
 
     /** The server analyses new films one by one in the background: ask again while it has some left. */
     suspend fun refreshTags() {
+        val gen = sessionGen
         repeat(40) {
+            if (gen != sessionGen || authenticated == false) return
             val j = try { Api.get("/api/tags") } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+            if (gen != sessionGen || authenticated == false) return
             var changed = false
             val tags = j.optJSONObject("tags")
             if (tags != null) for (k in tags.keys()) {
@@ -1061,7 +1225,10 @@ class LibraryStore(context: Context) {
                 if (serverProfiles.put(id, prof) != prof) changed = true
                 sharedServerProfiles[id] = prof
             }
-            if (changed) tagsVersion++
+            if (changed) {
+                tagsVersion++
+                visualVersion++
+            }
             if (j.optInt("pending", 0) <= 0) return
             kotlinx.coroutines.delay(30_000)
         }
@@ -1073,94 +1240,68 @@ class LibraryStore(context: Context) {
      * Films whose release name already says "мульт" / Pixar / anime need no genre lookup.
      */
     suspend fun classifyAnimation() {
-        val todo = ArrayList<Pair<String, Magnet>>()
-        val refreshGenres = ArrayList<Pair<String, Magnet>>()
+        val gen = sessionGen
+        val todo = ArrayList<Triple<String, Magnet, Boolean>>()
+        val refreshGenres = ArrayList<Triple<String, Magnet, Boolean>>()
         val now = System.currentTimeMillis()
-        var postersChanged = false
-        var titlesChanged = false
+        var loadedFromCache = false
         for (item in items) {
             if (!item.m.ready) continue
             var genreKnown = isCartoon(item) || isAnime(item)
+            var genreNeedsRefresh = false
             var posterKnown = false
             val meta = item.m.meta
-            var titleFresh = meta?.authoritative == true && !meta.title.isNullOrBlank()
+            var titleFresh = meta?.authoritative == true && (!meta.title.isNullOrBlank() || !meta.titleRu.isNullOrBlank())
             for (q in item.posterQueries) {
                 val key = posterCacheKey(q, item.m)
                 val (fresh, tChg) = titleKnown(key, bump = false)
                 if (fresh) titleFresh = true
-                if (tChg) titlesChanged = true
-                posterPrefs.getString(key, null)?.substringAfter('|', "")?.takeIf { it.startsWith("/api/poster/img/") }?.let {
-                    if (notePoster(key, it, bump = false)) postersChanged = true
+                if (tChg) loadedFromCache = true
+                posterPrefs.getString(key, null)?.substringAfter('|', "")?.substringBefore('|')?.takeIf { it.startsWith("/api/poster/img/") }?.let {
+                    if (notePoster(key, it, bump = false)) loadedFromCache = true
                     posterKnown = true
                 }
                 animPrefs.getString(key, null)?.let { v ->
-                    val at = v.substringBefore('|').toLongOrNull() ?: 0L
                     val code = v.substringAfter('|', "")
                     Animation.record(key, code, bump = false)
-                    val ttlDays = if (code == "1|") 3L else 60L
-                    if (code == "1" || now - at >= ttlDays * 86_400_000L) refreshGenres += q to item.m
+                    if (!isGenreCacheFresh(v, now)) {
+                        genreNeedsRefresh = true
+                        refreshGenres += Triple(q, item.m, true)
+                    }
                     genreKnown = true
                 }
             }
-            if (!genreKnown || !posterKnown || !titleFresh) item.posterQueries.firstOrNull()?.let { todo += it to item.m }
+            if (!genreKnown || !posterKnown || !titleFresh) {
+                item.posterQueries.firstOrNull()?.let { todo += Triple(it, item.m, !genreKnown || genreNeedsRefresh) }
+            }
         }
-        if (postersChanged) { posterVersion++; postersChanged = false }
-        if (titlesChanged) { titleVersion++; titlesChanged = false }
-        Animation.version++
-        val pending = (refreshGenres + todo).distinctBy { (q, m) -> posterCacheKey(q, m) }.take(80)
-        if (pending.isEmpty()) return
+        if (loadedFromCache) markRefinementDirty()
+        val queue = (refreshGenres + todo).distinctBy { (q, m, _) -> posterCacheKey(q, m) }
+        if (queue.isEmpty()) return
         // Give visible tiles and hero banners 2.5 s of uncontested posterGate / HTTP/1.1 sockets on startup
         kotlinx.coroutines.delay(2_500)
-        val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
-        val bumpLock = Any()
-        var lastBumpAt = System.currentTimeMillis()
-        kotlinx.coroutines.coroutineScope {
-            repeat(minOf(4, pending.size)) {
-                launch {
-                    while (true) {
-                        val idx = nextIndex.getAndIncrement()
-                        if (idx >= pending.size) break
-                        val (q, magnet) = pending[idx]
-                        try {
-                            val j = posterGate.withPermit { Api.get(posterLookupPath(q, magnet)) }
-                            val key = posterCacheKey(q, magnet)
-                            val url = j.optString("poster").takeIf { it.startsWith("/api/poster/img/") }
-                            if (url != null) {
-                                posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|$url").apply()
-                                synchronized(posterMemory) { posterMemory[key] = url }
-                            }
-                            val pChg = url != null && notePoster(key, url, bump = false)
-                            recordAnimation(key, j, bump = false)
-                            val tChg = recordTitle(key, j, bump = false)
-                            val bumps = synchronized(bumpLock) {
-                                if (pChg) postersChanged = true
-                                if (tChg) titlesChanged = true
-                                val t = System.currentTimeMillis()
-                                if (t - lastBumpAt < 2_000L) null else {
-                                    lastBumpAt = t
-                                    (postersChanged to titlesChanged).also {
-                                        postersChanged = false
-                                        titlesChanged = false
-                                    }
-                                }
-                            }
-                            if (bumps != null) {
-                                val (bumpPosters, bumpTitles) = bumps
-                                if (bumpPosters) posterVersion++
-                                if (bumpTitles) titleVersion++
-                                Animation.version++
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
+        if (gen != sessionGen || authenticated == false) return
+        // Resumable warmup over the entire queue (no 80-item cap) with a request budget per interval.
+        var offset = 0
+        while (offset < queue.size && gen == sessionGen && authenticated != false) {
+            val end = minOf(offset + classifyBudgetPerInterval, queue.size)
+            val batch = queue.subList(offset, end)
+            val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
+            kotlinx.coroutines.coroutineScope {
+                repeat(minOf(4, batch.size)) {
+                    launch {
+                        while (gen == sessionGen && authenticated != false) {
+                            val idx = nextIndex.getAndIncrement()
+                            if (idx >= batch.size) break
+                            val (q, magnet, genreNeeded) = batch[idx]
+                            posterFor(q, magnet, collectionScope = false, refreshMetadata = true, genreNeeded = genreNeeded)
                         }
                     }
                 }
             }
+            offset = end
+            if (offset < queue.size) kotlinx.coroutines.delay(classifyIntervalMs)
         }
-        if (postersChanged) posterVersion++
-        if (titlesChanged) titleVersion++
-        Animation.version++
     }
 
     // ---- video info line ("1920×1080 · 12 Мбит/с · HEVC · 23.98 fps"), like on the website ----
@@ -1331,11 +1472,13 @@ class LibraryStore(context: Context) {
         } else {
             loadCachedAnimationFlags()
             for ((k, v) in posterPrefs.all) {
-                val url = (v as? String)?.substringAfter('|', "")?.takeIf { it.startsWith("/api/poster/img/") } ?: continue
+                val url = (v as? String)?.substringAfter('|', "")?.substringBefore('|')?.takeIf { it.startsWith("/api/poster/img/") } ?: continue
                 posterPaths[k] = url
                 sharedPosterPaths[k] = url
             }
         }
+        catalogPosters = HashMap(posterPaths)
+        catalogRuTitles = HashMap(ruTitles)
         if (sharedServerTags.isNotEmpty()) serverTags.putAll(sharedServerTags)
         if (sharedServerProfiles.isNotEmpty()) serverProfiles.putAll(sharedServerProfiles)
     }

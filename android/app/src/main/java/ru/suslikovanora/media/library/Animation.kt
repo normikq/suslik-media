@@ -18,11 +18,12 @@ object Animation {
     /** Меняется при обновлении категорий, чтобы пересчитать фильтр и счётчики. */
     var version by mutableStateOf(0)
 
-    fun record(key: String, code: String, bump: Boolean = true) {
+    fun record(key: String, code: String, bump: Boolean = true): Boolean {
         val genre = posterGenre(code)
-        if (genres[key] == genre) return
+        if (genres[key] == genre) return false
         genres[key] = genre
         if (bump) version++
+        return true
     }
 
     fun of(item: LibraryItem): PosterGenre = itemGenre(item) { genres[posterCacheKey(it, item.m)] }

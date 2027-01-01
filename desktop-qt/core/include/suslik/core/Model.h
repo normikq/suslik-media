@@ -73,6 +73,7 @@ struct Magnet {
     bool canRemove = true;
     bool favorite = false;   ///< на этом устройстве, первыми в медиатеке
     bool mine = false;       ///< в «Моих фильмах» владельца
+    std::optional<qint64> addedAt; ///< подтверждённая дата добавления (мс Unix), если сервер её передал
     std::optional<AiTitle> aiTitle;
     bool canAiTitle = false; ///< этот пользователь добавил готовую раздачу (или админ)
 
@@ -268,6 +269,60 @@ std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
     const QList<LibraryItem> &list, const PosterOf &posterOf = {});
 std::pair<QList<LibraryItem>, QHash<qint64, QList<LibraryItem>>> groupVersions(
     const QList<LibraryItem> &list, const PosterOf &posterOf, VersionGrouping grouping);
+
+/// Режимы сортировки плиток медиатеки: 0 — название, 1 — сначала новые (или по ID), 2 — размер, 3 — избранное.
+enum class LibrarySort {
+    Title = 0,
+    Newest = 1,
+    Size = 2,
+    Favorites = 3
+};
+
+struct LibraryTitleToken {
+    bool isNumber = false;
+    int groupRank = 0; // 0 = space/punct, 1 = number, 2 = cyrillic, 3 = latin, 4 = other
+    int subRank = 0;
+    QString digits; // без ведущих нулей (пусто означает 0)
+    bool operator==(const LibraryTitleToken &) const = default;
+};
+
+struct LibraryTitleKey {
+    QList<LibraryTitleToken> tokens;
+    bool operator==(const LibraryTitleKey &) const = default;
+};
+
+/// Нормализованный ключ названия (NFC, без регистра, цифры → кириллица → латиница, Е → Ё → Ж, естественный порядок чисел).
+LibraryTitleKey buildLibraryTitleKey(const QString &title);
+int compareLibraryTitleKeys(const LibraryTitleKey &a, const LibraryTitleKey &b);
+int compareLibraryTitles(const QString &a, const QString &b);
+
+/// Детерминированный порядок подачи элементов в groupVersions(), не зависящий от режима сортировки и порядка сервера.
+QList<LibraryItem> canonicalLibraryOrder(QList<LibraryItem> list);
+
+struct LibrarySortKey {
+    qint64 stableId = 0;
+    LibraryTitleKey titleKey;
+    std::optional<qint64> maxAddedAt;
+    qint64 maxVersionId = 0;
+    qint64 maxSize = 0;
+    bool anyFavorite = false;
+};
+
+LibrarySortKey buildLibrarySortKey(const LibraryItem &item, const QList<LibraryItem> &group, const QString &displayTitle);
+
+struct SortedLibraryResult {
+    QList<LibraryItem> shown;
+    QHash<qint64, QList<LibraryItem>> versions;
+    bool hasAddedAt = false;
+};
+
+/// Конвейер после фильтрации: детерминированный порядок → groupVersions() → расчёт ключей → сортировка плиток.
+SortedLibraryResult groupAndSortLibrary(
+    const QList<LibraryItem> &filtered,
+    LibrarySort sort,
+    const std::function<QString(const LibraryItem &)> &titleOf,
+    const PosterOf &posterOf = {},
+    VersionGrouping grouping = VersionGrouping::AllMovieEditions);
 
 QList<MFile> subtitlesFor(const Magnet &m, const MFile &video);
 QList<MFile> externalAudioFor(const Magnet &m, const MFile &video);

@@ -18,9 +18,11 @@
 #include <optional>
 
 class QNetworkReply;
+class LibraryPosterTest;
 
 namespace suslik::core {
 class ApiClient;
+struct ApiResult;
 class CloudSync;
 class Store;
 }
@@ -49,8 +51,10 @@ class Library : public QObject {
     Q_PROPERTY(QString pairingCode READ pairingCode NOTIFY pairingChanged)
     Q_PROPERTY(QString pairingUrl READ pairingUrl NOTIFY pairingChanged)
     Q_PROPERTY(bool aiBusy READ aiBusy NOTIFY aiChanged)
-    /// Растёт при любом изменении того, что показывают плитки (список, прогресс, постеры, названия, категории).
+    /// Растёт при структурном изменении каталога (состав, порядок, группы, счётчики, избранное, ИИ).
     Q_PROPERTY(int version READ version NOTIFY versionChanged)
+    /// Растёт при визуальных обновлениях (постеры, теги), не меняющих структуру и порядок.
+    Q_PROPERTY(int visualVersion READ visualVersion NOTIFY visualChanged)
     Q_PROPERTY(int count READ count NOTIFY versionChanged)
 
 public:
@@ -68,8 +72,11 @@ public:
     QString pairingUrl() const { return m_pairing ? m_pairing->url : QString(); }
     bool aiBusy() const { return m_aiBusy; }
     int version() const { return m_version; }
+    int visualVersion() const { return m_visualVersion; }
     int count() const { return int(m_items.size()); }
     qint64 aiReadyAt() const { return m_aiReadyAt; }
+    Q_INVOKABLE void markCatalogInteracted();
+    Q_INVOKABLE void applyPendingRefinements();
 
     ApiClient &api() const { return m_api; }
     const QList<LibraryItem> &items() const { return m_items; }
@@ -206,6 +213,8 @@ signals:
     void pairingChanged();
     void aiChanged();
     void versionChanged();
+    void visualChanged();
+    void structuralSnapshotPublished(bool automatic);
     /// Раздача удалена или её загрузка отменена пользователем.
     void magnetRemoved(qint64 id);
     /// Ответ входа по паролю или кода устройства: пусто — удалось.
@@ -218,6 +227,9 @@ signals:
 
 private:
     void bump();
+    void bumpVisual();
+    void commitStructuralSnapshot(bool automatic = false);
+    void markRefinementDirty();
     void setStatus(const QString &s, int kind);
     void setAuth(int a);
     void publish(const QList<Magnet> &list);
@@ -238,10 +250,10 @@ private:
     void finishNotModified();
     void finishRefresh();
     void setAi(const QHash<qint64, std::optional<AiTitle>> &answers, const QHash<qint64, QString> &tids = {});
-    void noteTitle(const QString &key, const QString &t);
+    bool noteTitle(const QString &key, const QString &t);
     bool titleKnown(const QString &key);
-    void recordTitle(const QString &key, const QJsonObject &j);
-    void recordAnimation(const QString &key, const QJsonObject &j);
+    bool recordTitle(const QString &key, const QJsonObject &j);
+    bool recordAnimation(const QString &key, const QJsonObject &j);
     void requestHero(const QStringList &queries, int season, bool series, const QString &key, qsizetype index,
                      const QString &tid, bool collectionPart = false, qint64 magnetId = 0);
     QString cachedFilmPoster(const LibraryItem *collectionItem, qint64 magnetId, const MFile &file) const;
@@ -254,11 +266,17 @@ private:
         QString path;
         std::optional<QString> year; // nullopt у записей старого кеша
         int matcherVersion = 0;      // 0 у записей старого кеша
+        bool collectionCover = false; // обложка сборника: не является ключом группировки
     };
     static Poster cachedPoster(const QString &stored);
-    void recordPoster(const QString &key, Poster poster);
+    bool recordPoster(const QString &key, Poster poster);
     void invalidatePosters(qint64 magnetId, QStringList queries);
     void lookupPoster(const QString &query, qint64 magnetId, bool collectionScope = false);
+    void handlePosterResponse(const QString &key, const QString &reqKey, const QString &query,
+                              qint64 magnetId, quint64 revision, quint64 sessionGen,
+                              quint64 requestId, bool collectionScope, const ApiResult &r);
+    void schedulePosterRetry(const QString &reqKey, qint64 magnetId, const QString &query, bool collectionScope);
+    void drainClassifyQueue();
     void downloadImage(const QString &path, const QString &file, int attempt);
     void runMediaQueue();
     void updateMagnet(qint64 id, const std::function<void(Magnet &)> &f);
@@ -292,14 +310,33 @@ private:
     qint64 m_aiReadyAt = 0;
     bool m_aiBusy = false;
     int m_version = 0;
+    int m_visualVersion = 0;
     bool m_bumpQueued = false;
+    bool m_visualBumpQueued = false;
     qint64 m_bumpAt = 0; // когда страницы пересчитывались в последний раз
+    qint64 m_visualBumpAt = 0;
+    bool m_autoRefinedPublished = false;
+    bool m_userInteracted = false;
+    bool m_pendingRefinements = false;
+    bool m_autoRefineQueued = false;
+
+    struct CatalogSnapshot {
+        QHash<QString, QString> posters;
+        QHash<QString, QString> ruTitles;
+        QHash<QString, PosterGenre> genres;
+    };
+    CatalogSnapshot m_catalogSnapshot;
 
     QHash<QString, PosterGenre> m_genres;
     QHash<QString, Poster> m_posters;
-    QHash<QString, QString> m_ruTitles;         // запрос → русское название TMDB
-    QHash<qint64, QStringList> m_serverTags;    // id → отметки сервера
-    QSet<QString> m_posterAsked;                // запрос уже ушёл (или ответ известен в этом запуске)
+    QHash<QString, QString> m_provisionalPosters; // временные постеры только для показа (не в снимке группировки)
+    QHash<QString, QString> m_ruTitles;           // запрос → русское название TMDB
+    QHash<qint64, QStringList> m_serverTags;      // id → отметки сервера
+    QSet<QString> m_posterAsked;                  // запрос уже ушёл (или ответ известен в этом запуске)
+    QHash<QString, quint64> m_posterInflight;     // reqKey → id активного запроса /api/poster (видимые + фон)
+    quint64 m_nextPosterRequestId = 0;
+    QHash<QString, int> m_posterAttempts;         // число неудачных попыток
+    QHash<QString, qint64> m_posterRetryAfter;    // отложенный повтор (ms)
     QHash<qint64, quint64> m_posterRevision;
     QHash<QString, std::vector<std::function<void(const QByteArray &)>>> m_imageWaiters;
     QSet<QString> m_imagePersist; ///< качающиеся картинки, которые кто-то из ждущих просил положить на диск
@@ -325,9 +362,12 @@ private:
     bool m_mediaBusy = false;
     QList<QPair<qint64, QString>> m_classifyTodo;
     bool m_classifyRunning = false;
-    int m_classifyInflight = 0;
+    QSet<quint64> m_classifyInflightIds;
     int m_classifyDone = 0;
     qint64 m_classifyBumpAt = 0;
+    int m_classifyBudgetUsed = 0;
+    qint64 m_classifyWindowStart = 0;
+    QTimer m_classifyTimer;
     int m_quiet = 0;          // > 0 — bump() только отмечает изменение (m_quietDirty)
     bool m_quietDirty = false;
     std::shared_ptr<std::function<void()>> m_classifyStep;
@@ -342,6 +382,7 @@ private:
     const VersionGroups &ensureVersionGroups(core::VersionGrouping grouping) const;
     mutable std::optional<VersionGroups> m_sameEditionGroups;
     mutable std::optional<VersionGroups> m_allMovieEditionGroups;
+    friend class ::LibraryPosterTest;
 };
 
 } // namespace suslik::app

@@ -152,6 +152,13 @@ function getMagnetStatuses(fresh = false, { invalidateLibrary = true } = {}) {
   return request;
 }
 
+function parseAddedAt(m) {
+  const raw = Number(m?.uploadDate);
+  if (!Number.isFinite(raw) || raw <= 0) return null;
+  const sec = Math.floor(raw);
+  return sec > 0 ? sec * 1000 : null;
+}
+
 async function buildLibrary(gen = libraryGen) {
   const rawMagnets = await getMagnetStatuses(true, { invalidateLibrary: false });
   const listKnown = !!rawMagnets && typeof rawMagnets === "object"; // поля нет — это не «облако пусто»
@@ -159,15 +166,20 @@ async function buildLibrary(gen = libraryGen) {
   const normalized = magnets
     .filter(m => m && Number.isSafeInteger(Number(m.id)))
     .slice(0, 1000)
-    .map(m => ({
-      id: Number(m.id),
-      name: m.filename || m.name || `Magnet ${m.id}`,
-      status: m.status || "Неизвестно",
-      statusCode: Number(m.statusCode ?? 0),
-      size: Number(m.size || 0),
-      downloaded: Number(m.downloaded || 0),
-      files: []
-    }));
+    .map(m => {
+      const addedAt = parseAddedAt(m);
+      const item = {
+        id: Number(m.id),
+        name: m.filename || m.name || `Magnet ${m.id}`,
+        status: m.status || "Неизвестно",
+        statusCode: Number(m.statusCode ?? 0),
+        size: Number(m.size || 0),
+        downloaded: Number(m.downloaded || 0),
+        files: []
+      };
+      if (addedAt != null) item.addedAt = addedAt;
+      return item;
+    });
 
   const isReady = m => m.statusCode === 4;
   if (libraryInflight && gen === libraryGen) {

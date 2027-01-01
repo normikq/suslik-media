@@ -377,7 +377,7 @@ Item {
                 PillButton {
                     id: viewBtn
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                    text: Ui.tx(["library.nazvanie", "library.snachala_novye", "library.razmer", "library.izbrannoe"][lp.sortBy] || "library.vid")
+                    text: Ui.tx(["library.nazvanie", lp.hasAddedAt ? "library.snachala_novye" : "library.po_id", "library.razmer", "library.izbrannoe"][lp.sortBy] || "library.vid")
                     icon: v.mine ? "sort" : "funnel"
                     trailingIcon: v.mine ? "chevronDown" : ""
                     active: viewMenu.visible
@@ -390,7 +390,7 @@ Item {
                     SmMenuItem { tickColumn: true; tick: lp.viewMode === 1; text: Ui.tx("library.spisok"); onTriggered: lp.viewMode = 1 }
                     SmMenuSeparator {}
                     SmMenuItem { tickColumn: true; tick: lp.sortBy === 0; text: Ui.tx("library.nazvanie"); onTriggered: lp.sortBy = 0 }
-                    SmMenuItem { tickColumn: true; tick: lp.sortBy === 1; text: Ui.tx("library.snachala_novye"); onTriggered: lp.sortBy = 1 }
+                    SmMenuItem { tickColumn: true; tick: lp.sortBy === 1; text: Ui.tx(lp.hasAddedAt ? "library.snachala_novye" : "library.po_id"); onTriggered: lp.sortBy = 1 }
                     SmMenuItem { tickColumn: true; tick: lp.sortBy === 2; text: Ui.tx("library.razmer"); onTriggered: lp.sortBy = 2 }
                     SmMenuItem { tickColumn: true; tick: lp.sortBy === 3; text: Ui.tx("library.izbrannoe"); onTriggered: lp.sortBy = 3 }
                 }

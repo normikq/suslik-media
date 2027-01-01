@@ -1,7 +1,9 @@
 package ru.suslikovanora.media.core
 
 import org.json.JSONObject
+import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.truncate
 
 data class MediaMeta(
     val title: String?,
@@ -62,7 +64,8 @@ data class Magnet(
     val aiTitle: AiTitle? = null, // suggested by the server's AI (services/aititle.js)
     val canAiTitle: Boolean = false, // this user added the ready torrent (or is admin): may ask the AI and accept / reject
     val tid: String? = null, // resolved title ID from /api/library
-    val meta: MediaMeta? = null
+    val meta: MediaMeta? = null,
+    val addedAt: Long? = null // confirmed upload timestamp (ms Unix) when provided by the server
 ) {
     val ready get() = statusCode == 4
     val downloading get() = statusCode < 4
@@ -118,6 +121,13 @@ fun parseAiTitle(a: JSONObject?): AiTitle? {
 /** When this user may ask the AI again (server ms, 0 — now): top-level `aiTitleReadyAt` of /api/library. */
 fun aiTitleReadyAt(json: JSONObject): Long = json.optLong("aiTitleReadyAt", 0L)
 
+private fun parseAddedAt(raw: Any?): Long? {
+    if (raw !is Number) return null
+    val d = raw.toDouble()
+    if (!d.isFinite() || d <= 0.0 || d >= 9e15 || truncate(d) != d) return null
+    return d.toLong().takeIf { it > 0L }
+}
+
 fun parseLibrary(json: JSONObject): List<Magnet> {
     val arr = json.optJSONArray("magnets") ?: return emptyList()
     val out = ArrayList<Magnet>(arr.length())
@@ -151,7 +161,8 @@ fun parseLibrary(json: JSONObject): List<Magnet> {
             aiTitle = parseAiTitle(m.optJSONObject("aiTitle")),
             canAiTitle = m.optBoolean("canAiTitle", false),
             tid = (m.opt("tid") as? String)?.takeIf { it.isNotBlank() },
-            meta = parseMediaMeta(m.optJSONObject("meta"))
+            meta = parseMediaMeta(m.optJSONObject("meta")),
+            addedAt = parseAddedAt(m.opt("addedAt"))
         )
     }
     return out
@@ -757,15 +768,22 @@ private val CYRILLIC_RE = Regex("""\p{IsCyrillic}""")
 
 fun tileTitle(item: LibraryItem, ruTitleOf: (String) -> String?): String {
     val meta = item.m.meta
-    if (meta?.authoritative == true && meta.title != null) return meta.title
+    if (meta?.authoritative == true) {
+        val ru = meta.titleRu?.trim()
+        if (!ru.isNullOrEmpty()) return ru
+        if (meta.title != null) return meta.title
+    }
     if (item.m.aiTitle?.accepted == true) return item.baseTitle
     if (isCollection(item.playable, item.m)) {
         if (!CYRILLIC_RE.containsMatchIn(item.baseTitle)) {
+            val metaRu = meta?.titleRu?.trim()?.takeIf { CYRILLIC_RE.containsMatchIn(it) }
+            if (metaRu != null) return metaRu
             val ru = item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { CYRILLIC_RE.containsMatchIn(it) } }
             if (ru != null) return ru
         }
         return item.baseTitle
     }
+    meta?.titleRu?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
     return item.posterQueries.firstNotNullOfOrNull { q -> ruTitleOf(q.lowercase())?.takeIf { it.isNotBlank() } } ?: item.baseTitle
 }
 
@@ -822,7 +840,7 @@ data class LibraryItem(
 /** What the library search looks in: the release name, its files and, once accepted, the AI's title and original title. */
 private fun searchTextOf(m: Magnet): String {
     val ai = m.aiTitle?.takeIf { it.accepted }
-    val titles = listOfNotNull(m.meta?.title, m.meta?.original, ai?.base, ai?.original).distinct()
+    val titles = listOfNotNull(m.meta?.title, m.meta?.titleRu, m.meta?.original, ai?.base, ai?.original).distinct()
     return (listOf(m.name) + titles + m.files.map { it.path }).joinToString("\n").lowercase()
 }
 
@@ -1436,6 +1454,178 @@ fun groupVersions(
     val versions = HashMap<Long, List<LibraryItem>>()
     for (g in groups) if (g.size > 1) versions[g.first().m.id] = sortVersions(g)
     return finalShown to versions
+}
+
+enum class LibrarySort { Title, Newest, Size, Favorites }
+
+data class LibraryTitleToken(
+    val isNumber: Boolean,
+    val groupRank: Int, // 0 = space/punct, 1 = number, 2 = cyrillic, 3 = latin, 4 = other
+    val subRank: Int,
+    val digits: String
+)
+
+data class LibraryTitleKey(val tokens: List<LibraryTitleToken>)
+
+private fun isSortSpace(cp: Int): Boolean =
+    cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x0B || cp == 0x0C ||
+        cp == 0x00A0 || cp == 0x1680 || cp in 0x2000..0x200A || cp == 0x202F || cp == 0x205F || cp == 0x3000
+
+private fun isSortPunct(cp: Int): Boolean =
+    cp in 0x21..0x2F || cp in 0x3A..0x40 || cp in 0x5B..0x60 || cp in 0x7B..0x7E ||
+        cp == 0x00AB || cp == 0x00BB || cp == 0x00B7 || cp == 0x2013 || cp == 0x2014 ||
+        cp == 0x2018 || cp == 0x2019 || cp == 0x201C || cp == 0x201D || cp == 0x201E || cp == 0x2022 || cp == 0x2026
+
+private fun sortCharRank(cp: Int): Pair<Int, Int> = when {
+    isSortSpace(cp) -> 0 to 0x20
+    isSortPunct(cp) -> 0 to cp
+    cp in 0x0400..0x052F -> when {
+        cp in 0x0430..0x0435 -> 2 to (cp - 0x0430)
+        cp == 0x0451 -> 2 to 6
+        cp in 0x0436..0x044F -> 2 to (cp - 0x0436 + 7)
+        else -> 2 to (1000 + cp)
+    }
+    cp in 0x61..0x7A -> 3 to (cp - 0x61)
+    cp in 0x00C0..0x024F && cp != 0x00D7 && cp != 0x00F7 -> 3 to (1000 + cp)
+    else -> 4 to cp
+}
+
+/** Normalized title key (NFC, case-insensitive, digits → Cyrillic → Latin, Е → Ё → Ж, natural numeric order). */
+fun buildLibraryTitleKey(title: String): LibraryTitleKey {
+    val norm = Normalizer.normalize(
+        Normalizer.normalize(title, Normalizer.Form.NFC).lowercase(Locale.ROOT),
+        Normalizer.Form.NFC
+    )
+    val tokens = ArrayList<LibraryTitleToken>(norm.length)
+    var i = 0
+    while (i < norm.length) {
+        val cp = norm.codePointAt(i)
+        val step = Character.charCount(cp)
+        if (cp in 0x30..0x39) {
+            var j = i + step
+            while (j < norm.length && norm[j] in '0'..'9') j++
+            val digits = norm.substring(i, j).trimStart('0')
+            tokens += LibraryTitleToken(isNumber = true, groupRank = 1, subRank = 0, digits = digits)
+            i = j
+            continue
+        }
+        val (groupRank, subRank) = sortCharRank(cp)
+        tokens += LibraryTitleToken(isNumber = false, groupRank = groupRank, subRank = subRank, digits = "")
+        i += step
+    }
+    return LibraryTitleKey(tokens)
+}
+
+fun compareLibraryTitleKeys(a: LibraryTitleKey, b: LibraryTitleKey): Int {
+    val n = minOf(a.tokens.size, b.tokens.size)
+    for (i in 0 until n) {
+        val x = a.tokens[i]
+        val y = b.tokens[i]
+        if (x.groupRank != y.groupRank) return x.groupRank - y.groupRank
+        if (x.isNumber && y.isNumber) {
+            if (x.digits.length != y.digits.length) return x.digits.length - y.digits.length
+            val c = x.digits.compareTo(y.digits)
+            if (c != 0) return c
+        } else if (x.subRank != y.subRank) {
+            return x.subRank - y.subRank
+        }
+    }
+    return a.tokens.size - b.tokens.size
+}
+
+fun compareLibraryTitles(a: String, b: String): Int =
+    compareLibraryTitleKeys(buildLibraryTitleKey(a), buildLibraryTitleKey(b))
+
+/** Deterministic input order for [groupVersions], independent of sort mode and server array permutation. */
+fun canonicalLibraryOrder(list: List<LibraryItem>): List<LibraryItem> =
+    list.sortedWith(
+        compareBy<LibraryItem> { it.m.id }
+            .thenBy { it.m.name }
+            .thenByDescending { it.m.size }
+    )
+
+data class LibrarySortKey(
+    val stableId: Long,
+    val titleKey: LibraryTitleKey,
+    val maxAddedAt: Long?,
+    val maxVersionId: Long,
+    val maxSize: Long,
+    val anyFavorite: Boolean
+)
+
+fun buildLibrarySortKey(item: LibraryItem, group: List<LibraryItem>, displayTitle: String): LibrarySortKey {
+    val members = group.ifEmpty { listOf(item) }
+    var maxAddedAt: Long? = null
+    var maxVersionId = item.m.id
+    var maxSize = item.m.size
+    var anyFavorite = false
+    for (v in members) {
+        val added = v.m.addedAt
+        if (added != null && added > 0L) {
+            if (maxAddedAt == null || added > maxAddedAt) maxAddedAt = added
+        }
+        if (v.m.id > maxVersionId) maxVersionId = v.m.id
+        if (v.m.size > maxSize) maxSize = v.m.size
+        if (v.m.favorite) anyFavorite = true
+    }
+    return LibrarySortKey(
+        stableId = item.m.id,
+        titleKey = buildLibraryTitleKey(displayTitle),
+        maxAddedAt = maxAddedAt,
+        maxVersionId = maxVersionId,
+        maxSize = maxSize,
+        anyFavorite = anyFavorite
+    )
+}
+
+data class SortedLibraryResult(
+    val shown: List<LibraryItem>,
+    val versions: Map<Long, List<LibraryItem>>,
+    val hasAddedAt: Boolean
+)
+
+/** Pipeline after filtering: canonical order → [groupVersions] → precomputed keys → sorted tiles. */
+fun groupAndSortLibrary(
+    filtered: List<LibraryItem>,
+    sort: LibrarySort,
+    titleOf: (LibraryItem) -> String,
+    posterOf: (LibraryItem) -> String? = { null },
+    grouping: VersionGrouping = VersionGrouping.AllMovieEditions
+): SortedLibraryResult {
+    val canonical = canonicalLibraryOrder(filtered)
+    val (shown, versions) = groupVersions(canonical, grouping, posterOf)
+    var hasAddedAt = false
+    val entries = shown.map { it ->
+        val grp = versions[it.m.id].orEmpty().ifEmpty { listOf(it) }
+        val key = buildLibrarySortKey(it, grp, titleOf(it))
+        if (key.maxAddedAt != null) hasAddedAt = true
+        it to key
+    }
+    val comparator = Comparator<Pair<LibraryItem, LibrarySortKey>> { ea, eb ->
+        val a = ea.second
+        val b = eb.second
+        when (sort) {
+            LibrarySort.Newest -> {
+                val aHas = a.maxAddedAt != null
+                val bHas = b.maxAddedAt != null
+                if (aHas != bHas) return@Comparator if (aHas) -1 else 1
+                if (aHas && a.maxAddedAt != b.maxAddedAt) return@Comparator b.maxAddedAt!!.compareTo(a.maxAddedAt!!)
+                if (!aHas && a.maxVersionId != b.maxVersionId) return@Comparator b.maxVersionId.compareTo(a.maxVersionId)
+                return@Comparator a.stableId.compareTo(b.stableId)
+            }
+            LibrarySort.Size -> {
+                if (a.maxSize != b.maxSize) return@Comparator b.maxSize.compareTo(a.maxSize)
+                return@Comparator a.stableId.compareTo(b.stableId)
+            }
+            LibrarySort.Favorites -> {
+                if (a.anyFavorite != b.anyFavorite) return@Comparator if (a.anyFavorite) -1 else 1
+            }
+            LibrarySort.Title -> {}
+        }
+        val tc = compareLibraryTitleKeys(a.titleKey, b.titleKey)
+        if (tc != 0) tc else a.stableId.compareTo(b.stableId)
+    }
+    return SortedLibraryResult(entries.sortedWith(comparator).map { it.first }, versions, hasAddedAt)
 }
 
 /** Releases that contain a given season, in the order from the version list. */

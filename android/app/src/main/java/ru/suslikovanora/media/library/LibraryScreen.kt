@@ -111,12 +111,23 @@ object Posters {
     }
 }
 
-/** The category the page shows; the side panel's «Коллекция» (TV) sets it. Each page («Библиотека», «Мои фильмы») remembers its own. */
+/** The category and sort mode the page shows; the side panel's «Коллекция» (TV) sets category. Each page («Библиотека», «Мои фильмы») remembers its own. */
 object LibraryNav {
     var category by androidx.compose.runtime.mutableStateOf(Category.All)
     var mineCategory by androidx.compose.runtime.mutableStateOf(Category.All)
+    var sort by androidx.compose.runtime.mutableStateOf(LibrarySort.Title)
+    var mineSort by androidx.compose.runtime.mutableStateOf(LibrarySort.Title)
     fun of(mine: Boolean) = if (mine) mineCategory else category
     fun set(mine: Boolean, c: Category) { if (mine) mineCategory = c else category = c }
+    fun sortOf(mine: Boolean) = if (mine) mineSort else sort
+    fun setSort(mine: Boolean, s: LibrarySort) { if (mine) mineSort = s else sort = s }
+}
+
+private fun sortModeLabel(sort: LibrarySort, hasAddedAt: Boolean): String = when (sort) {
+    LibrarySort.Title -> tr("library.nazvanie")
+    LibrarySort.Newest -> tr(if (hasAddedAt) "library.snachala_novye" else "library.po_id")
+    LibrarySort.Size -> tr("library.razmer")
+    LibrarySort.Favorites -> tr("library.izbrannoe")
 }
 
 private val TAG_DV = Regex("""\b(dolby[ ._-]?vision|dovi|dv)\b""", RegexOption.IGNORE_CASE)
@@ -170,18 +181,12 @@ fun itemCategory(item: LibraryItem): Category = when {
 }
 
 private fun computeCategoryCounts(items: List<LibraryItem>, mine: Boolean, store: LibraryStore): Map<Category, Int> {
-    val (_, versionsMap) = groupVersions(items, VersionGrouping.AllMovieEditions, store::posterPathOf)
-    val rootOf = HashMap<Long, Long>(versionsMap.size * 2)
-    for ((rootId, group) in versionsMap) for (v in group) rootOf[v.m.id] = rootId
-    val seen = HashMap<Category, HashSet<Long>>()
-    val counts = HashMap<Category, Int>()
-    for (item in items) {
-        if (!item.m.ready || (mine && !item.m.mine)) continue
-        val cat = itemCategory(item)
-        val root = rootOf[item.m.id] ?: item.m.id
-        if (seen.getOrPut(cat) { HashSet() }.add(root)) {
-            counts[cat] = (counts[cat] ?: 0) + 1
-        }
+    val byCat = items
+        .filter { it.m.ready && (!mine || it.m.mine) }
+        .groupBy(::itemCategory)
+    val counts = HashMap<Category, Int>(byCat.size)
+    for ((cat, list) in byCat) {
+        counts[cat] = groupVersions(canonicalLibraryOrder(list), VersionGrouping.AllMovieEditions, store::posterPathOf).first.size
     }
     return counts
 }
@@ -190,7 +195,7 @@ private fun computeCategoryCounts(items: List<LibraryItem>, mine: Boolean, store
 internal fun groupedCategoryCounts(store: LibraryStore, mine: Boolean): Map<Category, Int> {
     val state by produceState(
         initialValue = emptyMap<Category, Int>(),
-        store.items, mine, Animation.version, store.posterVersion
+        store.items, mine, store.structuralVersion
     ) {
         value = withContext(Dispatchers.Default) { computeCategoryCounts(store.items, mine, store) }
     }
@@ -406,52 +411,41 @@ fun LibraryScreen(
 ) {
     val scope = rememberCoroutineScope()
     val category = LibraryNav.of(mineOnly)
+    val sort = LibraryNav.sortOf(mineOnly)
     val tv = Tv.isTv(LocalContext.current)
     val all = store.items
+    val counts = if (tv) emptyMap() else groupedCategoryCounts(store, mineOnly)
     data class LibraryView(
         val items: List<LibraryItem>? = null,
         val hasSource: Boolean = false,
         val shown: List<LibraryItem> = emptyList(),
         val versionsOf: Map<Long, List<LibraryItem>> = emptyMap(),
-        val counts: Map<Category, Int> = emptyMap()
+        val hasAddedAt: Boolean = false
     )
     val viewState by produceState(
         initialValue = LibraryView(),
-        all, mineOnly, query, category, Animation.version, store.titleVersion, store.posterVersion, tv
+        all, mineOnly, query, category, sort, store.structuralVersion
     ) {
         value = withContext(Dispatchers.Default) {
             val q = query.trim()
             val ready = all.filter { it.m.ready && (!mineOnly || it.m.mine) }
-            val titles = ready.associate { it.m.id to store.titleOf(it).lowercase(Locale.ROOT) }
-            val sortedReady = ready.sortedWith(compareByDescending<LibraryItem> { it.m.favorite }.thenBy { titles[it.m.id] })
-            val (allShown, allVersions) = groupVersions(sortedReady, VersionGrouping.AllMovieEditions, store::posterPathOf)
-            val counts = if (tv) emptyMap() else run {
-                val rootOf = HashMap<Long, Long>(allVersions.size * 2)
-                for ((rootId, group) in allVersions) for (v in group) rootOf[v.m.id] = rootId
-                val seen = HashMap<Category, HashSet<Long>>()
-                val out = HashMap<Category, Int>()
-                for (item in sortedReady) {
-                    val cat = itemCategory(item)
-                    val root = rootOf[item.m.id] ?: item.m.id
-                    if (seen.getOrPut(cat) { HashSet() }.add(root)) {
-                        out[cat] = (out[cat] ?: 0) + 1
-                    }
-                }
-                out
+            val filtered = ready.filter { item ->
+                (q.isEmpty() || matchesLibrarySearch(item, store.titleOf(item), q)) &&
+                    (category == Category.All || itemCategory(item) == category)
             }
-            val (shownList, versionsMap) = if (q.isEmpty() && category == Category.All) {
-                allShown to allVersions
-            } else {
-                var list = if (q.isEmpty()) sortedReady else sortedReady.filter { matchesLibrarySearch(it, store.titleOf(it), q) }
-                if (category != Category.All) list = list.filter { itemCategory(it) == category }
-                groupVersions(list, VersionGrouping.AllMovieEditions, store::posterPathOf)
-            }
-            LibraryView(all, ready.isNotEmpty(), shownList, versionsMap, counts)
+            val result = groupAndSortLibrary(
+                filtered = filtered,
+                sort = sort,
+                titleOf = store::titleOf,
+                posterOf = store::posterPathOf,
+                grouping = VersionGrouping.AllMovieEditions
+            )
+            LibraryView(all, ready.isNotEmpty(), result.shown, result.versions, result.hasAddedAt)
         }
     }
     val shown = viewState.shown
     val versionsOf = viewState.versionsOf
-    val counts = viewState.counts
+    val hasAddedAt = viewState.hasAddedAt
 
     // A page is 3 rows of posters on a TV and 5 on a phone: as many in a row as the screen fits (the grid's own rule:
     // 152 dp posters, 12 dp apart, 16 dp margins). A new search or category starts from the first page.
@@ -462,7 +456,39 @@ fun LibraryScreen(
     val pageCount = ((shown.size + pageSize - 1) / pageSize).coerceAtLeast(1)
     var page by remember(query, category, mineOnly) { mutableStateOf(0) }
     val curPage = page.coerceIn(0, pageCount - 1)
+    var anchorTileId by remember(mineOnly) { mutableStateOf<Long?>(null) }
     val pageItems = remember(shown, curPage, pageSize) { shown.drop(curPage * pageSize).take(pageSize) }
+
+    LaunchedEffect(pageItems) {
+        if (anchorTileId == null && pageItems.isNotEmpty()) {
+            anchorTileId = pageItems.first().m.id
+        }
+    }
+    LaunchedEffect(gridState.isScrollInProgress) {
+        if (gridState.isScrollInProgress) store.markCatalogInteracted()
+    }
+    LaunchedEffect(shown, store.structuralVersion) {
+        if (!store.lastSnapshotAutomatic) return@LaunchedEffect
+        val anchor = anchorTileId ?: return@LaunchedEffect
+        val idx = shown.indexOfFirst { item ->
+            item.m.id == anchor || versionsOf[item.m.id].orEmpty().any { it.m.id == anchor }
+        }
+        if (idx >= 0) {
+            anchorTileId = shown[idx].m.id
+            val targetPage = idx / pageSize
+            if (targetPage != page) page = targetPage
+        }
+    }
+    val onSortSelect: (LibrarySort) -> Unit = { mode ->
+        store.markCatalogInteracted()
+        store.applyPendingRefinements()
+        if (mode != sort) {
+            val wasPaged = curPage > 0
+            LibraryNav.setSort(mineOnly, mode)
+            page = 0
+            if (wasPaged) scope.launch { gridState.scrollToItem(0) }
+        }
+    }
 
     // Worked out here, not inside the grid's item: the item forgets it whenever it scrolls off the screen, and every
     // return read the progress of every file of the library again — scrolling stuttered while the row was there.
@@ -483,7 +509,13 @@ fun LibraryScreen(
         // Phone and TV alike: the search line, the «Продолжить просмотр» banner, then (phone only) the categories and refresh.
         // The TV keeps the banner first: the remote walks from the sidebar down the page.
         if (!tv) item(key = "phonesearch", span = { GridItemSpan(maxLineSpan) }) {
-            SearchField(value = query, onValue = onQuery, placeholder = tr("library.poisk_po_nazvaniyu"))
+            SearchField(value = query, onValue = {
+                if (it != query) {
+                    store.markCatalogInteracted()
+                    store.applyPendingRefinements()
+                }
+                onQuery(it)
+            }, placeholder = tr("library.poisk_po_nazvaniyu"))
         }
         if (!tv && showContinue && onRecap != null) item(key = "recap", span = { GridItemSpan(maxLineSpan) }) {
             OutlineButton(tr("recap.entry"), border = Sm.accentEdge, color = Sm.accent, onClick = onRecap)
@@ -497,24 +529,52 @@ fun LibraryScreen(
 
         if (tv) item(key = "tvsearch", span = { GridItemSpan(maxLineSpan) }) {
             Column {
-                SearchField(value = query, onValue = onQuery, placeholder = tr("library.poisk_po_nazvaniyu"))
+                SearchField(value = query, onValue = {
+                    if (it != query) {
+                        store.markCatalogInteracted()
+                        store.applyPendingRefinements()
+                    }
+                    onQuery(it)
+                }, placeholder = tr("library.poisk_po_nazvaniyu"))
                 if (store.status.isNotBlank() && store.statusKind == StatusKind.Error) {
                     Text(store.status, color = Sm.bad, fontFamily = Onest, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
         } else item(key = "phonebar", span = { GridItemSpan(maxLineSpan) }) {
             PhoneBar(
-                selected = category, counts = counts, onSelect = { LibraryNav.set(mineOnly, it) },
+                selected = category, counts = counts, onSelect = {
+                    store.markCatalogInteracted()
+                    store.applyPendingRefinements()
+                    LibraryNav.set(mineOnly, it)
+                },
                 loading = store.loading, status = store.status, kind = store.statusKind,
-                onRefresh = { scope.launch { store.refresh() } }
+                onRefresh = { store.applyPendingRefinements(); scope.launch { store.refresh() } }
             )
         }
         item(key = "libraryTotal", span = { GridItemSpan(maxLineSpan) }) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val title = if (category != Category.All) category.label
-                    else tr(if (mineOnly) "sidebar.moya_mediateka" else "navbar.biblioteka")
-                Text(title, fontFamily = Unbounded, fontSize = 17.sp, color = Sm.text)
-                Text(shown.size.toString(), color = Sm.muted, fontFamily = Onest, fontSize = 14.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val title = if (category != Category.All) category.label
+                            else tr(if (mineOnly) "sidebar.moya_mediateka" else "navbar.biblioteka")
+                        Text(title, fontFamily = Unbounded, fontSize = 17.sp, color = Sm.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(shown.size.toString(), color = Sm.muted, fontFamily = Onest, fontSize = 14.sp)
+                    }
+                    if (!tv) {
+                        SortMenuButton(selected = sort, hasAddedAt = hasAddedAt, onSelect = onSortSelect)
+                    }
+                }
+                if (tv) {
+                    SortChipsRow(selected = sort, hasAddedAt = hasAddedAt, onSelect = onSortSelect)
+                }
             }
         }
 
@@ -544,7 +604,7 @@ fun LibraryScreen(
             )
         }
         if (pageCount > 1) item(key = "pager", span = { GridItemSpan(maxLineSpan) }, contentType = "pager") {
-            PageBar(curPage, pageCount) { n -> page = n; scope.launch { gridState.scrollToItem(0) } }
+            PageBar(curPage, pageCount) { n -> store.markCatalogInteracted(); page = n; scope.launch { gridState.scrollToItem(0) } }
         }
     }
 }
@@ -672,8 +732,9 @@ private fun ContinueCard(
                 }
             }
         }
+        val cardTitle = remember(e.item, store.structuralVersion, store.visualVersion) { store.displayTitleOf(e.item) }
         Text(
-            store.titleOf(e.item),
+            cardTitle,
             color = Color.White, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp)
         )
@@ -847,6 +908,85 @@ private fun LibraryPanel(
                 when (kind) { StatusKind.Ok -> Sm.ok; StatusKind.Error -> Sm.bad; StatusKind.Info -> Sm.muted }, label = "status"
             )
             Text(status, color = color, fontFamily = Onest, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SortMenuButton(selected: LibrarySort, hasAddedAt: Boolean, onSelect: (LibrarySort) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .background(Sm.glassFill)
+                .border(1.dp, Sm.glassEdge, RoundedCornerShape(10.dp))
+                .focusRing(RoundedCornerShape(10.dp))
+                .clickable { open = true }
+                .heightIn(min = 34.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                sortModeLabel(selected, hasAddedAt),
+                color = Sm.text, fontFamily = Onest, fontWeight = FontWeight.Medium, fontSize = 12.5.sp,
+                maxLines = 1, softWrap = false
+            )
+            Text("▾", color = Sm.muted, fontSize = 11.sp)
+        }
+        if (open) {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { open = false },
+                modifier = Modifier.background(Sm.sheet).border(1.dp, Sm.sheetEdge, RoundedCornerShape(10.dp))
+            ) {
+                for (mode in LibrarySort.entries) {
+                    val active = mode == selected
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (active) "✓  " else "    ") + sortModeLabel(mode, hasAddedAt),
+                                color = if (active) Sm.accent else Sm.text,
+                                fontFamily = Onest,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = 13.5.sp
+                            )
+                        },
+                        onClick = { open = false; onSelect(mode) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortChipsRow(selected: LibrarySort, hasAddedAt: Boolean, onSelect: (LibrarySort) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (mode in LibrarySort.entries) {
+            val active = mode == selected
+            Box(
+                Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (active) Sm.accentSoft else Sm.glassSide)
+                    .border(1.dp, if (active) Sm.accentEdge else Sm.line, RoundedCornerShape(12.dp))
+                    .focusRing(RoundedCornerShape(12.dp), color = Color.White, width = 2.5.dp)
+                    .clickable { onSelect(mode) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    sortModeLabel(mode, hasAddedAt),
+                    color = if (active) Sm.accent else Sm.muted,
+                    fontFamily = Onest,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -1083,6 +1223,12 @@ private fun PosterTile(
     val scale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(200, easing = Sm.ease), label = "tile")
     val canPlay = m.ready && playable !is Playable.None
 
+    val visualPoster = remember(m.id, m.tid, queries, isColl, store.visualVersion, store.structuralVersion) {
+        store.cachedPoster(queries, m, collectionScope = isColl)
+            ?: if (isColl) store.cachedCollectionFallbackPoster(item) else null
+    }
+    val activePoster = visualPoster ?: poster
+
     Column(modifier.graphicsLayer {
         val a = appear.value
         scaleX = scale * (0.97f + 0.03f * a); scaleY = scaleX
@@ -1090,7 +1236,7 @@ private fun PosterTile(
     }) {
         PosterArtwork(
             item = item,
-            poster = poster,
+            poster = activePoster,
             store = store,
             source = source,
             canPlay = canPlay,
@@ -1098,6 +1244,7 @@ private fun PosterTile(
             watchVersion = watchVersion,
             versions = versions,
             onPlay = {
+                store.markCatalogInteracted()
                 val target = if (series != null && !isCollection(series, m)) groupedSeriesTarget(item, store)
                 else (store.preferredVersion(versions)?.let { versionTarget(it, store) })
                 (target ?: currentFile?.let { targetFor(item, it) })?.let(onPlay)
@@ -1127,7 +1274,7 @@ private fun PosterArtwork(
 ) {
     val context = LocalContext.current
     val m = item.m
-    val baseTitle = remember(item, store.titleVersion) { store.titleOf(item) }
+    val baseTitle = remember(item, store.structuralVersion, store.visualVersion) { store.displayTitleOf(item) }
     var focused by remember { mutableStateOf(false) }
     val pressed by source.collectIsPressedAsState()
 
@@ -1185,7 +1332,7 @@ private fun PosterArtwork(
                 Box(Modifier.fillMaxWidth(if (watch.watched) 1f else watch.fraction).height(4.dp).background(Sm.accent))
             }
         }
-        val releaseBadge = remember(item, versions, store.items, store.posterVersion) {
+        val releaseBadge = remember(item, versions, store.items, store.structuralVersion) {
             val versionCount = if (item.playable is Playable.Series && !isCollection(item.playable, m)) {
                 seriesSeasons(store.versionsOf(m.id)).maxOfOrNull { it.sources.size } ?: 0
             } else {
@@ -1222,7 +1369,7 @@ private fun TileDetails(
 ) {
     val m = item.m
     val playable = item.playable
-    val displayTitle = remember(item, store.titleVersion) { store.titleOf(item) }
+    val displayTitle = remember(item, store.structuralVersion, store.visualVersion) { store.displayTitleOf(item) }
     Column(Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp)) {
         // As on the PC: the plain title (the AI's one once accepted, else TMDB's Russian one), not the release name with its tags
         Text(displayTitle, color = Sm.text, fontFamily = Onest, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)

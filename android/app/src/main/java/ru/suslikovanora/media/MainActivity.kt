@@ -402,6 +402,9 @@ class MainActivity : ComponentActivity() {
     private fun selectTab(t: Tab) {
         if (t == tab) return
         tab = t
+        if (t == Tab.Library || t == Tab.Mine) {
+            store.applyPendingRefinements()
+        }
         // Coming back to the library after a while: refresh in the background (the grid stays on screen).
         if ((t == Tab.Library || t == Tab.Mine || t == Tab.Links) && store.authenticated == true && System.currentTimeMillis() - store.lastRefreshAt > 60_000L) {
             uiScope.launch { store.refresh() }

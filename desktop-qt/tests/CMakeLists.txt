@@ -50,7 +50,7 @@ if(SM_BUILD_APP)
 
   sm_test(LibraryPosterTest)
   target_include_directories(LibraryPosterTest PRIVATE ../app/src)
-  target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
+  target_sources(LibraryPosterTest PRIVATE ../app/src/Library.cpp ../app/src/LibraryPage.cpp ../app/src/AppDir.cpp ../app/src/AudioAttach.cpp)
   target_link_libraries(LibraryPosterTest PRIVATE Qt6::Gui)
 
   sm_test(DownloadsModelTest)

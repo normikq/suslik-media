@@ -23,11 +23,17 @@
 
   function parseMeta(meta) {
     if (!meta || typeof meta !== 'object') return null;
+    var titleRu = str(meta.title_ru != null ? meta.title_ru : meta.titleRu).trim();
     return {
-      title: str(meta.title).trim(), original: str(meta.original).trim(), year: num(meta.year) || null,
+      title: str(meta.title).trim(), titleRu: titleRu || '', original: str(meta.original).trim(), year: num(meta.year) || null,
       kind: str(meta.kind), edition: str(meta.edition), source: str(meta.source),
       posterQueries: Array.isArray(meta.posterQueries) ? meta.posterQueries.filter(function (q) { return typeof q === 'string' && q.trim(); }) : []
     };
+  }
+
+  function parseAddedAt(v) {
+    if (typeof v !== 'number' || !isFinite(v) || v <= 0 || v >= 9e15 || Math.floor(v) !== v) return null;
+    return v;
   }
 
   function parseLibrary(json) {
@@ -47,6 +53,7 @@
         id: id, name: str(m.name).trim() ? str(m.name) : 'Magnet ' + id, status: str(m.status),
         statusCode: num(m.statusCode), size: num(m.size), downloaded: num(m.downloaded), files: files,
         canRemove: m.canRemove !== false, favorite: m.favorite === true, mine: m.mine === true,
+        addedAt: parseAddedAt(m.addedAt),
         tid: str(m.tid).trim() || null,
         meta: parseMeta(m.meta), aiTitle: parseAiTitle(m.aiTitle), canAiTitle: m.canAiTitle === true
       }));
@@ -977,7 +984,7 @@
       });
       return {
         m: m, playable: playable, baseTitle: base, posterQueries: queries,
-        searchText: (m.name + '\n' + base + '\n' + (meta && meta.original || '') + '\n' + m.files.map(function (f) { return f.path; }).join('\n') +
+        searchText: (m.name + '\n' + base + '\n' + (meta && meta.titleRu || '') + '\n' + (meta && meta.original || '') + '\n' + m.files.map(function (f) { return f.path; }).join('\n') +
           (ai ? '\n' + ai.base + '\n' + (ai.original || '') : '')).toLowerCase()
       };
     });
@@ -1072,16 +1079,21 @@
    */
   function tileTitle(item, ruTitleOf) {
     var meta = item.m && item.m.meta;
-    if (isAuthoritativeMeta(meta) && meta.title) return meta.title;
+    if (isAuthoritativeMeta(meta)) {
+      if (meta.titleRu) return meta.titleRu;
+      if (meta.title) return meta.title;
+    }
     var ai = item.m && item.m.aiTitle;
     if (ai && ai.status === 'accepted' && ai.base) return item.baseTitle;
     var qs = item.posterQueries || [];
     if (isCollection(item.playable, item.m)) {
       if (!/[а-яё]/i.test(item.baseTitle)) {
+        if (meta && meta.titleRu && /[а-яё]/i.test(meta.titleRu)) return meta.titleRu;
         for (var j = 0; j < qs.length; j++) { var rt = ruTitleOf(qs[j]); if (rt && /[а-яё]/i.test(rt)) return rt; }
       }
       return item.baseTitle;
     }
+    if (meta && meta.titleRu) return meta.titleRu;
     for (var i = 0; i < qs.length; i++) { var t = ruTitleOf(qs[i]); if (t) return t; }
     return item.baseTitle;
   }
@@ -1124,6 +1136,165 @@
     return !!tq && translitFold(hay).indexOf(tq) >= 0;
   }
 
+  function normalizeTitleForSort(s) {
+    var text = str(s);
+    if (typeof text.normalize === 'function') text = text.normalize('NFC');
+    text = text.toLowerCase();
+    if (typeof text.normalize === 'function') text = text.normalize('NFC');
+    return text;
+  }
+
+  function isSortSpace(cp) {
+    return cp === 0x20 || cp === 0x09 || cp === 0x0A || cp === 0x0D || cp === 0x0B || cp === 0x0C ||
+      cp === 0x00A0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp === 0x202F || cp === 0x205F || cp === 0x3000;
+  }
+
+  function isSortPunct(cp) {
+    return (cp >= 0x21 && cp <= 0x2F) || (cp >= 0x3A && cp <= 0x40) || (cp >= 0x5B && cp <= 0x60) || (cp >= 0x7B && cp <= 0x7E) ||
+      cp === 0x00AB || cp === 0x00BB || cp === 0x00B7 || cp === 0x2013 || cp === 0x2014 || cp === 0x2018 || cp === 0x2019 ||
+      cp === 0x201C || cp === 0x201D || cp === 0x201E || cp === 0x2022 || cp === 0x2026;
+  }
+
+  function sortCharRank(cp) {
+    if (isSortSpace(cp)) return [0, 0x20];
+    if (isSortPunct(cp)) return [0, cp];
+    if (cp >= 0x0400 && cp <= 0x052F) {
+      if (cp >= 0x0430 && cp <= 0x0435) return [2, cp - 0x0430];
+      if (cp === 0x0451) return [2, 6];
+      if (cp >= 0x0436 && cp <= 0x044F) return [2, cp - 0x0436 + 7];
+      return [2, 1000 + cp];
+    }
+    if (cp >= 0x61 && cp <= 0x7A) return [3, cp - 0x61];
+    if (cp >= 0x00C0 && cp <= 0x024F && cp !== 0x00D7 && cp !== 0x00F7) return [3, 1000 + cp];
+    return [4, cp];
+  }
+
+  function buildLibraryTitleKey(title) {
+    var norm = normalizeTitleForSort(title);
+    var tokens = [];
+    var i = 0;
+    while (i < norm.length) {
+      var code = norm.charCodeAt(i);
+      var cp = code;
+      var step = 1;
+      if (code >= 0xD800 && code <= 0xDBFF && i + 1 < norm.length) {
+        var low = norm.charCodeAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+          step = 2;
+        }
+      }
+      if (cp >= 0x30 && cp <= 0x39) {
+        var j = i + step;
+        while (j < norm.length) {
+          var c = norm.charCodeAt(j);
+          if (c < 0x30 || c > 0x39) break;
+          j++;
+        }
+        var digits = norm.slice(i, j).replace(/^0+/, '');
+        tokens.push({ isNumber: true, groupRank: 1, subRank: 0, digits: digits });
+        i = j;
+        continue;
+      }
+      var r = sortCharRank(cp);
+      tokens.push({ isNumber: false, groupRank: r[0], subRank: r[1], digits: '' });
+      i += step;
+    }
+    return tokens;
+  }
+
+  function compareLibraryTitleKeys(a, b) {
+    var n = Math.min(a.length, b.length);
+    for (var i = 0; i < n; i++) {
+      var x = a[i], y = b[i];
+      if (x.groupRank !== y.groupRank) return x.groupRank - y.groupRank;
+      if (x.isNumber && y.isNumber) {
+        if (x.digits.length !== y.digits.length) return x.digits.length - y.digits.length;
+        var dc = cmp(x.digits, y.digits);
+        if (dc !== 0) return dc;
+      } else if (x.subRank !== y.subRank) {
+        return x.subRank - y.subRank;
+      }
+    }
+    return a.length - b.length;
+  }
+
+  function compareLibraryTitles(a, b) {
+    return compareLibraryTitleKeys(buildLibraryTitleKey(a), buildLibraryTitleKey(b));
+  }
+
+  function canonicalLibraryOrder(list) {
+    return (list || []).slice().sort(function (a, b) {
+      if (a.m.id !== b.m.id) return a.m.id - b.m.id;
+      var nc = cmp(str(a.m.name), str(b.m.name));
+      if (nc !== 0) return nc;
+      return b.m.size - a.m.size;
+    });
+  }
+
+  function buildLibrarySortKey(item, group, displayTitle) {
+    var members = group && group.length ? group : [item];
+    var maxAddedAt = null;
+    var maxVersionId = item.m.id;
+    var maxSize = item.m.size;
+    var anyFavorite = false;
+    for (var i = 0; i < members.length; i++) {
+      var m = members[i].m;
+      if (typeof m.addedAt === 'number' && isFinite(m.addedAt) && m.addedAt > 0) {
+        if (maxAddedAt === null || m.addedAt > maxAddedAt) maxAddedAt = m.addedAt;
+      }
+      if (m.id > maxVersionId) maxVersionId = m.id;
+      if (m.size > maxSize) maxSize = m.size;
+      if (m.favorite) anyFavorite = true;
+    }
+    return {
+      stableId: item.m.id,
+      titleKey: buildLibraryTitleKey(displayTitle),
+      maxAddedAt: maxAddedAt,
+      maxVersionId: maxVersionId,
+      maxSize: maxSize,
+      anyFavorite: anyFavorite
+    };
+  }
+
+  function groupAndSortLibrary(filtered, sort, titleOf, posterOf, keysOf) {
+    var canonical = canonicalLibraryOrder(filtered);
+    var grouped = groupVersions(canonical, posterOf, keysOf);
+    var hasAddedAt = false;
+    var entries = grouped.shown.map(function (it) {
+      var grp = grouped.versions[it.m.id] || [it];
+      var title = titleOf ? titleOf(it) : it.baseTitle;
+      var key = buildLibrarySortKey(it, grp, title);
+      if (key.maxAddedAt !== null) hasAddedAt = true;
+      return { item: it, key: key };
+    });
+    entries.sort(function (ea, eb) {
+      var a = ea.key, b = eb.key;
+      if (sort === 1) {
+        var aHas = a.maxAddedAt !== null, bHas = b.maxAddedAt !== null;
+        if (aHas !== bHas) return aHas ? -1 : 1;
+        if (aHas && a.maxAddedAt !== b.maxAddedAt) return b.maxAddedAt - a.maxAddedAt;
+        if (!aHas && a.maxVersionId !== b.maxVersionId) return b.maxVersionId - a.maxVersionId;
+        return a.stableId - b.stableId;
+      }
+      if (sort === 2) {
+        if (a.maxSize !== b.maxSize) return b.maxSize - a.maxSize;
+        return a.stableId - b.stableId;
+      }
+      if (sort === 3) {
+        if (a.anyFavorite !== b.anyFavorite) return a.anyFavorite ? -1 : 1;
+      }
+      var tc = compareLibraryTitleKeys(a.titleKey, b.titleKey);
+      if (tc !== 0) return tc;
+      return a.stableId - b.stableId;
+    });
+    return {
+      shown: entries.map(function (e) { return e.item; }),
+      versions: grouped.versions,
+      hasAddedAt: hasAddedAt
+    };
+  }
+
   SM.model = {
     parseLibrary: parseLibrary, magnet: magnet, mainVideo: mainVideo, buildPlayable: buildPlayable,
     cleanTitle: cleanTitle, titleKey: titleKey, groupVersions: groupVersions, seriesLine: seriesLine, versionLine: versionLine,
@@ -1133,7 +1304,9 @@
     formatBytes: formatBytes, statusRu: statusRu, episodeLabel: episodeLabel,
     prepareItems: prepareItems, matchesLibrarySearch: matchesLibrarySearch, subtitlesFor: subtitlesFor, externalAudioFor: externalAudioFor,
     isVoiceOverOnly: isVoiceOverOnly, dubLabel: dubLabel, customName: customName, externalChoices: externalChoices, externalIn: externalIn,
-    watchKey: watchKey, watchInfo: watchInfo, parseEpisode: parseEpisode, basename: basename, tileTitle: tileTitle
+    watchKey: watchKey, watchInfo: watchInfo, parseEpisode: parseEpisode, basename: basename, tileTitle: tileTitle,
+    buildLibraryTitleKey: buildLibraryTitleKey, compareLibraryTitleKeys: compareLibraryTitleKeys, compareLibraryTitles: compareLibraryTitles,
+    canonicalLibraryOrder: canonicalLibraryOrder, buildLibrarySortKey: buildLibrarySortKey, groupAndSortLibrary: groupAndSortLibrary
   };
   if (typeof module === 'object' && module.exports) module.exports = SM.model;
 })(typeof window !== 'undefined' ? window : global);

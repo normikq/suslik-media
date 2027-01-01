@@ -896,6 +896,161 @@ private slots:
         });
         QVERIFY(collectionFallbackCandidates(prepareItems({series}).first()).isEmpty());
     }
+
+    void librarySortingTitleCollationNumbersYoAndUnicode() {
+        // Порядок: цифры → кириллица → латиница, Е → Ё → Ж, естественный порядок чисел.
+        const QStringList shuffled = {
+            S("Avatar"),
+            S("Жук"),
+            S("Фильм 10"),
+            S("Ёж"),
+            S("Еда"),
+            S("Фильм 2"),
+            S("101 далматинец"),
+            S("аватар"),
+            S("12 обезьян"),
+            S("alpha")
+        };
+        QStringList sorted = shuffled;
+        std::sort(sorted.begin(), sorted.end(), [](const QString &a, const QString &b) {
+            return compareLibraryTitles(a, b) < 0;
+        });
+        const QStringList expected = {
+            S("12 обезьян"),
+            S("101 далматинец"),
+            S("аватар"),
+            S("Еда"),
+            S("Ёж"),
+            S("Жук"),
+            S("Фильм 2"),
+            S("Фильм 10"),
+            S("alpha"),
+            S("Avatar")
+        };
+        QCOMPARE(sorted, expected);
+
+        // Эквивалентные формы Unicode (NFC vs NFD) и регистр должны сравниваться одинаково.
+        QCOMPARE(compareLibraryTitles(S("Ёж"), QString::fromUtf8("\xD0\x95\xCC\x88\xD0\xB6")), 0);
+        QCOMPARE(compareLibraryTitles(S("ёж"), QString::fromUtf8("\xD0\xB5\xCC\x88\xD0\xB6")), 0);
+        QCOMPARE(compareLibraryTitles(S("Йод"), QString::fromUtf8("\xD0\x98\xCC\x86\xD0\xBE\xD0\xB4")), 0);
+        QCOMPARE(compareLibraryTitles(S("Café"), QString::fromUtf8("Cafe\xCC\x81")), 0);
+        QCOMPARE(compareLibraryTitles(S("Фильм 02"), S("Фильм 2")), 0);
+        QVERIFY(compareLibraryTitles(S("Е"), S("Ё")) < 0);
+        QVERIFY(compareLibraryTitles(S("Ё"), S("Ж")) < 0);
+    }
+
+    void librarySortingAllModesPartialDatesShuffleAndLegacyServer() {
+        auto makeMovie = [](qint64 id, const QString &name, qint64 size, bool fav, std::optional<qint64> addedAt,
+                            bool mine = false, const QString &edition = {}) {
+            Magnet m = magnet(id, name, S("Ready"), 4, size, size, {
+                MFile{0, name + S(".mkv"), name + S(".mkv"), false, size, S("https://host/%1").arg(id)}
+            });
+            m.favorite = fav;
+            m.mine = mine;
+            m.addedAt = addedAt;
+            if (!edition.isEmpty()) m.meta.edition = edition;
+            return m;
+        };
+
+        // Проверка разбора опционального addedAt (старый сервер без поля и невалидные значения).
+        const auto parsed = parseLibrary(json("{\n"
+            "\"magnets\": [\n"
+            "  { \"id\": 1, \"name\": \"Old Server Movie\", \"statusCode\": 4 },\n"
+            "  { \"id\": 2, \"name\": \"Valid Date Movie\", \"statusCode\": 4, \"addedAt\": 1700000000000 },\n"
+            "  { \"id\": 3, \"name\": \"Zero Date Movie\", \"statusCode\": 4, \"addedAt\": 0 },\n"
+            "  { \"id\": 4, \"name\": \"Negative Date Movie\", \"statusCode\": 4, \"addedAt\": -5 },\n"
+            "  { \"id\": 5, \"name\": \"String Date Movie\", \"statusCode\": 4, \"addedAt\": \"1700000000000\" }\n"
+            "] }"));
+        QCOMPARE(parsed.size(), 5);
+        QVERIFY(!parsed[0].addedAt.has_value());
+        QCOMPARE(parsed[1].addedAt.value(), 1700000000000LL);
+        QVERIFY(!parsed[2].addedAt.has_value());
+        QVERIFY(!parsed[3].addedAt.has_value());
+        QVERIFY(!parsed[4].addedAt.has_value());
+
+        // Старый сервер (без addedAt у всей выдачи): hasAddedAt == false, сортировка Newest идёт по max ID версии desc.
+        const QList<LibraryItem> legacyItems = prepareItems({
+            makeMovie(10, S("Film A"), 1000, false, std::nullopt),
+            makeMovie(50, S("Film A"), 2000, false, std::nullopt),
+            makeMovie(30, S("Film B"), 5000, false, std::nullopt)
+        });
+        const auto legacyRes = groupAndSortLibrary(
+            legacyItems, LibrarySort::Newest,
+            [](const LibraryItem &it) { return it.baseTitle; }, {}, VersionGrouping::AllMovieEditions);
+        QVERIFY(!legacyRes.hasAddedAt);
+        QCOMPARE(legacyRes.shown.size(), 2);
+        QCOMPARE(legacyRes.shown[0].m.id, 10LL); // группа {10, 50}: стабильный ID=10, maxVersionId=50 > 30
+        QCOMPARE(legacyRes.shown[1].m.id, 30LL);
+
+        // Смешанные даты, равные ключи, две версии фильма с разными edition (AllMovieEditions объединяет в каталоге, SameEdition разделяет).
+        const QList<Magnet> base = {
+            makeMovie(20, S("Ёж 2020"), 500, false, 1000LL, true),
+            makeMovie(10, S("Ёж 2020"), 9000, true, 3000LL, false, S("extended")), // избранная и новейшая, но не mine
+            makeMovie(40, S("Еда 2020"), 3000, false, 2000LL, true),
+            makeMovie(30, S("Alpha 2020"), 9000, false, std::nullopt, true),     // без даты, равный maxSize=9000 с группой {10,20}
+            makeMovie(60, S("Film 10 2020"), 1000, false, std::nullopt, true),  // без даты, id 60 > 30
+            makeMovie(50, S("Film 2 2020"), 1000, true, 2000LL, true)           // дата 2000 равна Еда(40) → tie-break stableId: 40 < 50
+        };
+        const QList<LibraryItem> ordered = prepareItems(base);
+        const QList<LibraryItem> permuted = prepareItems({base[4], base[1], base[5], base[0], base[3], base[2]});
+        auto titleFn = [](const LibraryItem &it) { return it.baseTitle; };
+        auto idsOf = [](const QList<LibraryItem> &l) {
+            QList<qint64> ids;
+            for (const auto &it : l) ids << it.m.id;
+            return ids;
+        };
+
+        // 1. Title: избранное НЕ влияет; порядок: Еда(40) → Ёж(10) → Alpha(30) → Film 2(50) → Film 10(60)
+        const auto rTitle1 = groupAndSortLibrary(ordered, LibrarySort::Title, titleFn);
+        const auto rTitle2 = groupAndSortLibrary(permuted, LibrarySort::Title, titleFn);
+        QVERIFY(rTitle1.hasAddedAt);
+        QCOMPARE(idsOf(rTitle1.shown), (QList<qint64>{40, 10, 30, 50, 60}));
+        QCOMPARE(idsOf(rTitle2.shown), idsOf(rTitle1.shown));
+        QCOMPARE(idsOf(rTitle1.versions.value(10)), idsOf(rTitle2.versions.value(10)));
+
+        // SameEdition сохраняет разбиение версий для воспроизведения.
+        const auto sameEd = groupVersions(canonicalLibraryOrder(ordered), {}, VersionGrouping::SameEdition);
+        QCOMPARE(sameEd.first.size(), 6);
+
+        // 2. Newest: с датой первыми (3000 → 2000 tie 40<50), затем без даты по maxVersionId desc (60 → 30)
+        const auto rNew1 = groupAndSortLibrary(ordered, LibrarySort::Newest, titleFn);
+        const auto rNew2 = groupAndSortLibrary(permuted, LibrarySort::Newest, titleFn);
+        QCOMPARE(idsOf(rNew1.shown), (QList<qint64>{10, 40, 50, 60, 30}));
+        QCOMPARE(idsOf(rNew2.shown), idsOf(rNew1.shown));
+
+        // 3. Size: maxSize desc (9000 tie 10<30 → 3000 → 1000 tie 50<60 → 500? у 10,20 maxSize=9000)
+        const auto rSize1 = groupAndSortLibrary(ordered, LibrarySort::Size, titleFn);
+        const auto rSize2 = groupAndSortLibrary(permuted, LibrarySort::Size, titleFn);
+        QCOMPARE(idsOf(rSize1.shown), (QList<qint64>{10, 30, 40, 50, 60}));
+        QCOMPARE(idsOf(rSize2.shown), idsOf(rSize1.shown));
+
+        // 4. Favorites: сначала группы с хотя бы одной избранной версией ({10,20} и 50), затем остальные, внутри — по названию
+        const auto rFav1 = groupAndSortLibrary(ordered, LibrarySort::Favorites, titleFn);
+        const auto rFav2 = groupAndSortLibrary(permuted, LibrarySort::Favorites, titleFn);
+        QCOMPARE(idsOf(rFav1.shown), (QList<qint64>{10, 50, 40, 30, 60}));
+        QCOMPARE(idsOf(rFav2.shown), idsOf(rFav1.shown));
+
+        // Смена режима НЕ меняет состав группы и её представителя.
+        QCOMPARE(rTitle1.shown[1].m.id, 10LL);
+        QCOMPARE(idsOf(rNew1.versions.value(10)), idsOf(rTitle1.versions.value(10)));
+        QCOMPARE(idsOf(rSize1.versions.value(10)), idsOf(rTitle1.versions.value(10)));
+        QCOMPARE(idsOf(rFav1.versions.value(10)), idsOf(rTitle1.versions.value(10)));
+
+        // После фильтра «Мои фильмы» (mine) версия 10 отсеивается — группа «Ёж» считается только по версии 20 (date=1000, size=500, not fav).
+        QList<LibraryItem> mineFiltered;
+        for (const auto &it : ordered) if (it.m.mine) mineFiltered << it;
+        const auto rMineNew = groupAndSortLibrary(mineFiltered, LibrarySort::Newest, titleFn);
+        QCOMPARE(idsOf(rMineNew.shown), (QList<qint64>{40, 50, 20, 60, 30}));
+        const auto rMineFav = groupAndSortLibrary(mineFiltered, LibrarySort::Favorites, titleFn);
+        QCOMPARE(idsOf(rMineFav.shown), (QList<qint64>{50, 40, 20, 30, 60}));
+
+        // Поиск продолжает находить отфильтрованную группу.
+        QList<LibraryItem> searchFiltered;
+        for (const auto &it : ordered) if (matchesLibrarySearch(it, it.baseTitle, S("еж"))) searchFiltered << it;
+        const auto rSearch = groupAndSortLibrary(searchFiltered, LibrarySort::Title, titleFn);
+        QCOMPARE(idsOf(rSearch.shown), (QList<qint64>{10}));
+        QCOMPARE(rSearch.versions.value(10).size(), 2);
+    }
 };
 
 QTEST_APPLESS_MAIN(ModelTest)

@@ -69,6 +69,15 @@ private slots:
         const auto removeSnapshot = qScopeGuard([&file] { file.remove(); });
 
         FakeServer server;
+        server.respond = [&snapshot](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{jsonResponse(R"({"authenticated":true,"user":{"id":"u_1","name":"Tester","role":"user"}})")};
+            if (req.path == "/api/library")
+                return FakeServer::Response{jsonResponse(snapshot)};
+            if (req.path.startsWith("/api/tags"))
+                return FakeServer::Response{jsonResponse(R"({"tags":{},"profiles":{}})")};
+            return FakeServer::Response{jsonResponse(R"({"error":"not found"})", "404 Not Found")};
+        };
         ApiClient api(server.base());
         CloudSync sync(api);
         Library lib(api, sync);

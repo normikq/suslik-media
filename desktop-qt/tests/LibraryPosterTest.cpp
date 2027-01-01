@@ -1,13 +1,18 @@
 #include "AppDir.h"
 #include "FakeServer.h"
 #include "Library.h"
+#include "LibraryPage.h"
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
 
 #include <QDateTime>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThreadPool>
 #include <QUrlQuery>
@@ -1053,6 +1058,423 @@ private slots:
         QVERIFY(sawScopeCollection);
         // Display-only isolation: grouping posterPathOf stays empty for collections.
         QVERIFY(!library.posterPathOf(*library.item(740)).has_value());
+    }
+
+    void heroReadyUpdatesContinueBannerWithoutReordering() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        QJsonArray magnets;
+        for (int i = 1; i <= 10; ++i) {
+            magnets.append(QJsonObject{
+                {QStringLiteral("id"), i},
+                {QStringLiteral("name"), QStringLiteral("Film %1 (2020)").arg(char('A' + i - 1))},
+                {QStringLiteral("statusCode"), 4},
+                {QStringLiteral("size"), 2000000000LL + i * 1000000LL},
+                {QStringLiteral("files"), QJsonArray{QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("film%1.mkv").arg(i)},
+                    {QStringLiteral("path"), QStringLiteral("film%1.mkv").arg(i)},
+                    {QStringLiteral("size"), 2000000000LL + i * 1000000LL}
+                }}}
+            });
+        }
+        const QByteArray libraryJson = QJsonDocument(QJsonObject{{QStringLiteral("magnets"), magnets}}).toJson(QJsonDocument::Compact);
+
+        FakeServer server;
+        int heroCalls = 0;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                const QUrlQuery q(QUrl::fromEncoded(req.path));
+                if (q.queryItemValue(QStringLiteral("hero")) == QStringLiteral("1")) {
+                    ++heroCalls;
+                    const qint64 mag = q.queryItemValue(QStringLiteral("magnetId")).toLongLong();
+                    const QByteArray body = QStringLiteral(
+                        R"({"poster":"/api/poster/img/w500/p%1.jpg","backdrop":"/api/poster/img/w1280/bg%1.jpg","logo":"/api/poster/img/w500/logo%1.png","overview":"Overview %1","rating":8.4,"year":"2021","details_version":4,"matcher_version":4})"
+                    ).arg(mag).toUtf8();
+                    return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body, 180};
+                }
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null}"};
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.noteWatch(QStringLiteral("2|film2.mkv"), 300000, 1200000, std::nullopt, nowMs - 1000);
+        library.noteWatch(QStringLiteral("1|film1.mkv"), 600000, 1200000, std::nullopt, nowMs - 5000);
+        library.refresh();
+        QTRY_VERIFY(library.item(10));
+
+        LibraryPage page;
+        page.setColumns(2); // pageSize = 6 -> 2 pages for 10 items
+        page.setLibrary(&library);
+        library.markCatalogInteracted();
+        QTRY_COMPARE(page.continueEntries().size(), 2);
+
+        const auto tileIds = [&page] {
+            QList<qint64> ids;
+            const auto *model = page.tiles();
+            for (int r = 0; r < model->rowCount(); ++r)
+                ids << model->data(model->index(r, 0), Qt::UserRole + 1).toMap().value(QStringLiteral("id")).toLongLong();
+            return ids;
+        };
+        const auto initialTiles = tileIds();
+        const int initialPage = page.page();
+        const int initialTotal = page.total();
+        const int initialPageCount = page.pageCount();
+        const auto initialFirst = page.continueEntries().at(0).toMap();
+        const auto initialSecond = page.continueEntries().at(1).toMap();
+        QCOMPARE(initialFirst.value(QStringLiteral("id")).toLongLong(), 2);
+        QCOMPARE(initialSecond.value(QStringLiteral("id")).toLongLong(), 1);
+        QVERIFY(initialFirst.value(QStringLiteral("backdrop")).toString().isEmpty());
+        QVERIFY(initialFirst.value(QStringLiteral("logo")).toString().isEmpty());
+        QVERIFY(initialFirst.value(QStringLiteral("overview")).toString().isEmpty());
+        QVERIFY(initialFirst.value(QStringLiteral("rating")).toString().isEmpty());
+
+        QSignalSpy heroSpy(&library, &Library::heroReady);
+        QTRY_VERIFY_WITH_TIMEOUT(heroSpy.count() >= 2, 3000);
+
+        const auto updated = page.continueEntries();
+        QCOMPARE(updated.size(), 2);
+        const auto first = updated.at(0).toMap();
+        const auto second = updated.at(1).toMap();
+        // Order, progress, and playback target preserved
+        QCOMPARE(first.value(QStringLiteral("id")).toLongLong(), 2);
+        QCOMPARE(first.value(QStringLiteral("path")).toString(), QStringLiteral("film2.mkv"));
+        QCOMPARE(first.value(QStringLiteral("fraction")).toDouble(), initialFirst.value(QStringLiteral("fraction")).toDouble());
+        QCOMPARE(first.value(QStringLiteral("left")).toString(), initialFirst.value(QStringLiteral("left")).toString());
+        QCOMPARE(second.value(QStringLiteral("id")).toLongLong(), 1);
+        // Visual hero fields populated live on open screen
+        QCOMPARE(first.value(QStringLiteral("backdrop")).toString(), QStringLiteral("/api/poster/img/w1280/bg2.jpg"));
+        QCOMPARE(first.value(QStringLiteral("logo")).toString(), QStringLiteral("/api/poster/img/w500/logo2.png"));
+        QCOMPARE(first.value(QStringLiteral("overview")).toString(), QStringLiteral("Overview 2"));
+        QCOMPARE(first.value(QStringLiteral("rating")).toString(), QStringLiteral("8.4"));
+        // Visible page and tile order untouched
+        QCOMPARE(page.page(), initialPage);
+        QCOMPARE(page.total(), initialTotal);
+        QCOMPARE(page.pageCount(), initialPageCount);
+        QCOMPARE(tileIds(), initialTiles);
+        QCOMPARE(heroCalls, 2);
+    }
+
+    void provisionalPosterNeverBecomesGroupingKeyAndConfirmedMergesOnRefresh() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":801,"name":"Alpha Story (2022) 1080p","statusCode":4,"size":4000000000,
+             "files":[{"name":"Alpha.2022.mkv","path":"Alpha.2022.mkv","size":4000000000}]},
+            {"id":802,"name":"Beta Odyssey (2023) 1080p","statusCode":4,"size":4500000000,
+             "files":[{"name":"Beta.2023.mkv","path":"Beta.2023.mkv","size":4500000000}]},
+            {"id":803,"name":"Confirmed Film (2021) 1080p","statusCode":4,"size":3000000000,
+             "files":[{"name":"Confirmed.1080p.mkv","path":"Confirmed.1080p.mkv","size":3000000000}]},
+            {"id":804,"name":"Alternate Name (2021) 2160p","statusCode":4,"size":8000000000,
+             "files":[{"name":"Alternate.2160p.mkv","path":"Alternate.2160p.mkv","size":8000000000}]},
+            {"id":805,"name":"Protected Film (2020) 1080p","statusCode":4,"size":3500000000,
+             "meta":{"source":"tmdb","title":"Protected Film","poster":"/api/poster/img/w500/confirmed-keep.jpg","year":2020},
+             "files":[{"name":"Protected.mkv","path":"Protected.mkv","size":3500000000}]},
+            {"id":806,"name":"Some Collection","statusCode":4,
+             "meta":{"source":"tmdb","kind":"collection","poster":"/api/poster/img/w500/coll-cover.jpg"},
+             "files":[
+                {"name":"Part.1.2010.mkv","path":"Part.1.2010.mkv","size":3000000000},
+                {"name":"Part.2.2012.mkv","path":"Part.2.2012.mkv","size":3000000000}
+             ]}
+        ]})json";
+
+        FakeServer server;
+        serveLibrary(server, libraryJson);
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(806));
+        library.setAuth(1);
+
+        LibraryPage page;
+        page.setColumns(2); // pageSize = 6
+        page.setLibrary(&library);
+        QTRY_COMPARE(page.total(), 6);
+
+        // Verify collection cover never entered structural snapshot posters
+        for (const QString &q : library.item(806)->posterQueries) {
+            QVERIFY(!library.m_catalogSnapshot.posters.contains(posterCacheKey(q, 806)));
+        }
+
+        const QString k801 = posterCacheKey(library.item(801)->posterQueries.first(), 801);
+        const QString k802 = posterCacheKey(library.item(802)->posterQueries.first(), 802);
+        const QString k803 = posterCacheKey(library.item(803)->posterQueries.first(), 803);
+        const QString k804 = posterCacheKey(library.item(804)->posterQueries.first(), 804);
+        const QString k805 = posterCacheKey(library.item(805)->posterQueries.first(), 805);
+        const QString sharedProv = QStringLiteral("/api/poster/img/w500/shared-temp.jpg");
+        const QString sharedConfirmed = QStringLiteral("/api/poster/img/w500/same-work.jpg");
+
+        // 1) Provisional & lookupUnavailable with same image for two distinct works
+        const quint64 r1 = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(QStringLiteral("m|") + k801, r1);
+        ApiResult provRes;
+        provRes.code = 200;
+        provRes.json = QJsonObject{{QStringLiteral("poster"), sharedProv}, {QStringLiteral("provisional"), true}};
+        library.handlePosterResponse(k801, QStringLiteral("m|") + k801, library.item(801)->posterQueries.first(),
+                                     801, library.m_posterRevision.value(801), library.m_sessionGeneration, r1, false, provRes);
+
+        const quint64 r2 = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(QStringLiteral("m|") + k802, r2);
+        ApiResult unavailRes;
+        unavailRes.code = 200;
+        unavailRes.json = QJsonObject{{QStringLiteral("poster"), sharedProv}, {QStringLiteral("lookupUnavailable"), true}};
+        library.handlePosterResponse(k802, QStringLiteral("m|") + k802, library.item(802)->posterQueries.first(),
+                                     802, library.m_posterRevision.value(802), library.m_sessionGeneration, r2, false, unavailRes);
+
+        // Provisional must NOT overwrite previously confirmed poster
+        const quint64 r5 = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(QStringLiteral("m|") + k805, r5);
+        library.handlePosterResponse(k805, QStringLiteral("m|") + k805, library.item(805)->posterQueries.first(),
+                                     805, library.m_posterRevision.value(805), library.m_sessionGeneration, r5, false, provRes);
+
+        // Force snapshot publication
+        library.commitStructuralSnapshot(false);
+        QVERIFY(!library.posterPathOf(*library.item(801)).has_value());
+        QVERIFY(!library.posterPathOf(*library.item(802)).has_value());
+        QCOMPARE(library.posterPathOf(*library.item(805)).value_or(QString()), QStringLiteral("/api/poster/img/w500/confirmed-keep.jpg"));
+        // Provisional artwork can still be displayed visually
+        QCOMPARE(library.posterPath(library.item(801)->posterQueries, 801), sharedProv);
+        QTRY_COMPARE(page.total(), 6);
+        QCOMPARE(library.versionsOf(801, VersionGrouping::AllMovieEditions).size(), 1);
+        QCOMPARE(library.versionsOf(802, VersionGrouping::AllMovieEditions).size(), 1);
+
+        // 2) Confirmed matching poster for two versions of the same work -> merges on explicit refresh/apply
+        page.setColumns(1); // pageSize = 3 -> 2 pages for 6 items
+        QTRY_COMPARE(page.pageCount(), 2);
+
+        const quint64 r3 = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(QStringLiteral("m|") + k803, r3);
+        ApiResult confRes;
+        confRes.code = 200;
+        confRes.json = QJsonObject{{QStringLiteral("poster"), sharedConfirmed}, {QStringLiteral("year"), 2021}, {QStringLiteral("matcher_version"), 4}};
+        library.handlePosterResponse(k803, QStringLiteral("m|") + k803, library.item(803)->posterQueries.first(),
+                                     803, library.m_posterRevision.value(803), library.m_sessionGeneration, r3, false, confRes);
+
+        const quint64 r4 = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(QStringLiteral("m|") + k804, r4);
+        library.handlePosterResponse(k804, QStringLiteral("m|") + k804, library.item(804)->posterQueries.first(),
+                                     804, library.m_posterRevision.value(804), library.m_sessionGeneration, r4, false, confRes);
+
+        library.applyPendingRefinements();
+        QTRY_COMPARE(page.total(), 5);
+        QCOMPARE(page.pageCount(), 2); // ceil(5 / 3) = 2
+        QCOMPARE(library.versionsOf(803, VersionGrouping::AllMovieEditions).size(), 2);
+        QCOMPARE(library.posterPathOf(*library.item(803)).value_or(QString()), sharedConfirmed);
+        QCOMPARE(library.posterPathOf(*library.item(804)).value_or(QString()), sharedConfirmed);
+    }
+
+    void staleSessionPosterResponseDoesNotCorruptInflightAccounting() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        QJsonArray magnets;
+        for (int i = 1; i <= 6; ++i) {
+            magnets.append(QJsonObject{
+                {QStringLiteral("id"), 900 + i},
+                {QStringLiteral("name"), QStringLiteral("Queue Film %1 (2020)").arg(i)},
+                {QStringLiteral("statusCode"), 4},
+                {QStringLiteral("files"), QJsonArray{QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("qf%1.mkv").arg(i)},
+                    {QStringLiteral("path"), QStringLiteral("qf%1.mkv").arg(i)},
+                    {QStringLiteral("size"), 2000000000LL}
+                }}}
+            });
+        }
+        const QByteArray libraryJson = QJsonDocument(QJsonObject{{QStringLiteral("magnets"), magnets}}).toJson(QJsonDocument::Compact);
+
+        FakeServer server;
+        int posterReqNum = 0;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                ++posterReqNum;
+                return FakeServer::Response{
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                    R"({"poster":"/api/poster/img/w500/new-ok.jpg","title_ru":"Новый","animation":false,"matcher_version":4})",
+                    250
+                };
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(906));
+        library.setAuth(1);
+
+        const QString q = library.item(901)->posterQueries.first();
+        const QString key = posterCacheKey(q, 901);
+        const QString reqKey = QStringLiteral("m|") + key;
+
+        // Session 1: simulate an active background request
+        const quint64 session1Gen = library.m_sessionGeneration;
+        const quint64 oldRev = library.m_posterRevision.value(901);
+        const quint64 oldReqId = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(reqKey, oldReqId);
+        library.m_classifyInflightIds.insert(oldReqId);
+
+        // Logout -> invalidates session 1 and clears active request state
+        library.logout();
+        QCOMPARE(library.m_classifyInflightIds.size(), 0);
+        QVERIFY(library.m_posterInflight.isEmpty());
+
+        // Re-login (Session 2) and launch a new request with the SAME reqKey + queued items
+        library.setAuth(1);
+        library.refresh();
+        QTRY_VERIFY(library.item(906));
+        const quint64 session2Gen = library.m_sessionGeneration;
+        const quint64 newRev = library.m_posterRevision.value(901);
+        const quint64 newReqId = ++library.m_nextPosterRequestId;
+        library.m_posterInflight.insert(reqKey, newReqId);
+        library.m_classifyInflightIds.insert(newReqId);
+        library.m_classifyTodo = {{902, library.item(902)->posterQueries.first()},
+                                  {903, library.item(903)->posterQueries.first()},
+                                  {904, library.item(904)->posterQueries.first()},
+                                  {905, library.item(905)->posterQueries.first()},
+                                  {906, library.item(906)->posterQueries.first()}};
+        library.m_classifyWindowStart = QDateTime::currentMSecsSinceEpoch();
+        library.m_classifyBudgetUsed = 1;
+
+        // Deliver OLD session 1 response FIRST (retryable 503 + stale poster payload)
+        ApiResult staleRes;
+        staleRes.code = 503;
+        staleRes.error.kind = ApiError::Kind::Http;
+        staleRes.error.code = 503;
+        staleRes.json = QJsonObject{{QStringLiteral("poster"), QStringLiteral("/api/poster/img/w500/stale.jpg")},
+                                    {QStringLiteral("title_ru"), QStringLiteral("Старый")}};
+        library.handlePosterResponse(key, reqKey, q, 901, oldRev, session1Gen, oldReqId, false, staleRes);
+
+        // New request must stay active, counter must stay 1 (never negative!), no cache/retry polluted
+        QCOMPARE(library.m_posterInflight.value(reqKey), newReqId);
+        QCOMPARE(library.m_classifyInflightIds.size(), 1);
+        QVERIFY(!library.m_posters.contains(key));
+        QVERIFY(!library.m_provisionalPosters.contains(key));
+        QVERIFY(!library.m_ruTitles.contains(key));
+        QVERIFY(!library.m_posterAttempts.contains(reqKey));
+        QVERIFY(!library.m_posterRetryAfter.contains(reqKey));
+        QCOMPARE(library.m_classifyTodo.size(), 5);
+
+        // Now complete the NEW session 2 request and verify queue drains up to MAX_POSTER_INFLIGHT (4)
+        library.m_classifyInflightIds.remove(newReqId);
+        ApiResult okRes;
+        okRes.code = 200;
+        okRes.json = QJsonObject{{QStringLiteral("poster"), QStringLiteral("/api/poster/img/w500/fresh.jpg")},
+                                 {QStringLiteral("title_ru"), QStringLiteral("Свежий")},
+                                 {QStringLiteral("animation"), false},
+                                 {QStringLiteral("matcher_version"), 4}};
+        library.handlePosterResponse(key, reqKey, q, 901, newRev, session2Gen, newReqId, false, okRes);
+        QCOMPARE(library.m_posters.value(key).path, QStringLiteral("/api/poster/img/w500/fresh.jpg"));
+        QCOMPARE(library.m_ruTitles.value(key), QStringLiteral("Свежий"));
+        library.drainClassifyQueue();
+        QCOMPARE(library.m_classifyInflightIds.size(), 4); // MAX_POSTER_INFLIGHT
+        QCOMPARE(library.m_classifyTodo.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(library.m_classifyTodo.isEmpty() && library.m_classifyInflightIds.isEmpty(), 3000);
+        QVERIFY(posterReqNum >= 5);
+    }
+
+    void warmupReachesBeyond80ItemsAndRespectsColdStartSnapshotLimit() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        QJsonArray magnets;
+        for (int i = 1; i <= 85; ++i) {
+            magnets.append(QJsonObject{
+                {QStringLiteral("id"), 1000 + i},
+                {QStringLiteral("name"), QStringLiteral("Old Server Movie %1 (2019)").arg(i, 2, 10, QLatin1Char('0'))},
+                {QStringLiteral("statusCode"), 4},
+                {QStringLiteral("size"), 1000000000LL + i * 10000000LL},
+                {QStringLiteral("files"), QJsonArray{QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("m%1.mkv").arg(i)},
+                    {QStringLiteral("path"), QStringLiteral("m%1.mkv").arg(i)},
+                    {QStringLiteral("size"), 1000000000LL + i * 10000000LL}
+                }}}
+            });
+        }
+        const QByteArray libraryJson = QJsonDocument(QJsonObject{{QStringLiteral("magnets"), magnets}}).toJson(QJsonDocument::Compact);
+
+        FakeServer server;
+        QSet<qint64> requestedIds;
+        int maxClassifyInflight = 0;
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster")) {
+                const QUrlQuery q(QUrl::fromEncoded(req.path));
+                const qint64 id = q.queryItemValue(QStringLiteral("magnetId")).toLongLong();
+                requestedIds.insert(id);
+                maxClassifyInflight = std::max(maxClassifyInflight, int(library.m_classifyInflightIds.size()));
+                return FakeServer::Response{
+                    QStringLiteral("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                                   R"({"poster":"/api/poster/img/w500/w%1.jpg","title_ru":"Фильм %1","animation":false,"matcher_version":4})")
+                        .arg(id).toUtf8()
+                };
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        QSignalSpy snapSpy(&library, &Library::structuralSnapshotPublished);
+        library.setAuth(1);
+        library.refresh();
+        QTRY_VERIFY(library.item(1085));
+
+        // Opens immediately on /api/library data without waiting for /api/poster
+        LibraryPage page;
+        page.setColumns(4); // pageSize = 12
+        page.setLibrary(&library);
+        QTRY_COMPARE(page.total(), 85);
+        QCOMPARE(page.pageCount(), 8);
+        QVERIFY(requestedIds.isEmpty() || !requestedIds.contains(1085));
+
+        // At most one automatic snapshot before interaction
+        int autoSnaps = 0;
+        for (const auto &args : snapSpy) if (args.at(0).toBool()) ++autoSnaps;
+        QVERIFY(autoSnaps <= 1);
+
+        // Exercise all 4 sort modes + page switch without any network calls
+        const int reqsBeforeSort = int(server.requests.size());
+        for (int sortMode = 0; sortMode < 4; ++sortMode) {
+            page.setSortBy(sortMode);
+            QTRY_COMPARE(page.total(), 85);
+        }
+        page.setPage(2);
+        QTRY_COMPARE(page.page(), 2);
+        QCOMPARE(int(server.requests.size()), reqsBeforeSort);
+
+        // Warmup queue includes item beyond first 80 (id 1085) without opening its page
+        library.classifyAnimation();
+        bool has1085 = false;
+        for (const auto &p : library.m_classifyTodo) if (p.first == 1085) has1085 = true;
+        QVERIFY(has1085 || requestedIds.contains(1085) || library.m_posters.contains(posterCacheKey(library.item(1085)->posterQueries.first(), 1085)));
+        QTRY_VERIFY_WITH_TIMEOUT(requestedIds.contains(1085), 10000);
+        QVERIFY(maxClassifyInflight <= 4);
     }
 };
 

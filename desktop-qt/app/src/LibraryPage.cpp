@@ -196,7 +196,17 @@ void LibraryPage::setLibrary(Library *l) {
     m_lib = l;
     if (m_lib) {
         connect(m_lib, &Library::versionChanged, this, &LibraryPage::changed);
-        connect(m_lib, &Library::heroReady, this, &LibraryPage::changed);
+        connect(m_lib, &Library::visualChanged, this, &LibraryPage::refreshVisibleVisuals);
+        connect(m_lib, &Library::structuralSnapshotPublished, this, [this](bool automatic) {
+            if (automatic) {
+                if (m_anchorTileId <= 0 && m_tiles.rowCount() > 0) {
+                    const QVariantMap first = m_tiles.data(m_tiles.index(0), Qt::UserRole + 1).toMap();
+                    m_anchorTileId = first.value(S("id")).toLongLong();
+                }
+                m_pendingAnchorRestore = m_anchorTileId > 0;
+            }
+        });
+        connect(m_lib, &Library::heroReady, this, &LibraryPage::onHeroReady);
     }
     emit libraryChanged();
     changed();
@@ -204,9 +214,61 @@ void LibraryPage::setLibrary(Library *l) {
 
 void LibraryPage::setPage(int v) {
     v = std::clamp(v, 0, std::max(0, m_pageCount - 1));
+    if (m_lib) m_lib->markCatalogInteracted();
     if (m_page == v) return;
     m_page = v;
     rebuild();
+}
+
+void LibraryPage::onHeroReady() {
+    refreshContinueVisuals();
+    refreshVisibleVisuals();
+}
+
+void LibraryPage::refreshContinueVisuals() {
+    if (!m_lib || m_continue.isEmpty() || m_continueRefs.size() != m_continue.size()) return;
+    bool anyChanged = false;
+    for (int i = 0; i < m_continueRefs.size(); ++i) {
+        const ContinueRef &ref = m_continueRefs[i];
+        const LibraryItem *itemPtr = m_lib->item(ref.id);
+        if (!itemPtr) continue;
+        const LibraryItem &item = *itemPtr;
+        const auto hero = m_lib->heroFor(item, ref.heroSeason, ref.collection ? &ref.target : nullptr);
+        QVariantMap updated = m_continue[i].toMap();
+        updated[S("poster")] = ref.collection && hero && !hero->poster.isEmpty()
+            ? hero->poster : m_lib->posterPath(continueItemPosterQueries(item, ref.target), ref.collection ? 0 : item.m.id);
+        updated[S("backdrop")] = hero ? hero->backdrop : QString();
+        updated[S("logo")] = hero ? hero->logo : QString();
+        updated[S("overview")] = hero ? hero->overview : QString();
+        updated[S("rating")] = hero && hero->rating > 0 ? QString::asprintf("%.1f", hero->rating) : QString();
+        updated[S("title")] = ref.collection
+            ? Library::collectionTitle(item, ref.target, hero)
+            : m_lib->titleOf(item);
+        if (ref.collection && hero) {
+            updated[S("sub")] = ref.subPrefix + filmSub(item, ref.target, updated.value(S("title")).toString());
+        }
+        QStringList chips = ref.baseChips;
+        if (hero && !hero->year.isEmpty()) chips.prepend(hero->year);
+        else if (!ref.collection) {
+            if (const auto year = releaseYear(item)) chips.prepend(QString::number(*year));
+        }
+        updated[S("chips")] = chips;
+        if (updated != m_continue[i].toMap()) {
+            m_continue[i] = std::move(updated);
+            anyChanged = true;
+        }
+    }
+    if (anyChanged) emit resultChanged();
+}
+
+void LibraryPage::refreshVisibleVisuals() {
+    if (!m_lib || m_lastShown.isEmpty()) return;
+    const int pageSize = m_viewMode == 0 ? m_columns * PAGE_ROWS : PAGE_ROWS * 4;
+    QList<QVariantMap> tiles;
+    const int end = std::min<int>(int(m_lastShown.size()), (m_page + 1) * pageSize);
+    for (int i = m_page * pageSize; i < end; ++i)
+        tiles << tileOf(m_lastShown[i], m_versionsOf.value(m_lastShown[i].m.id));
+    m_tiles.update(std::move(tiles));
 }
 
 void LibraryPage::changed() {
@@ -364,27 +426,40 @@ void LibraryPage::rebuild() {
     m_emptyMine = m_mine && std::none_of(all.cbegin(), all.cend(), [](const LibraryItem &item) {
         return item.m.mine && item.m.ready();
     });
-    // избранные первыми, дальше по выбранному порядку
-    QHash<qint64, QString> titles;
-    if (m_sortBy == 0)
-        for (const auto &i : list) titles.insert(i.m.id, m_lib->titleOf(i).toLower());
-    std::stable_sort(list.begin(), list.end(), [&](const LibraryItem &a, const LibraryItem &b) {
-        if (a.m.favorite != b.m.favorite) return a.m.favorite;
-        switch (m_sortBy) {
-        case 0: return titles.value(a.m.id) < titles.value(b.m.id);
-        case 1: return false; // порядок ответа сервера: новые и передобавленные раздачи сверху
-        case 2: return a.m.size > b.m.size;
-        default: return false;
-        }
-    });
-    // Один фильм, добавленный несколько раз, — одна плитка.
-    auto [shown, versionsOf] = groupVersions(list, [this](const LibraryItem &i) { return m_lib->posterPathOf(i); },
-                                             VersionGrouping::AllMovieEditions);
-    m_versionsOf = versionsOf;
+    // Порядок выдачи: фильтры → детерминированный groupVersions() → расчёт ключей → сортировка плиток → страницы.
+    const auto sortMode = static_cast<LibrarySort>(std::clamp(m_sortBy, 0, 3));
+    auto sorted = groupAndSortLibrary(
+        list,
+        sortMode,
+        [this](const LibraryItem &i) { return m_lib->titleOf(i); },
+        [this](const LibraryItem &i) { return m_lib->posterPathOf(i); },
+        VersionGrouping::AllMovieEditions);
+    auto shown = std::move(sorted.shown);
+    m_versionsOf = std::move(sorted.versions);
+    m_hasAddedAt = sorted.hasAddedAt;
     m_total = int(shown.size());
     const int pageSize = m_viewMode == 0 ? m_columns * PAGE_ROWS : PAGE_ROWS * 4;
     m_pageCount = std::max(1, (m_total + pageSize - 1) / pageSize);
+    if (std::exchange(m_pendingAnchorRestore, false) && m_anchorTileId > 0) {
+        int anchorIdx = -1;
+        for (int i = 0; i < shown.size(); ++i) {
+            if (shown[i].m.id == m_anchorTileId) { anchorIdx = i; break; }
+            const auto grp = m_versionsOf.constFind(shown[i].m.id);
+            if (grp != m_versionsOf.cend()) {
+                for (const auto &v : grp.value()) {
+                    if (v.m.id == m_anchorTileId) {
+                        anchorIdx = i;
+                        m_anchorTileId = shown[i].m.id; // переходим на группу-результат слияния
+                        break;
+                    }
+                }
+                if (anchorIdx >= 0) break;
+            }
+        }
+        if (anchorIdx >= 0) m_page = anchorIdx / pageSize;
+    }
     m_page = std::clamp(m_page, 0, m_pageCount - 1);
+    m_lastShown = shown;
     m_pageNumbers.clear();
     QList<int> nums;
     for (int n = 0; n < m_pageCount; ++n)
@@ -396,6 +471,7 @@ void LibraryPage::rebuild() {
 
     // «Продолжить просмотр»: только на «Главной», без поиска и категории
     m_continue.clear();
+    m_continueRefs.clear();
     if (!m_mine && q.isEmpty() && m_category == 0) {
         struct E {
             QVariantMap map;
@@ -507,12 +583,16 @@ void LibraryPage::rebuild() {
                 e[S("sub")] = prefix + filmSub(item, entry.target, e.value(S("title")).toString());
             }
             auto chips = e.value(S("chips")).toStringList();
+            const QStringList baseChips = chips;
+            const QString subPrefix = entry.collection && e.value(S("sub")).toString().startsWith(tx(S("library.dalshe")))
+                ? tx(S("library.dalshe")) : QString();
             if (hero && !hero->year.isEmpty()) chips.prepend(hero->year);
             else if (!entry.collection) {
                 if (const auto year = releaseYear(item)) chips.prepend(QString::number(*year));
             }
             e[S("chips")] = chips;
             m_continue << std::move(e);
+            m_continueRefs << ContinueRef{item.m.id, entry.target, entry.heroSeason, entry.collection, baseChips, subPrefix};
             if (m_continue.size() >= 4) break;
         }
     }
@@ -560,6 +640,7 @@ std::pair<qint64, MFile> LibraryPage::seriesTarget(qint64 id, const QList<Season
 }
 
 void LibraryPage::open(qint64 id) {
+    if (m_lib) m_lib->markCatalogInteracted();
     const auto *root = m_lib->item(id);
     if (root && root->playable.isSeries() && !isCollection(root->playable, &root->m)) {
         const auto [source, file] = seriesTarget(id, seriesSeasons(m_lib->versionsOf(id)));

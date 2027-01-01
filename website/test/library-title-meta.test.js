@@ -2306,3 +2306,49 @@ test("Форсаж (2001) (4K_AV1_10Mbps) stays a movie with year in posterQueri
   );
   assert.equal(calls.some(c => c.url.endsWith("/search/tv")), false);
 });
+
+test("activity model: tileTitle prefers meta.title_ru over Latin meta.title and excludes collection covers from grouping", () => {
+  const model = require("../public/activity/model");
+  const file = name => ({ name, path: name, type: "file", size: 2_000_000_000 });
+  const items = model.prepareItems(model.parseLibrary({
+    magnets: [
+      {
+        id: 1, name: "Dune.2021.1080p", statusCode: 4, tid: "tmdb:movie:438631",
+        meta: { title: "Dune", title_ru: "Дюна", source: "tmdb", kind: "movie", year: 2021 },
+        files: [file("Dune.2021.mkv")]
+      },
+      {
+        id: 2, name: "Dune.2021.2160p", statusCode: 4, tid: "tmdb:movie:438631",
+        meta: { title: "Dune", title_ru: "Дюна", source: "tmdb", kind: "movie", year: 2021 },
+        files: [file("Dune.4K.mkv")]
+      },
+      {
+        id: 3, name: "Dune.1984.1080p", statusCode: 4, tid: "tmdb:movie:841",
+        meta: { title: "Dune", source: "tmdb", kind: "movie", year: 1984 },
+        files: [file("Dune.1984.mkv")]
+      },
+      {
+        id: 4, name: "Collection.A.Trilogy", statusCode: 4, tid: "tmdb:movie:999",
+        meta: { title: "Collection A Trilogy", source: "ai", kind: "collection" },
+        files: [file("A.1.2001.mkv"), file("A.2.2002.mkv")]
+      },
+      {
+        id: 5, name: "Collection.B.Trilogy", statusCode: 4, tid: "tmdb:movie:999",
+        meta: { title: "Collection B Trilogy", source: "ai", kind: "collection" },
+        files: [file("B.1.2001.mkv"), file("B.2.2002.mkv")]
+      }
+    ]
+  }));
+
+  assert.equal(model.tileTitle(items[0], () => "Старый кеш"), "Дюна");
+  assert.equal(model.matchesLibrarySearch(items[0], "Dune", "дюна"), true);
+
+  const grouped = model.groupVersions(items, item =>
+    item.m.id >= 4 ? "/api/poster/img/w500/shared-cover.jpg" : null
+  );
+  assert.equal(grouped.shown.length, 4);
+  assert.equal(grouped.versions[1].length, 2);
+  assert.deepEqual(grouped.versions[1].map(x => x.m.id).sort((a, b) => a - b), [1, 2]);
+  assert.equal(grouped.versions[3], undefined);
+  assert.equal(grouped.versions[4], undefined);
+});

@@ -149,4 +149,17 @@ test("GET /api/library returns cached poster, animation, lang without hitting TM
   assert.equal(harborMeta(refreshed).poster, "/api/poster/img/w500/harbor-signal-new.jpg");
   assert.equal(harborMeta(refreshed).lang, "ja");
   assert.equal(tmdbRequests, requestsAfterWarm);
+
+  // When meta.title is Latin and meta.title_ru is Russian, activity model prefers title_ru and indexes it for search
+  const model = require("../public/activity/model");
+  const latinWithRu = model.prepareItems(model.parseLibrary({
+    magnets: [{
+      id: 204, name: "Harbor.Signal.2005.1080p", statusCode: 4,
+      tid: "tmdb:movie:77801",
+      meta: { title: "Harbor Signal", title_ru: "Сигнал в гавани", source: "tmdb", kind: "movie", year: 2005 },
+      files: [video("Harbor.Signal.2005.mkv")]
+    }]
+  }))[0];
+  assert.equal(model.tileTitle(latinWithRu, () => "Локальное название"), "Сигнал в гавани");
+  assert.equal(model.matchesLibrarySearch(latinWithRu, "Harbor Signal", "сигнал"), true);
 });
