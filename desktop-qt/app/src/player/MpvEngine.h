@@ -65,7 +65,7 @@ public:
 
     /// Открыть url с позиции startMs. Внешние субтитры (уже скачанные) и озвучки добавляются, когда файл открыт.
     void open(const QString &url, qint64 startMs, bool nightMode, const QString &audioLang, const QString &subLang,
-              const QList<SideTrack> &audio, const QList<SideTrack> &subs);
+              const QList<SideTrack> &audio, const QList<SideTrack> &subs, bool paused);
     /// Субтитры, скачанные позже открытия: добавляются сразу (или по открытию файла).
     void addSubtitles(const QList<SideTrack> &subs);
     Q_INVOKABLE void setPaused(bool paused);

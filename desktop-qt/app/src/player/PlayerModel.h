@@ -290,7 +290,7 @@ private:
     void openQueueEntry(int i, qint64 startAt);
     void requestVariant(const QString &variantKey, qint64 position);
     void sidecars(int i, std::function<void(const Sides &)> done);
-    void open(const QString &url, qint64 startAt, const Sides &sides);
+    void open(const QString &url, qint64 startAt, const Sides &sides, bool keepPause = false);
     void reopenAt(qint64 t);
     void openWithCustom(quint64 gen, const QString &url, qint64 startAt, const Sides &sides, const QList<core::CustomTrack> &custom);
     void fetchSubtitles(quint64 gen, const QStringList &urls, const QString &videoUrl);

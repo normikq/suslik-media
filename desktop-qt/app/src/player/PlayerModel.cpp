@@ -157,6 +157,7 @@ PlayerModel::PlayerModel(QObject *parent)
     });
     connect(m_engine, &MpvEngine::opened, this, [this] {
         m_switching = false;
+        if (paused() && m_status == tx(S("player.otkryvaem"))) setStatus({});
         // длина, пришедшая во время смены серии, тогда не принималась: файл открыт — она его
         if (const qint64 l = m_engine->lengthMs(); l > 0 && !m_lengthFresh) {
             m_length = l;
@@ -567,7 +568,7 @@ void PlayerModel::sidecars(int i, std::function<void(const Sides &)> done) {
         m_lib->api().get(path(audio[k]), [st, step, sideUrl, k](const ApiResult &r) { st->audio[k] = sideUrl(r); step(); });
 }
 
-void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides) {
+void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides, bool keepPause) {
     if (m_switchingVariant) {
         m_switchingVariant = false;
         emit switchingVariantChanged();
@@ -599,7 +600,10 @@ void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides) {
     m_custom.clear();
     m_activeCustom.reset();
     m_endCut = false;
-    m_pausedAt = 0;
+    if (!keepPause && paused()) {
+        m_pausedAt = 0;
+        emit stateChanged();
+    }
     emit optionsChanged();
     emit timeChanged();
     emit tracksExtraChanged();
@@ -608,6 +612,7 @@ void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides) {
     proxy.setCapBytes(qint64(PlaybackSettings::burstMb()) << 20);
     proxy.keepOnly(QStringList{url} + audio);
     m_supervisor.opening(url);
+    if (paused()) m_supervisor.paused();
     m_openedAt = now();
     PlayerLog::write(S("open %1 at %2s, voice-overs=%3, buffer=%4ms, reserve=%5MB")
                          .arg(sideFileName(url)).arg(startAt / 1000).arg(audio.size()).arg(PlaybackSettings::cacheMs()).arg(PlaybackSettings::burstMb()));
@@ -667,7 +672,7 @@ void PlayerModel::openWithCustom(quint64 gen, const QString &url, qint64 startAt
     }
     emit tracksExtraChanged();
     const qint64 effectiveStart = m_lastSeekAt >= m_openedAt ? m_time : startAt;
-    m_engine->open(proxy.wrap(url), effectiveStart, m_night, prefLanguage(S("audio")), prefLanguage(S("spu")), audioTracks, {});
+    m_engine->open(proxy.wrap(url), effectiveStart, m_night, prefLanguage(S("audio")), prefLanguage(S("spu")), audioTracks, {}, paused());
     m_engine->setSubScale(m_subScale);
 }
 
@@ -1187,10 +1192,16 @@ void PlayerModel::evBuffering(int percent) {
 void PlayerModel::evTime(qint64 t) {
     if (m_switching || m_closing) return;
     if (!m_started && t > 0 && !m_engine->paused()) evPlayingNow();
-    // смена качества: плеер уже «started», evPlayingNow не зовётся, и «Открываем…» от open() висело бы вечно
-    else if (m_started && t > 0 && !m_engine->paused() && !m_engine->buffering() && now() - m_openedAt > 500
-             && m_status == tx(S("player.otkryvaem")))
-        setStatus({});
+    // смена качества: плеер уже «started», evPlayingNow не зовётся — иначе «Открываем…» от open() висело бы вечно,
+    // а m_playing после паузы так и оставался бы false при идущем видео
+    else if (m_started && t > 0 && !m_engine->paused() && !m_engine->buffering() && now() - m_openedAt > 500) {
+        if (m_status == tx(S("player.otkryvaem"))) setStatus({});
+        if (!m_playing && m_pausedAt == 0) {
+            m_playing = true;
+            m_supervisor.playing();
+            emit stateChanged();
+        }
+    }
     if (!m_scrubbing && !m_pendingSeek && now() - m_lastSeekAt > 600 && (std::abs(t - m_time) >= 250 || t < m_time)) {
         m_time = t;
         emit timeChanged();
@@ -2118,7 +2129,7 @@ void PlayerModel::requestVariant(const QString &variantKey, qint64 position) {
         const qint64 targetPos = std::max<qint64>(0, position + offsetDiff);
 
         if (Party::instance()) Party::instance()->sendVariantChange(variantKey);
-        self->open(newUrl, targetPos, newSides);
+        self->open(newUrl, targetPos, newSides, /*keepPause=*/true);
         self->emit activeVariantKeyChanged();
         self->emit qualityVariantsChanged();
     });

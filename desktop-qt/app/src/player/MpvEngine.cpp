@@ -301,7 +301,7 @@ void MpvEngine::commandAsync(quint64 tag, const QStringList &args) {
 }
 
 void MpvEngine::open(const QString &url, qint64 startMs, bool nightMode, const QString &audioLang, const QString &subLang,
-                     const QList<SideTrack> &audio, const QList<SideTrack> &subs) {
+                     const QList<SideTrack> &audio, const QList<SideTrack> &subs, bool paused) {
     if (!handle()) { emit stateChanged(); emit failed(core::Strings::get(S("app.mpv_ne_skachan"))); return; }
     m_loaded = false;
     m_playingSent = false;
@@ -320,7 +320,8 @@ void MpvEngine::open(const QString &url, qint64 startMs, bool nightMode, const Q
     const QString secs = num(std::max(1.0, PlaybackSettings::cacheMs() / 1000.0));
     set("cache-secs", secs);
     set("demuxer-readahead-secs", secs);
-    set("pause", S("no"));
+    m_pause = paused;
+    set("pause", paused ? S("yes") : S("no"));
     set("start", startMs > 0 ? num(startMs / 1000.0) : S("0"));
     set("alang", audioLang);
     set("slang", subLang);
