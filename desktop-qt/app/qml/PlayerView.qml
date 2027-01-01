@@ -833,11 +833,19 @@ Item {
             // время и полоса
             Item {
                 width: parent.width; height: 30
+                // Фиксированная ширина под самый широкий шрифт времени, чтобы при наведении
+                // смена цифр и жирности не сдвигала полосу SeekBar_ и не вызывала дрожание.
+                TextMetrics {
+                    id: timeMetrics
+                    font.family: Theme.onest; font.pixelSize: 13; font.weight: Font.Bold
+                    text: player.length >= 36000000 ? "00:00:00" : player.length >= 3600000 ? "0:00:00" : "00:00"
+                }
+                readonly property real nowBoxWidth: Math.max(52, Math.ceil(timeMetrics.width) + 14)
                 Rectangle {
                     id: nowBox
                     visible: !player.partyGuest
                     anchors.verticalCenter: parent.verticalCenter
-                    width: visible ? Math.max(52, nowText.implicitWidth + 12) : 0; height: nowText.implicitHeight + 4; radius: 6
+                    width: visible ? parent.nowBoxWidth : 0; height: nowText.implicitHeight + 4; radius: 6
                     color: pv.hoverAt >= 0 || pv.scrubAt >= 0 ? "#29FFFFFF" : "transparent"
                     Text {
                         id: nowText
