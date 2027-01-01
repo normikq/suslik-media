@@ -1,7 +1,7 @@
 "use strict";
 
 const VIDEO_EXT = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|webm|wmv|mpg|mpeg|flv|vob|m2v|iso)$/i;
-const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[pi]|[248]k|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:rip)?|hd(?:tv(?:rip)?|rip)|(?:dcp|cam)[ ._-]?rip|sdr|bd(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
+const TECH = /(?<![\p{L}\p{N}])(?:\d{3,5}\s*[x×]\s*\d{3,5}|\d{3,4}[piр]|[248][kк]|(?:\d{1,3}[.,]\d{1,3}|\d+)\s*(?:[km]bps|fps)|web[ ._-]?(?:dl(?:rip)?|rip)|blu[ ._-]?ray|uhd|dvd(?:[ ._-]?(?:rip|[59]))?|hd(?:tv(?:rip)?|rip)|(?:dcp|cam)[ ._-]?rip|sdr|bd[ ._-]?(?:rip|remux)|remux|[hx][ ._-]?26[45]|hevc|avc|av1|xvid|hdr(?:10\+?)?|dovi|dv|dolby[ ._-]+vision|dts(?:[ ._-]?hd)?|truehd|atmos|ddp?(?:[ ._-]?[257](?:\.1|[ ._-]1)?)?|aac|ac3|flac|\d+[ ._-]?bit|dub|mvo|dvo|lvo|avo|lostfilm|hdrezka|subs?|repack|amzn|nf|dsnp|hmax|yts|rarbg)(?![\p{L}\p{N}])/iu;
 const POST_YEAR_SCENE = /(?<=(?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:dcp|tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$/iu;
 const YEAR_RELEASE_GROUP = /((?<=[ ._])(?:19|20)\d{2}|\((?:19|20)\d{2}\))-[a-z][a-z\d._-]*$/i;
 const POST_YEAR_TAG = /^(.+?)([\[(](?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?[\])]|(?<=[\s._])(?:19|20)\d{2})([\s._]+|-)([a-zA-Z]+)([\s._\[(-]*)$/u;
@@ -11,11 +11,20 @@ const RELEASE_LABELS = [
   /ts(?:[ ._-]?rip)?|tc|hd[ ._-]?cam(?:[ ._-]?rip)?|hd[ ._-]?ts|telesync|telecine/u,
   /multi(?:lang)?|nordic|truefrench|vff|vfq|vfi|vostfr|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita/u,
   /v[1-9]\d*/u,
-  /ai[ ._-]+upscal(?:e|ed)|upscal(?:e|ed)[ ._-]+ai/u
+  /ai[ ._-]+upscal(?:e|ed)|upscal(?:e|ed)[ ._-]+ai/u,
+  /lic|local|d|cc|jaskier|red[ ._-]+head[ ._-]+sound/u,
+  /\d{1,3}(?:st|nd|rd|th)[ ._-]+anniversary|criterion[ ._-]+collection|(?:uk[ ._-]+)?mubi|kino[ ._-]+lorber|arrow[ ._-]+films|shout[ ._-]+factory/u,
+  /(?:custom[ ._-]+)?open[ ._-]+matte|hybrid|imax(?:[ ._-]+edition)?/u
 ];
 const RELEASE_LABEL_SEPARATOR = /[\s._,;+|()[\]{}–—-]+/u.source;
 const RELEASE_DATE = /(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?:\s*[\])])?/iu.source;
-const RELEASE_YEAR_AT_END = new RegExp(`${RELEASE_DATE}\\s*$`, "iu");
+const RELEASE_YEAR_AT_END = new RegExp(`${RELEASE_DATE}[\\s._()[\\]{}–—-]*$`, "iu");
+const TECH_ONLY = new RegExp(`^(?:${TECH.source}(?:${RELEASE_LABEL_SEPARATOR})?)+$`, "iu");
+const POST_TECH_DATE = new RegExp(
+  `^(?:${TECH.source}${RELEASE_LABEL_SEPARATOR})+(${RELEASE_DATE})(?=${RELEASE_LABEL_SEPARATOR}|$)`,
+  "iu"
+);
+const OPEN_MATTE_TAIL = /[\s._([–—-]+(?:custom[ ._-]+)?open[ ._-]+matte(?:[ ._-]+hybrid)?[\s._()[\]–—-]*$/iu;
 const DATED_RELEASE_LABEL_TAIL = new RegExp(
   `(${RELEASE_DATE})(?:${RELEASE_LABEL_SEPARATOR}(?:${RELEASE_LABELS.map(label => label.source).join("|")}))+(?:${RELEASE_LABEL_SEPARATOR})?$`,
   "iu"
@@ -112,6 +121,39 @@ function cleanTitle(text) {
     .replace(/\s+/g, " ").trim();
 }
 
+function stripLeadingGroups(name) {
+  const groups = /^(?:\[[^\]]+\][ ._-]*)+/.exec(name)?.[0];
+  if (!groups) return name;
+  const rest = name.slice(groups.length);
+  if (rest && !/^[\[(]?\s*(?:19|20)\d{2}(?![\p{L}\p{N}])/u.test(rest) && !TECH_ONLY.test(rest)) return rest;
+  // When there is no title outside the brackets, keep the last group that could be the title.
+  const titleGroup = [...groups.matchAll(/\[([^\]]+)\]/g)]
+    .findLast(group => !SLASH_YEAR_SEG.test(group[0]) && group[1].search(TECH) !== 0);
+  return titleGroup ? name.slice(titleGroup.index) : name;
+}
+
+function stripTechnicalTail(segment, afterSlash) {
+  // A leading bit-depth token can be the title.
+  const start = LEADING_BIT_TITLE.exec(segment)?.[0].length || 0;
+  const offset = segment.slice(start).search(TECH);
+  const tech = offset < 0 ? -1 : start + offset;
+  if (afterSlash && tech === 0 && segment.includes("|")) {
+    return { title: "", hasTech: true, hasPipedCredits: true };
+  }
+  if (tech <= 0 || !/[\p{L}\p{N}]/u.test(segment.slice(0, tech))) {
+    return { title: segment, hasTech: false, hasPipedCredits: false };
+  }
+  const tail = segment.slice(tech);
+  let title = segment.slice(0, tech).replace(/(?:\s*\|+\s*|(?<![\p{L}\p{N}])\d+\s*[xх]\s*)$/iu, "");
+  const date = POST_TECH_DATE.exec(tail)?.[1];
+  // Series filenames sometimes put the year between the codec and the source.
+  if (date && (EPISODE_PAIR.test(title) || SEASON_MARK.test(title)) && !RELEASE_YEAR_AT_END.test(title)) {
+    title += ` ${date}`;
+  }
+  const withoutMatte = title.replace(OPEN_MATTE_TAIL, "");
+  return { title: withoutMatte || title, hasTech: true, hasPipedCredits: tail.includes("|") };
+}
+
 function stripReleaseLabels(segment, currentYear, allowStandaloneYear) {
   const suffix = DATED_RELEASE_LABEL_TAIL.exec(segment);
   if (!suffix) return segment;
@@ -145,7 +187,7 @@ function stripPostYearTag(segment, hasTech, currentYear) {
   return code || group ? prefix + yearToken : segment;
 }
 
-function bilingualTitles(title, { sceneName, parent, numberedCollection }) {
+function bilingualTitles(title, { sceneName, parent, numberedCollection, datedSceneLabels }) {
   const cyrillic = /\p{Script=Cyrillic}/u;
   const latin = /\p{Script=Latin}/u;
   const halves = title.split(/\s*\/\s*/).filter(Boolean);
@@ -156,9 +198,8 @@ function bilingualTitles(title, { sceneName, parent, numberedCollection }) {
       return { title: ruTitle, ruTitle, enTitle: enTitle || null, alternatives: halves };
     }
   }
-  // Require two Latin words and a clean script transition. A colon or dash can
-  // introduce an untranslated subtitle, and a single Latin token can be a sequel.
-  const dashBilingual = /^([^\p{Script=Latin}\d]+?)\s+[–—-]\s+([^\p{Script=Cyrillic}\d]+?)$/u.exec(title);
+  // A dash can introduce a subtitle, so split only single-word titles in different scripts.
+  const dashBilingual = /^([^\d]+?)\s+[–—-]\s+([^\d]+?)$/u.exec(title);
   if (dashBilingual) {
     const left = dashBilingual[1].trim();
     const right = dashBilingual[2].trim();
@@ -199,6 +240,10 @@ function bilingualTitles(title, { sceneName, parent, numberedCollection }) {
       && (matchesFolder || (numberedCollection && sequelCode?.[1] === ruTitle.split(" ").at(-1)))) {
       return { title: ruTitle, ruTitle, enTitle, alternatives: [title] };
     }
+    // A dotted release can carry a one-word alias, but it can also be part of the title.
+    if (datedSceneLabels && ruTitle.includes(" ") && !ROMAN_NUMERAL.test(enTitle)) {
+      return { title, ruTitle: title, enTitle: null, alternatives: [enTitle, ruTitle] };
+    }
   }
   return { title, ruTitle: cyrillic.test(title) ? title : null, enTitle: !cyrillic.test(title) && latin.test(title) ? title : null };
 }
@@ -236,7 +281,7 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   const parent = segments.at(-2)?.trim() || "";
   const sceneName = mediaBasename(input, segments).replace(VIDEO_EXT, "");
   let name = sceneName;
-  name = name.replace(/^(?:\[[^\]]+\][ ._-]*)+/, "")
+  name = stripLeadingGroups(name)
     .replace(/^[\w.]+-raws?\b[\s-]*/i, "");
   if (collectionPart) name = name.replace(YEAR_RELEASE_GROUP, "$1");
   const candidatePrefix = COLLECTION_PREFIX.exec(name);
@@ -271,7 +316,6 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
     : null;
 
   const edition = parseEdition(name);
-  const collectionHint = COLLECTION.test(name.replace(/\[[^\]]*\]/g, " "));
   // RuTracker topic titles put credits before the release metadata block.
   const metadata = /\s*\[\s*((?:19|20)\d{2})(?=[,;–—-])[^\]]*\]/u.exec(name);
   const metadataYear = Number(metadata?.[1]) || null;
@@ -291,16 +335,17 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
         && ![EPISODE_PAIR, SEASON_MARK, EPISODE_MARK, SPECIAL_MARK].some(mark => mark.test(group))) name = name.slice(0, start);
     }
   }
-  name = name.split(/\s+\/\s+/).map((segment, index) => {
-    // A bit-depth token at the start can belong to the title. Scan past it for release tags.
-    const start = LEADING_BIT_TITLE.exec(segment)?.[0].length || 0;
-    const tag = segment.slice(start).search(TECH);
-    const tech = tag === -1 ? -1 : start + tag;
-    const hasTech = tech > 0 && /[\p{L}\p{N}]/u.test(segment.slice(0, tech));
-    const trimmed = hasTech ? segment.slice(0, tech).replace(/(?<![\p{L}\p{N}])\d+\s*[xх]\s*$/iu, "") : segment;
-    const withoutLabels = stripReleaseLabels(trimmed.trimEnd(), currentYear, index > 0);
-    return stripPostYearTag(withoutLabels, hasTech, currentYear);
-  }).join(" / ");
+  const releaseSegments = [];
+  let datedSceneLabels = false;
+  for (const [index, segment] of name.split(/\s+\/\s+/).entries()) {
+    const { title, hasTech, hasPipedCredits } = stripTechnicalTail(segment, index > 0);
+    const trimmed = title.trimEnd();
+    const withoutLabels = stripReleaseLabels(trimmed, currentYear, index > 0);
+    datedSceneLabels ||= hasTech && withoutLabels !== trimmed;
+    if (withoutLabels) releaseSegments.push(stripPostYearTag(withoutLabels, hasTech, currentYear));
+    if (hasPipedCredits) break;
+  }
+  name = releaseSegments.join(" / ");
   // Episode markers are read before removing them from the display name.
   const epPack = RUTOR_EP_PACK.exec(name);
   const epPackSeason = epPack?.[1] ? Number(epPack[1]) : null;
@@ -443,7 +488,9 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   }
 
   let finalYear = year;
-  let finalTitles = bilingualTitles(cleanTitle(name) || cleanTitle(sceneName), { sceneName, parent, numberedCollection });
+  let finalTitles = bilingualTitles(cleanTitle(name) || cleanTitle(sceneName), {
+    sceneName, parent, numberedCollection, datedSceneLabels
+  });
   if (collectionPart) {
     if (parent && !/^(?:movies?|films?|video|bdmv|stream|video_ts|box|season\s*\d+|сезон\s*\d+)$/iu.test(parent)) {
       if (!finalYear || !/\p{L}/u.test(finalTitles.title)) {
@@ -462,6 +509,7 @@ function parseMediaName(raw, { collectionPart = false, currentYear = new Date().
   }
 
   const { alternatives = [], ...titles } = finalTitles;
+  const collectionHint = COLLECTION.test(name.replace(/\[[^\]]*\]/g, " "));
   const queries = [...new Set([titles.enTitle, titles.ruTitle, titles.title, ...alternatives, ...(unnumbered?.queries || [])].filter(Boolean))];
   return { ...titles, year: finalYear, season, episode, partNumber, edition, collectionHint, queries };
 }

@@ -651,3 +651,89 @@ test("совпадения с релизными метками в назван�
     assert.deepEqual([parsed.title, parsed.year], [title, year], name);
   }
 });
+
+test("квадратные скобки в начале могут содержать название", () => {
+  for (const name of ["[REC].2007.x264.BDRip.mkv", "[REC] (2007).mkv", "[Group] [REC] [2007] [1080p].mkv"]) {
+    const parsed = parse(name);
+    assert.deepEqual([parsed.title, parsed.year, parsed.queries], ["REC", 2007, ["REC"]], name);
+  }
+});
+
+test("издания, озвучки и обозначения источника после года", () => {
+  for (const [name, title, year, edition = "default"] of [
+    ["The.Mule.2018.Lic.BDREMUX.2160p.HDR.seleZen.mkv", "The Mule", 2018],
+    ["Scream.2022.Lic.BDRip.1080p.seleZen.mkv", "Scream", 2022],
+    ["The.Housemaid.2025.D.BDRip.1080p.seleZen.mkv", "The Housemaid", 2025],
+    ["Spider-Man.Into.the.Spider-Verse.2018.Local.BDRip.1080p.seleZen.mkv", "Spider-Man Into the Spider-Verse", 2018],
+    ["The Great Dictator.1940.CC. BDRemux. rutracker.mkv", "The Great Dictator", 1940],
+    ["Once.Upon.a.Time.in.America.1984.Extended.Cut.Jaskier.mkv", "Once Upon a Time in America", 1984, "extended"],
+    ["City Lights.1931.Criterion Collection.BD-Rip.1080p-WiKi.mkv", "City Lights", 1931],
+    ["Requiem for a Dream.2000.BD.Rip.1080p.mkv", "Requiem for a Dream", 2000],
+    ["American Beauty.1999.BD.Rip.1080p.mkv", "American Beauty", 1999],
+    ["Resident.Evil.The.Final.Chapter.2017.Lic.BDRip.1080.ExKinoRay.mkv", "Resident Evil The Final Chapter", 2017],
+    ["The.Worst.Person.in.the.World.2021.UK.MUBI.BDRemux.1080p-rutracker.mkv", "The Worst Person in the World", 2021],
+    ["Eternal.Sunshine.of.the.Spotless.Mind.2004.Kino.Lorber.UHD.BDRemux.2160p", "Eternal Sunshine of the Spotless Mind", 2004],
+    ["When.Harry.Met.Sally.1989.Shout.Factory.BDRemux.1080p", "When Harry Met Sally", 1989]
+  ]) {
+    for (const collectionPart of [false, true]) {
+      const parsed = parse(name, { collectionPart });
+      assert.deepEqual([parsed.title, parsed.year, parsed.edition], [title, year, edition], name);
+      assert.deepEqual(parsed.queries, [title], name);
+      assert.equal(parsed.collectionHint, false, name);
+    }
+  }
+
+  for (const [name, enTitle, ruTitle, year] of [
+    ["Страх.и.ненависть.в.Лас-Вегасе.Fear.and.Loathing.in.Las.Vegas.1998.Arrow.Films.BDRip-HEVC.1080p", "Fear and Loathing in Las Vegas", "Страх и ненависть в Лас-Вегасе", 1998],
+    ["Славные.парни.Goodfellas.1990.25th.Anniversary.BDRip-HEVC.1080p", "Goodfellas", "Славные парни", 1990]
+  ]) {
+    const parsed = parse(name);
+    assert.equal(parsed.year, year, name);
+    assert.deepEqual(new Set(parsed.queries), new Set([enTitle, ruTitle, `${ruTitle} ${enTitle}`]), name);
+  }
+});
+
+test("кириллические обозначения качества и Open Matte", () => {
+  const leon = parse("Leon Director's cut - Леон 1994 4К.mkv");
+  assert.deepEqual([leon.title, leon.enTitle, leon.year, leon.edition], ["Леон", "Leon", 1994, "directors_cut"]);
+
+  for (const [name, title, year] of [
+    ["Апгрейд. 2018. 1080р. HEVC. 10bit. (1).mkv", "Апгрейд", 2018],
+    ["LOTR Return of the King Open Matte Hybrid 1080p.mkv", "LOTR Return of the King", null],
+    ["LOTR Two Towers Open Matte Hybrid 1080p.mkv", "LOTR Two Towers", null],
+    ["LOTR the Fellowship of the Ring (2001) custom Open Matte Hybrid 1080p.mkv", "LOTR the Fellowship of the Ring", 2001],
+    ["The Local Hero.1983.BD-Rip.mkv", "The Local Hero", 1983],
+    ["Open Matte.2024.1080p.mkv", "Open Matte", 2024]
+  ]) {
+    const parsed = parse(name);
+    assert.deepEqual([parsed.title, parsed.year, parsed.queries], [title, year, [title]], name);
+  }
+});
+
+test("год сериала между сезоном и техническими метками", () => {
+  for (const [name, title, year] of [
+    ["Ayda!.S01.2026.WEB-DL.2160p.SDR", "Ayda!", 2026],
+    ["[Deadmau- RAWS] Cyberpunk.Edgerunners.S01.x264.2022.BDRip.1080p.Deadmauvlad", "Cyberpunk Edgerunners", 2022],
+    ["U.kraya.bezdny.S01.2024.WEB-DL.1080p", "U kraya bezdny", 2024],
+    ["Blade.Runner.2099.S01.1080p", "Blade Runner 2099", null],
+    ["Blade.Runner.2099.S01.2026.1080p", "Blade Runner 2099", 2026]
+  ]) {
+    const parsed = parse(name);
+    assert.deepEqual([parsed.title, parsed.year, parsed.season, parsed.episode], [title, year, 1, null], name);
+  }
+});
+
+test("характеристики дисков и студии дубляжа не попадают в queries", () => {
+  const ruTitle = "Миссия невыполнима: Последствия";
+  const enTitle = "Mission: Impossible - Fallout";
+  for (const disc of ["DVD5", "DVD9+DVD5"]) {
+    const parsed = parse(`${ruTitle} / ${enTitle} (2018) ${disc} | IMAX Edition | Custom`);
+    assert.equal(parsed.year, 2018);
+    assert.deepEqual(parsed.queries, [enTitle, ruTitle]);
+  }
+  for (const separator of [" ", " | ", " / "]) {
+    const dune = parse(`Дюна: Часть вторая / Dune: Part Two (2024)${separator}WEB-DLRip 720p | D | Bravo Records Georgia / Movie Dubbing, Red Head Sound, HDRezka Studio`);
+    assert.equal(dune.year, 2024);
+    assert.deepEqual(dune.queries, ["Dune: Part Two", "Дюна: Часть вторая"]);
+  }
+});
