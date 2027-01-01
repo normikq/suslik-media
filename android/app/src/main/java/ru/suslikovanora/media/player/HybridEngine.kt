@@ -28,22 +28,7 @@ class HybridEngine(private val context: Context) : PlayerEngine {
     override val hasPlayer: Boolean get() = active.hasPlayer
 
     /** Events only from the engine in use (a closed one can still have a few queued). */
-    private fun forwardFrom(engine: PlayerEngine) = object : EngineListener {
-        private fun l() = if (engine === active) listener else null
-        override fun playing() { l()?.playing() }
-        override fun paused() { l()?.paused() }
-        override fun stopped() { l()?.stopped() }
-        override fun tracksChanged() { l()?.tracksChanged() }
-        override fun audioSelected() { l()?.audioSelected() }
-        override fun endReached() { l()?.endReached() }
-        override fun failed() { l()?.failed() }
-        override fun videoOutput(count: Int) { l()?.videoOutput(count) }
-        override fun buffering(percent: Float) { l()?.buffering(percent) }
-        override fun timeChanged() { l()?.timeChanged() }
-        override fun lengthChanged() { l()?.lengthChanged() }
-        override fun unsupported(reason: String) { l()?.unsupported(reason) }
-        override fun hdrVideo(dolbyVision: Boolean) { l()?.hdrVideo(dolbyVision) }
-    }
+    private fun forwardFrom(engine: PlayerEngine) = forwardListener(isActive = { engine === active }, target = { listener })
 
     private fun engine(kind: EngineKind): PlayerEngine = when (kind) {
         EngineKind.MPV -> mpv ?: MpvEngine(context).also { mpv = it; add(it) }
@@ -123,4 +108,25 @@ class HybridEngine(private val context: Context) : PlayerEngine {
     override val handlesSurfaceItself: Boolean get() = active.handlesSurfaceItself
     override val hardwareDecoder: String? get() = active.hardwareDecoder
     override fun diagLine(): String? = active.diagLine()
+
+    companion object {
+        /** Shared listener forwarder used by [HybridEngine]; delivers events only while [isActive] holds. */
+        internal fun forwardListener(isActive: () -> Boolean, target: () -> EngineListener?): EngineListener = object : EngineListener {
+            private fun l() = if (isActive()) target() else null
+            override fun playing() { l()?.playing() }
+            override fun paused() { l()?.paused() }
+            override fun stopped() { l()?.stopped() }
+            override fun tracksChanged() { l()?.tracksChanged() }
+            override fun audioSelected() { l()?.audioSelected() }
+            override fun endReached() { l()?.endReached() }
+            override fun failed() { l()?.failed() }
+            override fun videoOutput(count: Int) { l()?.videoOutput(count) }
+            override fun buffering(percent: Float) { l()?.buffering(percent) }
+            override fun timeChanged() { l()?.timeChanged() }
+            override fun seekCompleted(positionMs: Long) { l()?.seekCompleted(positionMs) }
+            override fun lengthChanged() { l()?.lengthChanged() }
+            override fun unsupported(reason: String) { l()?.unsupported(reason) }
+            override fun hdrVideo(dolbyVision: Boolean) { l()?.hdrVideo(dolbyVision) }
+        }
+    }
 }

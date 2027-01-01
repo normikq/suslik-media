@@ -30,6 +30,7 @@ const MAX_CLOCK_SKEW_MS = 10 * 60_000;
 const MAX_CLOCK_PAIR_SPAN_MS = 1_800_000;
 const CLOCK_TIMELINE_TTL_MS = 1_800_000;
 const MAX_CLOCK_ARRIVAL_DRIFT_MS = 10 * 60_000;
+const MAX_CLOCK_SHIFT_REFINE_MS = 60_000;
 const SWEEP_EVERY_MS = 60 * 60 * 1000;
 
 const idleMs = () => config.SYNC_IDLE_DAYS * 24 * 3600 * 1000;
@@ -128,6 +129,23 @@ function trim(map, max) {
 function touch(d, key, now) {
   const e = d.t.get(key);
   if (e) e.u = now;
+}
+
+function resolveContinuedShift(rawLast, now, tl) {
+  let effectiveShift = tl.shift;
+  let normLast = rawLast - effectiveShift;
+  if (normLast > now) {
+    const overshoot = normLast - now;
+    const refinedShift = rawLast - now;
+    if (overshoot <= MAX_CLOCK_SHIFT_REFINE_MS && refinedShift > 0 && refinedShift <= MAX_CLOCK_SKEW_MS) {
+      effectiveShift = refinedShift;
+      normLast = now;
+    } else {
+      return null;
+    }
+  }
+  if (now - normLast > MAX_CLOCK_ARRIVAL_DRIFT_MS) return null;
+  return { shift: effectiveShift, normLast };
 }
 
 function playIdOf(it) {
@@ -285,6 +303,7 @@ function apply(owner, body, now = Date.now(), meta) {
   }
   const skippedEvents = new Set();
   const normalizedAt = new Map();
+  const allowSameMsSeek = new Set();
   const noCreditEvents = new Set();
   const acceptedClockPairs = new Map();
   const acceptedTimelines = new Map(); // ev -> { tlKey, entry }
@@ -323,11 +342,13 @@ function apply(owner, body, now = Date.now(), meta) {
           ? rawAt >= tl.lastRaw
           : rawAt > tl.lastRaw;
         const spanOk = rawIncreases && (rawAt - tl.lastRaw <= MAX_CLOCK_PAIR_SPAN_MS);
-        const normAt = rawAt - tl.shift;
+        const resolved = resolveContinuedShift(rawAt, now, tl);
+        const normAt = resolved ? resolved.normLast : rawAt - tl.shift;
+        const effectiveShift = resolved ? resolved.shift : tl.shift;
         const normIncreases = (seq !== null && tl.lastSeq !== null && seq > tl.lastSeq)
           ? normAt >= tl.lastNorm
           : normAt > tl.lastNorm;
-        const arrivalOk = normAt <= now && (now - normAt <= MAX_CLOCK_ARRIVAL_DRIFT_MS) && normAt >= oldest;
+        const arrivalOk = Boolean(resolved) && normAt >= oldest;
         const otherBad = d.nb.get(key);
         const oldFromOtherBad = Boolean(pid && old && otherBad && old.a === otherBad.at && otherBad.playId && otherBad.playId !== pid);
         const oldOk = old && !old.reset && (pid ? (old.a <= tl.lastNorm || oldFromOtherBad) : old.a === tl.lastNorm);
@@ -338,7 +359,7 @@ function apply(owner, body, now = Date.now(), meta) {
           acceptedTimelines.set(wEv, {
             tlKey: tk,
             entry: {
-              shift: tl.shift,
+              shift: effectiveShift,
               lastRaw: rawAt,
               lastNorm: normAt,
               lastSeq: seq ?? tl.lastSeq,
@@ -408,19 +429,30 @@ function apply(owner, body, now = Date.now(), meta) {
         const rawOk = (firstSeq !== null && tl.lastSeq !== null && firstSeq > tl.lastSeq)
           ? rawFirst >= tl.lastRaw
           : rawFirst > tl.lastRaw;
-        const normFirst = rawFirst - tl.shift;
-        const normLast = rawLast - tl.shift;
-        const boundsOk = rawOk && (rawLast - tl.lastRaw <= MAX_CLOCK_PAIR_SPAN_MS)
-          && normFirst >= tl.lastNorm && normLast <= now
-          && (now - normLast <= MAX_CLOCK_ARRIVAL_DRIFT_MS) && normFirst >= oldest
+        const resolved = resolveContinuedShift(rawLast, now, tl);
+        const effectiveShift = resolved ? resolved.shift : tl.shift;
+        const refined = Boolean(resolved) && effectiveShift > tl.shift;
+        const normFirstRaw = rawFirst - effectiveShift;
+        const normFirst = refined ? Math.max(tl.lastNorm, normFirstRaw) : normFirstRaw;
+        const normLast = resolved ? resolved.normLast : rawLast - tl.shift;
+        const boundsOk = rawOk && Boolean(resolved) && (rawLast - tl.lastRaw <= MAX_CLOCK_PAIR_SPAN_MS)
+          && normFirst >= tl.lastNorm && normLast >= tl.lastNorm && normFirst >= oldest
           && old && !old.reset && old.a <= tl.lastNorm && normFirst > statsCutoff && stats.canRecord(owner);
         if (boundsOk) {
-          for (const ev of chain) normalizedAt.set(ev, num(ev.it.at) - tl.shift);
+          for (const ev of chain) {
+            const rawEvNorm = num(ev.it.at) - effectiveShift;
+            const evNorm = refined ? Math.max(tl.lastNorm, Math.min(normLast, rawEvNorm)) : rawEvNorm;
+            normalizedAt.set(ev, evNorm);
+            if (evNorm === tl.lastNorm && ev.anchor && ev.it?.seek === true && ev.it?.progress !== true
+              && num(ev.it?.seq) !== null && tl.lastSeq !== null && num(ev.it.seq) > tl.lastSeq) {
+              allowSameMsSeek.add(ev);
+            }
+          }
           acceptedClockPairs.set(wEv, { pairId, a: normLast, u: now });
           acceptedTimelines.set(wEv, {
             tlKey: tk,
             entry: {
-              shift: tl.shift,
+              shift: effectiveShift,
               lastRaw: rawLast,
               lastNorm: normLast,
               lastSeq: lastSeq ?? tl.lastSeq,
@@ -497,15 +529,27 @@ function apply(owner, body, now = Date.now(), meta) {
         const lastRaw = num(lastEv.it.at);
         const firstSeq = num(sortedA[0].it?.seq);
         const lastSeq = num(lastEv.it?.seq);
-        const normFirst = firstRaw - tl.shift;
-        const normLast = lastRaw - tl.shift;
+        const resolved = resolveContinuedShift(lastRaw, now, tl);
+        const effectiveShift = resolved ? resolved.shift : tl.shift;
+        const refined = Boolean(resolved) && effectiveShift > tl.shift;
+        const normFirstRaw = firstRaw - effectiveShift;
+        const normFirst = refined ? Math.max(tl.lastNorm, normFirstRaw) : normFirstRaw;
+        const normLast = resolved ? resolved.normLast : lastRaw - tl.shift;
         if ((firstSeq === null || tl.lastSeq === null || firstSeq > tl.lastSeq)
-          && normFirst >= tl.lastNorm && normLast <= now && (now - normLast <= MAX_CLOCK_ARRIVAL_DRIFT_MS)
+          && Boolean(resolved) && normFirst >= tl.lastNorm && normLast >= tl.lastNorm
           && (!old || (!old.reset && old.a <= tl.lastNorm)) && normFirst > statsCutoff) {
-          for (const ev of sortedA) normalizedAt.set(ev, num(ev.it.at) - tl.shift);
+          for (const ev of sortedA) {
+            const rawEvNorm = num(ev.it.at) - effectiveShift;
+            const evNorm = refined ? Math.max(tl.lastNorm, Math.min(normLast, rawEvNorm)) : rawEvNorm;
+            normalizedAt.set(ev, evNorm);
+            if (evNorm === tl.lastNorm && ev.anchor && ev.it?.seek === true && ev.it?.progress !== true
+              && num(ev.it?.seq) !== null && tl.lastSeq !== null && num(ev.it.seq) > tl.lastSeq) {
+              allowSameMsSeek.add(ev);
+            }
+          }
           acceptedTimelines.set(lastEv, {
             tlKey: timelineKey(key, dev, pid),
-            entry: { ...tl, lastRaw, lastNorm: normLast, lastSeq: lastSeq ?? tl.lastSeq, u: now }
+            entry: { ...tl, shift: effectiveShift, lastRaw, lastNorm: normLast, lastSeq: lastSeq ?? tl.lastSeq, u: now }
           });
           continue;
         }
@@ -547,7 +591,7 @@ function apply(owner, body, now = Date.now(), meta) {
     at = Math.min(at, now);
     if (at < oldest) continue;
     const old = d.w.get(key);
-    if (!isProgressBoundary && old && (old.a > at || ((old.reset || isAnchor) && old.a === at))) continue;
+    if (!isProgressBoundary && old && (old.a > at || (old.reset && old.a === at) || (isAnchor && old.a === at && !allowSameMsSeek.has(ev)))) continue;
     const cid = cidOf(it);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
     if (typeof it.playbackPos === "number") {

@@ -1059,3 +1059,84 @@ test("A6 регрессия (audit): 120+120+120=360с, перезапуск, д
   assert.deepEqual(byUid(u4).map(e => [e.watchedSec]), [[130], [30]]);
   assert.deepEqual(byUid(uLegacy).map(e => [e.watchedSec]), [[240]]);
 });
+
+test("A6 регрессия (audit): обратная задержка первого пакета на 15s сохраняет 360s и соблюдает WATCH_MAX_RATE", () => {
+  const year = 2051;
+  const MIN = 60_000;
+  const t0 = Date.UTC(year, 2, 2, 12, 0, 0);
+  const uid = "u_98210";
+  const key = "98210|ReverseDelay.mkv";
+  const playId = "play-rev-delay";
+
+  // Clock +5m; batch 1 delayed by 15s (serverNow = t0 + 135s) => stored shift 4m45s
+  sync.apply(uid, {
+    watchAnchors: [{ key, pos: 0, len: 3_600_000, at: t0 + 5 * MIN, seq: 1, playId }],
+    watch: [{ key, pos: 120_000, len: 3_600_000, at: t0 + 7 * MIN, seq: 2, playId }]
+  }, t0 + 135_000, { dev: "android" });
+
+  // Batch 2 arrives on time (serverNow = t0 + 240s): rawAt - 4m45s = t0 + 255s (+15s overshoot)
+  // Shift refines to 5m, normAt clamps to t0 + 240s, wallDelta = 105s (maxAllowed = floor(2.1*105+2) = 222s >= 120s)
+  sync.apply(uid, {
+    watch: [{ key, pos: 240_000, len: 3_600_000, at: t0 + 9 * MIN, seq: 3, playId }]
+  }, t0 + 240_000, { dev: "android" });
+
+  // Batch 3 arrives on time (serverNow = t0 + 360s): rawAt - 5m = t0 + 360s
+  sync.apply(uid, {
+    watch: [{ key, pos: 360_000, len: 3_600_000, at: t0 + 11 * MIN, seq: 4, playId }]
+  }, t0 + 360_000, { dev: "android" });
+
+  // Verify WATCH_MAX_RATE is still enforced on the refined interval (105s wall time -> max 222s, so +250s is rejected)
+  const uCheat = "u_98211";
+  const kCheat = "98211|ReverseDelayRate.mkv";
+  sync.apply(uCheat, {
+    watchAnchors: [{ key: kCheat, pos: 0, len: 3_600_000, at: t0 + 5 * MIN, seq: 1, playId: "p-rate" }],
+    watch: [{ key: kCheat, pos: 120_000, len: 3_600_000, at: t0 + 7 * MIN, seq: 2, playId: "p-rate" }]
+  }, t0 + 135_000, { dev: "android" });
+  sync.apply(uCheat, {
+    watch: [{ key: kCheat, pos: 370_000, len: 3_600_000, at: t0 + 9 * MIN, seq: 3, playId: "p-rate" }]
+  }, t0 + 240_000, { dev: "android" });
+
+  stats.flushStatsSync();
+  const evs = readYearEvents(year).filter(e => e.uid === uid && e.type === "watch");
+  assert.deepEqual(evs.map(e => [e.watchedSec, e.maxPosSec]), [[360, 360]]);
+  const cheatEvs = readYearEvents(year).filter(e => e.uid === uCheat && e.type === "watch");
+  assert.deepEqual(cheatEvs.map(e => e.watchedSec), [120]);
+});
+
+test("A6 регрессия (audit): seek-цепочка после обратной задержки (progress t+125s < lastNorm t+135s) сохраняет seek и следующий тик", () => {
+  const year = 2051;
+  const MIN = 60_000;
+  const t0 = Date.UTC(year, 2, 3, 12, 0, 0);
+  const uid = "u_98212";
+  const key = "98212|ReverseDelaySeek.mkv";
+  const playId = "play-rev-seek";
+
+  // Batch 1 delayed by 15s: shift saved as 4m45s, lastNorm = t0 + 135s, pos = 120s
+  sync.apply(uid, {
+    watchAnchors: [{ key, pos: 0, len: 3_600_000, at: t0 + 5 * MIN, seq: 1, playId }],
+    watch: [{ key, pos: 120_000, len: 3_600_000, at: t0 + 7 * MIN, seq: 2, playId }]
+  }, t0 + 135_000, { dev: "android" });
+
+  // Batch 2 arrives on time (t0 + 240s): refined shift = 5m makes progress raw t+425s -> t+125s (< lastNorm t+135s)
+  // Clamping intermediate boundary to [lastNorm, normLast] keeps the chain and subsequent tick alive!
+  sync.apply(uid, {
+    watchAnchors: [
+      { key, pos: 125_000, playbackPos: 125_000, len: 3_600_000, at: t0 + 7 * MIN + 5_000, seq: 3, progress: true, playId },
+      { key, pos: 180_000, playbackPos: 180_000, len: 3_600_000, at: t0 + 7 * MIN + 5_000, seq: 4, seek: true, playId }
+    ],
+    watch: [{ key, pos: 240_000, playbackPos: 240_000, len: 3_600_000, at: t0 + 9 * MIN, seq: 5, playId }]
+  }, t0 + 240_000, { dev: "android" });
+
+  // Batch 3 single tick continues normally up to pos = 414s
+  sync.apply(uid, {
+    watch: [{ key, pos: 414_000, playbackPos: 414_000, len: 3_600_000, at: t0 + 5 * MIN + 414_000, seq: 6, playId }]
+  }, t0 + 414_000, { dev: "android" });
+
+  stats.flushStatsSync();
+  const evs = readYearEvents(year).filter(e => e.uid === uid && e.type === "watch");
+  assert.deepEqual(evs.map(e => [e.watchedSec, e.maxPosSec]), [
+    [120, 125], // batch 1 (120s); pre-seek 120->125 clamped to lastNorm (wallDelta=0) doesn't fabricate extra wall time
+    [234, 414]  // post-seek 180->240 (60s) + batch 3 240->414 (174s) = 234s
+  ]);
+  assert.equal(evs.reduce((s, e) => s + e.watchedSec, 0), 354);
+});
