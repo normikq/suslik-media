@@ -28,6 +28,7 @@ import ru.suslikovanora.media.core.Playable
 import ru.suslikovanora.media.core.sync.WatchSync
 import ru.suslikovanora.media.net.Api
 import ru.suslikovanora.media.tr
+import ru.suslikovanora.media.ui.Chip
 import ru.suslikovanora.media.ui.Sm
 import ru.suslikovanora.media.ui.focusRing
 import java.text.SimpleDateFormat
@@ -198,11 +199,11 @@ internal fun HistoryScreen(
                 if (eligible) {
                     Spacer(Modifier.height(14.dp))
                     SearchField(query, { query = it; reset() }, tr("history.search"))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         HistoryFilter.entries.forEach { option ->
-                            FilterChip(selected = filter == option, onClick = {
+                            Chip(label = tr(option.label), on = filter == option) {
                                 if (filter != option) { filter = option; reset() }
-                            }, label = { Text(tr(option.label)) })
+                            }
                         }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -243,9 +244,13 @@ internal fun HistoryScreen(
             onDismissRequest = { removal = null },
             title = { Text(tr(if (id.isEmpty()) "history.clear" else "history.remove")) },
             text = { Text(tr(if (id.isEmpty()) "history.confirmClear" else "history.confirmRemove")) },
-            dismissButton = { TextButton(onClick = { removal = null }) { Text(tr("recap.cancel")) } },
+            dismissButton = {
+                TextButton(onClick = { removal = null }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) {
+                    Text(tr("recap.cancel"))
+                }
+            },
             confirmButton = {
-                TextButton(enabled = !deleting, onClick = {
+                TextButton(enabled = !deleting, modifier = Modifier.focusRing(RoundedCornerShape(20.dp)), onClick = {
                     removal = null
                     deleting = true
                     scope.launch {
@@ -274,10 +279,14 @@ internal fun YearPicker(years: List<Int>, value: Int, allowAll: Boolean = false,
         OutlineButton(if (value == 0) tr("history.allYears") else value.toString()) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             (if (allowAll) listOf(0) + years else years).forEach { year ->
-                DropdownMenuItem(text = { Text(if (year == 0) tr("history.allYears") else year.toString()) }, onClick = {
-                    open = false
-                    onSelect(year)
-                })
+                DropdownMenuItem(
+                    text = { Text(if (year == 0) tr("history.allYears") else year.toString()) },
+                    modifier = Modifier.focusRing(RoundedCornerShape(8.dp)),
+                    onClick = {
+                        open = false
+                        onSelect(year)
+                    }
+                )
             }
         }
     }
