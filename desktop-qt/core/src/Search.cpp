@@ -128,15 +128,16 @@ const QRegularExpression &NON_VIDEO_TITLE() {
     static const auto r = uRx(S(R"rx((?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|)rx"
                                                 R"rx(3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|)rx"
                                                 R"rx(аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|ogg\s+vorbis|)rx"
-                                                R"rx(книжная\s+серия|серия\s+книг|scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|)rx"
+                                                R"rx(книжная\s+серия|серия\s+книг|сборк[аи]\s+модов|моддинг[а-яё]*|игров(?:ые|ых)\s+текстур|randomizer|launcher|)rx"
+                                                R"rx(scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|)rx"
                                                 R"rx(build\s+\d+\s*/\s*dlc|mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|(?:pc|рс)\s*[|/]\s*(?:лицензия|license|dlc)|)rx"
                                                 R"rx(русификатор[а-яё]*|portable(?=\s*\])|switch(?=\s*[\])])|)rx"
                                                 R"rx([pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_))rx"));
     return r;
 }
 const QRegularExpression &NON_VIDEO_FORMAT() {
-    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|flac|ape|wavpack|wav|\d{2,3}\s*kbps|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|)rx"
-                                                R"rx(kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_))rx"));
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|flac|ape|wavpack|wav|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|)rx"
+                                                R"rx(kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+\s*\])rx"));
     return r;
 }
 const QRegularExpression &VIDEO_EVIDENCE() {
@@ -145,7 +146,7 @@ const QRegularExpression &VIDEO_EVIDENCE() {
     return r;
 }
 const QRegularExpression &NON_VIDEO_FORUM_TAG() {
-    static const auto r = uRx(S(R"rx((?:\b|_)(?:ost|rpg|tps|fps|vsti?|arcade)(?:\b|_))rx"));
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:ost|rpg|tps|fps|vsti?|arcade|add-?on|мод(?:ы|ификаци[а-яё]*)|плагин[а-яё]*)(?:\b|_))rx"));
     return r;
 }
 

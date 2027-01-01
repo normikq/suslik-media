@@ -221,6 +221,10 @@ test("cross-media search applies the same non-video rules in the browser and ser
     ["Mortal Kombat 1 (2023) [Ru/Multi] (Build 17941244/dlc) Scene voices38", "Arcade"],
     ["Def Leppard - Diamond Star Halos (2022) [OGG Vorbis|480 Kbps] <Rock, Hard Rock, Pop Rock>", "Rock"],
     ["Mass Effect: Andromeda (2017) WEBRip [H.264/1080p-LQ] [Трейлер#2]", "Игровое видео"],
+    ['Fallout 4 - Сборка модов "Безбарьерный моддинг" на основе Horizon [RUS + ENG + 1] (1.9.4d) [1.10.163 Steam]'],
+    ["Fallout 2: Restoration Project (2014) [Ru/En] (2.3.3) Mod killap"],
+    ["Fallout: Unknown Path (Launcher & Worldmap Randomizer embedded) (2026, RUS, MOD, ver 1.026/1.15/1.02, 02.11.2026) Fallout ET TU (Fallout 1 in 2)"],
+    ["Fallout 4 - Локализация игровых текстур от Hiro - Special Edition [+ все DLC] (2016) PC"],
   ];
   for (const [title, forum] of rejected) {
     assert.equal(isNonVideo(title, forum), true, title);

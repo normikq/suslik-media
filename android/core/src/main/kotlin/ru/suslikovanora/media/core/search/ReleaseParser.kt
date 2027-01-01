@@ -135,21 +135,22 @@ object ReleaseParser {
         """(?:\b|_)(?:m4b|pdf|fb2|epub|mobi|djvu|cbz|cbr|stl|nsz|apk|ps[2-5p]|xbox|nsw|nintendo|""" +
         """3d[\s-]+print(?:ing)?|ost|soundtracks?|саундтрек[а-яё]*|дискографи[а-яё]*|discograph(?:y|ies)|""" +
         """аудиокниг[а-яё]*|audiobooks?|артбук[а-яё]*|lossless|320\s*kbps|24[\s-]*bits?|hi[\s-]*res|ogg\s+vorbis|""" +
-        """книжная\s+серия|серия\s+книг|scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|""" +
+        """книжная\s+серия|серия\s+книг|сборк[аи]\s+модов|моддинг[а-яё]*|игров(?:ые|ых)\s+текстур|randomizer|launcher|""" +
+        """scene\s+(?:rune|razor1911|tenoke|plaza|flt|codex|skidrow|elamigos|goldberg|voices38)|""" +
         """build\s+\d+\s*/\s*dlc|mod\s+by|modapk[a-z0-9]*|offline\s+v\d+(?:\.\d+)+|(?:pc|рс)\s*[|/]\s*(?:лицензия|license|dlc)|""" +
         """русификатор[а-яё]*|portable(?=\s*\])|switch(?=\s*[\])])|""" +
         """[pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_)"""
     )
     private val NON_VIDEO_FORMAT = uRegex(
-        """(?:\b|_)(?:mp3|flac|ape|wavpack|wav|\d{2,3}\s*kbps|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|""" +
-        """kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)"""
+        """(?:\b|_)(?:mp3|flac|ape|wavpack|wav|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|""" +
+        """kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+\s*\]"""
     )
     private val VIDEO_EVIDENCE = uRegex(
         """(?:\b|_)(?:2160p|1080[pi]|720p|480p|4k|bd-?rip|bdremux|remux|blu-?ray|br-?disk|hdrip|hybridrip|open[ .-]matte|""" +
         """web-?rip|hdtv(?:rip)?|dvdrip|dvd[59]|camrip|x26[45]|h\.?26[45]|av1|hevc|3d[ -]video)(?:\b|_)"""
     )
     private val NON_VIDEO_FORUM_TAG = uRegex(
-        """(?:\b|_)(?:ost|rpg|tps|fps|vsti?|arcade)(?:\b|_)"""
+        """(?:\b|_)(?:ost|rpg|tps|fps|vsti?|arcade|add-?on|мод(?:ы|ификаци[а-яё]*)|плагин[а-яё]*)(?:\b|_)"""
     )
     private val FORUM_PREFIX = Regex("""^\s*\{([^}]+)\}""")
 
