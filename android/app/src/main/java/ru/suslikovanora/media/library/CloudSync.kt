@@ -13,6 +13,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.suslikovanora.media.AppLog
+import ru.suslikovanora.media.core.sync.OrderedAnchorQueue
+import ru.suslikovanora.media.core.sync.SubtitleState
 import ru.suslikovanora.media.core.sync.SyncStore
 import ru.suslikovanora.media.core.sync.TrackEntry
 import ru.suslikovanora.media.core.sync.WatchEntry
@@ -47,8 +49,7 @@ object CloudSync {
     /** Растёт, когда пришло новое с другого устройства: плитки перечитывают прогресс. */
     val changes = MutableStateFlow(0)
     internal val historyChanges = MutableStateFlow(0)
-    private data class WatchAnchor(val entry: WatchEntry, val seek: Boolean)
-    private val watchAnchors = LinkedHashMap<String, WatchAnchor>()
+    private val watchAnchors = OrderedAnchorQueue(maxSize = 128)
 
     private lateinit var app: Context
     private val watch get() = prefs(app, "watch")
@@ -163,13 +164,22 @@ object CloudSync {
         }
     }
 
-    internal fun noteWatchAnchor(key: String, pos: Long, len: Long, cid: String?, seek: Boolean) {
+    internal fun noteWatchAnchor(
+        key: String,
+        pos: Long,
+        len: Long,
+        cid: String?,
+        seek: Boolean,
+        subState: SubtitleState? = null,
+        progress: Boolean = false,
+        urgent: Boolean = false
+    ) {
         synchronized(watchAnchors) {
             if (!started || !WatchSync.eligible(userId)) return
-            val entry = WatchEntry(key, pos, len, System.currentTimeMillis(), cid, playbackPos = pos)
-            watchAnchors[key] = WatchAnchor(entry, seek)
+            val entry = WatchEntry(key, pos, len, System.currentTimeMillis(), cid, playbackPos = pos, subState = subState)
+            watchAnchors.enqueue(entry, seek = seek, progress = progress)
         }
-        kick()
+        if (urgent) kick()
     }
 
     /** Ищет прогресс просмотра по прямому ключу или по canonicalId (с учётом сезона/серии для сериалов). */
@@ -220,47 +230,45 @@ object CloudSync {
                 kicked = true
             }
             val now = System.currentTimeMillis()
-            val hasAnchors = synchronized(watchAnchors) { watchAnchors.isNotEmpty() }
+            val hasAnchors = synchronized(watchAnchors) { !watchAnchors.isEmpty }
             // По [kick]: своё уходит сразу (закрыли плеер), пустой onResume (бывает часто) — не чаще раза в 30 с;
-            // своё во время фильма — раз в 2 минуты
-            val due = hasAnchors || (kicked && (accountSync.hasPending || now - lastPull > 30_000L)) ||
-                (accountSync.hasPending && now - lastPush > 2 * 60_000L)
+            // своё во время фильма — раз в 2 минуты. Очередь границ уходит с обычным циклом без отдельного запроса на каждое нажатие.
+            val due = (kicked && (hasAnchors || accountSync.hasPending || now - lastPull > 30_000L)) ||
+                ((hasAnchors || accountSync.hasPending) && now - lastPush > 2 * 60_000L)
             if (due && user != null && WatchSync.eligible(user)) {
                 try {
                     var changed = 0
                     var historyChanged = false
                     var rounds = 0
+                    var moreAnchors = false
                     do {
                         val batch = synchronized(watchAnchors) {
                             if (sync !== accountSync) null
-                            else accountSync.request(user) to watchAnchors.values.take(WatchSync.BATCH)
+                            else {
+                                val sent = accountSync.request(user)
+                                val anchors = watchAnchors.snapshot(WatchSync.BATCH)
+                                Triple(sent, anchors, watchAnchors.size > anchors.size)
+                            }
                         } ?: break
-                        val (sent, anchors) = batch
+                        val (sent, anchors, anchorsLeft) = batch
+                        moreAnchors = anchorsLeft
                         sent.body.put("owner", user)
                         if (anchors.isNotEmpty()) {
                             sent.body.put("watchAnchors", JSONArray().apply {
-                                anchors.forEach { (entry, seek) ->
-                                    val obj = JSONObject().put("key", entry.key).put("pos", entry.pos).put("len", entry.len)
-                                        .put("at", entry.at).put("cid", entry.cid).put("playbackPos", entry.playbackPos)
-                                    if (seek) obj.put("seek", true)
-                                    put(obj)
-                                }
+                                anchors.forEach { put(it.toJson()) }
                             })
                         }
                         val result = Api.post(WatchSync.PATH, sent.body)
                         changed += synchronized(watchAnchors) {
                             if (sync !== accountSync) null
                             else {
-                                anchors.forEach { anchor ->
-                                    val key = anchor.entry.key
-                                    if (watchAnchors[key] == anchor) watchAnchors.remove(key)
-                                }
+                                watchAnchors.removeSent(anchors)
                                 accountSync.onResponse(sent, result)
                             }
                         } ?: break
                         historyChanged = historyChanged || (result.optJSONObject("accepted")?.optInt("watch") ?: 0) > 0 ||
                             (result.optJSONArray("watch")?.length() ?: 0) > 0
-                    } while (sent.more && ++rounds < 20 && userId == user)
+                    } while ((sent.more || moreAnchors) && ++rounds < 20 && userId == user)
                     if (historyChanged && userId == user) historyChanges.value++
                     lastPull = now
                     lastPush = now // только после успеха: при сбое сети очередь не ждёт лишних 2 минут

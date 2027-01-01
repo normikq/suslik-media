@@ -142,7 +142,26 @@ function unitProgress(unit, next, watched, restart, kind) {
   }
 }
 
-function onWatchProgress(uid, fileKey, old, next, identity) {
+function clockConflict(uid, fileKey, anchorAt, identity) {
+  if (!OWNER_RE.test(uid)) return false;
+  identity ||= require("./watch-titles").watchIdentity(fileKey, null);
+  if (!identity.tid) return false;
+  const tid = reconcileCollectionHistory(uid, resolveTid(identity.tid));
+  const cutoff = Math.max(cutoffFor(users[uid], tid), users[uid]?.droppedTombstonesBefore || 0);
+  if (anchorAt <= cutoff) return true;
+  const { s = null, e = null } = identity;
+  const kind = kindOf(tid) || identity.kind || (e == null ? "movie" : "tv");
+  const ep = kind === "tv" ? episodeKey(s, e) : null;
+  const key = unitKey(uid, tid, ep ? s ?? 1 : null, ep ? e : null);
+  const item = users[uid]?.items[tid];
+  const unit = ep ? item?.episodes[ep] : item;
+  const session = sessions.get(key);
+  if (session && session.at >= anchorAt) return true;
+  if (unit && unit.lastWatchedAt >= anchorAt) return true;
+  return false;
+}
+
+function onWatchProgress(uid, fileKey, old, next, identity, options = {}) {
   if (!OWNER_RE.test(uid)) return;
   identity ||= require("./watch-titles").watchIdentity(fileKey, next.cid);
   if (!identity.tid) return;
@@ -156,6 +175,10 @@ function onWatchProgress(uid, fileKey, old, next, identity) {
   const item = users[uid]?.items[tid];
   let unit = ep ? item?.episodes[ep] : item;
   let session = sessions.get(key);
+  if (options.noCredit) {
+    if (session && next.a >= session.at) sessions.delete(key);
+    return;
+  }
   if (session && next.a <= session.at) return;
   if (session && session.fileKey !== fileKey && next.a - session.at <= 1000
       && next.p === session.pos && next.l === session.len) return;
@@ -562,6 +585,6 @@ sweep();
 setInterval(sweep, 60_000).unref();
 
 module.exports = {
-  OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, onWatchProgress,
+  OWNER_RE, REWATCH_GAP_DAYS, isCompletedPos, get, all, clockConflict, onWatchProgress,
   markWatched, markWatchedWithMeta, remove, markPrompt, promptBlockReason, prompted, reconcileCollectionHistory, reconcileCollectionHistories, onChange, episodeKey, sweep
 };

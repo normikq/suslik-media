@@ -5,6 +5,7 @@
 #include "suslik/core/CatchUp.h"
 #include "suslik/core/CustomAudio.h"
 #include "suslik/core/PlaybackSupervisor.h"
+#include "suslik/core/WatchSync.h"
 
 #include <QHash>
 #include <QSet>
@@ -293,10 +294,13 @@ private:
     void reopenAt(qint64 t);
     void openWithCustom(quint64 gen, const QString &url, qint64 startAt, const Sides &sides, const QList<core::CustomTrack> &custom);
     void fetchSubtitles(quint64 gen, const QStringList &urls, const QString &videoUrl);
-    void doSeek(qint64 t);
+    enum class SeekOrigin { UserDiscrete, UserContinuous, System };
+    void doSeek(qint64 t, SeekOrigin origin = SeekOrigin::UserContinuous);
     void observeRatePlayback(qint64 position, qint64 at, bool playing);
     void savePos(qint64 t, qint64 len, int i = -1);
-    void syncWatchAnchor(qint64 t, bool seek = false);
+    void syncWatchAnchor(qint64 t, bool seek = false, bool progress = false, bool urgent = false);
+    std::optional<core::SubtitleState> actualSubtitleState() const;
+    void resetWatchMeasurement();
     bool canMirrorWatch(const QString &key) const;
     std::pair<QString, std::optional<QString>> watchTarget(const QString &key, bool mirror) const;
     qint64 savedPos(int i) const;
@@ -390,6 +394,11 @@ private:
     bool m_scrubbing = false;
     bool m_byRoom = false;   ///< действие пришло от комнаты «Вместе», а не от человека
     std::optional<qint64> m_pendingSeek;
+    qint64 m_lastMeasuredMs = 0;
+    bool m_hasMeasured = false;
+    bool m_awaitingSeekConfirm = false;
+    qint64 m_seekConfirmTarget = 0;
+    std::optional<core::SubtitleState> m_lastReportedSubState;
     std::optional<core::MediaMarkers> m_serverMarkers;
     bool m_markersAsked = false;
     int m_nextIn = -1;

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import ru.suslikovanora.media.core.sync.SubtitleState
 import ru.suslikovanora.media.core.sync.WatchEntry
 import ru.suslikovanora.media.core.sync.WatchSync
 import ru.suslikovanora.media.core.sync.canShareFileProgress
@@ -57,6 +58,21 @@ class PlayerWatchProgress(
     fun currentWatchKey(): String? = watchKeyForQueue(startKey, watchKeys, callback.getCurrentQueueIndex())
 
     companion object {
+        enum class SeekOrigin { USER_DISCRETE, USER_CONTINUOUS, SYSTEM }
+        internal const val CONTINUOUS_SEEK_THRESHOLD_MS = 5_000L
+
+        internal fun clampSeekTarget(targetMs: Long, lengthMs: Long): Long =
+            targetMs.coerceAtLeast(0L).let {
+                if (lengthMs > 0L) it.coerceAtMost((lengthMs - 1_000L).coerceAtLeast(0L)) else it
+            }
+
+        internal fun shouldRecordSeekBoundary(origin: SeekOrigin, beforeMs: Long, clampedTargetMs: Long): Boolean =
+            when (origin) {
+                SeekOrigin.SYSTEM -> false
+                SeekOrigin.USER_DISCRETE -> kotlin.math.abs(clampedTargetMs - beforeMs) > 0L
+                SeekOrigin.USER_CONTINUOUS -> kotlin.math.abs(clampedTargetMs - beforeMs) >= CONTINUOUS_SEEK_THRESHOLD_MS
+            }
+
         internal fun watchKeyForQueue(start: String?, keys: List<String>, index: Int): String? =
             if (index >= 0) keys.getOrNull(index) else start ?: keys.singleOrNull()
         internal fun resumePosition(entry: WatchEntry?, stored: Long?, variantStored: Long?, variant: WatchEntry? = null): Long {
@@ -69,12 +85,12 @@ class PlayerWatchProgress(
 
         internal fun watchEntries(
             key: String, playingVariant: String?, time: Long, length: Long, isEnded: Boolean,
-            at: Long, cid: String?, savedLength: Long?
+            at: Long, cid: String?, savedLength: Long?, subState: SubtitleState? = null
         ): List<WatchEntry> {
             val len = length.coerceAtLeast(0L)
             val actual = if (len > 0L) time.coerceIn(0L, len) else time.coerceAtLeast(0L)
             val done = len > 0L && (isEnded || actual > len - 15_000L)
-            val playing = WatchEntry(playingVariant ?: key, if (done) len else actual, len, at, cid, playbackPos = actual)
+            val playing = WatchEntry(playingVariant ?: key, if (done) len else actual, len, at, cid, playbackPos = actual, subState = subState)
             if (playingVariant == null) return listOf(playing)
 
             val mirrorLen = savedLength?.takeIf { it > 0L } ?: len
@@ -133,16 +149,29 @@ class PlayerWatchProgress(
         return variantKey.takeIf { WatchSync.canMirrorTitle(tid, variantTid, cid) }
     }
 
-    fun noteAnchor(time: Long, length: Long, seek: Boolean = false) {
+    fun noteAnchor(time: Long, length: Long, seek: Boolean = false, subState: SubtitleState? = null) {
         val key = currentWatchKey() ?: return
         val cid = callback.getCanonicalId()
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
         if (!seek && playingKey == anchoredKey) return
         anchoredKey = playingKey
-        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek)
+        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek, subState = subState)
     }
 
-    fun persistPosition(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {
+    fun notePreSeek(time: Long, length: Long, subState: SubtitleState? = null) {
+        val key = currentWatchKey() ?: return
+        val cid = callback.getCanonicalId()
+        val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
+        CloudSync.noteWatchAnchor(playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek = false, subState = subState, progress = true)
+    }
+
+    fun persistPosition(
+        time: Long,
+        length: Long,
+        isEnded: Boolean,
+        url: String = callback.getCurrentUrl(),
+        subState: SubtitleState? = null
+    ) {
         val key = positionKey(url) ?: return
         val positions = prefs
         val current = currentWatchKey()
@@ -169,7 +198,7 @@ class PlayerWatchProgress(
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
             val savedLength = mirroredKey?.let { watchPrefs.getString(wk, null)?.split('|')?.getOrNull(1)?.toLongOrNull() }
-            val entries = watchEntries(wk, mirroredKey, time, length, isEnded, at, cid, savedLength)
+            val entries = watchEntries(wk, mirroredKey, time, length, isEnded, at, cid, savedLength, subState = subState)
             watchPrefs.edit().apply {
                 for (entry in entries) putString(entry.key, CloudSync.encodeWatch(entry))
             }.apply()
@@ -184,11 +213,17 @@ class PlayerWatchProgress(
         }
     }
 
-    fun maybePersist(time: Long, length: Long, isEnded: Boolean, url: String = callback.getCurrentUrl()) {
+    fun maybePersist(
+        time: Long,
+        length: Long,
+        isEnded: Boolean,
+        url: String = callback.getCurrentUrl(),
+        subState: SubtitleState? = null
+    ) {
         val now = SystemClock.uptimeMillis()
         if (now - lastPersistAt < 10_000L) return
         lastPersistAt = now
-        persistPosition(time, length, isEnded, url)
+        persistPosition(time, length, isEnded, url, subState = subState)
     }
 
     fun clearPosition(url: String = callback.getCurrentUrl()) {

@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const config = require("../config");
 const stats = require("./stats");
 const history = require("./history");
@@ -21,8 +22,11 @@ const WATCH_KEY_RE = /^(\d{1,20})\|.{1,600}$/s;
 const TRACK_KEY_RE = /^(?:\*|m(\d{1,20}))$/;
 const MAX_WATCH = 3000;
 const MAX_TRACKS = 1000;
+const MAX_CLOCK_PAIRS = 200;
 const MAX_USERS = 2000;
 const MAX_BATCH = 500; // записей одного вида в одном запросе
+const MAX_CLOCK_SKEW_MS = 10 * 60_000;
+const MAX_CLOCK_PAIR_SPAN_MS = 1_800_000;
 const SWEEP_EVERY_MS = 60 * 60 * 1000;
 
 const idleMs = () => config.SYNC_IDLE_DAYS * 24 * 3600 * 1000;
@@ -48,10 +52,12 @@ function load() {
       if (!OWNER_RE.test(owner) || !data || typeof data !== "object") continue;
       const w = new Map();
       const t = new Map();
+      const cp = new Map();
       for (const [k, e] of Object.entries(data.w || {})) if (WATCH_KEY_RE.test(k) && e && num(e.u) !== null) w.set(k, e);
       for (const [k, e] of Object.entries(data.t || {})) if (TRACK_KEY_RE.test(k) && e && num(e.u) !== null) t.set(k, e);
-      if (w.size || t.size) {
-        const d = { w, t, u: 0 };
+      for (const [k, e] of Object.entries(data.cp || {})) if (typeof k === "string" && k.length <= 64 && e && num(e.u) !== null) cp.set(k, e);
+      if (w.size || t.size || cp.size) {
+        const d = { w, t, cp, u: 0 };
         d.u = lastUse(d);
         users.set(owner, d);
       }
@@ -66,7 +72,11 @@ load();
 
 const persist = makeJsonWriter(
   config.SYNC_FILE,
-  () => Object.fromEntries([...users].map(([o, d]) => [o, { w: Object.fromEntries(d.w), t: Object.fromEntries(d.t) }])),
+  () => Object.fromEntries([...users].map(([o, d]) => [o, {
+    w: Object.fromEntries(d.w),
+    t: Object.fromEntries(d.t),
+    ...(d.cp?.size ? { cp: Object.fromEntries(d.cp) } : {})
+  }])),
   3000
 );
 
@@ -77,9 +87,10 @@ function bucket(owner, create, now = Date.now()) {
       const oldestKey = users.keys().next().value;
       if (oldestKey !== undefined) users.delete(oldestKey);
     }
-    d = { w: new Map(), t: new Map(), u: now };
+    d = { w: new Map(), t: new Map(), cp: new Map(), u: now };
     users.set(owner, d);
   } else if (d && create) {
+    d.cp ||= new Map();
     d.u = Math.max(d.u || 0, now);
     users.delete(owner);
     users.set(owner, d);
@@ -91,6 +102,7 @@ function lastUse(d) {
   let at = 0;
   for (const e of d.w.values()) if (e.u > at) at = e.u;
   for (const e of d.t.values()) if (e.u > at) at = e.u;
+  if (d.cp) for (const e of d.cp.values()) if (e.u > at) at = e.u;
   return at;
 }
 
@@ -104,6 +116,68 @@ function trim(map, max) {
 function touch(d, key, now) {
   const e = d.t.get(key);
   if (e) e.u = now;
+}
+
+function clockPairId(key, anchor, watch) {
+  return crypto.createHash("sha256").update(JSON.stringify([
+    key,
+    num(anchor.at), num(anchor.pos),
+    typeof anchor.playbackPos === "number" ? num(anchor.playbackPos) : null,
+    num(anchor.len) ?? 0,
+    anchor.seek === true,
+    num(watch.at), num(watch.pos),
+    typeof watch.playbackPos === "number" ? num(watch.playbackPos) : null,
+    num(watch.len) ?? 0
+  ])).digest("hex").slice(0, 24);
+}
+
+function clockChainId(key, chain) {
+  if (chain.length === 2) return clockPairId(key, chain[0].it, chain[1].it);
+  return crypto.createHash("sha256").update(JSON.stringify([
+    key,
+    ...chain.map(({ it, anchor }) => [
+      anchor,
+      it?.progress === true,
+      it?.seek === true,
+      num(it.at),
+      num(it.pos),
+      typeof it.playbackPos === "number" ? num(it.playbackPos) : null,
+      num(it.len) ?? 0,
+      num(it.seq)
+    ])
+  ])).digest("hex").slice(0, 24);
+}
+
+function orderClockChain(anchors, watchEv) {
+  const chain = [...anchors, watchEv];
+  chain.sort((a, b) => {
+    const atDiff = num(a.it.at) - num(b.it.at);
+    if (atDiff !== 0) return atDiff;
+    const sa = num(a.it?.seq);
+    const sb = num(b.it?.seq);
+    if (sa !== null && sb !== null && sa !== sb) return sa - sb;
+    return Number(!a.anchor) - Number(!b.anchor);
+  });
+  if (chain[chain.length - 1] !== watchEv) return null;
+  for (let i = 0; i < chain.length - 1; i++) {
+    const a = chain[i];
+    const b = chain[i + 1];
+    const atA = num(a.it.at);
+    const atB = num(b.it.at);
+    if (atA < atB) continue;
+    const sa = num(a.it?.seq);
+    const sb = num(b.it?.seq);
+    // Equal timestamps are only unambiguous when strictly ordered by seq.
+    if (atA === atB && sa !== null && sb !== null && sa < sb) continue;
+    return null;
+  }
+  return chain;
+}
+
+function cidOf(it) {
+  if (typeof it?.cid === "string" && it.cid.trim()) return it.cid.trim().slice(0, 200);
+  if (typeof it?.canonical_id === "string" && it.canonical_id.trim()) return it.canonical_id.trim().slice(0, 200);
+  return null;
 }
 
 /**
@@ -128,7 +202,7 @@ function apply(owner, body, now = Date.now(), meta) {
     const sp = text(it?.spu);
     const sc = text(it?.sidecar);
     const qv = text(it?.quality ?? it?.qv);
-    const rawCid = key === "*" ? null : (typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" && it.canonical_id.trim() ? it.canonical_id.trim().slice(0, 200) : null));
+    const rawCid = key === "*" ? null : cidOf(it);
     if (!TRACK_KEY_RE.test(key) || at === null || au === undefined || sp === undefined || sc === undefined || qv === undefined) continue;
     if (au === null && sp === null && sc === null && qv === null) continue;
     at = Math.min(at, now);
@@ -149,25 +223,128 @@ function apply(owner, body, now = Date.now(), meta) {
     if (stats.canRecord(owner) && rawCid) stats.identify({ magnetId: key.slice(1), cid: rawCid });
     nt++;
   }
-  // An anchor for a seek can be newer than playback already queued for upload.
-  const events = [
+
+  // A6: Normalize an unambiguous fast-clock anchor -> watch pair before sorting and freshness checks.
+  const rawEvents = [
     ...watchAnchors.map(it => ({ it, anchor: true })),
     ...watch.map(it => ({ it, anchor: false }))
-  ].sort((a, b) => (num(a.it?.at) ?? 0) - (num(b.it?.at) ?? 0)
-    || Number(a.it?.mirrored === true) - Number(b.it?.mirrored === true));
+  ];
+  const byKey = new Map();
+  for (const ev of rawEvents) {
+    const key = typeof ev.it?.key === "string" ? ev.it.key : "";
+    const pos = num(ev.it?.pos);
+    const at = num(ev.it?.at);
+    if (!WATCH_KEY_RE.test(key) || pos === null || at === null || (ev.anchor && at <= 0)) continue;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { anchors: [], watches: [] };
+      byKey.set(key, group);
+    }
+    if (ev.anchor) group.anchors.push(ev);
+    else group.watches.push(ev);
+  }
+  const skippedEvents = new Set();
+  const normalizedAt = new Map();
+  const noCreditEvents = new Set();
+  const acceptedClockPairs = new Map();
+  for (const [key, group] of byKey) {
+    if (group.anchors.length >= 1 && group.watches.length === 1) {
+      const wEv = group.watches[0];
+      const allInGroup = [...group.anchors, wEv];
+      const anyFuture = allInGroup.some(ev => num(ev.it?.at) > now);
+      if (allInGroup.some(ev => ev.it?.mirrored === true)) {
+        if (anyFuture) {
+          for (const aEv of group.anchors) skippedEvents.add(aEv);
+          noCreditEvents.add(wEv);
+        }
+        continue;
+      }
+      const chain = orderClockChain(group.anchors, wEv);
+      if (!chain) {
+        if (anyFuture) {
+          for (const aEv of group.anchors) skippedEvents.add(aEv);
+          noCreditEvents.add(wEv);
+        }
+        continue;
+      }
+      const pairId = clockChainId(key, chain);
+      if (d.cp.has(pairId)) {
+        for (const ev of chain) skippedEvents.add(ev);
+        continue;
+      }
+      if (!anyFuture) continue;
+      const rawFirst = num(chain[0].it.at);
+      const rawLast = num(wEv.it.at);
+      const span = rawLast - rawFirst;
+      const shift = rawLast - now;
+      if (rawLast <= now || rawFirst >= rawLast || span > MAX_CLOCK_PAIR_SPAN_MS || shift <= 0 || shift > MAX_CLOCK_SKEW_MS) {
+        // Invalid future chain: handle conservatively without crediting a restored interval.
+        for (const aEv of group.anchors) skippedEvents.add(aEv);
+        noCreditEvents.add(wEv);
+        continue;
+      }
+      const normFirst = rawFirst - shift;
+      const normW = now;
+      if (normFirst < oldest) {
+        for (const aEv of group.anchors) skippedEvents.add(aEv);
+        noCreditEvents.add(wEv);
+        continue;
+      }
+      const old = d.w.get(key);
+      const cid = cidOf(wEv.it) || group.anchors.map(a => cidOf(a.it)).find(Boolean) || old?.cid || null;
+      const identity = watchIdentity(key, cid);
+      const dev = stats.normalizeDevice(meta?.dev);
+      const conflict = Boolean(old && old.a >= normFirst)
+        || stats.clockConflict(owner, key, normFirst, { dev, cid, tid: identity.tid, s: identity.s, e: identity.e })
+        || history.clockConflict(owner, key, normFirst, identity);
+      if (conflict) {
+        // Do not apply anchors or bridge from old/session; let watch update progress by normal freshness.
+        for (const aEv of group.anchors) skippedEvents.add(aEv);
+        normalizedAt.set(wEv, normW);
+        noCreditEvents.add(wEv);
+        continue;
+      }
+      for (const ev of chain) normalizedAt.set(ev, num(ev.it.at) - shift);
+      acceptedClockPairs.set(wEv, { pairId, a: normW, u: now });
+      continue;
+    }
+    // Single future records or ambiguous multi-event groups for the same key: conservative handling.
+    for (const ev of [...group.anchors, ...group.watches]) {
+      const rawAt = num(ev.it?.at);
+      if (rawAt !== null && rawAt > now) {
+        if (ev.anchor) skippedEvents.add(ev);
+        else noCreditEvents.add(ev);
+      }
+    }
+  }
+
+  // An anchor for a seek can be newer than playback already queued for upload.
+  const events = rawEvents
+    .filter(ev => !skippedEvents.has(ev))
+    .sort((a, b) => {
+      const atDiff = (normalizedAt.get(a) ?? num(a.it?.at) ?? 0) - (normalizedAt.get(b) ?? num(b.it?.at) ?? 0);
+      if (atDiff !== 0) return atDiff;
+      const sa = num(a.it?.seq);
+      const sb = num(b.it?.seq);
+      if (sa !== null && sb !== null && sa !== sb) return sa - sb;
+      return Number(a.it?.mirrored === true) - Number(b.it?.mirrored === true);
+    });
   d.ci = null;
-  for (const { it, anchor } of events) {
+  for (const ev of events) {
+    const { it, anchor } = ev;
+    const isProgressBoundary = anchor && it?.progress === true;
+    const isAnchor = anchor && !isProgressBoundary;
     const key = typeof it?.key === "string" ? it.key : "";
     const m = WATCH_KEY_RE.exec(key);
     const pos = num(it?.pos);
     const len = num(it?.len) ?? 0;
-    let at = num(it?.at);
-    if (!m || pos === null || at === null || anchor && at <= 0) continue;
+    let at = normalizedAt.has(ev) ? normalizedAt.get(ev) : num(it?.at);
+    if (!m || pos === null || at === null || isAnchor && at <= 0) continue;
     at = Math.min(at, now);
     if (at < oldest) continue;
     const old = d.w.get(key);
-    if (old && (old.a > at || ((old.reset || anchor) && old.a === at))) continue;
-    const cid = typeof it?.cid === "string" && it.cid.trim() ? it.cid.trim().slice(0, 200) : (typeof it?.canonical_id === "string" ? it.canonical_id.trim().slice(0, 200) : null);
+    if (!isProgressBoundary && old && (old.a > at || ((old.reset || isAnchor) && old.a === at))) continue;
+    const cid = cidOf(it);
     const next = { p: pos, l: len, a: at, c: now, u: now, ...(cid ? { cid } : (old?.cid ? { cid: old.cid } : {})) };
     if (typeof it.playbackPos === "number") {
       const playbackPos = num(it.playbackPos);
@@ -177,16 +354,34 @@ function apply(owner, body, now = Date.now(), meta) {
     const dev = stats.normalizeDevice(meta?.dev);
     if (dev) next.dev = dev;
     const identity = watchIdentity(key, next.cid);
-    if (anchor) {
+    const noCredit = noCreditEvents.has(ev);
+    const subState = stats.normalizeSubState(it?.subState);
+    const seq = num(it?.seq);
+    if (isAnchor) {
       next.anchor = true;
       if (it.seek === true) next.seek = true;
-    } else {
+    } else if (!isProgressBoundary) {
       next.tid = resolveTid(identity.tid);
       d.w.set(key, next);
       d.ci = null;
+      const clockPair = acceptedClockPairs.get(ev);
+      if (clockPair) d.cp.set(clockPair.pairId, { a: clockPair.a, u: clockPair.u });
     }
-    history.onWatchProgress(owner, key, old, next, identity);
-    if (stats.canRecord(owner)) stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid), { ...meta, tid: identity.tid, s: identity.s, e: identity.e });
+    if (!isProgressBoundary) {
+      history.onWatchProgress(owner, key, old, next, identity, noCredit ? { noCredit: true } : undefined);
+    }
+    if (stats.canRecord(owner)) {
+      stats.onWatchProgress(owner, key, old, next, getTracks(owner, "m" + m[1], next.cid),
+        {
+          ...meta,
+          tid: identity.tid,
+          s: identity.s,
+          e: identity.e,
+          ...(noCredit ? { noCredit: true } : {}),
+          ...(subState ? { subState } : {}),
+          ...(seq !== null ? { seq } : {})
+        });
+    }
     if (anchor) continue;
     touch(d, "m" + m[1], now);
     touch(d, "*", now);
@@ -194,8 +389,9 @@ function apply(owner, body, now = Date.now(), meta) {
   }
   trim(d.w, MAX_WATCH);
   trim(d.t, MAX_TRACKS);
+  trim(d.cp, MAX_CLOCK_PAIRS);
   d.ci = null;
-  if (!d.w.size && !d.t.size) users.delete(owner);
+  if (!d.w.size && !d.t.size && !d.cp.size) users.delete(owner);
   if (nw || nt) persist();
   return { watch: nw, tracks: nt };
 }
@@ -322,12 +518,12 @@ function sweep(now = Date.now()) {
   const oldest = now - idleMs();
   let n = 0;
   for (const [owner, d] of users) {
-    for (const map of [d.w, d.t]) {
+    for (const map of [d.w, d.t, ...(d.cp ? [d.cp] : [])]) {
       for (const [k, e] of map) {
         if (!(e.u >= oldest)) { map.delete(k); n++; d.ci = null; }
       }
     }
-    if (!d.w.size && !d.t.size) users.delete(owner);
+    if (!d.w.size && !d.t.size && !d.cp?.size) users.delete(owner);
   }
   if (n) persist();
   return n;
@@ -343,7 +539,7 @@ function dropMagnet(id) {
     for (const k of d.w.keys()) if (k.startsWith(prefix)) { d.w.delete(k); changed = true; }
     if (d.t.delete("m" + key)) changed = true;
     if (changed) d.ci = null;
-    if (!d.w.size && !d.t.size) users.delete(owner);
+    if (!d.w.size && !d.t.size && !d.cp?.size) users.delete(owner);
   }
   if (changed) persist();
 }

@@ -193,3 +193,60 @@ test("resume lookup shares a CID only with the same episode and season", () => {
   assert.equal(getProgress(U, "423|Show.S01E02.mkv", cid), null);
   assert.equal(getProgress(U, "423|Show.mkv", cid), null);
 });
+
+test("A2: tracks[].sidecar three-state semantics and isolation from * and other cid releases", () => {
+  _reset();
+  const { getTracks } = require("../src/services/sync");
+  const now = 1_000 * DAY;
+  const cid = "m:sidecar_test:default";
+
+  // Initial choice on m50, another release m51 with same cid, and global *
+  apply(U, {
+    tracks: [
+      { key: "m50", audio: "Оригинал", sidecar: "voice1.mka", cid, at: now - 100 },
+      { key: "m51", audio: "Дубляж", sidecar: "other.mka", cid, at: now - 100 },
+      { key: "*", audio: "Оригинал", sidecar: "global.mka", at: now - 100 }
+    ]
+  }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "voice1.mka");
+
+  // Absent, null, and "" preserve previous sidecar value
+  apply(U, { tracks: [{ key: "m50", audio: "Оригинал 2", at: now - 90 }] }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "voice1.mka");
+  apply(U, { tracks: [{ key: "m50", sidecar: null, audio: "Оригинал 3", at: now - 80 }] }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "voice1.mka");
+  apply(U, { tracks: [{ key: "m50", sidecar: "", audio: "Оригинал 4", at: now - 70 }] }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "voice1.mka");
+
+  // Standalone sidecar: "__none__" is a meaningful update and resets only m50
+  const r = apply(U, { tracks: [{ key: "m50", sidecar: "__none__", at: now - 60 }] }, now);
+  assert.deepEqual(r, { watch: 0, tracks: 1 });
+  assert.equal(getTracks(U, "m50").sidecar, "__none__");
+  assert.equal(getTracks(U, "m50").audio, "Оригинал 4");
+  assert.equal(changesSince(U, 0, now).tracks.find(t => t.key === "m50").sidecar, "__none__");
+  assert.equal(getTracks(U, "m51").sidecar, "other.mka");
+  assert.equal(getTracks(U, "*").sidecar, "global.mka");
+
+  // Stale file choice cannot overwrite newer __none__
+  apply(U, { tracks: [{ key: "m50", sidecar: "stale.mka", at: now - 65 }] }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "__none__");
+
+  // Newer file choice overwrites __none__
+  apply(U, { tracks: [{ key: "m50", sidecar: "voice2.mka", at: now - 50 }] }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "voice2.mka");
+
+  // Stale __none__ cannot overwrite newer file choice
+  apply(U, { tracks: [{ key: "m50", sidecar: "__none__", at: now - 55 }] }, now);
+  assert.equal(getTracks(U, "m50").sidecar, "voice2.mka");
+});
+
+test("A1: spu __smart__ round-trips unchanged between devices", () => {
+  _reset();
+  const { getTracks } = require("../src/services/sync");
+  const now = 1_000 * DAY;
+  const r = apply(U, { tracks: [{ key: "m60", spu: "__smart__", at: now - 10 }] }, now);
+  assert.deepEqual(r, { watch: 0, tracks: 1 });
+  assert.equal(getTracks(U, "m60").spu, "__smart__");
+  const delta = changesSince(U, 0, now);
+  assert.equal(delta.tracks[0].spu, "__smart__");
+});

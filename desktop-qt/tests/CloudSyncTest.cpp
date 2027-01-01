@@ -141,6 +141,47 @@ private slots:
         QVERIFY(anchor.value(S("seek")).toBool());
         QCOMPARE(body.value(S("watch")).toArray().first().toObject().value(S("pos")).toInteger(), 6'670'000);
     }
+
+    void orderedAnchorsKeepMultipleBoundariesSurviveRetryAndInFlightAdditions() {
+        FakeServer srv;
+        int attempt = 0;
+        srv.respond = [&attempt, &srv](const FakeServer::Request &) {
+            ++attempt;
+            if (attempt == 2) {
+                return FakeServer::Response{"HTTP/1.1 500 Internal Server Error\r\n\r\n{\"error\":\"fail\"}", 500};
+            }
+            return FakeServer::Response{srv.response, attempt == 3 ? 250 : 0};
+        };
+        ApiClient api(srv.base());
+        CloudSync sync(api);
+        sync.setUserId(S("u_123"));
+        QTRY_COMPARE(srv.requests.size(), 1);
+
+        // Two boundaries for the same key + subtitle state: both preserved in FIFO order
+        sync.noteWatchAnchor({S("9|film.mkv"), 18'000, 100'000, 18'000, std::nullopt, 18'000, false, SubtitleState::off()}, false, true, false);
+        sync.noteWatchAnchor({S("9|film.mkv"), 28'000, 100'000, 18'200, std::nullopt, 28'000, false, SubtitleState::on(S("ru"), S("Русские"))}, true, false, true);
+        QTRY_COMPARE(srv.requests.size(), 2); // fails with 500 -> retained for retry
+
+        // Trigger retry: add a third boundary while request #3 is in flight
+        sync.kick();
+        QTRY_COMPARE(srv.requests.size(), 3);
+        const auto sent3 = QJsonDocument::fromJson(srv.requests[2].body).object().value(S("watchAnchors")).toArray();
+        QCOMPARE(sent3.size(), 2);
+        QCOMPARE(sent3[0].toObject().value(S("pos")).toInteger(), 18'000);
+        QVERIFY(sent3[0].toObject().value(S("progress")).toBool());
+        QCOMPARE(sent3[0].toObject().value(S("subState")).toObject().value(S("state")).toString(), S("off"));
+        QCOMPARE(sent3[1].toObject().value(S("pos")).toInteger(), 28'000);
+        QVERIFY(sent3[1].toObject().value(S("seek")).toBool());
+        QCOMPARE(sent3[1].toObject().value(S("subState")).toObject().value(S("lang")).toString(), S("ru"));
+
+        // Enqueue a new boundary while attempt 3 is still in flight
+        sync.noteWatchAnchor({S("9|film.mkv"), 38'000, 100'000, 28'200, std::nullopt, 38'000}, true, false, true);
+        QTRY_COMPARE(srv.requests.size(), 4);
+        const auto sent4 = QJsonDocument::fromJson(srv.requests[3].body).object().value(S("watchAnchors")).toArray();
+        QCOMPARE(sent4.size(), 1);
+        QCOMPARE(sent4[0].toObject().value(S("pos")).toInteger(), 38'000);
+        QVERIFY(sent4[0].toObject().value(S("seq")).toInteger() > sent3[1].toObject().value(S("seq")).toInteger());
+    }
 };
 
 QTEST_GUILESS_MAIN(CloudSyncTest)

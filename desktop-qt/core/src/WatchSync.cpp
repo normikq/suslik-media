@@ -99,6 +99,8 @@ WatchSync::Sent WatchSync::request(const QString &user) {
         if (e.cid && !e.cid->isEmpty()) o.insert(QStringLiteral("cid"), *e.cid);
         if (e.playbackPos) o.insert(QStringLiteral("playbackPos"), *e.playbackPos);
         if (e.mirrored) o.insert(QStringLiteral("mirrored"), true);
+        if (e.seq) o.insert(QStringLiteral("seq"), *e.seq);
+        if (e.subState && e.subState->state != QLatin1String("unknown")) o.insert(QStringLiteral("subState"), e.subState->toJson());
         wa.append(o);
     }
     for (const auto &e : s.tracks) {

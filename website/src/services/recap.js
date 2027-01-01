@@ -11,7 +11,7 @@ const { getUser } = require("./users");
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
-const CACHE_VERSION = 9;
+const CACHE_VERSION = 10;
 const MAX_RECAPS_PER_USER = 4;
 const MAX_RECAPS_PER_YEAR = 1024;
 const MAX_BUILD_ATTEMPTS = 3;
@@ -378,6 +378,7 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
   const devices = new Map();
   const audio = new Map();
   const quality = new Map();
+  const subtitles = new Map();
   let subtitleSec = 0;
   const watchSec = sum(dedupedWatches, e => e.watchedSec);
   for (const event of dedupedWatches) {
@@ -387,7 +388,10 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     if (event.dev) add(devices, event.dev, sec);
     if (event.audio) add(audio, event.audio, sec);
     if (event.qual) add(quality, event.qual, sec);
-    if (event.sub) subtitleSec += sec;
+    if (event.sub) {
+      subtitleSec += sec;
+      add(subtitles, event.sub, sec);
+    }
   }
 
   return {
@@ -398,6 +402,7 @@ function aggregate(events, uid, year, fallbackTz = null, cutoff = -Infinity) {
     months, streak: longestStreak(days),
     devices: watchSec && sum([...devices.values()], n => n) >= watchSec * 0.7 ? shares(devices, Infinity, watchSec) : null,
     genres: shares(genres, 4), hours, dayBadge: dayBadge(hours), audio: shares(audio), quality: shares(quality),
+    subtitles: shares(subtitles),
     subtitleShare: watchSec ? subtitleSec / watchSec : 0,
     togetherSec, togetherHours: togetherSec / 3600,
     displayTogetherHours: Math.min(togetherSec, totalWatchedSec) / 3600,

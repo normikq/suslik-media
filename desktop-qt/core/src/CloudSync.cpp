@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 #include <utility>
 
 namespace suslik::core {
@@ -130,6 +131,7 @@ void CloudSync::setUserId(const std::optional<QString> &id) {
     if (m_user != id) {
         ++m_accountGeneration;
         m_watchAnchors.clear();
+        m_nextAnchorSeq = 1;
         m_sync = std::make_unique<WatchSync>(m_store);
         m_lastPull = m_lastPush = 0;
         m_user = id;
@@ -139,28 +141,36 @@ void CloudSync::setUserId(const std::optional<QString> &id) {
 }
 
 void CloudSync::noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid,
-                          std::optional<qint64> playbackPos, bool mirrored) {
-    const WatchEntry entry{key, pos, len, at, cid, playbackPos, mirrored};
+                          std::optional<qint64> playbackPos, bool mirrored, const std::optional<SubtitleState> &subState) {
+    const WatchEntry entry{key, pos, len, at, cid, playbackPos, mirrored, subState};
     m_store.putWatch(entry);
     if (WatchSync::eligible(m_user)) m_sync->noteWatch(entry);
 }
 
 bool CloudSync::resetLocalWatch(const QString &key, qint64 requestedAt) {
-    const auto anchor = m_watchAnchors.constFind(key);
-    if (anchor != m_watchAnchors.cend() && anchor->value(QStringLiteral("at")).toInteger() <= requestedAt)
-        m_watchAnchors.remove(key);
+    m_watchAnchors.erase(std::remove_if(m_watchAnchors.begin(), m_watchAnchors.end(), [&](const QJsonObject &anchor) {
+        return anchor.value(QStringLiteral("key")).toString() == key
+            && anchor.value(QStringLiteral("at")).toInteger() <= requestedAt;
+    }), m_watchAnchors.end());
     return m_sync->resetLocalWatch(key, requestedAt);
 }
 
-void CloudSync::noteWatchAnchor(const WatchEntry &entry, bool seek) {
+void CloudSync::noteWatchAnchor(const WatchEntry &entry, bool seek, bool progress, bool urgent) {
     if (!WatchSync::eligible(m_user)) return;
+    constexpr qsizetype MAX_ANCHORS = 128;
+    const qint64 seq = m_nextAnchorSeq++;
     QJsonObject anchor{{QStringLiteral("key"), entry.key}, {QStringLiteral("pos"), entry.pos},
-                       {QStringLiteral("len"), entry.len}, {QStringLiteral("at"), entry.at}};
+                       {QStringLiteral("len"), entry.len}, {QStringLiteral("at"), entry.at},
+                       {QStringLiteral("seq"), seq}};
     if (entry.cid) anchor.insert(QStringLiteral("cid"), *entry.cid);
     if (entry.playbackPos) anchor.insert(QStringLiteral("playbackPos"), *entry.playbackPos);
     if (seek) anchor.insert(QStringLiteral("seek"), true);
-    m_watchAnchors.insert(entry.key, anchor);
-    kick();
+    if (progress) anchor.insert(QStringLiteral("progress"), true);
+    if (entry.subState && entry.subState->state != QLatin1String("unknown"))
+        anchor.insert(QStringLiteral("subState"), entry.subState->toJson());
+    m_watchAnchors.append(anchor);
+    while (m_watchAnchors.size() > MAX_ANCHORS) m_watchAnchors.removeFirst();
+    if (urgent) kick();
 }
 
 void CloudSync::noteTrack(const QString &filmKey, const std::optional<QString> &audio, const std::optional<QString> &spu,
@@ -230,11 +240,12 @@ void CloudSync::round(const QString &user, int rounds, int changedSoFar, qint64 
             return;
         }
         if (m_user == user) {
-            for (const QJsonValue &value : anchors) {
-                const QJsonObject anchor = value.toObject();
-                const QString key = anchor.value(QStringLiteral("key")).toString();
-                if (m_watchAnchors.value(key) == anchor) m_watchAnchors.remove(key);
-            }
+            QSet<qint64> sentSeqs;
+            sentSeqs.reserve(anchors.size());
+            for (const QJsonValue &value : anchors) sentSeqs.insert(value.toObject().value(QStringLiteral("seq")).toInteger());
+            m_watchAnchors.erase(std::remove_if(m_watchAnchors.begin(), m_watchAnchors.end(), [&](const QJsonObject &anchor) {
+                return sentSeqs.contains(anchor.value(QStringLiteral("seq")).toInteger());
+            }), m_watchAnchors.end());
         }
         const int changed = changedSoFar + m_sync->onResponse(sent, r.json);
         if (sent.more && rounds + 1 < 20 && m_user == user) {

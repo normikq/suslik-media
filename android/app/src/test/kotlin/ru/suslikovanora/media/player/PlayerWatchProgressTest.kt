@@ -1,9 +1,12 @@
 package ru.suslikovanora.media.player
 
+import ru.suslikovanora.media.core.sync.SubtitleState
 import ru.suslikovanora.media.core.sync.WatchEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class PlayerWatchProgressTest {
     @Test fun syncedResetOverridesCachedPositions() {
@@ -51,5 +54,45 @@ class PlayerWatchProgressTest {
         assertEquals(keys[2], PlayerWatchProgress.watchKeyForQueue(start, keys, 2))
         assertNull(PlayerWatchProgress.watchKeyForQueue(null, keys, -1))
         assertNull(PlayerWatchProgress.watchKeyForQueue(start, keys, 3))
+    }
+
+    @Test fun seekBoundaryRulesForDiscreteContinuousAndSystemOrigins() {
+        val len = 60_000L
+        // Discrete +10s step records boundary when clamped position changes
+        assertTrue(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE, 10_000L, PlayerWatchProgress.clampSeekTarget(20_000L, len)
+        ))
+        // Discrete rewind records boundary
+        assertTrue(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE, 20_000L, PlayerWatchProgress.clampSeekTarget(10_000L, len)
+        ))
+        // Clamped at start (already at 0) -> no boundary
+        assertFalse(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE, 0L, PlayerWatchProgress.clampSeekTarget(-10_000L, len)
+        ))
+        // Clamped at end (already at len - 1000) -> no boundary
+        assertFalse(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE, 59_000L, PlayerWatchProgress.clampSeekTarget(70_000L, len)
+        ))
+        // Watchdog/system seek never creates boundary
+        assertFalse(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.SYSTEM, 10_000L, 40_000L
+        ))
+        // Continuous user seek uses 5s fallback threshold
+        assertFalse(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.USER_CONTINUOUS, 10_000L, 14_999L
+        ))
+        assertTrue(PlayerWatchProgress.shouldRecordSeekBoundary(
+            PlayerWatchProgress.Companion.SeekOrigin.USER_CONTINUOUS, 10_000L, 15_000L
+        ))
+    }
+
+    @Test fun subtitleStateAttachedOnlyToPlayingEntryNeverMirror() {
+        val sub = SubtitleState.on("ru", "Русские")
+        val (playing, mirror) = PlayerWatchProgress.watchEntries(
+            "10|Film.mkv", "11|Film.4K.mkv", 120_000, 1_800_000, false, 200, null, 1_800_000, subState = sub
+        )
+        assertEquals(sub, playing.subState)
+        assertNull(mirror.subState)
     }
 }

@@ -1982,3 +1982,519 @@ test("non-seek якорь после явной перемотки назад н
     [0, 900, 1000]
   ]);
 });
+
+test("A11: classifySubtitleLang обрабатывает форматы, Unicode-границы, теги, двуязычные и структурированные языки", () => {
+  const cases = [
+    // Russian tokens
+    ["ru", null, "ru"],
+    ["rus", null, "ru"],
+    ["russian", null, "ru"],
+    ["рус", null, "ru"],
+    ["русский", null, "ru"],
+    ["русская", null, "ru"],
+    ["русское", null, "ru"],
+    ["русские", null, "ru"],
+    ["русского", null, "ru"],
+    ["[rus]", null, "ru"],
+    ["Форсированные [rus]", null, "ru"],
+    ["Надписи (rus)", null, "ru"],
+    ["sub.RU_forced", null, "ru"],
+    ["ru-RU", null, "ru"],
+    ["RU-ru", null, "ru"],
+    ["ru-Cyrl-RU", null, "ru"],
+    ["  Русские   (Full)  ", null, "ru"],
+    // English tokens
+    ["en", null, "en"],
+    ["eng", null, "en"],
+    ["english", null, "en"],
+    ["англ", null, "en"],
+    ["английский", null, "en"],
+    ["английская", null, "en"],
+    ["английское", null, "en"],
+    ["английские", null, "en"],
+    ["английского", null, "en"],
+    ["(eng)", null, "en"],
+    ["Forced (ENG)", null, "en"],
+    ["en-US", null, "en"],
+    ["en-GB", null, "en"],
+    ["track_en-US.srt", null, "en"],
+    // Negative cases: must NOT match ru/en
+    ["Entertaining", null, "other"],
+    ["Rumanian", null, "other"],
+    ["RUS2", null, "other"],
+    ["2RUS", null, "other"],
+    ["ENG3", null, "other"],
+    ["Englishman", null, "other"],
+    ["Runaway", null, "other"],
+    ["Entry", null, "other"],
+    ["foo-ru", null, "other"],
+    ["ru-foo", null, "other"],
+    ["en-route", null, "other"],
+    ["non-english", null, "other"],
+    ["re-run", null, "other"],
+    ["ru-en", null, "other"],
+    ["en-ru", null, "other"],
+    ["русскийй", null, "other"],
+    ["рус\u0301", null, "other"],
+    ["rus\u0301", null, "other"],
+    ["French", null, "other"],
+    ["日本語", null, "other"],
+    // Bilingual labels without structured lang -> other
+    ["RUS / ENG", null, "other"],
+    ["Русский + English", null, "other"],
+    ["ru-RU & en-US", null, "other"],
+    // Structured language priority
+    ["English", "ru-RU", "ru"],
+    ["Русские", "en-US", "en"],
+    ["Русские", "fr-FR", "other"],
+    ["English", "ja", "other"],
+    ["Русские", "und", "ru"],
+    ["English", "invalid-lang-code", "en"],
+    ["Надписи (rus)", null, "ru"],
+    ["Надписи (rus)", "", "ru"],
+    ["Надписи (rus)", "123", "ru"]
+  ];
+  for (const [label, lang, expected] of cases) {
+    assert.equal(stats.classifySubtitleLang(label, lang), expected, `label=${JSON.stringify(label)} lang=${JSON.stringify(lang)}`);
+  }
+
+  // other counts toward subtitleShare
+  const agg = recap.aggregate([
+    watch("magnet:111", T, 600, { sub: "other" }),
+    watch("magnet:112", T + 700_000, 600, { sub: null })
+  ], U, 2027);
+  assert.equal(agg.subtitleShare, 0.5);
+});
+
+test("A1: __smart__ и __off__ дают sub: null и не увеличивают subtitleShare", () => {
+  const year = 2056;
+  const t0 = Date.UTC(year, 3, 1, 12);
+  const uid = "u_97701";
+  const cases = [
+    ["97701|Smart.mkv", "__smart__", null],
+    ["97702|Off.mkv", "__off__", null],
+    ["97703|None.mkv", null, null],
+    ["97704|Ru.mkv", "Надписи (rus)", "ru"],
+    ["97705|Other.mkv", "Japanese", "other"]
+  ];
+  for (const [i, [key, spu]] of cases.entries()) {
+    const at = t0 + i * 200_000;
+    const mid = key.split("|")[0];
+    sync.apply(uid, {
+      tracks: spu === null ? [] : [{ key: "m" + mid, spu, at }],
+      watch: [{ key, pos: 0, len: 3_600_000, at }]
+    }, at, { dev: "android" });
+    sync.apply(uid, { watch: [{ key, pos: 60_000, len: 3_600_000, at: at + 60_000 }] }, at + 60_000, { dev: "android" });
+  }
+  stats.flushStatsSync();
+  const evs = events(year).filter(e => e.uid === uid);
+  assert.deepEqual(evs.map(e => [e.fileKey, e.sub]), cases.map(([k, , s]) => [k, s]));
+  const agg = recap.aggregate(evs, uid, year);
+  assert.equal(agg.subtitleShare, 2 / 5);
+});
+
+test("A6: коррекция спешащих часов +5 мин, порядок массивов, повтор через минуту и перезапуск", async () => {
+  const year = 2057;
+  const serverNow = Date.UTC(year, 4, 10, 12, 2, 0);
+  const uid = "u_97801";
+  const key = "97801|ClockSkew.1080p.mkv";
+  const anchorRaw = Date.UTC(year, 4, 10, 12, 5, 0);
+  const watchRaw = Date.UTC(year, 4, 10, 12, 7, 0);
+  const body = {
+    watch: [{ key, pos: 120_000, len: 3_600_000, at: watchRaw }],
+    watchAnchors: [{ key, pos: 0, len: 3_600_000, at: anchorRaw }]
+  };
+
+  // First call: 12:05 -> 12:07 at serverNow 12:02 => normalized 12:00 -> 12:02, exactly 120s
+  const r1 = sync.apply(uid, body, serverNow, { dev: "desktop-qt", tz: "Europe/Moscow" });
+  assert.deepEqual(r1, { watch: 1, tracks: 0 });
+  const p1 = sync.getProgress(uid, key);
+  assert.equal(p1.pos, 120_000);
+  assert.equal(p1.at, serverNow);
+  assert.equal(sync.changesSince(uid, serverNow, serverNow).watch.length, 1);
+
+  // Retry 1 minute later (still in future relative to serverNow + 60s) => deduplicated, no re-credit
+  const r2 = sync.apply(uid, body, serverNow + 60_000, { dev: "desktop-qt", tz: "Europe/Moscow" });
+  assert.deepEqual(r2, { watch: 0, tracks: 0 });
+  assert.equal(sync.getProgress(uid, key).at, serverNow);
+
+  // Retry 10 minutes later (now in the past relative to serverNow + 600s) => still deduplicated
+  const r3 = sync.apply(uid, body, serverNow + 600_000, { dev: "desktop-qt", tz: "Europe/Moscow" });
+  assert.deepEqual(r3, { watch: 0, tracks: 0 });
+
+  // Different input ordering (watchAnchors first) on another user gives identical result
+  const uid2 = "u_97802";
+  const key2 = "97802|OrderTest.mkv";
+  sync.apply(uid2, {
+    watchAnchors: [{ key: key2, pos: 0, len: 3_600_000, at: anchorRaw }],
+    watch: [{ key: key2, pos: 120_000, len: 3_600_000, at: watchRaw }]
+  }, serverNow, { dev: "android", tz: "Europe/Moscow" });
+
+  // Flush sync.json and simulate checking persisted dedup map after reload
+  const syncWriter = pendingWriters.find(w => w.flush && w !== pendingWriters.find(x => x.flush === stats.flushStatsSync));
+  for (const w of pendingWriters) if (w.flushAsync) await w.flushAsync(); else w.flush();
+  const savedSync = JSON.parse(fs.readFileSync(config.SYNC_FILE, "utf8"));
+  assert.ok(savedSync[uid]?.cp && Object.keys(savedSync[uid].cp).length === 1);
+  assert.equal(syncWriter !== undefined, true);
+
+  stats.flushStatsSync();
+  const evs1 = events(year).filter(e => e.uid === uid);
+  assert.equal(evs1.length, 1);
+  assert.equal(evs1[0].ts, Date.UTC(year, 4, 10, 12, 0, 0));
+  assert.equal(evs1[0].endTs, serverNow);
+  assert.equal(evs1[0].watchedSec, 120);
+
+  const evs2 = events(year).filter(e => e.uid === uid2);
+  assert.equal(evs2.length, 1);
+  assert.equal(evs2[0].ts, Date.UTC(year, 4, 10, 12, 0, 0));
+  assert.equal(evs2[0].endTs, serverNow);
+  assert.equal(evs2[0].watchedSec, 120);
+});
+
+test("A6: консервативная обработка одиночных будущих записей, превышения лимита, смешанных часов, зеркал и конфликтов old", async () => {
+  const year = 2057;
+  const serverNow = Date.UTC(year, 4, 11, 12, 2, 0);
+  const MIN = 60_000;
+
+  // 1. Single future watch tick: progress clamped to serverNow, no credited seconds
+  const uSingle = "u_97810";
+  sync.apply(uSingle, { watch: [{ key: "97810|Single.mkv", pos: 60_000, len: 3_600_000, at: serverNow - 120_000 }] }, serverNow - 120_000);
+  sync.apply(uSingle, { watch: [{ key: "97810|Single.mkv", pos: 180_000, len: 3_600_000, at: serverNow + 5 * MIN }] }, serverNow);
+  assert.equal(sync.getProgress(uSingle, "97810|Single.mkv").at, serverNow);
+  assert.equal(sync.getProgress(uSingle, "97810|Single.mkv").pos, 180_000);
+
+  // 2. Skew over 10-minute limit (+12 min): no restored interval credit
+  const uOver = "u_97811";
+  sync.apply(uOver, {
+    watchAnchors: [{ key: "97811|Over.mkv", pos: 0, len: 3_600_000, at: serverNow + 10 * MIN }],
+    watch: [{ key: "97811|Over.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 12 * MIN }]
+  }, serverNow);
+  assert.equal(sync.getProgress(uOver, "97811|Over.mkv").at, serverNow);
+
+  // 3. Mixed clocks in same request: valid future pair shifts by its own 5 min, normal pair stays untouched, single future tick does not shift others
+  const uMixed = "u_97812";
+  sync.apply(uMixed, {
+    watchAnchors: [
+      { key: "97812|Fast.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN },
+      { key: "97812|Normal.mkv", pos: 0, len: 3_600_000, at: serverNow - 2 * MIN }
+    ],
+    watch: [
+      { key: "97812|Fast.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 5 * MIN },
+      { key: "97812|Normal.mkv", pos: 120_000, len: 3_600_000, at: serverNow },
+      { key: "97812|Outlier.mkv", pos: 60_000, len: 3_600_000, at: serverNow + 20 * MIN }
+    ]
+  }, serverNow);
+
+  // 4. Mirror cannot be used as shift anchor
+  const uMirror = "u_97813";
+  sync.apply(uMirror, {
+    watchAnchors: [{ key: "97813|MirrorOnly.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN, mirrored: true }],
+    watch: [{ key: "97813|MirrorOnly.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 5 * MIN, mirrored: true }]
+  }, serverNow);
+
+  // 5. old BEFORE normalized interval (11:55 < 12:00) -> accepted, credits 120s
+  const uOldBefore = "u_97814";
+  sync.apply(uOldBefore, { watch: [{ key: "97814|OldBefore.mkv", pos: 0, len: 3_600_000, at: serverNow - 7 * MIN }] }, serverNow - 7 * MIN);
+  sync.apply(uOldBefore, {
+    watchAnchors: [{ key: "97814|OldBefore.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97814|OldBefore.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+
+  // 6. old INSIDE normalized interval (12:01 in [12:00, 12:02]) -> conflict: progress updates to 12:02, 0s credited
+  const uOldInside = "u_97815";
+  sync.apply(uOldInside, { watch: [{ key: "97815|OldInside.mkv", pos: 60_000, len: 3_600_000, at: serverNow - MIN }] }, serverNow - MIN);
+  sync.apply(uOldInside, {
+    watchAnchors: [{ key: "97815|OldInside.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97815|OldInside.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+  assert.equal(sync.getProgress(uOldInside, "97815|OldInside.mkv").pos, 120_000);
+  assert.equal(sync.getProgress(uOldInside, "97815|OldInside.mkv").at, serverNow);
+
+  // 7. old AFTER normalized interval (12:05 > 12:02) -> rejected by freshness, progress unchanged, 0s credited
+  const uOldAfter = "u_97816";
+  sync.apply(uOldAfter, { watch: [{ key: "97816|OldAfter.mkv", pos: 300_000, len: 3_600_000, at: serverNow + 3 * MIN }] }, serverNow + 3 * MIN);
+  sync.apply(uOldAfter, {
+    watchAnchors: [{ key: "97816|OldAfter.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97816|OldAfter.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+  assert.equal(sync.getProgress(uOldAfter, "97816|OldAfter.mkv").pos, 300_000);
+
+  // 8. 2x speed, huge position jump, playbackPos near end of file, forget_user inside interval, day boundary
+  const uRates = "u_97817";
+  // 2x: 240s in 120s -> valid (<= 254s)
+  sync.apply(uRates, {
+    watchAnchors: [{ key: "97817|Speed2x.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97817|Speed2x.mkv", pos: 240_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+  // Huge jump: 600s in 120s -> 0s
+  sync.apply(uRates, {
+    watchAnchors: [{ key: "97827|Jump.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97827|Jump.mkv", pos: 600_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+  // Near EOF with playbackPos: credits playbackPos delta (115s), not synthetic pos=len (120s)
+  sync.apply(uRates, {
+    watchAnchors: [{ key: "97837|Eof.mkv", pos: 3_480_000, playbackPos: 3_480_000, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97837|Eof.mkv", pos: 3_600_000, playbackPos: 3_595_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+
+  // Reset history inside normalized interval -> conflict, 0s credited
+  const uReset = "u_97818";
+  await stats.forgetUser(uReset, serverNow - MIN);
+  sync.apply(uReset, {
+    watchAnchors: [{ key: "97818|Reset.mkv", pos: 0, len: 3_600_000, at: serverNow + 3 * MIN }],
+    watch: [{ key: "97818|Reset.mkv", pos: 120_000, len: 3_600_000, at: serverNow + 5 * MIN }]
+  }, serverNow);
+
+  // Day boundary in Europe/Moscow: serverNow = 00:10 MSK, normalized = 23:50 -> 00:10 (20 min span, 600s per day)
+  const uBoundary = "u_97819";
+  const mskAfterMidnight = Date.UTC(year, 4, 11, 21, 10, 0); // 00:10 MSK May 12
+  sync.apply(uBoundary, {
+    watchAnchors: [{ key: "97819|Midnight.mkv", pos: 0, len: 3_600_000, at: mskAfterMidnight - 15 * MIN }],
+    watch: [{ key: "97819|Midnight.mkv", pos: 1_200_000, len: 3_600_000, at: mskAfterMidnight + 5 * MIN }]
+  }, mskAfterMidnight, { dev: "desktop-qt", tz: "Europe/Moscow" });
+
+  stats.flushStatsSync();
+  const byUid = uid => events(year).filter(e => e.type === "watch" && e.uid === uid);
+
+  assert.equal(byUid(uSingle).length, 0);
+  assert.equal(byUid(uOver).length, 0);
+  assert.deepEqual(byUid(uMixed).map(e => [e.fileKey, e.watchedSec]), [
+    ["97812|Fast.mkv", 120],
+    ["97812|Normal.mkv", 120]
+  ]);
+  assert.equal(byUid(uMirror).length, 0);
+  // Existing active session from 11:55 absorbs non-seek anchor; endTs is normalized 12:02 and watchedSec is 120
+  assert.deepEqual(byUid(uOldBefore).map(e => [e.ts, e.endTs, e.watchedSec]), [[serverNow - 7 * MIN, serverNow, 120]]);
+  assert.equal(byUid(uOldInside).length, 0);
+  assert.equal(byUid(uOldAfter).length, 0);
+  assert.deepEqual(byUid(uRates).map(e => [e.fileKey, e.watchedSec]), [
+    ["97817|Speed2x.mkv", 240],
+    ["97837|Eof.mkv", 115]
+  ]);
+  assert.equal(byUid(uReset).length, 0);
+
+  const midAgg = recap.aggregate(byUid(uBoundary), uBoundary, year, "Europe/Moscow");
+  assert.equal(midAgg.totalWatchedSec, 1200);
+  assert.equal(midAgg.hours[23], 600);
+  assert.equal(midAgg.hours[0], 600);
+  assert.equal(midAgg.months[4], 1200);
+});
+
+test("V-A6.2: спешащие часы +5 мин с цепочкой A7 [open?, progress, seek] -> watch сохраняют просмотр до и после перемотки и дедуплицируются при повторе", () => {
+  const year = 2057;
+  const serverNow = Date.UTC(year, 4, 15, 12, 0, 30);
+  const MIN = 60_000;
+  const SKEW = 5 * MIN;
+
+  // 1. Batch with [progress, seek] (same raw ms, ordered by seq) -> watch (+30s after seek)
+  const u1 = "u_97851";
+  const k1 = "97851|FastClockSeek.mkv";
+  const batch1 = {
+    watchAnchors: [
+      { key: k1, pos: 15_000, playbackPos: 15_000, len: 3_600_000, at: serverNow - 30_000 + SKEW, progress: true, seq: 1 },
+      { key: k1, pos: 25_000, playbackPos: 25_000, len: 3_600_000, at: serverNow - 30_000 + SKEW, seek: true, seq: 2 }
+    ],
+    watch: [
+      { key: k1, pos: 55_000, playbackPos: 55_000, len: 3_600_000, at: serverNow + SKEW, seq: 3 }
+    ]
+  };
+  assert.deepEqual(sync.apply(u1, batch1, serverNow, { dev: "android" }), { watch: 1, tracks: 0 });
+  assert.equal(sync.getProgress(u1, k1).at, serverNow);
+  assert.equal(sync.getProgress(u1, k1).pos, 55_000);
+  // Retry 1 minute later must be deduplicated
+  assert.deepEqual(sync.apply(u1, batch1, serverNow + MIN, { dev: "android" }), { watch: 0, tracks: 0 });
+
+  // 2. Full batch [open, progress, seek] -> watch (20s before seek + 30s after seek = 50s, skipped 10s = 0s)
+  const u2 = "u_97852";
+  const k2 = "97852|FastClockFullChain.mkv";
+  sync.apply(u2, {
+    watchAnchors: [
+      { key: k2, pos: 30_000, playbackPos: 30_000, len: 3_600_000, at: serverNow - 30_000 + SKEW, seek: true, seq: 3 },
+      { key: k2, pos: 0, playbackPos: 0, len: 3_600_000, at: serverNow - 50_000 + SKEW, seq: 1 },
+      { key: k2, pos: 20_000, playbackPos: 20_000, len: 3_600_000, at: serverNow - 30_000 + SKEW, progress: true, seq: 2 }
+    ],
+    watch: [
+      { key: k2, pos: 60_000, playbackPos: 60_000, len: 3_600_000, at: serverNow + SKEW, seq: 4 }
+    ]
+  }, serverNow, { dev: "desktop-qt" });
+
+  // 3. Equal-ms [progress, seek] WITHOUT seq is ambiguous -> conservative (0s credited)
+  const u3 = "u_97853";
+  const k3 = "97853|FastClockAmbiguous.mkv";
+  sync.apply(u3, {
+    watchAnchors: [
+      { key: k3, pos: 15_000, playbackPos: 15_000, len: 3_600_000, at: serverNow - 30_000 + SKEW, progress: true },
+      { key: k3, pos: 25_000, playbackPos: 25_000, len: 3_600_000, at: serverNow - 30_000 + SKEW, seek: true }
+    ],
+    watch: [
+      { key: k3, pos: 55_000, playbackPos: 55_000, len: 3_600_000, at: serverNow + SKEW }
+    ]
+  }, serverNow, { dev: "android" });
+
+  stats.flushStatsSync();
+  const byUid = uid => events(year).filter(e => e.uid === uid && e.type === "watch");
+  assert.deepEqual(byUid(u1).map(e => [e.ts, e.endTs, e.watchedSec, e.maxPosSec]), [
+    [serverNow - 30_000, serverNow, 30, 55]
+  ]);
+  assert.deepEqual(byUid(u2).map(e => [e.ts, e.endTs, e.watchedSec, e.maxPosSec]), [
+    [serverNow - 50_000, serverNow - 30_000, 20, 20],
+    [serverNow - 30_000, serverNow, 30, 60]
+  ]);
+  assert.equal(byUid(u3).length, 0);
+});
+
+test("A7: pre-seek progress -> seek anchor -> watch after (включая одинаковую мс по seq, повтор и playbackPos у конца)", () => {
+  const year = 2058;
+  const uid = "u_97901";
+  const key = "97901|SeekChain.1080p.mkv";
+  const t0 = Date.UTC(year, 5, 1, 12, 0, 0);
+
+  // Batch 1: open at 0s, watch 18s -> seek +10s (same ms at=t0+18s ordered by seq!), watch 12s -> EOF with playbackPos
+  const payload = {
+    watchAnchors: [
+      { key, pos: 0, playbackPos: 0, len: 3_600_000, at: t0, seq: 1 },
+      { key, pos: 18_000, playbackPos: 18_000, len: 3_600_000, at: t0 + 18_000, progress: true, seq: 2 },
+      { key, pos: 28_000, playbackPos: 28_000, len: 3_600_000, at: t0 + 18_000, seek: true, seq: 3 },
+      { key, pos: 40_000, playbackPos: 40_000, len: 3_600_000, at: t0 + 30_000, progress: true, seq: 4 },
+      { key, pos: 50_000, playbackPos: 50_000, len: 3_600_000, at: t0 + 30_200, seek: true, seq: 5 }
+    ],
+    watch: [
+      { key, pos: 3_600_000, playbackPos: 60_000, len: 3_600_000, at: t0 + 40_200, seq: 6 }
+    ]
+  };
+  sync.apply(uid, payload, t0 + 40_200, { dev: "android", tz: "Europe/Moscow" });
+  // Duplicate retry of exact same payload must not double-credit anything
+  sync.apply(uid, payload, t0 + 41_000, { dev: "android", tz: "Europe/Moscow" });
+
+  // Verify near-EOF synthetic completion does NOT inflate watchedSec when playbackPos is present
+  const uEof = "u_97902";
+  const eofKey = "97902|NearEof.mkv";
+  sync.apply(uEof, {
+    watchAnchors: [{ key: eofKey, pos: 3_580_000, playbackPos: 3_580_000, len: 3_600_000, at: t0, seq: 1 }],
+    watch: [{ key: eofKey, pos: 3_600_000, playbackPos: 3_590_000, len: 3_600_000, at: t0 + 10_000, seq: 2 }]
+  }, t0 + 10_000, { dev: "desktop-qt" });
+
+  stats.flushStatsSync();
+  const evs = events(year).filter(e => e.uid === uid && e.type === "watch");
+  assert.deepEqual(evs.map(e => [e.watchedSec, e.maxPosSec]), [
+    [18, 18], // 0..18s before seek 1 (skipped 18..28 contributes 0)
+    [12, 40], // 28..40s between seek 1 and seek 2 (skipped 40..50 contributes 0)
+    [10, 60]  // 50..60s after seek 2 (uses playbackPos=60, not synthetic pos=3600)
+  ]);
+  assert.equal(evs.reduce((s, e) => s + e.watchedSec, 0), 40);
+
+  const eofEvs = events(year).filter(e => e.uid === uEof && e.type === "watch");
+  assert.deepEqual(eofEvs.map(e => [e.watchedSec, e.maxPosSec]), [[10, 3590]]);
+});
+
+test("A1 Stage 4: фактические субтитры, приоритет над предпочтением, разбиение ru -> off -> en и HTTP /api/sync сквозной тест", async t => {
+  const express = require("express");
+  const year = 2059;
+  const t0 = Date.UTC(year, 6, 1, 12, 0, 0);
+
+  // 1. smart preference -> actually off => sub: null, cloud spu stays "__smart__"
+  const u1 = "u_97911";
+  sync.apply(u1, {
+    tracks: [{ key: "m97911", spu: "__smart__", at: t0 }],
+    watchAnchors: [{ key: "97911|SmartOff.mkv", pos: 0, len: 3_600_000, at: t0, subState: { state: "off" } }],
+    watch: [{ key: "97911|SmartOff.mkv", pos: 60_000, len: 3_600_000, at: t0 + 60_000, subState: { state: "off" } }]
+  }, t0 + 60_000);
+  assert.equal(sync.getTracks(u1, "m97911").spu, "__smart__");
+
+  // 2. smart preference -> actually ru (forced track active = enabled!) => sub: "ru"
+  const u2 = "u_97912";
+  sync.apply(u2, {
+    tracks: [{ key: "m97912", spu: "__smart__", at: t0 }],
+    watchAnchors: [{ key: "97912|SmartRu.mkv", pos: 0, len: 3_600_000, at: t0, subState: { state: "on", lang: "ru", label: "Форсированные [rus]" } }],
+    watch: [{ key: "97912|SmartRu.mkv", pos: 60_000, len: 3_600_000, at: t0 + 60_000, subState: { state: "on", lang: "ru", label: "Форсированные [rus]" } }]
+  }, t0 + 60_000);
+  assert.equal(sync.getTracks(u2, "m97912").spu, "__smart__");
+
+  // 3. manual preference "Русские" diverging from actual confirmed OFF => sub: null
+  const u3 = "u_97913";
+  sync.apply(u3, {
+    tracks: [{ key: "m97913", spu: "Русские", at: t0 }],
+    watchAnchors: [{ key: "97913|ManualVsActual.mkv", pos: 0, len: 3_600_000, at: t0, subState: { state: "off" } }],
+    watch: [{ key: "97913|ManualVsActual.mkv", pos: 60_000, len: 3_600_000, at: t0 + 60_000, subState: { state: "off" } }]
+  }, t0 + 60_000);
+  assert.equal(sync.getTracks(u3, "m97913").spu, "Русские");
+
+  // 4. unknown state at open + ru -> off -> en transition within a single playback session
+  const u4 = "u_97914";
+  const k4 = "97914|SwitchSubs.mkv";
+  sync.apply(u4, {
+    watchAnchors: [{ key: k4, pos: 0, len: 3_600_000, at: t0, subState: { state: "unknown" } }]
+  }, t0);
+  sync.apply(u4, {
+    watch: [{ key: k4, pos: 60_000, len: 3_600_000, at: t0 + 60_000, subState: { state: "on", lang: "ru", label: "Русские" } }]
+  }, t0 + 60_000);
+  sync.apply(u4, {
+    watch: [{ key: k4, pos: 120_000, len: 3_600_000, at: t0 + 120_000, subState: { state: "off" } }]
+  }, t0 + 120_000);
+  sync.apply(u4, {
+    watch: [{ key: k4, pos: 180_000, len: 3_600_000, at: t0 + 180_000, subState: { state: "on", lang: "en", label: "English" } }]
+  }, t0 + 180_000);
+
+  // 5. Validation: oversized/control strings ignored safely, enabled with unknown lang/label -> "other"
+  assert.equal(stats.normalizeSubState({ state: "bogus" }), null);
+  assert.equal(stats.normalizeSubState({ state: "on", lang: "bad\nlang", label: "a".repeat(301) }).lang, undefined);
+  assert.equal(stats.classifySubtitleLang(null, null), "other");
+
+  stats.flushStatsSync();
+  const byUid = uid => events(year).filter(e => e.uid === uid && e.type === "watch");
+  assert.deepEqual(byUid(u1).map(e => e.sub), [null]);
+  assert.deepEqual(byUid(u2).map(e => e.sub), ["ru"]);
+  assert.deepEqual(byUid(u3).map(e => e.sub), [null]);
+  const ev4 = byUid(u4);
+  assert.deepEqual(ev4.map(e => [e.watchedSec, e.sub]), [
+    [60, "ru"],
+    [60, null],
+    [60, "en"]
+  ]);
+  assert.equal(ev4.reduce((s, e) => s + e.watchedSec, 0), 180);
+  const agg4 = recap.aggregate(ev4, u4, year);
+  assert.equal(agg4.totalWatchedSec, 180);
+  assert.equal(agg4.subtitleShare, 120 / 180);
+  assert.deepEqual(agg4.subtitles.map(x => [x.key, x.watchedSec]), [["en", 60], ["ru", 60]]);
+
+  // 6. End-to-end raw HTTP POST /api/sync with old request (sidecar: null, no new fields) + new request -> recap
+  const e2eUser = users.findOrCreateUser({ id: "97915", username: "E2E" }).id;
+  const e2eNow = Date.now();
+  const e2eYear = new Date(e2eNow).getUTCFullYear();
+  const e2eStart = e2eNow - 120_000;
+  const app = express();
+  app.use(express.json({ limit: "20kb" }));
+  app.use((req, res, next) => { req.session = { authenticated: true, uid: e2eUser }; req.activity = true; next(); });
+  app.use(require("../src/routes/sync"));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${server.address().port}/api/sync`;
+  const postRaw = async body => {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Suslik-Client": "desktop-qt", "X-Suslik-Tz": "Europe/Moscow" },
+      body: JSON.stringify(body)
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const oldResp = await postRaw({
+    since: 0,
+    tracks: [{ key: "m97915", audio: "Дубляж", spu: "__smart__", sidecar: null, at: e2eStart }],
+    watch: [{ key: "97915|OldClient.mkv", pos: 0, len: 3_600_000, at: e2eStart }]
+  });
+  assert.deepEqual(oldResp.accepted, { watch: 1, tracks: 1 });
+  assert.equal(oldResp.tracks[0].spu, "__smart__");
+  const newResp = await postRaw({
+    since: oldResp.now,
+    watch: [{ key: "97915|OldClient.mkv", pos: 120_000, len: 3_600_000, at: e2eNow, subState: { state: "on", lang: "en-US" } }]
+  });
+  assert.deepEqual(newResp.accepted, { watch: 1, tracks: 0 });
+  stats.flushStatsSync();
+  const ev5 = events(e2eYear).filter(e => e.uid === e2eUser && e.type === "watch");
+  assert.equal(ev5.length, 1);
+  assert.equal(ev5[0].watchedSec, 120);
+  assert.equal(ev5[0].sub, "en");
+  assert.equal(recap.aggregate(ev5, e2eUser, e2eYear).subtitleShare, 1);
+});

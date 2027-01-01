@@ -48,10 +48,11 @@ public:
 
     /// Сохранить прогресс в "watch" и поставить в очередь синхронизации.
     void noteWatch(const QString &key, qint64 pos, qint64 len, qint64 at, const std::optional<QString> &cid = std::nullopt,
-                   std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false);
+                   std::optional<qint64> playbackPos = std::nullopt, bool mirrored = false,
+                   const std::optional<SubtitleState> &subState = std::nullopt);
     /// Начальная позиция для истории, без изменения сохранённого прогресса.
     bool resetLocalWatch(const QString &key, qint64 requestedAt);
-    void noteWatchAnchor(const WatchEntry &entry, bool seek = false);
+    void noteWatchAnchor(const WatchEntry &entry, bool seek = false, bool progress = false, bool urgent = true);
     /// Выбрали дорожку (filmKey — "m<id>"; общий выбор "*" отмечается здесь же). Уже записано в "player_ui".
     void noteTrack(const QString &filmKey, const std::optional<QString> &audio, const std::optional<QString> &spu,
                    const std::optional<QString> &cid = std::nullopt, const std::optional<QString> &quality = std::nullopt);
@@ -73,7 +74,8 @@ private:
     DesktopSyncStore m_store;
     std::unique_ptr<WatchSync> m_sync;
     std::optional<QString> m_user;
-    QHash<QString, QJsonObject> m_watchAnchors;
+    QList<QJsonObject> m_watchAnchors;
+    qint64 m_nextAnchorSeq = 1;
     QTimer m_timer;
     quint64 m_accountGeneration = 0;
     qint64 m_lastPull = 0;

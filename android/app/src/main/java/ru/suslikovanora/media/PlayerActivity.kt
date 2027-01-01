@@ -93,6 +93,11 @@ class PlayerActivity : ComponentActivity() {
     private var buffering = false
     private var reconnectScheduled = false
     private var pendingSeekPos: Long? = null            // seek issued but not yet confirmed by TimeChanged
+    private var lastMeasuredPos = 0L
+    private var lastMeasuredLen = 0L
+    private var hasMeasuredPos = false
+    private var awaitingSeekAnchor = false
+    private var lastReportedSubState: ru.suslikovanora.media.core.sync.SubtitleState? = null
     private var tapSeekTarget: Long? = null             // accumulated double-tap target, applied after a short pause
     private var tapSeekStart = 0L
     private lateinit var seekLabel: TextView
@@ -162,7 +167,7 @@ class PlayerActivity : ComponentActivity() {
         val t = tapSeekTarget ?: return@Runnable
         tapSeekTarget = null
         gestures.resetTapState()
-        seekTo(t)
+        seekTo(t, PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE)
     }
     private var seekRedoneFor = -1L
     private var seekRedone = 0
@@ -180,6 +185,14 @@ class PlayerActivity : ComponentActivity() {
             pendingSeekPos = null
             lastTime = t
             playbackPosition = t
+            val len = lengthOf(p)
+            lastMeasuredPos = t
+            lastMeasuredLen = len
+            hasMeasuredPos = true
+            if (awaitingSeekAnchor) {
+                awaitingSeekAnchor = false
+                watchProgress.noteAnchor(t, len, seek = true, subState = actualSubtitleState(p))
+            }
             return@Runnable
         }
         if (kotlin.math.abs(t - target) > SEEK_CONFIRM_TOLERANCE_MS) {
@@ -405,18 +418,60 @@ class PlayerActivity : ComponentActivity() {
         restartClean(play = !userPaused)
     }
 
+    private fun actualSubtitleState(p: PlayerEngine?): ru.suslikovanora.media.core.sync.SubtitleState? {
+        if (p == null || !p.hasPlayer || keptOnStop || waitingForEpisodeVariant || p.generation != player?.generation) return null
+        val subTracks = p.subtitleTracks().filter { it.id != -1 }
+        val activeId = p.subtitleTrack
+        if (activeId == -1) {
+            // Before tracks are discovered, -1 means unknown rather than confirmed off.
+            if (p.videoTrackCount <= 0 && p.audioTracks().isEmpty() && subTracks.isEmpty()) return null
+            return ru.suslikovanora.media.core.sync.SubtitleState.OFF
+        }
+        val active = subTracks.firstOrNull { it.id == activeId } ?: return null
+        return ru.suslikovanora.media.core.sync.SubtitleState.on(
+            lang = active.lang,
+            label = active.title ?: active.name
+        )
+    }
+
+    private fun resetWatchMeasurement() {
+        hasMeasuredPos = false
+        lastMeasuredPos = 0L
+        lastMeasuredLen = 0L
+        awaitingSeekAnchor = false
+        lastReportedSubState = null
+    }
+
     private fun timeOrLengthChanged(lengthChanged: Boolean) {
         val owner = player ?: return
         // The old engine can still report time while the next episode resolves its preferred variant.
         if (waitingForEpisodeVariant) return
         if (lengthChanged) { BurstProxy.setDuration(currentUrl, owner.lengthMs); checkHeavy() }
         val t = timeOf(owner)
+        val len = lengthOf(owner)
         if (t > 0L) {
             val pending = pendingSeekPos
             if (pending == null) {
                 lastTime = t
                 playbackPosition = t
-                if (owner.isPlaying && !buffering) watchProgress.noteAnchor(t, lengthOf(owner))
+                if (owner.isPlaying && !buffering) {
+                    lastMeasuredPos = t
+                    lastMeasuredLen = len
+                    hasMeasuredPos = true
+                    val subState = actualSubtitleState(owner)
+                    if (awaitingSeekAnchor) {
+                        awaitingSeekAnchor = false
+                        watchProgress.noteAnchor(t, len, seek = true, subState = subState)
+                    } else {
+                        watchProgress.noteAnchor(t, len, subState = subState)
+                    }
+                    if (subState != null) {
+                        if (lastReportedSubState != null && subState != lastReportedSubState) {
+                            watchProgress.notePreSeek(t, len, subState = subState)
+                        }
+                        lastReportedSubState = subState
+                    }
+                }
                 maybePersist(t)
             } else if (kotlin.math.abs(t - pending) <= SEEK_CONFIRM_TOLERANCE_MS ||
                        (owner.isPlaying && !buffering && lastTime != t && kotlin.math.abs(t - pending) <= 25_000L)) {
@@ -424,6 +479,15 @@ class PlayerActivity : ComponentActivity() {
                 handler.removeCallbacks(seekWatchdogRunnable)
                 lastTime = t
                 playbackPosition = t
+                lastMeasuredPos = t
+                lastMeasuredLen = len
+                hasMeasuredPos = true
+                if (awaitingSeekAnchor) {
+                    awaitingSeekAnchor = false
+                    val subState = actualSubtitleState(owner)
+                    watchProgress.noteAnchor(t, len, seek = true, subState = subState)
+                    if (subState != null) lastReportedSubState = subState
+                }
             }
         }
         updateProgress(force = false)
@@ -559,7 +623,7 @@ class PlayerActivity : ComponentActivity() {
         if (guestBlocks("seek")) return
         AppLog.write("skip intro ${r.startMs / 1000}-${r.endMs / 1000}s${if (auto) " (auto)" else ""}")
         ui.introShown = false
-        seekTo(r.endMs)
+        seekTo(r.endMs, PlayerWatchProgress.Companion.SeekOrigin.USER_DISCRETE)
         if (auto) showSeekLabel(tr("player.zastavka_propuschena"))
     }
 
@@ -639,7 +703,7 @@ class PlayerActivity : ComponentActivity() {
             AppLog.write("[track] buffering stuck at $bufferingShown% after the $trackSwitchKind switch → seek to ${t / 1000}s" +
                 (p.diagLine()?.let { " · $it" } ?: ""))
             trackSwitchAt = 0L
-            if (t > 0L) seekTo(t - 1L)
+            if (t > 0L) seekTo(t - 1L, PlayerWatchProgress.Companion.SeekOrigin.SYSTEM)
         }
     }
 
@@ -1014,9 +1078,9 @@ class PlayerActivity : ComponentActivity() {
     private fun savedPosition(): Long = watchProgress.savedPosition()
     private fun startPosition(i: Intent): Long = watchProgress.startPosition(i)
     private fun persistPosition(time: Long, length: Long) {
-        if (!waitingForEpisodeVariant) watchProgress.persistPosition(time, length, ended)
+        if (!waitingForEpisodeVariant) watchProgress.persistPosition(time, length, ended, subState = actualSubtitleState(player))
     }
-    private fun maybePersist(time: Long) = watchProgress.maybePersist(time, lengthOf(player), ended)
+    private fun maybePersist(time: Long) = watchProgress.maybePersist(time, lengthOf(player), ended, subState = actualSubtitleState(player))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1376,6 +1440,7 @@ class PlayerActivity : ComponentActivity() {
         // A seek still in flight must survive the release (resume from where the user wanted to be).
         (tapSeekTarget ?: pendingSeekPos)?.let { playbackPosition = it; lastTime = it }
         tapSeekTarget = null; pendingSeekPos = null
+        resetWatchMeasurement()
         root.keepScreenOn = false
         buffering = false
         if (::engine.isInitialized) engine.release()
@@ -1461,6 +1526,7 @@ class PlayerActivity : ComponentActivity() {
         playbackPosition = position
         lastTime = position
         pendingSeekPos = null
+        resetWatchMeasurement()
         needsReload = false
         ended = false
         buffering = false
@@ -1516,7 +1582,7 @@ class PlayerActivity : ComponentActivity() {
      * stream is dead (no network, error state, not seekable after a connection change) or the seek is
      * never confirmed, the stream is reopened directly at the target position.
      */
-    private fun seekTo(target: Long) {
+    private fun seekTo(target: Long, origin: PlayerWatchProgress.Companion.SeekOrigin = PlayerWatchProgress.Companion.SeekOrigin.USER_CONTINUOUS) {
         val p = player ?: return
         seekStamp++
         gestures.resetTapState()
@@ -1525,7 +1591,9 @@ class PlayerActivity : ComponentActivity() {
         catchUp.quiet(15_000L); catchUpFrom = target.coerceAtLeast(0L) + CATCH_UP_AFTER_PLAYED_MS
         hideNextCard()
         val length = lengthOf(p)
-        val t = target.coerceAtLeast(0L).let { if (length > 0L) it.coerceAtMost((length - 1_000L).coerceAtLeast(0L)) else it }
+        val t = PlayerWatchProgress.clampSeekTarget(target, length)
+        val beforeMeasured = if (hasMeasuredPos) lastMeasuredPos else timeOf(p)
+        val recordSeekBoundary = PlayerWatchProgress.shouldRecordSeekBoundary(origin, beforeMeasured, t)
         playbackPosition = t
         lastTime = t
         handler.removeCallbacks(seekWatchdogRunnable)
@@ -1545,7 +1613,12 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         pendingSeekPos = t
-        if (kotlin.math.abs(t - timeOf(p)) > 20_000L) watchProgress.noteAnchor(t, length, seek = true)
+        if (recordSeekBoundary) {
+            if (hasMeasuredPos) {
+                watchProgress.notePreSeek(lastMeasuredPos, length, actualSubtitleState(p))
+            }
+            awaitingSeekAnchor = true
+        }
         p.seekTo(t)
         hasSeekedOk = true
         ended = false
@@ -2434,6 +2507,7 @@ class PlayerActivity : ComponentActivity() {
         if (!waitingForEpisodeVariant) player?.let { p ->
             playbackPosition = perceivedPosition()
             persistPosition(playbackPosition, lengthOf(p))
+            ru.suslikovanora.media.library.CloudSync.kick()
         }
         // playWhenReady is maintained by events, so a mid-buffering stop no longer resumes paused.
         controlsOverlay.onStop()

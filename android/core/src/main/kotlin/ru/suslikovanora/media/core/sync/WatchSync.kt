@@ -9,6 +9,79 @@ import org.json.JSONObject
  * [WatchSync.onResponse]. Сервер забывает записи, которыми не пользовались 10 дней; у приложения своё остаётся.
  */
 
+/** Фактическое состояние субтитров, подтверждённое движком (для статистики рекапа). */
+data class SubtitleState(
+    val state: String, // "on", "off", "unknown"
+    val lang: String? = null,
+    val label: String? = null
+) {
+    fun toJson(): JSONObject = JSONObject().put("state", state).apply {
+        if (state == "on") {
+            if (!lang.isNullOrBlank()) put("lang", lang)
+            if (!label.isNullOrBlank()) put("label", label)
+        }
+    }
+
+    companion object {
+        val OFF = SubtitleState("off")
+        val UNKNOWN = SubtitleState("unknown")
+        fun on(lang: String? = null, label: String? = null): SubtitleState =
+            SubtitleState("on", lang?.trim()?.takeIf { it.isNotEmpty() }, label?.trim()?.takeIf { it.isNotEmpty() })
+    }
+}
+
+/** Элемент упорядоченной очереди границ воспроизведения (якоря и pre-seek прогресс). */
+data class WatchAnchorEvent(
+    val entry: WatchEntry,
+    val seek: Boolean = false,
+    val progress: Boolean = false,
+    val seq: Long = 0L
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("key", entry.key)
+        .put("pos", entry.pos)
+        .put("len", entry.len)
+        .put("at", entry.at)
+        .apply {
+            if (entry.cid != null) put("cid", entry.cid)
+            if (entry.playbackPos != null) put("playbackPos", entry.playbackPos)
+            if (seek) put("seek", true)
+            if (progress) put("progress", true)
+            if (seq > 0L) put("seq", seq)
+            entry.subState?.takeIf { it.state != "unknown" }?.let { put("subState", it.toJson()) }
+        }
+}
+
+/** Ограниченная упорядоченная очередь границ (FIFO): новые тики не вытесняют pre-seek позицию. */
+class OrderedAnchorQueue(private val maxSize: Int = 128) {
+    private val items = ArrayList<WatchAnchorEvent>()
+    private var nextSeq = 1L
+
+    fun enqueue(entry: WatchEntry, seek: Boolean = false, progress: Boolean = false): WatchAnchorEvent {
+        val event = WatchAnchorEvent(entry.copy(seq = nextSeq), seek = seek, progress = progress, seq = nextSeq)
+        nextSeq++
+        items.add(event)
+        while (items.size > maxSize) items.removeAt(0)
+        return event
+    }
+
+    fun snapshot(limit: Int = WatchSync.BATCH): List<WatchAnchorEvent> = items.take(limit)
+
+    fun removeSent(sent: List<WatchAnchorEvent>) {
+        if (sent.isEmpty() || items.isEmpty()) return
+        val sentSeqs = sent.mapTo(HashSet(sent.size)) { it.seq }
+        items.removeAll { it.seq in sentSeqs }
+    }
+
+    fun clear() {
+        items.clear()
+        nextSeq = 1L
+    }
+
+    val isEmpty: Boolean get() = items.isEmpty()
+    val size: Int get() = items.size
+}
+
 /** Прогресс файла: ключ "magnetId|path" ([ru.suslikovanora.media.core.watchKey]), как в "watch" приложений. */
 data class WatchEntry(
     val key: String,
@@ -17,7 +90,9 @@ data class WatchEntry(
     val at: Long,
     val cid: String? = null,
     val playbackPos: Long? = null,
-    val mirrored: Boolean = false
+    val mirrored: Boolean = false,
+    val subState: SubtitleState? = null,
+    val seq: Long? = null
 )
 
 /**
@@ -151,6 +226,8 @@ class WatchSync(private val store: SyncStore) {
                     if (it.cid != null) obj.put("cid", it.cid)
                     if (it.playbackPos != null) obj.put("playbackPos", it.playbackPos)
                     if (it.mirrored) obj.put("mirrored", true)
+                    if (it.seq != null) obj.put("seq", it.seq)
+                    it.subState?.takeIf { s -> s.state != "unknown" }?.let { s -> obj.put("subState", s.toJson()) }
                     put(obj)
                 }
             })

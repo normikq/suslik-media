@@ -11,6 +11,29 @@
 /// /api/sync). Без сети: приложение шлёт request() и отдаёт ответ в onResponse(). Перенос android/core/.../sync/WatchSync.kt.
 namespace suslik::core {
 
+/// Фактическое состояние субтитров, подтверждённое движком (для статистики рекапа).
+struct SubtitleState {
+    QString state; // "on", "off", "unknown"
+    std::optional<QString> lang = std::nullopt;
+    std::optional<QString> label = std::nullopt;
+    bool operator==(const SubtitleState &) const = default;
+    static SubtitleState off() { return {QStringLiteral("off"), std::nullopt, std::nullopt}; }
+    static SubtitleState on(std::optional<QString> lang = std::nullopt, std::optional<QString> label = std::nullopt) {
+        if (lang && lang->trimmed().isEmpty()) lang.reset();
+        if (label && label->trimmed().isEmpty()) label.reset();
+        return {QStringLiteral("on"), lang ? std::optional<QString>(lang->trimmed()) : std::nullopt,
+                label ? std::optional<QString>(label->trimmed()) : std::nullopt};
+    }
+    QJsonObject toJson() const {
+        QJsonObject o{{QStringLiteral("state"), state}};
+        if (state == QLatin1String("on")) {
+            if (lang) o.insert(QStringLiteral("lang"), *lang);
+            if (label) o.insert(QStringLiteral("label"), *label);
+        }
+        return o;
+    }
+};
+
 /// Прогресс файла: ключ "magnetId|path" (watchKey).
 struct WatchEntry {
     QString key;
@@ -21,6 +44,8 @@ struct WatchEntry {
     // Stats use the measured position, while pos may already mark completion.
     std::optional<qint64> playbackPos = std::nullopt;
     bool mirrored = false;
+    std::optional<SubtitleState> subState = std::nullopt;
+    std::optional<qint64> seq = std::nullopt;
     bool operator==(const WatchEntry &) const = default;
 };
 

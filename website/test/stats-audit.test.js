@@ -856,3 +856,78 @@ test("audit-stats обнаруживает дубли cid:* и tmdb:* при б�
   assert.equal(report.hasAnomalies, true);
   assert.deepEqual(report.mirrorCandidates.map(item => [item.uid, item.lines]), [["u_97701", [1, 2]]]);
 });
+
+test("A2: __none__ сбрасывает признак внешней озвучки в последовательных интервалах custom -> dub/orig -> custom", () => {
+  const year = 2049;
+  const uid = "u_97801";
+  const key = "97801|SidecarReset.1080p.mkv";
+  const t0 = Date.UTC(year, 0, 10, 12);
+
+  // Interval 1: external sidecar -> custom
+  sync.apply(uid, {
+    tracks: [{ key: "m97801", at: t0, audio: "Внешний файл", sidecar: "voice1.mka" }],
+    watchAnchors: [{ key, pos: 0, len: 3_600_000, at: t0 }]
+  }, t0);
+  sync.apply(uid, { watch: [{ key, pos: 60_000, len: 3_600_000, at: t0 + 60_000 }] }, t0 + 60_000);
+
+  // Interval 2: explicit __none__ + dub -> dub
+  const t2 = t0 + 2_000_000;
+  stats.expireSessions(t2);
+  sync.apply(uid, {
+    tracks: [{ key: "m97801", at: t2, audio: "Дубляж", sidecar: "__none__" }],
+    watchAnchors: [{ key, pos: 60_000, len: 3_600_000, at: t2 }]
+  }, t2);
+  sync.apply(uid, { watch: [{ key, pos: 120_000, len: 3_600_000, at: t2 + 60_000 }] }, t2 + 60_000);
+
+  // Interval 3: already stored __none__, switch to orig -> orig
+  const t3 = t2 + 2_000_000;
+  stats.expireSessions(t3);
+  sync.apply(uid, {
+    tracks: [{ key: "m97801", at: t3, audio: "Оригинал" }],
+    watchAnchors: [{ key, pos: 120_000, len: 3_600_000, at: t3 }]
+  }, t3);
+  sync.apply(uid, { watch: [{ key, pos: 180_000, len: 3_600_000, at: t3 + 60_000 }] }, t3 + 60_000);
+
+  // Interval 4: switch back to another external sidecar -> custom
+  const t4 = t3 + 2_000_000;
+  stats.expireSessions(t4);
+  sync.apply(uid, {
+    tracks: [{ key: "m97801", at: t4, audio: "voice2", sidecar: "voice2.mka" }],
+    watchAnchors: [{ key, pos: 180_000, len: 3_600_000, at: t4 }]
+  }, t4);
+  sync.apply(uid, { watch: [{ key, pos: 240_000, len: 3_600_000, at: t4 + 60_000 }] }, t4 + 60_000);
+
+  // Interval 5: explicit "custom:" prefix even with sidecar: __none__ -> custom
+  const t5 = t4 + 2_000_000;
+  stats.expireSessions(t5);
+  sync.apply(uid, {
+    tracks: [{ key: "m97801", at: t5, audio: "custom:author", sidecar: "__none__" }],
+    watchAnchors: [{ key, pos: 240_000, len: 3_600_000, at: t5 }]
+  }, t5);
+  sync.apply(uid, { watch: [{ key, pos: 300_000, len: 3_600_000, at: t5 + 60_000 }] }, t5 + 60_000);
+
+  stats.flushStatsSync();
+  const evs = readYearEvents(year).filter(e => e.uid === uid);
+  assert.deepEqual(evs.map(e => e.audio), ["custom", "dub", "orig", "custom", "custom"]);
+});
+
+test("A1: __smart__ не попадает в числитель subtitleShare в аудите", () => {
+  const year = 2049;
+  const uid = "u_97802";
+  const t0 = Date.UTC(year, 1, 10, 12);
+  sync.apply(uid, {
+    tracks: [{ key: "m97802", at: t0, spu: "__smart__" }],
+    watchAnchors: [{ key: "97802|Smart.mkv", pos: 0, len: 3_600_000, at: t0 }],
+    watch: [{ key: "97802|Smart.mkv", pos: 120_000, len: 3_600_000, at: t0 + 120_000 }]
+  }, t0 + 120_000);
+  sync.apply(uid, {
+    tracks: [{ key: "m97803", at: t0 + 200_000, spu: "Форсированные [rus]" }],
+    watchAnchors: [{ key: "97803|Rus.mkv", pos: 0, len: 3_600_000, at: t0 + 200_000 }],
+    watch: [{ key: "97803|Rus.mkv", pos: 120_000, len: 3_600_000, at: t0 + 320_000 }]
+  }, t0 + 320_000);
+  stats.flushStatsSync();
+  const evs = readYearEvents(year).filter(e => e.uid === uid);
+  assert.deepEqual(evs.map(e => e.sub), [null, "ru"]);
+  const agg = recap.aggregate(evs, uid, year);
+  assert.equal(agg.subtitleShare, 0.5);
+});

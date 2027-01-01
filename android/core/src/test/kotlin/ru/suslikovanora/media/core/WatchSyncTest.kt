@@ -1,6 +1,8 @@
 package ru.suslikovanora.media.core
 
 import org.json.JSONObject
+import ru.suslikovanora.media.core.sync.OrderedAnchorQueue
+import ru.suslikovanora.media.core.sync.SubtitleState
 import ru.suslikovanora.media.core.sync.SyncStore
 import ru.suslikovanora.media.core.sync.TrackEntry
 import ru.suslikovanora.media.core.sync.WatchEntry
@@ -235,5 +237,48 @@ class WatchSyncTest {
             "tracks":[{"key":"m6","audio":"Dub","spu":null,"sidecar":null,"at":250,"quality":"1080p","cid":"s:fallout:s1"}]}"""))
         assertEquals("1080p", store.t["m6"]?.quality)
         assertEquals("s:fallout:s1", store.t["m6"]?.cid)
+    }
+
+    @Test
+    fun orderedAnchorQueuePreservesBoundariesAndSnapshotRemoval() {
+        val queue = OrderedAnchorQueue(maxSize = 4)
+        val e1 = queue.enqueue(WatchEntry("42|film.mkv", 0, 100_000, 1000, subState = SubtitleState.OFF))
+        val e2 = queue.enqueue(WatchEntry("42|film.mkv", 18_000, 100_000, 18_000), progress = true)
+        val e3 = queue.enqueue(WatchEntry("42|film.mkv", 28_000, 100_000, 18_000), seek = true)
+        assertEquals(3, queue.size)
+        val snap = queue.snapshot(10)
+        assertEquals(listOf(e1.seq, e2.seq, e3.seq), snap.map { it.seq })
+        assertTrue(snap[1].toJson().getBoolean("progress"))
+        assertTrue(snap[2].toJson().getBoolean("seek"))
+        assertEquals("off", snap[0].toJson().getJSONObject("subState").getString("state"))
+
+        // Event added while request is in flight survives removeSent(snap)
+        val e4 = queue.enqueue(WatchEntry("42|film.mkv", 38_000, 100_000, 28_000), seek = true)
+        queue.removeSent(snap)
+        assertEquals(listOf(e4.seq), queue.snapshot(10).map { it.seq })
+
+        // Bounded queue drops oldest when full
+        queue.enqueue(WatchEntry("42|film.mkv", 48_000, 100_000, 38_000))
+        queue.enqueue(WatchEntry("42|film.mkv", 58_000, 100_000, 48_000))
+        queue.enqueue(WatchEntry("42|film.mkv", 68_000, 100_000, 58_000))
+        queue.enqueue(WatchEntry("42|film.mkv", 78_000, 100_000, 68_000))
+        assertEquals(4, queue.size)
+        assertEquals(48_000L, queue.snapshot(10).first().entry.pos)
+        queue.clear()
+        assertTrue(queue.isEmpty)
+    }
+
+    @Test
+    fun watchEntrySerializesSubtitleStateAndSeq() {
+        val store = MemStore()
+        store.cursor = "u_1|10"
+        val sync = WatchSync(store)
+        sync.noteWatch(WatchEntry("1|f.mkv", 60_000, 120_000, 500, subState = SubtitleState.on("ru-RU", "Надписи"), seq = 7))
+        val obj = sync.request("u_1").body.getJSONArray("watch").getJSONObject(0)
+        assertEquals(7L, obj.getLong("seq"))
+        val sub = obj.getJSONObject("subState")
+        assertEquals("on", sub.getString("state"))
+        assertEquals("ru-RU", sub.getString("lang"))
+        assertEquals("Надписи", sub.getString("label"))
     }
 }

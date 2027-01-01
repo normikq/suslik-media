@@ -25,6 +25,22 @@ const WATCH_DRIFT_SEC = 2;
 const COMPLETION_SNAP_SEC = 15;
 const ACTION_DEDUP_MS = 60_000;
 const ACTION_DEDUP_LIMIT = 2000;
+const SIDECAR_NONE = "__none__";
+const SPU_OFF = "__off__";
+const SPU_SMART = "__smart__";
+const RU_SUB_TOKENS = new Set([
+  "ru", "rus", "russian",
+  "рус", "русский", "русская", "русское", "русские", "русского"
+]);
+const EN_SUB_TOKENS = new Set([
+  "en", "eng", "english",
+  "англ", "английский", "английская", "английское", "английские", "английского"
+]);
+const SUB_TAG_LANG_RE = /^(ru|rus|en|eng)(?:-(cyrl|latn|hans|hant))?(?:-([a-z]{2}|\d{3}))?$/;
+const STRUCTURED_LANG_RE = /^([a-z]{2,3})(?:-[a-z]{4})?(?:-([a-z]{2}|\d{3}))?$/;
+const SUB_TOKEN_SPLIT_RE = /[^\p{L}\p{N}\p{M}-]+/gu;
+const LANG_DISPLAY = new Intl.DisplayNames(["en"], { type: "language" });
+const REGION_DISPLAY = new Intl.DisplayNames(["en"], { type: "region" });
 const GMT_OFFSET_RE = /^(?:GMT|UTC)([+-])(\d{1,2})(?::?00)?$/i;
 const sessions = new Map();
 const lastUnitProgress = new Map();
@@ -130,21 +146,92 @@ function watchFilePath(fileKey) {
   return fileKey.slice(fileKey.indexOf("|") + 1);
 }
 
-function trackMeta(tracks, fileKey, magnetId) {
+function isValidRegionSubtag(region) {
+  if (!region) return true;
+  const upper = region.toUpperCase();
+  if (upper === "ZZ") return false;
+  return REGION_DISPLAY.of(upper) !== upper;
+}
+
+function isKnownLangCode(code) {
+  if (!code || code === "und") return false;
+  const name = LANG_DISPLAY.of(code);
+  return Boolean(name) && name.toLowerCase() !== code.toLowerCase();
+}
+
+function classifySubtitleLang(label, lang = null) {
+  if (typeof lang === "string") {
+    const normalizedLang = lang.trim().replaceAll("_", "-").toLowerCase();
+    const match = STRUCTURED_LANG_RE.exec(normalizedLang);
+    if (match && isKnownLangCode(match[1]) && isValidRegionSubtag(match[2])) {
+      if (match[1] === "ru" || match[1] === "rus") return "ru";
+      if (match[1] === "en" || match[1] === "eng") return "en";
+      return "other";
+    }
+  }
+  if (typeof label !== "string") return "other";
+  const normalized = label.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!normalized) return "other";
+  let hasRu = false;
+  let hasEn = false;
+  for (const token of normalized.split(SUB_TOKEN_SPLIT_RE)) {
+    if (!token) continue;
+    if (RU_SUB_TOKENS.has(token)) {
+      hasRu = true;
+    } else if (EN_SUB_TOKENS.has(token)) {
+      hasEn = true;
+    } else if (/^(?:ru|rus)-(?:en|eng)$|^(?:en|eng)-(?:ru|rus)$/.test(token)) {
+      return "other";
+    } else {
+      const tag = SUB_TAG_LANG_RE.exec(token);
+      if (tag && isValidRegionSubtag(tag[3])) {
+        if (tag[1] === "ru" || tag[1] === "rus") hasRu = true;
+        else hasEn = true;
+      }
+    }
+    if (hasRu && hasEn) return "other";
+  }
+  if (hasRu) return "ru";
+  if (hasEn) return "en";
+  return "other";
+}
+
+function cleanSubText(v, maxLen) {
+  if (typeof v !== "string") return null;
+  const trimmed = v.trim();
+  if (!trimmed || trimmed.length > maxLen || /[\u0000-\u0008\u000a-\u001f\u007f]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizeSubState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const state = raw.state;
+  if (state === "off") return { state: "off" };
+  if (state !== "on") return null; // "unknown" or invalid -> unknown
+  const lang = cleanSubText(raw.lang, 64);
+  const label = cleanSubText(raw.label, 300);
+  const out = { state: "on" };
+  if (lang) out.lang = lang;
+  if (label) out.label = label;
+  return out;
+}
+
+function trackMeta(tracks, fileKey, magnetId, subState = null) {
   const { parseResolution, parseVideoTech, store } = require("./mediatags");
   const au = tracks?.audio || "";
   const sp = tracks?.spu;
   const filePath = watchFilePath(fileKey);
   const external = au && require("./custom-audio").isCustomTrack(magnetId, filePath, au);
-  const audio = tracks?.sidecar || /^(?:custom:|внешняя озвучка)/i.test(au)
+  const hasSidecar = typeof tracks?.sidecar === "string" && tracks.sidecar !== "" && tracks.sidecar !== SIDECAR_NONE;
+  const audio = hasSidecar || /^(?:custom:|внешняя озвучка)/i.test(au)
     || external
     ? "custom" : /дубляж|\bdub\b/i.test(au) ? "dub"
       : /оригинал|\borig\b/i.test(au) ? "orig"
         : /многоголос|двухголос|одноголос|hdrezka|lostfilm|jaskier|кубик|tvshows|red\s*head|newstudio|anilibria|studio\s*band/i.test(au)
           ? "voiceover" : au ? "other" : null;
-  const sub = !sp || sp === "__off__" ? null
-    : /\b(?:ru|rus)|(?:^|[^\p{L}])рус/iu.test(sp) ? "ru"
-      : /\b(?:en|eng)|(?:^|[^\p{L}])англ/iu.test(sp) ? "en" : "other";
+  const sub = subState?.state === "off" ? null
+    : subState?.state === "on" ? classifySubtitleLang(subState.label, subState.lang)
+      : (!sp || sp === SPU_OFF || sp === SPU_SMART ? null : classifySubtitleLang(sp));
   const profile = store.get(magnetId);
   const dimensions = profile?.meta;
   const streams = dimensions?.w > 0 && dimensions?.h > 0
@@ -243,7 +330,7 @@ function isFreshAnchor(session) {
 }
 
 function saveSession(session) {
-  const { prevAtMs, receivedAt, lastProgress, isAnchor, ...event } = session;
+  const { prevAtMs, receivedAt, lastProgress, isAnchor, lastSeq, ...event } = session;
   if (event.watchedSec > 0) enqueue(event);
 }
 
@@ -284,6 +371,29 @@ function isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev) {
   return false;
 }
 
+function clockConflict(uid, fileKey, anchorAt, meta = {}) {
+  const cutoff = Math.max(anchorsAfter.get(uid) ?? -Infinity, cutoffs.get(uid) ?? -Infinity);
+  if (anchorAt <= cutoff) return true;
+  if (!canRecord(uid)) return false;
+  const magnetId = fileKey.split("|")[0];
+  const tid = meta.tid || identify({ magnetId, cid: meta.cid });
+  const titleId = resolveTid(tid);
+  const hasEpisode = Object.hasOwn(meta, "s") || Object.hasOwn(meta, "e");
+  const episode = hasEpisode ? { s: meta.s ?? null, e: meta.e ?? null } : episodeOf(fileKey);
+  const unitKey = unitKeyFor(titleId, episode, fileKey);
+  const dev = normalizeDevice(meta.dev);
+  const session = sessions.get(deviceKey(uid, dev, fileKey));
+  if (session && session.prevAtMs >= anchorAt) return true;
+  const unitState = lastUnitProgress.get(deviceKey(uid, dev, unitKey));
+  if (unitState && unitState.prevAtMs >= anchorAt) return true;
+  for (const other of sessions.values()) {
+    if (other.uid !== uid || other.fileKey === fileKey || other.dev !== dev) continue;
+    if (unitKeyFor(resolveTid(other.tid), other, other.fileKey) !== unitKey) continue;
+    if (other.prevAtMs >= anchorAt) return true;
+  }
+  return false;
+}
+
 function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const cutoff = Math.max(anchorsAfter.get(uid) ?? -Infinity, cutoffs.get(uid) ?? -Infinity);
   if (!canRecord(uid) || next.a <= cutoff) return;
@@ -299,7 +409,16 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
   const durSec = next.l > 0 ? Math.floor(next.l / 1000) : null;
   const key = deviceKey(uid, dev, fileKey);
   let session = sessions.get(key);
+  if (meta.noCredit) {
+    if (session && next.a >= session.prevAtMs) {
+      saveSession(session);
+      sessions.delete(key);
+    }
+    return;
+  }
   if (session && next.a < session.prevAtMs) return;
+  if (session && next.a === session.prevAtMs && meta.seq != null && session.lastSeq != null && meta.seq <= session.lastSeq) return;
+  const subState = normalizeSubState(meta.subState);
   const mirrored = next.mirrored || isMirroredProgress(uid, fileKey, tid, episode, next, receivedAt, dev);
   if (mirrored) {
     if (session && next.a > session.prevAtMs) {
@@ -313,7 +432,10 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     if (session) {
       const wallSec = (next.a - session.prevAtMs) / 1000;
       const recentlyReceived = receivedAt - session.receivedAt < 900_000;
-      if (wallSec <= 0 || (recentlyReceived && !isFreshAnchor(session) && !next.seek)) return;
+      const sameMsSeek = Boolean(next.seek) && wallSec === 0 && (
+        meta.seq != null && session.lastSeq != null ? meta.seq > session.lastSeq : posSec !== session.maxPosSec
+      );
+      if ((wallSec <= 0 && !sameMsSeek) || (recentlyReceived && !isFreshAnchor(session) && !next.seek)) return;
       const delta = posSec - session.maxPosSec;
       // Older clients do not distinguish a seek from another opening anchor.
       const continuous = delta > 0 && delta <= wallSec * WATCH_MAX_RATE + WATCH_DRIFT_SEC;
@@ -332,7 +454,8 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
       ts: next.a, endTs: next.a, prevAtMs: next.a, receivedAt,
       lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos, maxPosBeforeSeek },
       watchedSec: 0, maxPosSec, durSec, isAnchor: true,
-      ...trackMeta(tracks, fileKey, magnetId), dev, tz: normalizeTz(meta.tz)
+      ...(meta.seq != null ? { lastSeq: meta.seq } : {}),
+      ...trackMeta(tracks, fileKey, magnetId, subState), dev, tz: normalizeTz(meta.tz)
     });
     recordUnitProgress(uid, dev, unitKey, next.a, maxPosSec, receivedAt);
     return;
@@ -347,6 +470,25 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     saveSession(session);
     sessions.delete(key);
     session = null;
+  }
+  const nextMeta = trackMeta(tracks, fileKey, magnetId, subState);
+  if (session && subState && !isFreshAnchor(session) && session.watchedSec > 0 && nextMeta.sub !== session.sub) {
+    // Close the previous interval under the subtitle state that applied to it,
+    // preserving maxPosSec continuity across the split.
+    const splitAt = session.prevAtMs;
+    const splitMaxPos = session.maxPosSec;
+    const splitLastProgress = session.lastProgress;
+    const splitDur = session.durSec;
+    saveSession(session);
+    session = {
+      type: "watch", uid, fileKey, tid, ...episode,
+      ts: splitAt, endTs: splitAt, prevAtMs: splitAt, receivedAt,
+      lastProgress: splitLastProgress,
+      watchedSec: 0, maxPosSec: splitMaxPos, durSec: splitDur, isAnchor: false,
+      ...(session.lastSeq != null ? { lastSeq: session.lastSeq } : {}),
+      ...nextMeta, dev, tz: normalizeTz(meta.tz)
+    };
+    sessions.set(key, session);
   }
   if (!session) {
     const unitState = lastUnitProgress.get(deviceKey(uid, dev, unitKey));
@@ -378,8 +520,9 @@ function onWatchProgress(uid, fileKey, old, next, tracks, meta = {}) {
     }
     session.maxPosSec = posSec;
   }
-  Object.assign(session, trackMeta(tracks, fileKey, magnetId), {
+  Object.assign(session, nextMeta, {
     prevAtMs: next.a, endTs: next.a, receivedAt, isAnchor: false,
+    ...(meta.seq != null ? { lastSeq: meta.seq } : {}),
     lastProgress: { p: next.p, l: next.l, playbackPos: next.playbackPos },
     durSec: durSec ?? session.durSec, dev,
     tz: normalizeTz(meta.tz)
@@ -689,8 +832,9 @@ function health() {
 
 module.exports = {
   enabled, isOwner, canRecord, validateTz, requestMeta, normalizeDevice, rawTid, resolveTid, identify, linkAlias,
-  upsertTitleFromTmdb, onWatchProgress, onAction, onPartySegment, onPartyPick, setRoomHooks,
+  upsertTitleFromTmdb, clockConflict, onWatchProgress, onAction, onPartySegment, onPartyPick, setRoomHooks,
   flushStatsSync, flushJournal, expireSessions, forgetUser, optOut, health, counters, titles,
   readEvents, eventFiles, eventTime, filesSignature, loadCutoffs, cutoffs,
+  classifySubtitleLang, normalizeSubState,
   WATCH_MAX_RATE, WATCH_DRIFT_SEC
 };

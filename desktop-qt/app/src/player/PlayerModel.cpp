@@ -262,7 +262,7 @@ PlayerModel::PlayerModel(QObject *parent)
         m_time = m_lastGood = t;
         m_lastSeekAt = now();
         m_supervisor.seeked();
-        doSeek(t);
+        doSeek(t, SeekOrigin::UserDiscrete);
     });
     m_flashTimer.setSingleShot(true);
     m_flashTimer.setInterval(2000);
@@ -302,7 +302,7 @@ PlayerModel::PlayerModel(QObject *parent)
         if (m_time <= 0) return;
         m_lastSeekAt = now();
         m_supervisor.seeked();
-        doSeek(m_time);
+        doSeek(m_time, SeekOrigin::System);
     });
 }
 
@@ -589,6 +589,7 @@ void PlayerModel::open(const QString &url, qint64 startAt, const Sides &sides) {
     m_prefsApplied = false;
     m_markersAsked = false;
     m_lastGood = m_time = startAt;
+    resetWatchMeasurement();
     m_audioDelay = pref(S("adelay")).value_or(S("0")).toLongLong();
     m_subDelay = pref(S("sdelay")).value_or(S("0")).toLongLong();
     m_engine->setAudioDelayMs(m_audioDelay);
@@ -1068,6 +1069,7 @@ void PlayerModel::finishClose() {
     m_open = false;
     m_closing = false;
     m_started = m_playing = m_switching = false;
+    resetWatchMeasurement();
     ++m_gen;
     ++m_sessionGen;
     m_status.clear();
@@ -1185,6 +1187,27 @@ void PlayerModel::evTime(qint64 t) {
         m_time = t;
         emit timeChanged();
     }
+    if (m_awaitingSeekConfirm) {
+        const bool near = std::abs(t - m_seekConfirmTarget) <= 12000;
+        const bool settled = !m_engine->paused() && !m_engine->buffering()
+            && std::abs(t - m_seekConfirmTarget) <= 25000 && t != m_lastMeasuredMs;
+        if (near || settled) {
+            m_awaitingSeekConfirm = false;
+            m_lastMeasuredMs = t;
+            m_hasMeasured = true;
+            syncWatchAnchor(t, true);
+            m_lastReportedSubState = actualSubtitleState();
+        }
+    } else if (!m_scrubbing && !m_pendingSeek && t > 0 && !m_engine->buffering()) {
+        m_lastMeasuredMs = t;
+        m_hasMeasured = true;
+        if (const auto sub = actualSubtitleState()) {
+            if (m_lastReportedSubState && *m_lastReportedSubState != *sub) {
+                syncWatchAnchor(t, false, true);
+            }
+            m_lastReportedSubState = sub;
+        }
+    }
     observeRatePlayback(t, now(), !m_engine->paused() && !m_engine->buffering() && !m_scrubbing && !m_pendingSeek);
     m_lastGood = t;
     // Серверная озвучка длиннее видео: когда видео кончилось, остаток дорожки не играем.
@@ -1299,12 +1322,21 @@ void PlayerModel::seekTo(qint64 t) {
     doSeek(m_time);
 }
 
-void PlayerModel::doSeek(qint64 t) {
+void PlayerModel::doSeek(qint64 t, SeekOrigin origin) {
     if (t < m_length) m_endCut = false;
-    if (m_open && !m_closing && m_engine->loaded() && std::abs(t - m_engine->timeMs()) > 20000)
-        syncWatchAnchor(t, true);
-    m_lastGood = t;
-    m_engine->seekTo(t);
+    const qint64 target = m_length > 0 ? std::clamp<qint64>(t, 0, std::max<qint64>(0, m_length - 2000)) : std::max<qint64>(0, t);
+    if (m_open && !m_closing && m_engine->loaded()) {
+        const qint64 before = m_hasMeasured ? m_lastMeasuredMs : m_engine->timeMs();
+        const bool boundary = (origin == SeekOrigin::UserDiscrete && std::abs(target - before) > 0)
+            || (origin == SeekOrigin::UserContinuous && std::abs(target - before) >= 5000);
+        if (boundary) {
+            if (m_hasMeasured) syncWatchAnchor(m_lastMeasuredMs, false, true);
+            m_awaitingSeekConfirm = true;
+            m_seekConfirmTarget = target;
+        }
+    }
+    m_lastGood = target;
+    m_engine->seekTo(target);
     emit seeked();
 }
 
@@ -2124,12 +2156,43 @@ std::pair<QString, std::optional<QString>> PlayerModel::watchTarget(const QStrin
     return {m_activeVariantKey, ai ? ai->canonicalId : std::nullopt};
 }
 
-void PlayerModel::syncWatchAnchor(qint64 t, bool seek) {
+std::optional<core::SubtitleState> PlayerModel::actualSubtitleState() const {
+    if (!m_open || m_closing || m_switching || !m_engine || !m_engine->loaded()) return std::nullopt;
+    const QVariantList subs = m_engine->subTracks();
+    const int cur = selectedId(subs);
+    if (cur == -1) {
+        // Before tracks are discovered, -1 means unknown rather than confirmed off.
+        if (m_engine->audioTracks().isEmpty() && subs.isEmpty() && m_engine->videoWidth() <= 0) return std::nullopt;
+        return core::SubtitleState::off();
+    }
+    for (const QVariant &v : subs) {
+        const QVariantMap t = v.toMap();
+        if (t.value(S("id")).toInt() == cur) {
+            const QString lang = t.value(S("lang")).toString();
+            const QString title = t.value(S("title")).toString();
+            const QString label = title.isEmpty() ? t.value(S("label")).toString() : title;
+            return core::SubtitleState::on(
+                lang.isEmpty() ? std::nullopt : std::optional<QString>(lang),
+                label.isEmpty() ? std::nullopt : std::optional<QString>(label));
+        }
+    }
+    return std::nullopt;
+}
+
+void PlayerModel::resetWatchMeasurement() {
+    m_lastMeasuredMs = 0;
+    m_hasMeasured = false;
+    m_awaitingSeekConfirm = false;
+    m_seekConfirmTarget = 0;
+    m_lastReportedSubState.reset();
+}
+
+void PlayerModel::syncWatchAnchor(qint64 t, bool seek, bool progress, bool urgent) {
     const QString key = watchKey();
     if (!m_lib || key.isEmpty()) return;
     const auto [playingKey, cid] = watchTarget(key, canMirrorWatch(key));
     const qint64 len = fileLength();
-    m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t}, seek);
+    m_lib->sync().noteWatchAnchor({playingKey, t, len, now(), cid, t, false, actualSubtitleState()}, seek, progress, urgent);
 }
 
 void PlayerModel::observeRatePlayback(qint64 position, qint64 at, bool playing) {
@@ -2169,7 +2232,8 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
     const qint64 at = now();
     const bool mirror = key == watchKey() && canMirrorWatch(key);
     const auto [playingKey, cid] = watchTarget(key, mirror);
-    m_lib->noteWatch(playingKey, done ? len : t, len, cid, at, done ? std::min(t, len) : t);
+    m_lib->noteWatch(playingKey, done ? len : t, len, cid, at, done ? std::min(t, len) : t, false,
+                     key == watchKey() ? actualSubtitleState() : std::nullopt);
     if (playingKey != key) {
         if (mirror) {
             const auto existing = m_lib->watchInfo(key);

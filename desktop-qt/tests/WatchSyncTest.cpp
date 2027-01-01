@@ -182,6 +182,21 @@ private slots:
         QVERIFY(!WatchSync::eligible(S("shared")));
         QVERIFY(!WatchSync::eligible(std::nullopt));
     }
+
+    void watchEntrySerializesSubtitleStateAndSeq() {
+        MemStore store;
+        store.setCursor(S("u_1|10"));
+        WatchSync sync(store);
+        WatchEntry e{S("1|f.mkv"), 60000, 120000, 500, std::nullopt, 60000, false,
+                     SubtitleState::on(S("en-US"), S("English")), 9};
+        sync.noteWatch(e);
+        const QJsonObject obj = sync.request(S("u_1")).body.value(S("watch")).toArray().first().toObject();
+        QCOMPARE(obj.value(S("seq")).toInteger(), 9);
+        const QJsonObject sub = obj.value(S("subState")).toObject();
+        QCOMPARE(sub.value(S("state")).toString(), S("on"));
+        QCOMPARE(sub.value(S("lang")).toString(), S("en-US"));
+        QCOMPARE(sub.value(S("label")).toString(), S("English"));
+    }
 };
 
 QTEST_APPLESS_MAIN(WatchSyncTest)
