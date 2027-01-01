@@ -665,7 +665,9 @@ function normalizeCollectionTitle(value) {
 }
 
 function stripCollectionSuffix(value) {
-  return normalizeCollectionTitle(String(value || "").replace(/\b(?:collection|коллекция|сборник)\b/giu, " "));
+  return normalizeCollectionTitle(
+    String(value || "").replace(/(?<![\p{L}\p{N}])(?:collection|коллекция|сборник)(?![\p{L}\p{N}])/giu, " ")
+  );
 }
 
 function collectionCoverSearchVariants({ magnet, ai, rawQuery } = {}) {

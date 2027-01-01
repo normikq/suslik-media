@@ -368,3 +368,53 @@ test("cold /api/library does not call TMDB for collections", async t => {
   assert.equal(res.status, 200);
   assert.equal(tmdbCalls, 0);
 });
+
+test("stripCollectionSuffix strips Russian and English collection suffixes with Unicode boundaries", async t => {
+  const cases = [
+    {
+      id: 4001,
+      name: "Гарри Поттер (2001-2011) 1080p",
+      files: [video("01. Философский камень (2001).mkv"), video("02. Тайная комната (2002).mkv")],
+      tmdbId: 91241,
+      tmdbName: "Гарри Поттер (Коллекция)",
+      posterPath: "/hp-unicode.jpg"
+    },
+    {
+      id: 4002,
+      name: "Властелин колец / The Lord of the Rings (2001-2003)",
+      files: [video("01. Братство Кольца (2001).mkv"), video("02. Две крепости (2002).mkv")],
+      tmdbId: 90119,
+      tmdbName: "Властелин колец (Сборник)",
+      posterPath: "/lotr-unicode.jpg"
+    },
+    {
+      id: 4003,
+      name: "The Matrix Collection",
+      files: [video("01. The Matrix (1999).mkv"), video("02. The Matrix Reloaded (2003).mkv")],
+      tmdbId: 92344,
+      tmdbName: "The Matrix Collection",
+      posterPath: "/matrix-unicode.jpg"
+    }
+  ];
+
+  let active = null;
+  t.mock.method(axios, "get", async url => {
+    if (url.endsWith("/search/collection")) {
+      return { data: { results: [{ id: active.tmdbId, name: active.tmdbName, poster_path: active.posterPath }] } };
+    }
+    if (url.endsWith(`/collection/${active.tmdbId}`)) {
+      return { data: { id: active.tmdbId, name: active.tmdbName, poster_path: active.posterPath, parts: [] } };
+    }
+    assert.fail(`Unexpected TMDB URL: ${url}`);
+  });
+
+  for (const c of cases) {
+    active = c;
+    const m = registerCollection(c.id, c.name, c.files);
+    const body = await searchPoster(m.name, { scope: "collection", magnetId: String(m.id) });
+    assert.equal(body.poster, `/api/poster/img/w500${c.posterPath}`, c.name);
+    assert.equal(body.tmdb_collection_id, c.tmdbId, c.name);
+    assert.equal(body.type, "collection", c.name);
+    assert.equal(body.scope, "collection", c.name);
+  }
+});

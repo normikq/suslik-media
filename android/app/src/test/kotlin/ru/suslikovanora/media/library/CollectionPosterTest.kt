@@ -1,5 +1,6 @@
 package ru.suslikovanora.media.library
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -110,5 +111,47 @@ class CollectionPosterTest {
         )
         assertEquals("/api/poster/img/w500/2.jpg", retried)
         assertEquals(listOf("1.mkv", "retry:1.mkv", "retry:2.mkv"), calls)
+    }
+
+    @Test
+    fun coordinatorLetsSecondWaiterRetryAndGetPosterWhenFirstCallerCancels() = runBlocking {
+        val coordinator = CollectionPosterCoordinator(3)
+        val firstStarted = CompletableDeferred<Unit>()
+        val candidates = listOf(film(1, "1.mkv"), film(2, "2.mkv"))
+        val attempts = AtomicInteger(0)
+
+        val first = async {
+            coordinator.resolve(
+                key = "col:703",
+                candidates = candidates,
+                cachedPosterOf = { null },
+                fetchPosterOf = {
+                    val n = attempts.incrementAndGet()
+                    if (n == 1) {
+                        firstStarted.complete(Unit)
+                        delay(5_000)
+                    }
+                    "/api/poster/img/w500/recovered.jpg"
+                }
+            )
+        }
+        firstStarted.await()
+        val second = async {
+            coordinator.resolve(
+                key = "col:703",
+                candidates = candidates,
+                cachedPosterOf = { null },
+                fetchPosterOf = { f ->
+                    if (f.path == "2.mkv") "/api/poster/img/w500/recovered.jpg" else null
+                }
+            )
+        }
+
+        // Wait until the second caller is suspended awaiting the first caller's deferred.
+        delay(20)
+        first.cancel()
+
+        assertEquals("/api/poster/img/w500/recovered.jpg", second.await())
+        assertEquals(0, coordinator.activeCount())
     }
 }
