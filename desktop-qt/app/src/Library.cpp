@@ -1199,7 +1199,8 @@ void Library::invalidatePosters(qint64 magnetId, QStringList queries) {
         const auto reqC = S("c|") + key;
         m_posters.remove(key);
         m_provisionalPosters.remove(key);
-        m_posterAsked.remove(key);
+        m_posterAsked.remove(reqM);
+        m_posterAsked.remove(reqC);
         if (const quint64 oldM = m_posterInflight.take(reqM)) m_classifyInflightIds.remove(oldM);
         if (const quint64 oldC = m_posterInflight.take(reqC)) m_classifyInflightIds.remove(oldC);
         m_posterAttempts.remove(reqM);
@@ -1313,11 +1314,12 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId, bool co
     const qint64 missTtl = (collectionScope ? 1 : 3) * DAY;
     for (const QString &q : queries) {
         const QString key = posterCacheKey(q, magnetId);
+        const QString reqKey = posterReqKey(q, magnetId, collectionScope);
         const auto it = m_posters.constFind(key);
         if (it != m_posters.cend()) {
             const bool stale = collectionScope ? (it->matcherVersion < POSTER_MATCHER_VERSION)
                                                : (!it->year || it->matcherVersion < POSTER_MATCHER_VERSION);
-            if (stale && !m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
+            if (stale && !m_posterAsked.contains(reqKey)) lookupPoster(q, magnetId, collectionScope);
             return it->path;
         }
         const auto stored = m_posterIndex.get(key);
@@ -1331,18 +1333,18 @@ QString Library::posterPath(const QStringList &queries, qint64 magnetId, bool co
                     m_posters.insert(key, poster);
                     const bool stale = collectionScope ? (poster.matcherVersion < POSTER_MATCHER_VERSION)
                                                        : (!poster.year || poster.matcherVersion < POSTER_MATCHER_VERSION);
-                    if (stale && !m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
+                    if (stale && !m_posterAsked.contains(reqKey)) lookupPoster(q, magnetId, collectionScope);
                     return poster.path;
                 }
                 // Старые отрицательные записи сборников (matcher < v4) перепроверяются по новому пути scope=collection.
                 if (collectionScope && poster.matcherVersion < POSTER_MATCHER_VERSION) {
-                    if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId, true);
+                    if (!m_posterAsked.contains(reqKey)) lookupPoster(q, magnetId, true);
                     return m_provisionalPosters.value(key);
                 }
                 continue; // у этого запроса постера нет: следующий
             }
         }
-        if (!m_posterAsked.contains(key)) lookupPoster(q, magnetId, collectionScope);
+        if (!m_posterAsked.contains(reqKey)) lookupPoster(q, magnetId, collectionScope);
         return m_provisionalPosters.value(key); // временный постер показываем, но не сохраняем в снимок
     }
     return {};
@@ -1379,17 +1381,18 @@ bool Library::ownPosterPending(const LibraryItem &item) const {
     const qint64 missTtl = (collection ? 1 : 3) * DAY;
     for (const QString &q : item.posterQueries) {
         const QString key = posterCacheKey(q, item.m.id);
+        const QString reqKey = posterReqKey(q, item.m.id, collection);
         if (m_posters.contains(key)) return false;
         if (const auto stored = m_posterIndex.get(key)) {
             const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
             const Poster poster = cachedPoster(*stored);
             if (now() - at < (poster.path.isEmpty() ? missTtl : hitTtl)) {
                 if (!poster.path.isEmpty()) return false;
-                if (collection && poster.matcherVersion < POSTER_MATCHER_VERSION) return m_posterAsked.contains(key);
+                if (collection && poster.matcherVersion < POSTER_MATCHER_VERSION) return m_posterAsked.contains(reqKey);
                 continue;
             }
         }
-        return m_posterAsked.contains(key);
+        return m_posterAsked.contains(reqKey);
     }
     return false;
 }
@@ -1600,7 +1603,7 @@ void Library::handlePosterResponse(const QString &key, const QString &reqKey, co
     if (m_posterInflight.value(reqKey) != requestId) return;
     m_posterInflight.remove(reqKey);
     if (!r.ok()) {
-        m_posterAsked.remove(key);
+        m_posterAsked.remove(reqKey);
         if (isRetryablePosterError(r)) {
             schedulePosterRetry(reqKey, magnetId, query, collectionScope);
         }
@@ -1610,7 +1613,7 @@ void Library::handlePosterResponse(const QString &key, const QString &reqKey, co
     const QString path = p.startsWith(QLatin1String("/api/poster/img/")) ? p : QString();
     const bool provisional = r.json.value(S("lookupUnavailable")).toBool() || r.json.value(S("provisional")).toBool();
     if (provisional) {
-        m_posterAsked.remove(key);
+        m_posterAsked.remove(reqKey);
         // Сохраняем подтверждённые метаданные; временный постер показываем только вне структурного снимка.
         if (!path.isEmpty() && !m_posters.contains(key)) {
             m_provisionalPosters.insert(key, path);
@@ -1642,7 +1645,7 @@ void Library::lookupPoster(const QString &query, qint64 magnetId, bool collectio
     if (m_posterInflight.contains(reqKey)) return; // объединяем с активным фоновым/видимым запросом
     if (const qint64 retryAt = m_posterRetryAfter.value(reqKey); retryAt > now()) return;
     const quint64 requestId = ++m_nextPosterRequestId;
-    m_posterAsked.insert(key);
+    m_posterAsked.insert(reqKey);
     m_posterInflight.insert(reqKey, requestId);
     const auto revision = m_posterRevision.value(magnetId);
     const auto sessionGen = m_sessionGeneration;
@@ -1791,7 +1794,7 @@ void Library::drainClassifyQueue() {
         const quint64 requestId = ++m_nextPosterRequestId;
         const auto revision = m_posterRevision.value(magnetId);
         const auto sessionGen = m_sessionGeneration;
-        m_posterAsked.insert(key);
+        m_posterAsked.insert(reqKey);
         m_posterInflight.insert(reqKey, requestId);
         m_classifyInflightIds.insert(requestId);
         ++m_classifyBudgetUsed;

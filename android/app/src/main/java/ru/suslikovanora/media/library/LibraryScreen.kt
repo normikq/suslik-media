@@ -420,12 +420,14 @@ fun LibraryScreen(
         val hasSource: Boolean = false,
         val shown: List<LibraryItem> = emptyList(),
         val versionsOf: Map<Long, List<LibraryItem>> = emptyMap(),
-        val hasAddedAt: Boolean = false
+        val hasAddedAt: Boolean = false,
+        val structuralVersion: Int = -1
     )
     val viewState by produceState(
         initialValue = LibraryView(),
         all, mineOnly, query, category, sort, store.structuralVersion
     ) {
+        val ver = store.structuralVersion
         value = withContext(Dispatchers.Default) {
             val q = query.trim()
             val ready = all.filter { it.m.ready && (!mineOnly || it.m.mine) }
@@ -440,7 +442,7 @@ fun LibraryScreen(
                 posterOf = store::posterPathOf,
                 grouping = VersionGrouping.AllMovieEditions
             )
-            LibraryView(all, ready.isNotEmpty(), result.shown, result.versions, result.hasAddedAt)
+            LibraryView(all, ready.isNotEmpty(), result.shown, result.versions, result.hasAddedAt, ver)
         }
     }
     val shown = viewState.shown
@@ -459,16 +461,17 @@ fun LibraryScreen(
     var anchorTileId by remember(mineOnly) { mutableStateOf<Long?>(null) }
     val pageItems = remember(shown, curPage, pageSize) { shown.drop(curPage * pageSize).take(pageSize) }
 
-    LaunchedEffect(pageItems) {
-        if (anchorTileId == null && pageItems.isNotEmpty()) {
+    LaunchedEffect(pageItems, curPage, query, category, sort, mineOnly) {
+        if ((!store.lastSnapshotAutomatic || anchorTileId == null) && pageItems.isNotEmpty()) {
             anchorTileId = pageItems.first().m.id
         }
     }
     LaunchedEffect(gridState.isScrollInProgress) {
         if (gridState.isScrollInProgress) store.markCatalogInteracted()
     }
-    LaunchedEffect(shown, store.structuralVersion) {
-        if (!store.lastSnapshotAutomatic) return@LaunchedEffect
+    LaunchedEffect(viewState, store.structuralVersion) {
+        if (viewState.structuralVersion != store.structuralVersion) return@LaunchedEffect
+        if (!store.consumeAutomaticSnapshot()) return@LaunchedEffect
         val anchor = anchorTileId ?: return@LaunchedEffect
         val idx = shown.indexOfFirst { item ->
             item.m.id == anchor || versionsOf[item.m.id].orEmpty().any { it.m.id == anchor }

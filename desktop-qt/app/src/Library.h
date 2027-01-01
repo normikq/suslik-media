@@ -332,7 +332,7 @@ private:
     QHash<QString, QString> m_provisionalPosters; // временные постеры только для показа (не в снимке группировки)
     QHash<QString, QString> m_ruTitles;           // запрос → русское название TMDB
     QHash<qint64, QStringList> m_serverTags;      // id → отметки сервера
-    QSet<QString> m_posterAsked;                  // запрос уже ушёл (или ответ известен в этом запуске)
+    QSet<QString> m_posterAsked;                  // reqKey запроса уже ушёл (или ответ известен в этом запуске)
     QHash<QString, quint64> m_posterInflight;     // reqKey → id активного запроса /api/poster (видимые + фон)
     quint64 m_nextPosterRequestId = 0;
     QHash<QString, int> m_posterAttempts;         // число неудачных попыток

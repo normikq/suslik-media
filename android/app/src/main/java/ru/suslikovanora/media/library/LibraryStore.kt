@@ -292,10 +292,20 @@ class LibraryStore(context: Context) {
 
     fun markCatalogInteracted() {
         userInteracted = true
+        lastSnapshotAutomatic = false
+    }
+
+    fun consumeAutomaticSnapshot(): Boolean {
+        val automatic = lastSnapshotAutomatic
+        lastSnapshotAutomatic = false
+        return automatic
     }
 
     fun applyPendingRefinements() {
-        if (!pendingRefinements) return
+        if (!pendingRefinements) {
+            lastSnapshotAutomatic = false
+            return
+        }
         commitStructuralSnapshot(automatic = false)
     }
 
@@ -362,7 +372,7 @@ class LibraryStore(context: Context) {
                 val refreshCollection = meta.kind == "collection" && posterPaths[key] != url
                 if (!posterPaths.containsKey(key) || refreshCollection) {
                     posterEdit.putString(key, "$now|$url"); writePosters = true
-                    posterMemory[key] = url
+                    synchronized(posterMemory) { posterMemory[key] = url }
                     if (notePoster(key, url, bump = false)) postersChanged = true
                 }
             }
@@ -430,11 +440,13 @@ class LibraryStore(context: Context) {
     private fun showFavorite(id: Long, on: Boolean) {
         magnets = magnets.map { if (it.id == id) it.copy(favorite = on) else it }
         items = items.map { if (it.m.id == id) it.copy(m = it.m.copy(favorite = on)) else it }
+        lastSnapshotAutomatic = false
         structuralVersion++
     }
     private fun showMine(ids: Set<Long>, on: Boolean) {
         magnets = magnets.map { if (it.id in ids) it.copy(mine = on) else it }
         items = items.map { if (it.m.id in ids) it.copy(m = it.m.copy(mine = on)) else it }
+        lastSnapshotAutomatic = false
         structuralVersion++
     }
 
@@ -589,14 +601,16 @@ class LibraryStore(context: Context) {
         catalogPosters = emptyMap()
         catalogRuTitles = emptyMap()
         posterPaths.clear()
-        posterMemory.clear()
+        synchronized(posterMemory) { posterMemory.clear() }
         provisionalPosters.clear()
         ruTitles.clear()
         synchronized(posterInflight) { posterInflight.clear() }
-        posterAttempts.clear()
-        posterRetryAfter.clear()
-        for (job in posterRetryJobs.values) job.cancel()
-        posterRetryJobs.clear()
+        val jobsToCancel = synchronized(posterRetryLock) {
+            posterAttempts.clear()
+            posterRetryAfter.clear()
+            posterRetryJobs.values.toList().also { posterRetryJobs.clear() }
+        }
+        for (job in jobsToCancel) job.cancel()
         pairing = null
         authenticated = false
         stopEvents(resetRev = true)
@@ -606,6 +620,7 @@ class LibraryStore(context: Context) {
         sharedItems = emptyList()
         sharedRevision++
         localSharedRevision = sharedRevision
+        lastSnapshotAutomatic = false
         structuralVersion++
         loadedOnce = false
         refreshQueued = false
@@ -674,6 +689,7 @@ class LibraryStore(context: Context) {
         Api.post("/api/magnets/${m.id}/${if (m.downloading) "cancel" else "delete"}")
         magnets = magnets.filter { it.id != m.id }
         items = items.filter { it.m.id != m.id }
+        lastSnapshotAutomatic = false
         structuralVersion++
         patchSnapshot { arr -> for (i in arr.length() - 1 downTo 0) if (arr.optJSONObject(i)?.optLong("id") == m.id) arr.remove(i) }
         removedListeners.forEach { it(m.id) }
@@ -689,6 +705,7 @@ class LibraryStore(context: Context) {
     private val posterInflight = HashMap<String, CompletableDeferred<String?>>()
     private val posterMemory = HashMap<String, String?>()
     private val provisionalPosters = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val posterRetryLock = Any()
     private val posterRetryJobs = HashMap<String, Job>()
     private val posterAttempts = HashMap<String, Int>()
     private val posterRetryAfter = HashMap<String, Long>()
@@ -809,7 +826,7 @@ class LibraryStore(context: Context) {
     fun cachedPoster(queries: List<String>, magnet: Magnet? = null, collectionScope: Boolean = false): String? {
         for (q in queries) {
             val key = posterCacheKey(q, magnet)
-            val mem = posterMemory[key]
+            val mem = synchronized(posterMemory) { posterMemory[key] }
             if (mem != null) return Api.BASE + mem
             val confirmed = posterPaths[key]
             if (confirmed != null) return Api.BASE + confirmed
@@ -887,19 +904,30 @@ class LibraryStore(context: Context) {
         genreNeeded: Boolean
     ) {
         val gen = sessionGen
-        val attempt = (posterAttempts[reqKey] ?: 0) + 1
-        posterAttempts[reqKey] = attempt
-        if (attempt > maxPosterRetries) return
-        val delayMs = posterRetryDelayMs(attempt)
-        posterRetryAfter[reqKey] = System.currentTimeMillis() + delayMs
-        if (posterRetryJobs[reqKey]?.isActive == true) return
-        val job = eventsScope.launch {
+        val delayMs = synchronized(posterRetryLock) {
+            val attempt = (posterAttempts[reqKey] ?: 0) + 1
+            posterAttempts[reqKey] = attempt
+            if (attempt > maxPosterRetries) return
+            val delay = posterRetryDelayMs(attempt)
+            posterRetryAfter[reqKey] = System.currentTimeMillis() + delay
+            if (posterRetryJobs[reqKey]?.isActive == true) return
+            delay
+        }
+        val job = eventsScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             delay(delayMs)
-            posterRetryJobs.remove(reqKey)
+            synchronized(posterRetryLock) { posterRetryJobs.remove(reqKey) }
             if (gen != sessionGen || authenticated == false) return@launch
             posterFor(query, magnet, collectionScope = collectionScope, refreshMetadata = !collectionScope, genreNeeded = genreNeeded)
         }
-        posterRetryJobs[reqKey] = job
+        val started = synchronized(posterRetryLock) {
+            if (gen != sessionGen || authenticated == false || posterRetryJobs[reqKey]?.isActive == true) {
+                false
+            } else {
+                posterRetryJobs[reqKey] = job
+                true
+            }
+        }
+        if (started) job.start() else job.cancel()
     }
 
     private suspend fun posterFor(
@@ -917,14 +945,17 @@ class LibraryStore(context: Context) {
         // Separate artwork availability from metadata freshness (missing Russian title / expired genre).
         val storedPoster = posterPrefs.getString(key, null)?.let(::parseStoredPosterEntry)
         val freshStoredPoster = storedPoster?.takeIf { isPosterCacheFresh(it, collectionScope, minPosterMatcherVersion, now) }
-        val imageFresh = freshStoredPoster != null || posterMemory.containsKey(key)
-        val cachedUrl = posterMemory[key] ?: freshStoredPoster?.url?.also { posterMemory[key] = it } ?: posterPaths[key]
+        val (imageFresh, cachedUrl) = synchronized(posterMemory) {
+            val memContains = posterMemory.containsKey(key)
+            val url = posterMemory[key] ?: freshStoredPoster?.url?.also { posterMemory[key] = it } ?: posterPaths[key]
+            (freshStoredPoster != null || memContains) to url
+        }
 
         val titleFresh = collectionScope || isTitleCacheFresh(titlePrefs.getString(key, null), now)
         val genreFresh = collectionScope || !genreNeeded || isGenreCacheFresh(animPrefs.getString(key, null), now)
         val metaFresh = titleFresh && genreFresh
 
-        val retryAt = posterRetryAfter[reqKey] ?: 0L
+        val retryAt = synchronized(posterRetryLock) { posterRetryAfter[reqKey] ?: 0L }
         if (!shouldFetchPoster(imageFresh, metaFresh, refreshMetadata, retryAt, now)) {
             return cachedUrl ?: provisionalPosters[key]
         }
@@ -955,9 +986,12 @@ class LibraryStore(context: Context) {
                 }
                 recordPosterRetry(reqKey, query, magnet, collectionScope, genreNeeded)
             } else {
-                posterAttempts.remove(reqKey)
-                posterRetryAfter.remove(reqKey)
-                posterRetryJobs.remove(reqKey)?.cancel()
+                val oldRetryJob = synchronized(posterRetryLock) {
+                    posterAttempts.remove(reqKey)
+                    posterRetryAfter.remove(reqKey)
+                    posterRetryJobs.remove(reqKey)
+                }
+                oldRetryJob?.cancel()
                 provisionalPosters.remove(key)
                 var changed = false
                 if (!collectionScope) {
@@ -969,7 +1003,7 @@ class LibraryStore(context: Context) {
                 val ver = j.optInt("matcher_version", 0).takeIf { it > 0 } ?: minPosterMatcherVersion
                 val persistUrl = found ?: posterPaths[key]
                 posterPrefs.edit().putString(key, "${System.currentTimeMillis()}|${persistUrl.orEmpty()}||v$ver").apply()
-                posterMemory[key] = persistUrl
+                synchronized(posterMemory) { posterMemory[key] = persistUrl }
                 url = persistUrl
                 if (!collectionScope && persistUrl != null) {
                     changed = notePoster(key, persistUrl, bump = false) || changed
@@ -1075,10 +1109,13 @@ class LibraryStore(context: Context) {
         cachedCollectionHero(file, item.m)?.poster?.takeIf { it.isNotBlank() }?.let { return it }
         for (q in continueItemPosterQueries(item, file)) {
             val scopedKey = posterCacheKey(q, item.m)
-            val scoped = posterMemory[scopedKey] ?: posterPaths[scopedKey]
-            if (!scoped.isNullOrBlank()) return Api.BASE + scoped
             val plainKey = q.lowercase()
-            val plain = posterMemory[plainKey] ?: posterPaths[plainKey]
+            val (scopedMem, plainMem) = synchronized(posterMemory) {
+                posterMemory[scopedKey] to posterMemory[plainKey]
+            }
+            val scoped = scopedMem ?: posterPaths[scopedKey]
+            if (!scoped.isNullOrBlank()) return Api.BASE + scoped
+            val plain = plainMem ?: posterPaths[plainKey]
             if (!plain.isNullOrBlank()) return Api.BASE + plain
         }
         return null
