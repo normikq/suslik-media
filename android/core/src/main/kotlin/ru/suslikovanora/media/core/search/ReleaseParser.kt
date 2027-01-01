@@ -143,9 +143,9 @@ object ReleaseParser {
         """[pl]\]\s*\[(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+(?=\s*\]))(?:\b|_)|/\s*dlc\b"""
     )
     private val NON_VIDEO_FORMAT = uRegex(
-        """(?:\b|_)(?:mp3|мр3|flac|alac|ape|wavpack|wav|otf|ttf|woff2?|jpe?g|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|v\.?\s*\d+\.\d+|(?:pc|android)\s*$|""" +
+        """(?:\b|_)(?:mp3|мр3|flac|alac|ape|wavpack|wav|otf|ttf|woff2?|jpe?g|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|v\.?\s*\d+\.\d+|beta[- ]?\d+\.\d+|\d+\.\d+\.\d+\.\d+|(?:pc|android)\s*$|""" +
         """(?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|""" +
-        """kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+\s*\]"""
+        """kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng|multi)(?:\s*[+/]\s*(?:rus?|eng|multi|\d+))+\s*\]"""
     )
     private val VIDEO_EVIDENCE = uRegex(
         """(?:\b|_)(?:2160p|1080[pi]|720p|480p|4k|bd-?rip|bdremux|remux|blu-?ray|br-?disk|hdrip|hybridrip|open[ .-]matte|""" +

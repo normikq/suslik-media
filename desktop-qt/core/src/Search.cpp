@@ -137,9 +137,9 @@ const QRegularExpression &NON_VIDEO_TITLE() {
     return r;
 }
 const QRegularExpression &NON_VIDEO_FORMAT() {
-    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|мр3|flac|alac|ape|wavpack|wav|otf|ttf|woff2?|jpe?g|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|v\.?\s*\d+\.\d+|(?:pc|android)\s*$|)rx"
+    static const auto r = uRx(S(R"rx((?:\b|_)(?:mp3|мр3|flac|alac|ape|wavpack|wav|otf|ttf|woff2?|jpe?g|\d{2,3}\s*kbps|steam|mod|ver\.?\s*\d+\.\d+|v\.?\s*\d+\.\d+|beta[- ]?\d+\.\d+|\d+\.\d+\.\d+\.\d+|(?:pc|android)\s*$|)rx"
                                                 R"rx((?:docx?|txt|rtf)(?=\s*(?:$|[,\]|/)]))|web-?dl\b.*\btracks|)rx"
-                                                R"rx(kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng)(?:\s*[+/]\s*(?:rus?|eng|\d+))+\s*\])rx"));
+                                                R"rx(kontakt(?=\s*[\])])|rus?\]\s*\([lp](?=\))|(?:power|symphonic)\s+metal)(?:\b|_)|\[\s*(?:rus?|eng|multi)(?:\s*[+/]\s*(?:rus?|eng|multi|\d+))+\s*\])rx"));
     return r;
 }
 const QRegularExpression &VIDEO_EVIDENCE() {

@@ -239,6 +239,9 @@ test("cross-media search applies the same non-video rules in the browser and ser
     ["The Elder Scrolls V: Skyrim (2021) [Ru/Multi] (1.6.318.0.8) License CODEX [Anniversary Edition]"],
     ["[Без таблетки] The Elder Scrolls V: Skyrim (L) [Multi4\\+] 2011"],
     ["The Elder Scrolls V: Skyrim (2011) [En] (1.0) License Razor1911"],
+    ["Minecraft 1.19.21.01 [Ru/Multi]"],
+    ["Minecraft Preview (beta-1.18.3064.0)"],
+    ["Minecraft 1.18.0.02 Final [Ru/Multi]"],
   ];
   for (const [title, forum] of rejected) {
     assert.equal(isNonVideo(title, forum), true, title);
