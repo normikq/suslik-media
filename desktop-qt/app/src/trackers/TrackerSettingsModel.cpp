@@ -412,7 +412,6 @@ void TrackerSettingsModel::onlyRussian() {
 
 void TrackerSettingsModel::close() {
     saveAll();
-    BrowserBridge::instance().stopAsync();
 }
 
 } // namespace suslik::app

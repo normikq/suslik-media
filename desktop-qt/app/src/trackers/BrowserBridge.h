@@ -89,9 +89,7 @@ public:
     /// Окно браузера со страницей входа Kinozal; cookie забираются, как только появится pass (до 3 мин).
     void loginKinozalAndCapture(BrowserType t, const QString &baseUrl, QObject *ctx, std::function<void(QString status)> onStatus,
                                 std::function<void(bool ok, QString cookieOrError)> cb);
-    /// Закрыть фоновый браузер, когда он больше не нужен (окно «Трекеры» закрыто или вышли из вкладки «Поиск раздач»).
-    void stopAsync();
-    /// Выход из программы: браузер закрывается сразу.
+    /// Выход из программы: закрыть фоновый браузер.
     void shutdown();
     /// Принудительно закрыть зависшие процессы профилей трекера (Edge, Chrome, Яндекс...).
     static void cleanOrphanProcesses();

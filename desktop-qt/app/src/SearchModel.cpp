@@ -1,6 +1,5 @@
 #include "SearchModel.h"
 #include "AddModel.h"
-#include "trackers/BrowserBridge.h"
 #include "trackers/KinozalClient.h"
 #include "trackers/RuTrackerClient.h"
 
@@ -712,10 +711,6 @@ void SearchModel::runAi(const QString &rawQuery, bool fresh) {
         self->m_aiQuery = q;
         self->rematch(true);
     });
-}
-
-void SearchModel::leave() {
-    BrowserBridge::instance().stopAsync();
 }
 
 } // namespace suslik::app

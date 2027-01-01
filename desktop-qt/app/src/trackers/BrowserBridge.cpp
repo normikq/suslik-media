@@ -291,7 +291,7 @@ QString getProcessCommandLine(HANDLE process) {
     return QString::fromWCharArray(uStr->Buffer, int(uStr->Length / sizeof(wchar_t)));
 }
 
-bool usesTrackerProfile(const QString &commandLine, const QString &appDir) {
+bool usesTrackerProfile(const QString &commandLine, const QString &appDir, const QString &onlyProfile) {
     if (commandLine.isEmpty()) return false;
     int argc = 0;
     auto argv = CommandLineToArgvW(reinterpret_cast<LPCWSTR>(commandLine.utf16()), &argc);
@@ -306,14 +306,17 @@ bool usesTrackerProfile(const QString &commandLine, const QString &appDir) {
     LocalFree(argv);
     if (profile.isEmpty() || QDir::isRelativePath(profile)) return false;
 
-    const QFileInfo dir(QDir::cleanPath(QDir::fromNativeSeparators(profile)));
+    const QString path = QDir::cleanPath(QDir::fromNativeSeparators(profile));
+    if (!onlyProfile.isEmpty()) return path.compare(onlyProfile, Qt::CaseInsensitive) == 0;
+    const QFileInfo dir(path);
     return dir.fileName().endsWith(S("_tracker_profile"), Qt::CaseInsensitive)
         && dir.absolutePath().compare(appDir, Qt::CaseInsensitive) == 0;
 }
 
-void cleanOrphanTrackerProcesses() {
+void cleanOrphanTrackerProcesses(const QString &profile = {}) {
     // У обычной и Debug-сборок разные каталоги данных, но одинаковые имена профилей.
     const QString appDir = QDir(AppDir::dir()).absolutePath();
+    const QString onlyProfile = profile.isEmpty() ? QString() : QDir(profile).absolutePath();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
 
@@ -329,7 +332,7 @@ void cleanOrphanTrackerProcesses() {
             HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
                                          FALSE, pe.th32ProcessID);
             if (!process) continue;
-            if (usesTrackerProfile(getProcessCommandLine(process), appDir)) {
+            if (usesTrackerProfile(getProcessCommandLine(process), appDir, onlyProfile)) {
                 PlayerLog::write(S("[trackers] cleanOrphanTrackerProcesses: terminating orphan pid %1").arg(pe.th32ProcessID));
                 TerminateProcess(process, 0);
             }
@@ -346,6 +349,7 @@ void cleanOrphanTrackerProcesses() {}
 struct Proc {
     qint64 pid = 0;
 #ifdef Q_OS_WIN
+    QString profile;
     HANDLE process = nullptr, thread = nullptr, job = nullptr;
     HDESK desk = nullptr;
 #endif
@@ -415,10 +419,11 @@ struct Proc {
             qp->waitForFinished(1000);
             delete qp; qp = nullptr;
         }
-        pid = 0;
 #ifdef Q_OS_WIN
-        cleanOrphanTrackerProcesses();
+        if (pid && !profile.isEmpty()) cleanOrphanTrackerProcesses(profile);
+        profile.clear();
 #endif
+        pid = 0;
     }
 };
 
@@ -440,7 +445,8 @@ HANDLE killOnCloseJob(HANDLE process) {
 #endif
 
 /// Запуск браузера. Hidden — на скрытом рабочем столе (не вышло создать его — без окна, --headless=new).
-bool launch(Proc &p, const QString &exe, QStringList args, Launch mode) {
+bool launch(Proc &p, const QString &exe, const QString &profile, QStringList args, Launch mode) {
+    args.prepend(S("--user-data-dir=") + QDir::toNativeSeparators(profile));
 #ifdef Q_OS_WIN
     HDESK desk = nullptr;
     if (mode == Launch::Hidden) {
@@ -461,6 +467,7 @@ bool launch(Proc &p, const QString &exe, QStringList args, Launch mode) {
         return false;
     }
     p.process = pi.hProcess;
+    p.profile = profile;
     p.thread = pi.hThread;
     p.pid = pi.dwProcessId;
     p.desk = desk;
@@ -490,11 +497,10 @@ int freePort() {
     return port;
 }
 
-QStringList browserArgs(int port, const QString &profile, bool visible = false) {
+QStringList browserArgs(int port, bool visible = false) {
     QStringList args = {
         S("--remote-debugging-port=%1").arg(port),
         S("--disable-blink-features=AutomationControlled"),
-        S("--user-data-dir=") + QDir::toNativeSeparators(profile),
         S("--no-first-run"),
         S("--no-default-browser-check")
     };
@@ -528,22 +534,15 @@ public:
     static constexpr int IDLE_SHUTDOWN_MS = 15000;
 
     std::atomic<bool> aborting{false};
-    bool m_stopRequested = false;
 
     Worker() {
         m_idle.setParent(this);
         m_idle.setSingleShot(true);
-        connect(&m_idle, &QTimer::timeout, this, [this] { scheduleStop(); });
+        connect(&m_idle, &QTimer::timeout, this, [this] { if (!m_running) pump(); });
     }
 
     void enqueue(std::function<void()> job) {
-        m_stopRequested = false;
         m_queue.push_back(std::move(job));
-        if (!m_running) pump();
-    }
-
-    void scheduleStop() {
-        m_stopRequested = true;
         if (!m_running) pump();
     }
 
@@ -728,7 +727,7 @@ public:
         const QFileInfo db(prof + S("/Default/Network/Cookies"));
         if (!db.exists() || db.size() == 0) return std::nullopt;
 
-        if (alive() && BrowserBridge::preferredType() == type) {
+        if (runningFor(type)) {
             // Фоновый браузер уже работает с этим профилем: второй на том же профиле не открыл бы порт CDP
             Cdp cdp;
             if (openBrowserSession(cdp, m_port))
@@ -738,9 +737,9 @@ public:
         }
         Proc tmp;
         const int port = freePort();
-        QStringList args = browserArgs(port, prof);
+        QStringList args = browserArgs(port);
         args << S("about:blank");
-        if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
+        if (!launch(tmp, exe, prof, args, Launch::Headless)) return std::nullopt;
         std::optional<QString> res;
         for (int i = 0; i < 25 && !aborting; ++i) {
             sleepMs(150);
@@ -777,16 +776,16 @@ public:
             revokedSession = sessionOf(*have);
             PlayerLog::write(S("[trackers] login() existing cookies rejected by server, opening login page"));
         }
-        stopInternal(); // фоновый браузер держит профиль
+        stopInternal(S("visible login")); // фоновый браузер держит профиль
         sleepMs(300);   // даём ОС гарантированно освободить файловые блокировки SingletonLock профиля
 
         Proc proc;
         const int port = freePort();
-        QStringList args = browserArgs(port, BrowserBridge::profileDir(type), true);
+        QStringList args = browserArgs(port, true);
         args << trimSlash(baseUrl) + S("/forum/login.php");
         PlayerLog::write(S("[trackers] launching visible %1 on port %2").arg(name).arg(port));
         status(tx(S("trackers.browser_opening"), {{"browser", name}}));
-        if (!launch(proc, exe, args, Launch::Visible)) {
+        if (!launch(proc, exe, BrowserBridge::profileDir(type), args, Launch::Visible)) {
             PlayerLog::write(S("[trackers] launch visible %1 failed").arg(name));
             return {false, tx(S("trackers.browser_connect_failed"), {{"browser", name}})};
         }
@@ -873,6 +872,7 @@ public:
         const QString base = trimSlash(baseUrl);
         const QString target = base + S("/browse.php?s=") + QString::fromLatin1(Cp1251::urlEncode(query)) +
                                S("&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
+        const QUrl browseUrl(target);
 
         static const QString js = S(R"js((() => {
   if (location.protocol === 'chrome-error:') return '__NETERR__';
@@ -917,26 +917,33 @@ public:
             if (connected()) tab.cdp.send(S("Page.navigate"), {{S("url"), url}}, remaining(timeoutMs));
         };
         bool sawChallenge = false;
+        bool challengeOnPage = false;
         bool warmedUp = false;
-        const auto finish = [&](const QString &status, SearchOut result = {}) -> SearchOut {
-            QString clearance = S("unknown");
-            if (!aborting) {
-                const auto r = tab.cdp.send(S("Network.getCookies"), {{S("urls"), QJsonArray{target}}}, 400);
-                const auto applicableCookies = r ? r->value(S("result")).toObject().value(S("cookies")) : QJsonValue();
-                if (applicableCookies.isArray()) {
-                    clearance = S("absent");
-                    for (const auto &entry : applicableCookies.toArray()) {
-                        if (entry.toObject().value(S("name")).toString() == S("cf_clearance")) {
-                            clearance = S("present");
-                            m_saveKinozalClearance = true;
-                            break;
-                        }
-                    }
-                }
+        const auto initialCookies = connected() ? kinozalChallengeCookies(tab.cdp, browseUrl, remaining(400)) : std::nullopt;
+        const QDeadlineTimer initialCleanup(600);
+        const int pruned = initialCookies
+            ? removeKinozalCookies(tab.cdp, *initialCookies, CookieCleanup::Invalid, (std::min)(deadline, initialCleanup))
+            : 0;
+        int reset = 0;
+        const auto finish = [&](const QString &status, SearchOut result = {}, bool resetAfterTimeout = false) -> SearchOut {
+            const QDeadlineTimer cleanup(900);
+            if (resetAfterTimeout && !aborting) {
+                // Уходим со страницы проверки, чтобы она не записала куку снова после очистки.
+                tab.cdp.send(S("Page.navigate"), {{S("url"), S("about:blank")}}, timeoutWithin(cleanup, 250));
             }
+            const auto finalCookies = aborting ? std::nullopt : kinozalChallengeCookies(tab.cdp, browseUrl, timeoutWithin(cleanup, 400));
+            if (resetAfterTimeout && finalCookies &&
+                std::any_of(finalCookies->cbegin(), finalCookies->cend(), [](const auto &cookie) { return cookie.isClearance(); })) {
+                reset += removeKinozalCookies(tab.cdp, *finalCookies, CookieCleanup::All, cleanup);
+            }
+            if (pruned || reset || (finalCookies && std::any_of(finalCookies->cbegin(), finalCookies->cend(),
+                                                                [](const auto &cookie) { return cookie.isClearance(); })))
+                m_saveKinozalClearance = true;
             const auto count = result.json ? QJsonDocument::fromJson(result.json->toUtf8()).array().size() : 0;
-            PlayerLog::write(S("[trackers] kinozal search: %1 after %2ms, challenge=%3, warmup=%4, hits=%5, cf_clearance=%6")
-                                 .arg(status).arg(clock.elapsed()).arg(sawChallenge).arg(warmedUp).arg(count).arg(clearance));
+            PlayerLog::write(S("[trackers] kinozal search: %1 after %2ms, challenge=%3, warmup=%4, hits=%5, "
+                               "cf_clearance_before=%6, cf_clearance_last=%7, pruned_scopes=%8, reset_scopes=%9")
+                                 .arg(status).arg(clock.elapsed()).arg(sawChallenge).arg(warmedUp).arg(count)
+                                 .arg(clearanceSummary(initialCookies), clearanceSummary(finalCookies)).arg(pruned).arg(reset));
             return result;
         };
 
@@ -951,6 +958,7 @@ public:
             if (v.startsWith(QLatin1Char('[')) && v.endsWith(QLatin1Char(']'))) return finish(S("ok"), {v, {}});
             if (v == S("__CF__")) {
                 sawChallenge = true;
+                challengeOnPage = true;
                 m_saveKinozalClearance = true;
                 if (!challengeClock.isValid()) challengeClock.start();
                 if (!warmedUp && challengeClock.elapsed() >= 5000 && connected()) {
@@ -964,6 +972,13 @@ public:
                         if (evalString(tab.cdp, ready, remaining(250)) == S("ready")) break;
                         if (connected()) sleepMs(remaining(150));
                     }
+                    // Дубликаты с одинаковым ключом CDP сбрасываем только после зависшей проверки.
+                    if (connected()) {
+                        const QDeadlineTimer retryCleanup(600);
+                        if (const auto current = kinozalChallengeCookies(tab.cdp, browseUrl, remaining(300)))
+                            reset = removeKinozalCookies(tab.cdp, *current, CookieCleanup::Mixed, (std::min)(deadline, retryCleanup));
+                    }
+                    challengeOnPage = false;
                     navigate(target, 5000);
                     continue;
                 }
@@ -974,7 +989,9 @@ public:
         if (aborting) return finish(S("cancelled"));
         if (tab.cdp.ws.state() != QAbstractSocket::ConnectedState) return finish(S("CDP disconnected"));
         if (sawChallenge)
-            return finish(S("challenge timeout"), {std::nullopt, S("Cloudflare не завершил проверку Kinozal в фоновом браузере — повторите поиск позже")});
+            return finish(S("challenge timeout"),
+                          {std::nullopt, S("Cloudflare не завершил проверку Kinozal в фоновом браузере — повторите поиск позже")},
+                          challengeOnPage);
         return finish(S("page timeout"));
     }
 
@@ -1064,7 +1081,7 @@ public:
         const QFileInfo db(prof + S("/Default/Network/Cookies"));
         if (!db.exists() || db.size() == 0) return std::nullopt;
 
-        if (alive() && BrowserBridge::preferredType() == type) {
+        if (runningFor(type)) {
             Cdp cdp;
             if (openBrowserSession(cdp, m_port))
                 if (const auto r = cdp.send(S("Storage.getCookies"), {}))
@@ -1073,9 +1090,9 @@ public:
         }
         Proc tmp;
         const int port = freePort();
-        QStringList args = browserArgs(port, prof);
+        QStringList args = browserArgs(port);
         args << S("about:blank");
-        if (!launch(tmp, exe, args, Launch::Headless)) return std::nullopt;
+        if (!launch(tmp, exe, prof, args, Launch::Headless)) return std::nullopt;
         std::optional<QString> res;
         for (int i = 0; i < 25 && !aborting; ++i) {
             sleepMs(150);
@@ -1083,6 +1100,7 @@ public:
             if (!openBrowserSession(cdp, port)) continue;
             if (const auto r = cdp.send(S("Storage.getCookies"), {}))
                 res = Kinozal::formatTrackerCookies(r->value(S("result")).toObject().value(S("cookies")).toArray(), baseUrl);
+            closeBrowser(cdp, tmp, 1500);
             break;
         }
         tmp.kill();
@@ -1112,16 +1130,16 @@ public:
             revokedPass = passOf(*have);
             PlayerLog::write(S("[trackers] loginKinozal() existing cookies rejected by server, opening login page"));
         }
-        stopInternal();
+        stopInternal(S("visible Kinozal login"));
         sleepMs(300);
 
         Proc proc;
         const int port = freePort();
-        QStringList args = browserArgs(port, BrowserBridge::profileDir(type), true);
+        QStringList args = browserArgs(port, true);
         args << trimSlash(baseUrl) + S("/login.php");
         PlayerLog::write(S("[trackers] launching visible %1 for Kinozal on port %2").arg(name).arg(port));
         status(tx(S("trackers.browser_opening"), {{"browser", name}}));
-        if (!launch(proc, exe, args, Launch::Visible)) {
+        if (!launch(proc, exe, BrowserBridge::profileDir(type), args, Launch::Visible)) {
             PlayerLog::write(S("[trackers] launch visible %1 failed").arg(name));
             return {false, tx(S("trackers.browser_connect_failed"), {{"browser", name}})};
         }
@@ -1259,6 +1277,89 @@ private:
         QHash<int, QJsonObject> m_replies;
     };
 
+    struct KinozalChallengeCookie {
+        QJsonObject key;
+        bool httpOnly;
+        bool secure;
+        bool persistent;
+
+        bool isClearance() const { return key.value(S("name")).toString() == S("cf_clearance"); }
+        bool looksValid() const { return httpOnly && secure && persistent; }
+    };
+
+    static std::optional<QList<KinozalChallengeCookie>> kinozalChallengeCookies(Cdp &cdp, const QUrl &url, int timeoutMs) {
+        if (timeoutMs <= 0) return std::nullopt;
+        // Network.getCookies может объединить записи с одним именем, доменом и путём.
+        const auto response = cdp.send(S("Storage.getCookies"), {}, timeoutMs);
+        const auto cookies = response ? response->value(S("result")).toObject().value(S("cookies")) : QJsonValue();
+        if (!cookies.isArray()) return std::nullopt;
+        const QString host = url.host().toLower();
+        const QString path = url.path();
+        const QString site = Kinozal::cookieDomain(url.toString());
+        QList<KinozalChallengeCookie> result;
+        for (const auto &entry : cookies.toArray()) {
+            const auto cookie = entry.toObject();
+            const auto name = cookie.value(S("name")).toString();
+            if (name != S("cf_clearance") && name != S("__cf_bm")) continue;
+            const auto domain = cookie.value(S("domain")).toString();
+            const bool domainCookie = domain.startsWith(QLatin1Char('.'));
+            const QString domainHost = (domainCookie ? domain.mid(1) : domain).toLower();
+            if (domainHost != host &&
+                (!domainCookie || !host.endsWith(S(".") + domainHost) ||
+                 (domainHost != site && !domainHost.endsWith(S(".") + site)))) continue;
+            const auto cookiePath = cookie.value(S("path")).toString();
+            if (cookiePath.isEmpty() || (path != cookiePath &&
+                !path.startsWith(cookiePath.endsWith(QLatin1Char('/')) ? cookiePath : cookiePath + QLatin1Char('/')))) continue;
+            if (cookie.value(S("partitionKeyOpaque")).toBool()) continue;
+
+            QJsonObject key{{S("name"), name}, {S("domain"), domain}, {S("path"), cookiePath}};
+            if (cookie.contains(S("partitionKey"))) {
+                const auto partition = cookie.value(S("partitionKey")).toObject();
+                const QUrl topLevel(partition.value(S("topLevelSite")).toString());
+                if (topLevel.scheme() != url.scheme() || (topLevel.host() != site && topLevel.host() != host) ||
+                    !partition.value(S("hasCrossSiteAncestor")).isBool() || partition.value(S("hasCrossSiteAncestor")).toBool())
+                    continue;
+                key.insert(S("partitionKey"), partition);
+            }
+            result.append({key, cookie.value(S("httpOnly")).toBool(), cookie.value(S("secure")).toBool(),
+                           cookie.value(S("expires")).toDouble(-1) > 0});
+        }
+        return result;
+    }
+
+    enum class CookieCleanup { Invalid, Mixed, All };
+
+    int removeKinozalCookies(Cdp &cdp, const QList<KinozalChallengeCookie> &cookies, CookieCleanup cleanup, QDeadlineTimer deadline) {
+        QList<QJsonObject> seen;
+        int removed = 0;
+        for (const auto &cookie : cookies) {
+            if (aborting || deadline.hasExpired()) break;
+            if (cleanup != CookieCleanup::All && (!cookie.isClearance() || cookie.looksValid())) continue;
+            if (seen.contains(cookie.key)) continue;
+            seen.append(cookie.key);
+            if (cleanup != CookieCleanup::All) {
+                // deleteCookies удаляет весь ключ, даже если исходные схема или порт у записей разные.
+                const bool validInScope = std::any_of(cookies.cbegin(), cookies.cend(), [&](const auto &other) {
+                    return other.key == cookie.key && other.looksValid();
+                });
+                if (validInScope != (cleanup == CookieCleanup::Mixed)) continue;
+            }
+            const auto r = cdp.send(S("Network.deleteCookies"), cookie.key, timeoutWithin(deadline, 200));
+            if (r && r->value(S("result")).isObject()) ++removed;
+        }
+        return removed;
+    }
+
+    static QString clearanceSummary(const std::optional<QList<KinozalChallengeCookie>> &cookies) {
+        if (!cookies) return S("unknown");
+        QStringList flags;
+        for (const auto &cookie : *cookies) {
+            if (cookie.isClearance())
+                flags << S("httpOnly=%1/secure=%2/persistent=%3").arg(cookie.httpOnly).arg(cookie.secure).arg(cookie.persistent);
+        }
+        return S("%1[%2]").arg(flags.size()).arg(flags.join(QLatin1Char(',')));
+    }
+
     /// Новая вкладка (закрывается сама).
     struct Tab {
         Tab(Worker *w, int port, QDeadlineTimer deadline = QDeadlineTimer::Forever) : w(w), port(port) {
@@ -1388,10 +1489,8 @@ private:
 
     // ---- фоновый браузер ----
 
-    bool alive() {
-        if (!m_port || !m_proc.running()) return false;
-        const auto r = http(S("http://127.0.0.1:%1/json/version").arg(m_port), "GET", 2000);
-        return r.ok && r.code == 200;
+    bool runningFor(BrowserType type) const {
+        return m_port && m_browserType == type && m_proc.running();
     }
 
     int ensureRunning(QString *err, QDeadlineTimer deadline = QDeadlineTimer::Forever) {
@@ -1405,16 +1504,17 @@ private:
             *err = S("Подходящий браузер (Edge, Chrome, Яндекс) не найден на компьютере");
             return 0;
         }
-        if (alive()) return m_port; // уже запущен: cookie и пройденная проверка Cloudflare при нём
-        stopInternal();
+        if (runningFor(type)) return m_port;
+        if (m_port) stopInternal(m_proc.running() ? S("profile changed") : S("process exited"));
         const int port = freePort();
-        QStringList args = browserArgs(port, BrowserBridge::profileDir(type));
+        QStringList args = browserArgs(port);
         args << S("about:blank");
-        if (!launch(m_proc, exe, args, Launch::Hidden)) {
+        if (!launch(m_proc, exe, BrowserBridge::profileDir(type), args, Launch::Hidden)) {
             *err = S("Не удалось запустить фоновый процесс браузера");
             return 0;
         }
         m_port = port;
+        m_browserType = type;
         PlayerLog::write(S("[trackers] background %1 started (pid %2)").arg(Browsers::displayName(type)).arg(m_proc.pid));
         for (int i = 0; i < 30 && !aborting && !deadline.hasExpired(); ++i) {
             sleepMs(timeoutWithin(deadline, 200));
@@ -1424,40 +1524,40 @@ private:
         }
         PlayerLog::write(S("[trackers] background %1 did not respond on CDP port %2 (running=%3)")
                              .arg(Browsers::displayName(type)).arg(port).arg(m_proc.running()));
-        stopInternal();
+        stopInternal(S("startup failed"));
         *err = S("Не удалось запустить фоновый процесс браузера");
         return 0;
     }
 
+    static void closeBrowser(Cdp &cdp, Proc &proc, int timeoutMs) {
+        cdp.ws.sendTextMessage(S(R"({"id":1,"method":"Browser.close"})"));
+        cdp.ws.flush();
+        proc.waitExit(timeoutMs);
+    }
+
     /// Просим браузер закрыться самому (допишет cookie и cf_clearance в профиль), потом закрываем всё.
-    void stopInternal(bool graceful = true) {
+    void stopInternal(const QString &reason, bool graceful = true) {
         m_idle.stop();
-        m_stopRequested = false;
         if (m_port && graceful && m_proc.running()) {
             const auto r = http(S("http://127.0.0.1:%1/json/version").arg(m_port), "GET", 300);
             if (r.ok && r.code == 200) {
                 Cdp cdp;
-                if (cdp.open(QJsonDocument::fromJson(r.body).object().value(S("webSocketDebuggerUrl")).toString(), 500)) {
-                    cdp.ws.sendTextMessage(S(R"({"id":1,"method":"Browser.close"})"));
-                    cdp.ws.flush();
-                    m_proc.waitExit(m_saveKinozalClearance ? 2500 : 500);
-                }
+                if (cdp.open(QJsonDocument::fromJson(r.body).object().value(S("webSocketDebuggerUrl")).toString(), 500))
+                    closeBrowser(cdp, m_proc, m_saveKinozalClearance ? 2500 : 500);
             }
         }
-        if (m_proc.pid) PlayerLog::write(S("[trackers] background browser closed"));
+        if (m_proc.pid) PlayerLog::write(S("[trackers] background browser closed (pid %1, reason=%2)").arg(m_proc.pid).arg(reason));
         m_proc.kill();
         m_port = 0;
+        m_browserType.reset();
         m_saveKinozalClearance = false;
     }
 
     void pump() {
         m_running = true;
-        while (!aborting && (!m_queue.empty() || m_stopRequested)) {
-            if (m_queue.empty()) {
-                // CDP крутит события и может принять новое задание во время закрытия профиля.
-                stopInternal();
-                continue;
-            }
+        // Пока закрывается простаивающий браузер, новые задания ждут освобождения профиля.
+        if (!aborting && m_queue.empty() && m_port) stopInternal(S("idle"));
+        while (!aborting && !m_queue.empty()) {
             auto job = std::move(m_queue.front());
             m_queue.pop_front();
             m_idle.stop();
@@ -1465,7 +1565,7 @@ private:
         }
         if (aborting) {
             m_queue.clear();
-            stopInternal(m_saveKinozalClearance);
+            stopInternal(S("shutdown"), m_saveKinozalClearance);
             QThread::currentThread()->quit();
         } else {
             // Браузер закрывается через 15 с без нового поиска
@@ -1477,6 +1577,7 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
     Proc m_proc;
     int m_port = 0;
+    std::optional<BrowserType> m_browserType;
     QTimer m_idle;
     std::deque<std::function<void()>> m_queue;
     bool m_running = false;
@@ -1628,10 +1729,6 @@ void BrowserBridge::loginKinozalAndCapture(BrowserType t, const QString &baseUrl
         const auto r = w->loginKinozal(t, baseUrl, [ctx, onStatus](const QString &s) { deliver(ctx, [onStatus, s] { onStatus(s); }); });
         deliver(ctx, [cb, r] { cb(r.first, r.second); });
     });
-}
-
-void BrowserBridge::stopAsync() {
-    QMetaObject::invokeMethod(m_worker, [w = m_worker] { w->scheduleStop(); }, Qt::QueuedConnection);
 }
 
 void BrowserBridge::shutdown() {

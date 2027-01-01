@@ -26,10 +26,6 @@ Item {
         }
     }
 
-    onActiveChanged: {
-        if (!active) s.leave()
-    }
-
     function toTop() { flick.contentY = 0 }
     /// Проверка вёрстки (SM_OPEN=search:…): запрос как будто введён и нажат «Найти».
     function search(q) { alternativeFor = 0; queryField.text = q; s.run(q) }

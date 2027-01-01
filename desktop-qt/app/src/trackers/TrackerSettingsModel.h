@@ -111,7 +111,7 @@ public:
     Q_INVOKABLE void toggleSource(const QString &id);
     Q_INVOKABLE void enableAll();
     Q_INVOKABLE void onlyRussian();
-    /// Сохранить и закрыть фоновый браузер.
+    /// Сохранить настройки при закрытии окна.
     Q_INVOKABLE void close();
 
 signals:
