@@ -573,3 +573,151 @@ test("a whole-series mark applies to the playing and suggested episodes until cl
   history.markWatched(user.id, tid, { completed: false });
   assert.deepEqual(rooms.getRoomPublicData(room).watch_activity.current.viewers, []);
 });
+
+test("launching another release removes all matching candidates and rejects re-suggesting the current film", () => {
+  const matchHost = { id: "u_match_host", name: "Ведущий" };
+  const matchGuest = { id: "u_match_guest", name: "Гость" };
+  const room = rooms.getOrCreateChannelRoom("123456801", matchHost);
+  assert.equal(rooms.joinRoom(room.id, matchHost, "pc_match_host").ok, true);
+  assert.equal(rooms.joinRoom(room.id, matchGuest, "pc_match_guest").ok, true);
+  const cid = "m:film_all_matches_2020:default";
+  const first = { key: "801|Film.1080p.mkv", name: "Film", canonical_id: cid };
+  const second = { key: "801|Film.2160p.mkv", name: "Film", canonical_id: cid };
+  const other = { key: "802|Other.mkv", name: "Other", canonical_id: "m:other_2021:default" };
+  const launched = { key: "803|Film.Remux.mkv", name: "Film", canonical_id: cid };
+
+  assert.equal(rooms.suggestFile(room.id, matchGuest, first).ok, true);
+  assert.equal(rooms.suggestFile(room.id, matchGuest, second).ok, true);
+  assert.equal(rooms.suggestFile(room.id, matchGuest, other).ok, true);
+  assert.deepEqual(room.candidates.map(c => c.key), [first.key, second.key, other.key]);
+
+  const events = listen(room.id);
+  const changed = rooms.handleRoomAction(room.id, matchHost, {
+    type: "change_file", client_id: "pc_match_host", file: launched
+  });
+  assert.equal(changed.ok, true);
+  assert.deepEqual(room.candidates.map(c => c.key), [other.key]);
+  assert.deepEqual(events.find(e => e.event === "activity_changed").data.candidates.map(c => c.key), [other.key]);
+  assert.deepEqual(events.find(e => e.event === "watch_activity").data.candidates.map(c => c.key), [other.key]);
+
+  assert.equal(rooms.suggestFile(room.id, matchGuest, first).error, "Этот фильм уже выбран.");
+  assert.equal(rooms.handleRoomAction(room.id, matchGuest, {
+    type: "suggest", client_id: "pc_match_guest", file: second
+  }).error, "Этот фильм уже выбран.");
+  // Different release with same series canonical_id and different episode stays allowed.
+  const ep1 = { key: "810|Show.S01E01.mkv", name: "Show S01E01", canonical_id: "s:match_show:default" };
+  const ep1Alt = { key: "811|Show.S01E01.WEB.mkv", name: "Show S01E01", canonical_id: "s:match_show:default" };
+  const ep2 = { key: "811|Show.S01E02.WEB.mkv", name: "Show S01E02", canonical_id: "s:match_show:default" };
+  assert.equal(rooms.handleRoomAction(room.id, matchHost, {
+    type: "change_file", client_id: "pc_match_host", file: ep1
+  }).ok, true);
+  assert.equal(rooms.suggestFile(room.id, matchGuest, ep1Alt).error, "Этот фильм уже выбран.");
+  assert.equal(rooms.suggestFile(room.id, matchGuest, ep2).ok, true);
+  assert.equal(rooms.suggestFile(room.id, matchGuest, ep1).error, "Этот фильм уже выбран.");
+});
+
+test("cancelling poll/spin or finishing poll without winner removes matching releases of current film", () => {
+  const cancelHost = { id: "u_cancel_host", name: "Ведущий" };
+  const room = rooms.getOrCreateChannelRoom("123456802", cancelHost);
+  assert.equal(rooms.joinRoom(room.id, cancelHost, "pc_cancel_host").ok, true);
+  const cid = "m:cancel_film_2022:default";
+  const a1 = { key: "820|Film.1080p.mkv", name: "Film", canonical_id: cid };
+  const a2 = { key: "820|Film.2160p.mkv", name: "Film", canonical_id: cid };
+  const launched = { key: "821|Film.Remux.mkv", name: "Film", canonical_id: cid };
+  const keep = { key: "822|Keep.mkv", name: "Keep", canonical_id: "m:keep_2022:default" };
+  const change = file => rooms.handleRoomAction(room.id, cancelHost, {
+    type: "change_file", client_id: "pc_cancel_host", file
+  });
+
+  for (const [start, finish] of [
+    [rooms.startPoll, () => rooms.cancelPoll(room.id, cancelHost)],
+    [rooms.startPoll, () => rooms.finishPoll(room)],
+    [rooms.spinRoulette, () => rooms.cancelSpin(room.id, cancelHost)]
+  ]) {
+    assert.equal(change(null).ok, true);
+    assert.equal(rooms.suggestFile(room.id, cancelHost, a1).ok, true);
+    assert.equal(rooms.suggestFile(room.id, cancelHost, a2).ok, true);
+    assert.equal(rooms.suggestFile(room.id, cancelHost, keep).ok, true);
+    assert.equal(start(room.id, cancelHost).ok, true);
+    assert.equal(change(launched).ok, true);
+    assert.equal(room.candidates.length, 3);
+    const events = listen(room.id);
+    finish();
+    assert.deepEqual(room.candidates.map(c => c.key), [keep.key]);
+    assert.ok(events.some(e => e.event === "activity_changed"));
+    assert.ok(events.some(e => e.event === "watch_activity"));
+  }
+});
+
+test("collection part matches standalone release in both directions by reliable film ID only", () => {
+  const { treeCache } = require("../src/services/alldebrid");
+  const { linkAlias, rawTid } = require("../src/services/titles");
+  const colHost = { id: "u_col_host", name: "Ведущий" };
+  const colId = 830;
+  const part1 = "Dune (2021).mkv";
+  const part2 = "Dune Part Two (2024).mkv";
+  const partUnresolved = "Dune Messiah (2027).mkv";
+  treeCache.set(colId, [
+    { path: part1, size: 2_000_000_000 },
+    { path: part2, size: 2_000_000_000 },
+    { path: partUnresolved, size: 2_000_000_000 }
+  ]);
+  const tid1 = "tmdb:movie:83001";
+  const tid2 = "tmdb:movie:83002";
+  linkAlias(rawTid("Dune (2021)", true), tid1);
+  linkAlias(rawTid("Dune Part Two (2024)", true), tid2);
+  linkAlias("cid:m:dune_2021_standalone:default", tid1);
+
+  const room = rooms.getOrCreateChannelRoom("123456803", colHost);
+  assert.equal(rooms.joinRoom(room.id, colHost, "pc_col_host").ok, true);
+  const colFile1 = { key: `${colId}|${part1}`, name: "Dune" };
+  const colFile2 = { key: `${colId}|${part2}`, name: "Dune Part Two" };
+  const colUnres = { key: `${colId}|${partUnresolved}`, name: "Same Title" };
+  const single1 = { key: "831|Dune.2021.Remux.mkv", name: "Dune", canonical_id: "m:dune_2021_standalone:default" };
+  const singleSameTitleNoId = { key: "832|Same.Title.mkv", name: "Same Title" };
+  const singleWholeColCid = { key: "833|Other.mkv", name: "Same Title", canonical_id: "m:dune_collection:default" };
+  const change = file => rooms.handleRoomAction(room.id, colHost, {
+    type: "change_file", client_id: "pc_col_host", file
+  });
+
+  // Direction 1: collection part in queue, standalone launched.
+  assert.equal(rooms.suggestFile(room.id, colHost, colFile1).ok, true);
+  assert.equal(rooms.suggestFile(room.id, colHost, colFile2).ok, true);
+  assert.equal(rooms.suggestFile(room.id, colHost, colUnres).ok, true);
+  const waBefore = rooms.getRoomPublicData(room).watch_activity;
+  assert.equal(waBefore.candidates[0].tid, tid1);
+  assert.equal(waBefore.candidates[1].tid, tid2);
+  assert.equal(waBefore.candidates[2].tid, undefined);
+  assert.equal(change(single1).ok, true);
+  assert.deepEqual(room.candidates.map(c => c.key), [colFile2.key, colUnres.key]);
+  assert.equal(rooms.suggestFile(room.id, colHost, colFile1).error, "Этот фильм уже выбран.");
+  assert.equal(rooms.suggestFile(room.id, colHost, singleSameTitleNoId).ok, true);
+  assert.equal(rooms.suggestFile(room.id, colHost, singleWholeColCid).ok, true);
+
+  // Direction 2: standalone in queue, collection part launched.
+  assert.equal(change(null).ok, true);
+  room.candidates = [];
+  assert.equal(rooms.suggestFile(room.id, colHost, single1).ok, true);
+  assert.equal(rooms.suggestFile(room.id, colHost, colFile2).ok, true);
+  assert.equal(change(colFile1).ok, true);
+  assert.deepEqual(room.candidates.map(c => c.key), [colFile2.key]);
+  assert.equal(rooms.suggestFile(room.id, colHost, single1).error, "Этот фильм уже выбран.");
+  treeCache.delete(colId);
+});
+
+test("series episode matching keeps other episodes when switching releases", () => {
+  const epHost = { id: "u_ep_host", name: "Ведущий" };
+  const room = rooms.getOrCreateChannelRoom("123456804", epHost);
+  assert.equal(rooms.joinRoom(room.id, epHost, "pc_ep_host").ok, true);
+  const cid = "s:ep_match_show:default";
+  const ep1a = { key: "840|Show.S01E01.mkv", name: "Show S01E01", canonical_id: cid };
+  const ep1b = { key: "841|Show.S01E01.4K.mkv", name: "Show S01E01", canonical_id: cid };
+  const ep2 = { key: "840|Show.S01E02.mkv", name: "Show S01E02", canonical_id: cid };
+  assert.equal(rooms.suggestFile(room.id, epHost, ep1a).ok, true);
+  assert.equal(rooms.suggestFile(room.id, epHost, ep2).ok, true);
+  assert.equal(rooms.handleRoomAction(room.id, epHost, {
+    type: "change_file", client_id: "pc_ep_host", file: ep1b
+  }).ok, true);
+  assert.deepEqual(room.candidates.map(c => c.key), [ep2.key]);
+  assert.equal(rooms.suggestFile(room.id, epHost, ep1a).error, "Этот фильм уже выбран.");
+});

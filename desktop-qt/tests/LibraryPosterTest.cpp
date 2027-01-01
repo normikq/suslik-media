@@ -358,6 +358,50 @@ private slots:
         Store::resetForTests();
     }
 
+    void roomChoicesExposeResolvedCollectionPartTidWithoutLeakingCollectionId() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const QByteArray libraryJson = R"({"magnets":[{
+            "id":52,"name":"Dune Collection","statusCode":4,
+            "meta":{"source":"tmdb","kind":"collection"},
+            "aiTitle":{"base":"Dune Collection","kind":"collection","status":"accepted","canonical_id":"m:collection"},
+            "files":[
+                {"name":"Dune.mkv","path":"Dune.mkv","size":600000000,"tid":"tmdb:movie:438631"},
+                {"name":"Dune.Part.Two.mkv","path":"Dune.Part.Two.mkv","size":600000000}
+            ]
+        }]})";
+        Store::of(QStringLiteral("hero_cache")).put(QStringLiteral("magnet:52|part|0|dune.part.two.mkv"),
+            QString::number(QDateTime::currentMSecsSinceEpoch()) +
+                QStringLiteral(R"(|{"poster":"/api/poster/img/w500/dune2.jpg","year":"2024","tid":"tmdb:movie:693134","details":{"cast":"","country":"","directors":"","details_version":4}})"));
+        FakeServer server;
+        server.respond = [libraryJson](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            const QByteArray body = req.path == "/api/library" ? libraryJson : QByteArray("{}");
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+        };
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        {
+            Library library(api, sync);
+            library.refresh();
+            QTRY_VERIFY(library.item(52));
+            QHash<QString, QVariantMap> choices;
+            for (const auto &value : library.roomChoices()) {
+                const auto choice = value.toMap();
+                choices.insert(choice.value("key").toString(), choice);
+            }
+            const auto first = choices.value(QStringLiteral("52|Dune.mkv"));
+            QCOMPARE(first.value("canonical_id").toString(), QStringLiteral("tmdb:movie:438631"));
+            QCOMPARE(first.value("tid").toString(), QStringLiteral("tmdb:movie:438631"));
+            const auto second = choices.value(QStringLiteral("52|Dune.Part.Two.mkv"));
+            QCOMPARE(second.value("canonical_id").toString(), QStringLiteral("tmdb:movie:693134"));
+            QCOMPARE(second.value("tid").toString(), QStringLiteral("tmdb:movie:693134"));
+        }
+        Store::resetForTests();
+    }
+
     void waitsForSnapshotAndPublishesBeforeRefreshCallback_data() {
         QTest::addColumn<bool>("validSnapshot");
         QTest::newRow("valid") << true;

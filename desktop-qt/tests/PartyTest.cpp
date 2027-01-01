@@ -924,6 +924,187 @@ private slots:
         QVERIFY(!p.isPaused);
         QCOMPARE(p.seeks.last(), 50000);
     }
+
+    void staleSnapshotIsRejectedCompletelyIncludingPendingFile() {
+        const auto r0 = PartyRoom().merge(PartyProtocol::parseRoom(room()));
+        const PartyFileRef pending{S("42|Season 1/e02.mkv"), S("Серия 2")};
+        const auto r1 = r0.putFile(pending);
+
+        QJsonObject stale = withState(room(), {{S("seq"), 6}, {S("playing"), false}, {S("pos"), 999.0}});
+        stale.insert(S("id"), S("wrong_id"));
+        stale.insert(S("host_id"), S("u_wrong"));
+        stale.insert(S("host_name"), S("Чужой"));
+        stale.insert(S("controls"), S("host"));
+        stale.insert(S("members"), QJsonArray{testutil::json(R"({"key":"kx","id":"ux","name":"X"})")});
+        stale.insert(S("poll"), QJsonObject{{S("ends_at"), 9999}});
+        stale.insert(S("watch_activity"), testutil::json(R"({"candidates":[{"key":"99|Stale.mkv","name":"Stale"}]})"));
+
+        const auto after = r1.merge(PartyProtocol::parseRoom(stale));
+        QCOMPARE(after.id.value_or(QString()), S("ab12cd"));
+        QCOMPARE(after.hostId.value_or(QString()), S("u1"));
+        QCOMPARE(after.hostName, S("Аня"));
+        QVERIFY(!after.hostOnly);
+        QCOMPARE(after.state.seq, 7);
+        QVERIFY(after.state.playing);
+        QCOMPARE(after.members.size(), 2);
+        QVERIFY(!after.pollActive);
+        QVERIFY(after.watchActivity.candidates.isEmpty());
+        QCOMPARE(after.file.value_or(PartyFileRef{}), pending);
+        QCOMPARE(after.pendingFileKey.value_or(QString()), pending.key);
+    }
+
+    void pendingFileAppliesQueuePollAndSpinUpdates() {
+        const auto r0 = PartyRoom().merge(PartyProtocol::parseRoom(room()));
+        const PartyFileRef pending{S("42|Season 1/e02.mkv"), S("Серия 2")};
+        auto r = r0.putFile(pending);
+
+        QJsonObject oldFileWithActivity = withState(room(), {{S("seq"), 8}, {S("pos"), 555.0}});
+        oldFileWithActivity.insert(S("poll"), QJsonObject{{S("ends_at"), 10000}});
+        oldFileWithActivity.insert(S("spin"), QJsonValue::Null);
+        oldFileWithActivity.insert(S("candidates"), testutil::json(R"({"items":[{"key":"57|Film.mkv","name":"Film","by_name":"Alice","by":"u1","canonical_id":"m:film:default"}]})").value(S("items")));
+        oldFileWithActivity.insert(S("watch_activity"), testutil::json(R"({"candidates":[{"key":"57|Film.mkv","name":"Film","tid":"tmdb:movie:57","viewers":[{"name":"Alice","score":8}]}]})"));
+        r = r.merge(PartyProtocol::parseRoom(oldFileWithActivity));
+
+        QCOMPARE(r.file.value_or(PartyFileRef{}), pending);
+        QCOMPARE(r.state.seq, 7);
+        QCOMPARE(r.pendingFileKey.value_or(QString()), pending.key);
+        QVERIFY(r.pollActive);
+        QVERIFY(!r.spinActive);
+        QCOMPARE(r.watchActivity.candidates.size(), 1);
+        QCOMPARE(r.watchActivity.candidates[0].addedBy, S("Alice"));
+        QCOMPARE(r.watchActivity.candidates[0].canonicalId, S("m:film:default"));
+        QCOMPARE(r.watchActivity.candidates[0].tid, S("tmdb:movie:57"));
+        QCOMPARE(r.watchActivity.candidates[0].viewers.size(), 1);
+
+        // Absent poll/spin keep previous flags; explicit null clears them.
+        QJsonObject absentFlags = withState(room(), {{S("seq"), 9}});
+        r = r.merge(PartyProtocol::parseRoom(absentFlags));
+        QVERIFY(r.pollActive);
+
+        QJsonObject explicitEnd = withState(room(), {{S("seq"), 10}});
+        explicitEnd.insert(S("poll"), QJsonValue::Null);
+        r = r.merge(PartyProtocol::parseRoom(explicitEnd));
+        QVERIFY(!r.pollActive);
+    }
+
+    void activityChangedHostAndMetadataMergeRules() {
+        auto r = PartyRoom().merge(PartyProtocol::parseRoom(room()));
+
+        const auto ac1 = PartyProtocol::parseEvent(S(R"json({
+            "event":"activity_changed",
+            "data":{
+                "host_id":"u2",
+                "host_name":"Борис",
+                "candidates":[
+                    {"key":"57|Film.mkv","name":"Film","by_name":"Alice","by":"u1","canonical_id":"m:film:default"},
+                    {"key":"58|DeleteMe.mkv","name":"Del","by_name":"Bob","by":"u2"}
+                ]
+            }
+        })json"));
+        QVERIFY(ac1);
+        r = r.reduce(*ac1);
+        QCOMPARE(r.hostId.value_or(QString()), S("u2"));
+        QCOMPARE(r.hostName, S("Борис"));
+        QCOMPARE(r.watchActivity.candidates.size(), 2);
+
+        // Partial activity_changed without host fields preserves hostId/hostName.
+        const auto wa1 = PartyProtocol::parseEvent(S(R"json({
+            "event":"watch_activity",
+            "data":{
+                "candidates":[
+                    {"key":"57|Film.mkv","name":"Film","tid":"tmdb:movie:57","viewers":[{"name":"Alice","watched":true,"score":9}]},
+                    {"key":"58|DeleteMe.mkv","name":"Del","viewers":[]}
+                ]
+            }
+        })json"));
+        QVERIFY(wa1);
+        r = r.reduce(*wa1);
+        QCOMPARE(r.watchActivity.candidates[0].addedBy, S("Alice"));
+        QCOMPARE(r.watchActivity.candidates[0].canonicalId, S("m:film:default"));
+        QCOMPARE(r.watchActivity.candidates[0].tid, S("tmdb:movie:57"));
+        QCOMPARE(r.watchActivity.candidates[0].viewers.size(), 1);
+        QCOMPARE(r.watchActivity.candidates[0].viewers[0].score, 9);
+
+        // Partial activity_changed without viewers or metadata keeps them; deleted candidate stays gone.
+        const auto ac2 = PartyProtocol::parseEvent(S(R"json({
+            "event":"activity_changed",
+            "data":{"candidates":[{"key":"57|Film.mkv","name":"Film"}]}
+        })json"));
+        QVERIFY(ac2);
+        r = r.reduce(*ac2);
+        QCOMPARE(r.hostId.value_or(QString()), S("u2"));
+        QCOMPARE(r.hostName, S("Борис"));
+        QCOMPARE(r.watchActivity.candidates.size(), 1);
+        QCOMPARE(r.watchActivity.candidates[0].addedBy, S("Alice"));
+        QCOMPARE(r.watchActivity.candidates[0].canonicalId, S("m:film:default"));
+        QCOMPARE(r.watchActivity.candidates[0].tid, S("tmdb:movie:57"));
+        QCOMPARE(r.watchActivity.candidates[0].viewers.size(), 1);
+
+        // Full snapshot missing candidate metadata/viewers still preserves them, and does not resurrect deleted candidates.
+        QJsonObject full = withState(room(), {{S("seq"), 8}});
+        full.insert(S("candidates"), testutil::json(R"({"items":[{"key":"57|Film.mkv","name":"Film"}]})").value(S("items")));
+        r = r.merge(PartyProtocol::parseRoom(full));
+        QCOMPARE(r.watchActivity.candidates.size(), 1);
+        QCOMPARE(r.watchActivity.candidates[0].canonicalId, S("m:film:default"));
+        QCOMPARE(r.watchActivity.candidates[0].tid, S("tmdb:movie:57"));
+        QCOMPARE(r.watchActivity.candidates[0].viewers.size(), 1);
+
+        // Explicit empty viewers in watch_activity clears marks and scores.
+        const auto clearViewers = PartyProtocol::parseEvent(S(R"json({
+            "event":"watch_activity",
+            "data":{"candidates":[{"key":"57|Film.mkv","name":"Film","viewers":[]}]}
+        })json"));
+        QVERIFY(clearViewers);
+        r = r.reduce(*clearViewers);
+        QCOMPARE(r.watchActivity.candidates.size(), 1);
+        QVERIFY(r.watchActivity.candidates[0].viewers.isEmpty());
+        QCOMPARE(r.watchActivity.candidates[0].canonicalId, S("m:film:default"));
+        QCOMPARE(r.watchActivity.candidates[0].tid, S("tmdb:movie:57"));
+    }
+
+    void matchesActiveOrQueuedHandlesReleasesEpisodesAndCollections() {
+        auto r = PartyRoom().merge(PartyProtocol::parseRoom(testutil::json(R"json({
+            "id":"r1","host_id":"u1","host_name":"A","controls":"all",
+            "file":{"key":"42|Show.S01E01.mkv","name":"Show S01E01","canonical_id":"s:show:default"},
+            "state":{"playing":false,"pos":0,"rate":1,"anchor_server_ms":0,"seq":2,"waiting":false}
+        })json")));
+        // Simulate activity_changed -> watch_activity sequence with collection & standalone candidates.
+        r = r.reduce(*PartyProtocol::parseEvent(S(R"json({
+            "event":"activity_changed",
+            "data":{"candidates":[
+                {"key":"51|Dune.2021.mkv","name":"Dune","by_name":"A"},
+                {"key":"60|Other.1080p.mkv","name":"Other","by_name":"A","canonical_id":"m:other_2020:default"}
+            ]}
+        })json")));
+        r = r.reduce(*PartyProtocol::parseEvent(S(R"json({
+            "event":"watch_activity",
+            "data":{"candidates":[
+                {"key":"51|Dune.2021.mkv","name":"Dune","tid":"tmdb:movie:438631","viewers":[]},
+                {"key":"60|Other.1080p.mkv","name":"Other","viewers":[]}
+            ]}
+        })json")));
+
+        // Series: another release of S01E01 is filtered, S01E02 stays available.
+        QVERIFY(r.matchesActiveOrQueued(S("43|Show.S01E01.4K.mkv"), S("s:show:default")));
+        QVERIFY(!r.matchesActiveOrQueued(S("43|Show.S01E02.4K.mkv"), S("s:show:default")));
+        // Same magnet, different file stays available.
+        QVERIFY(!r.matchesActiveOrQueued(S("60|Other.2160p.mkv"), S("m:other_2020:default")));
+        // Different magnet, same movie filtered.
+        QVERIFY(r.matchesActiveOrQueued(S("61|Other.Remux.mkv"), S("m:other_2020:default")));
+        // Collection part queued -> standalone release filtered; another film from same collection stays available.
+        QVERIFY(r.matchesActiveOrQueued(S("70|Dune.Remux.mkv"), S("tmdb:movie:438631"), S("tmdb:movie:438631")));
+        QVERIFY(!r.matchesActiveOrQueued(S("51|Dune.Part.Two.mkv"), S("tmdb:movie:693134"), S("tmdb:movie:693134")));
+        QVERIFY(!r.matchesActiveOrQueued(S("71|Unresolved.mkv")));
+
+        // Reverse direction: standalone in room with resolved tid -> collection part filtered.
+        r = r.merge(PartyProtocol::parseRoom(testutil::json(R"json({
+            "file":{"key":"70|Dune.Remux.mkv","name":"Dune","canonical_id":"m:dune_2021:default"},
+            "state":{"playing":false,"pos":0,"rate":1,"anchor_server_ms":0,"seq":3,"waiting":false},
+            "watch_activity":{"current":{"key":"70|Dune.Remux.mkv","tid":"tmdb:movie:438631","viewers":[]},"candidates":[]}
+        })json")));
+        QVERIFY(r.matchesActiveOrQueued(S("51|Dune.2021.mkv"), S("tmdb:movie:438631"), S("tmdb:movie:438631")));
+        QVERIFY(!r.matchesActiveOrQueued(S("51|Dune.Part.Two.mkv"), S("tmdb:movie:693134"), S("tmdb:movie:693134")));
+    }
 };
 
 QTEST_GUILESS_MAIN(PartyTest)

@@ -122,10 +122,16 @@ QVariantList Party::queueEntries() const {
         const bool byDevice = title.authorId == S("shared") || title.authorId == S("guest");
         const bool isAuthor = byDevice ? title.authorKey == m_myKey
                                        : !title.authorId.isEmpty() && m_myUserId == title.authorId;
-        result << QVariantMap{{S("name"), title.name}, {S("key"), title.key}, {S("addedBy"), title.addedBy},
-                              {S("watchNotes"), watchNotes(title)}, {S("canRemove"), isHost() || isAuthor}};
+        result << QVariantMap{{S("name"), title.name}, {S("key"), title.key},
+                              {S("canonical_id"), title.canonicalId}, {S("tid"), title.tid},
+                              {S("addedBy"), title.addedBy}, {S("watchNotes"), watchNotes(title)},
+                              {S("canRemove"), isHost() || isAuthor}};
     }
     return result;
+}
+
+bool Party::matchesRoomOrQueue(const QString &key, const QString &canonicalId, const QString &tid) const {
+    return m_room.matchesActiveOrQueued(key, canonicalId, tid);
 }
 
 QString Party::hostWho() const {

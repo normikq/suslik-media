@@ -21,9 +21,14 @@ constexpr int PLAYLIST_MAX = 200; // предел сервера (website routes
 
 QString fileName(const MFile &f) { return f.name.isEmpty() ? f.path.section(QLatin1Char('/'), -1) : f.name; }
 
-std::optional<QString> fileCanonicalId(const LibraryItem &item) {
+std::optional<QString> fileCanonicalId(const Library *lib, const LibraryItem &item, const MFile &file) {
+    if (isCollection(item.playable, &item.m)) {
+        const QString filmId = lib ? lib->collectionFilmId(item, file)
+                                   : (Library::isTmdbTid(file.tid) || file.tid.startsWith(QLatin1String("cid:")) ? file.tid : QString());
+        return filmId.isEmpty() ? std::nullopt : std::optional<QString>(filmId);
+    }
     const auto *ai = item.m.acceptedAi();
-    if (!ai || isCollection(item.playable, &item.m)) return std::nullopt;
+    if (!ai) return std::nullopt;
     return ai->canonicalId;
 }
 
@@ -587,7 +592,7 @@ void PlayModel::play() {
     r.startMs = m_startMs;
     if (it) {
         r.posterQueries = it->posterQueries;
-        r.canonicalId = fileCanonicalId(*it);
+        r.canonicalId = fileCanonicalId(m_lib, *it, cur);
         r.seriesTitle = it->baseTitle;
     }
     r.queue = queueFiles();
@@ -664,7 +669,7 @@ QString PlayModel::roomTitle(const MFile &file) const {
 core::PartyFileRef PlayModel::roomFile(const MFile &file) const {
     const auto *it = item();
     core::PartyFileRef ref{watchKey(m_id, file), roomTitle(file)};
-    ref.canonicalId = fileCanonicalId(*it);
+    ref.canonicalId = fileCanonicalId(m_lib, *it, file);
     const auto ai = it->m.acceptedAi();
     const auto edition = ai && ai->edition && !ai->edition->isEmpty() && *ai->edition != S("default")
         ? *ai->edition : core::parseEdition(it->m.name);
@@ -697,7 +702,7 @@ void PlayModel::suggestFilm() {
         image = poster();
     }
     party->suggest(watchKey(m_id, file), roomTitle(file),
-                   fileCanonicalId(*it).value_or(QString()), image, year);
+                   fileCanonicalId(m_lib, *it, file).value_or(QString()), image, year);
 }
 
 bool PlayModel::watchTogether(qint64 magnetId, const QString &path) {

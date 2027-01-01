@@ -486,6 +486,52 @@ private slots:
         }
     }
 
+    void collectionFilmWithResolvedTidPropagatesThroughPlaySelectAndSuggest() {
+        QJsonArray actions;
+        Fixture f;
+        Party party(f.api);
+        const auto responses = f.server.respond;
+        const auto path1 = QStringLiteral("Dune.2021.mkv");
+        const auto path2 = QStringLiteral("Dune.Part.Two.2024.mkv");
+        f.server.respond = [&actions, responses, path1, path2](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonArray files{
+                    QJsonObject{{"path", path1}, {"name", path1}, {"size", 600000000}, {"sourceLink", link(1)}, {"tid", "tmdb:movie:438631"}},
+                    QJsonObject{{"path", path2}, {"name", path2}, {"size", 600000000}, {"sourceLink", link(2)}, {"tid", "tmdb:movie:693134"}}
+                };
+                const QJsonObject ai{{"base", "Dune Collection"}, {"status", "accepted"},
+                    {"kind", "collection"}, {"canonical_id", "m:dune_collection:default"}};
+                const QJsonObject magnet{{"id", 81}, {"name", "Dune Collection"}, {"statusCode", 4},
+                    {"files", files}, {"aiTitle", ai}};
+                return json({{"magnets", QJsonArray{magnet}}});
+            }
+            if (req.path.endsWith("/123456/join"))
+                return json({{"room", room(1)}, {"member", QJsonObject{{"id", "host"}}}});
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path.endsWith("/123456/action")) {
+                actions.append(QJsonDocument::fromJson(req.body).object());
+                return json({});
+            }
+            return responses(req);
+        };
+        QTRY_VERIFY(f.library.item(81));
+        f.play.load(81, path1);
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        QCOMPARE(f.play.request().canonicalId.value_or(QString()), QStringLiteral("tmdb:movie:438631"));
+
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.isHost());
+        QVERIFY(f.play.selectFilm());
+        f.play.suggestFilm();
+        QTRY_COMPARE(actions.size(), 2);
+        for (const auto &action : actions) {
+            const auto file = action.toObject().value("file").toObject();
+            QCOMPARE(file.value("canonical_id").toString(), QStringLiteral("tmdb:movie:438631"));
+        }
+    }
+
     void hostOpeningAnAlternateReleaseKeepsCurrentRoomFile() {
         Fixture f;
         Party party(f.api);

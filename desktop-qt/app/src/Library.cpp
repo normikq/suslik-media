@@ -1883,6 +1883,8 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
             h.overview = j.value(S("overview")).toString();
             h.year = j.value(S("year")).toString();
             h.title = j.value(S("title")).toString();
+            h.tid = j.value(S("tid")).toString();
+            if (!isTmdbTid(h.tid)) h.tid.clear();
             h.russianTitle = j.value(S("title_ru")).toString().trimmed();
             h.originalTitle = j.value(S("original")).toString().trimmed();
             h.rating = j.value(S("rating")).toDouble();
@@ -1911,6 +1913,22 @@ std::optional<Library::Hero> Library::heroFor(const LibraryItem &item, int seaso
     return std::nullopt;
 }
 
+QString Library::collectionFilmId(const LibraryItem &item, const MFile &file) const {
+    if (isTmdbTid(file.tid)) return file.tid;
+    const QString key = collectionHeroKey(file, 0, item.m.id);
+    if (const auto hit = m_heroes.constFind(key); hit != m_heroes.cend() && isTmdbTid(hit->tid)) return hit->tid;
+    if (const auto stored = m_heroIndex.get(key)) {
+        const qint64 at = before(*stored, QLatin1Char('|')).toLongLong();
+        if (now() - at < HERO_TTL_DAYS * DAY) {
+            const QJsonObject j = QJsonDocument::fromJson(after(*stored, QLatin1Char('|')).toUtf8()).object();
+            const QString tid = j.value(S("tid")).toString();
+            if (isTmdbTid(tid)) return tid;
+        }
+    }
+    if (file.tid.startsWith(QLatin1String("cid:"))) return file.tid;
+    return {};
+}
+
 QString Library::collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero) {
     if (file.meta.authoritative() && !file.meta.title.isEmpty()) return file.meta.title;
     if (hero && !hero->russianTitle.isEmpty()) return hero->russianTitle;
@@ -1936,7 +1954,17 @@ QVariantList Library::roomChoices() const {
             }
             const QString choiceName = collection ? collectionTitle(entry, file, hero) : name;
             QVariantMap choice{{S("key"), watchKey(entry.m.id, file)}, {S("name"), choiceName}, {S("file"), file.name}};
-            if (!collection && !canonical.isEmpty()) choice.insert(S("canonical_id"), canonical);
+            if (collection) {
+                const QString filmTid = collectionFilmId(entry, file);
+                if (!filmTid.isEmpty()) {
+                    choice.insert(S("canonical_id"), filmTid);
+                    choice.insert(S("tid"), filmTid);
+                }
+            } else {
+                if (!canonical.isEmpty()) choice.insert(S("canonical_id"), canonical);
+                if (isTmdbTid(entry.m.tid) || entry.m.tid.startsWith(QLatin1String("cid:")))
+                    choice.insert(S("tid"), entry.m.tid);
+            }
             QString filePoster = poster;
             int fileYear = year;
             if (collection) {
@@ -2072,6 +2100,8 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         for (const auto field : {"cast", "country", "directors", "creators", "runtime", "genres", "details_version"})
             h.details.insert(S(field), r.json.value(S(field)).toVariant());
         h.title = r.json.value(S("title")).toString();
+        h.tid = r.json.value(S("tid")).toString();
+        if (!isTmdbTid(h.tid)) h.tid.clear();
         h.russianTitle = r.json.value(S("title_ru")).toString().trimmed();
         h.originalTitle = r.json.value(S("original")).toString().trimmed();
         if (h.backdrop.isEmpty() && h.logo.isEmpty() && h.overview.isEmpty() && h.title.isEmpty() && h.poster.isEmpty()
@@ -2088,9 +2118,10 @@ void Library::requestHero(const QStringList &queries, int season, bool series, c
         }
         if (metaChanged) markRefinementDirty();
         m_heroes.insert(key, h);
-        const QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
-                                {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},
-                                {S("title_ru"), h.russianTitle}, {S("original"), h.originalTitle}};
+        QJsonObject saved{{S("details"), QJsonObject::fromVariantMap(h.details)}, {S("backdrop"), h.backdrop}, {S("logo"), h.logo}, {S("poster"), h.poster},
+                          {S("overview"), h.overview}, {S("year"), h.year}, {S("title"), h.title}, {S("rating"), h.rating},
+                          {S("title_ru"), h.russianTitle}, {S("original"), h.originalTitle}};
+        if (!h.tid.isEmpty()) saved.insert(S("tid"), h.tid);
         m_heroIndex.put(key, QString::number(now()) + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
         finishHeroRequest(key, h.poster, false, false);
         emit heroReady();

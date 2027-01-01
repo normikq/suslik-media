@@ -36,6 +36,7 @@ struct MFile {
     bool isFolder = false;
     qint64 size = 0;
     std::optional<QString> link;
+    QString tid;
     MediaMeta meta;
     bool operator==(const MFile &) const = default;
 };

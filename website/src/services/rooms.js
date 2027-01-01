@@ -6,7 +6,7 @@ const stats = require("./stats");
 const history = require("./history");
 const ratings = require("./ratings");
 const { getUser } = require("./users");
-const { identifyRoomFile, roomFileTid, roomFileEpisode } = require("./watch-titles");
+const { identifyRoomFile, isCollectionRoomFile, roomFileTid, roomFileEpisode } = require("./watch-titles");
 
 // Хранилище активных комнат совместного просмотра в памяти
 // roomId -> Room
@@ -216,13 +216,28 @@ function participantsOf(room) {
   return new Set([...room.members.values(), ...room.watchers.values()].map(member => member.id));
 }
 
+function adIdOf(file) {
+  if (!file) return null;
+  if (Number.isSafeInteger(file.ad_id) && file.ad_id > 0) return file.ad_id;
+  const key = typeof file.key === "string" ? file.key : "";
+  const bar = key.indexOf("|");
+  if (bar <= 0) return null;
+  const id = Number(key.slice(0, bar));
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+function reliableTid(tid) {
+  return typeof tid === "string" && /^(?:tmdb:(?:movie|tv):[0-9]{1,16}|cid:)/.test(tid) ? tid : null;
+}
+
 function watchActivity(room) {
   const visible = [...participantsOf(room)].sort().map(getUser)
     .filter(user => user && history.OWNER_RE.test(user.id) && user.role !== "denied" && !user.ratings_private);
   function movie(file) {
     if (!file) return null;
     const tid = roomFileTid(file);
-    const episode = roomFileEpisode(file.key, file.canonical_id);
+    const resolvedTid = reliableTid(tid);
+    const episode = roomFileEpisode(file.key, file.canonical_id, tid);
     const viewers = [];
     if (tid) for (const user of visible) {
       const item = history.get(user.id, tid);
@@ -233,7 +248,10 @@ function watchActivity(room) {
     }
     const author = file.by ? { by: file.by, by_name: file.by_name } : {};
     if (file.by_key) author.by_key = file.by_key;
-    return { key: file.key, name: file.name, viewers, ...author };
+    const identity = {};
+    if (file.canonical_id) identity.canonical_id = file.canonical_id;
+    if (resolvedTid) identity.tid = resolvedTid;
+    return { key: file.key, name: file.name, viewers, ...author, ...identity };
   }
   return { current: movie(room.file), candidates: room.candidates.map(movie) };
 }
@@ -1411,13 +1429,29 @@ function suggestFile(roomId, user, file) {
 }
 
 function sameSuggestion(a, b) {
+  if (!a || !b || !a.key || !b.key) return false;
   if (a.key === b.key) return true;
-  if (!a.canonical_id || a.canonical_id !== b.canonical_id) return false;
-  if (a.ad_id === b.ad_id) return false;
-  const aEpisode = roomFileEpisode(a.key, a.canonical_id);
-  const bEpisode = roomFileEpisode(b.key, b.canonical_id);
-  if (!aEpisode && !bEpisode) return !a.canonical_id.startsWith("s:") && roomFileTid(a) === roomFileTid(b);
-  return !!aEpisode && !!bEpisode && (aEpisode.season ?? 1) === (bEpisode.season ?? 1) && aEpisode.episode === bEpisode.episode;
+  const aAd = adIdOf(a);
+  const bAd = adIdOf(b);
+  if (aAd != null && bAd != null && aAd === bAd) return false;
+  const aTid = reliableTid(roomFileTid(a, { useName: false }));
+  const bTid = reliableTid(roomFileTid(b, { useName: false }));
+  if (aTid?.startsWith("tmdb:") && bTid?.startsWith("tmdb:") && aTid !== bTid) return false;
+  const sameResolved = Boolean(aTid && bTid && aTid === bTid);
+  const sameCanonical = !sameResolved
+    && Boolean(a.canonical_id && b.canonical_id && a.canonical_id === b.canonical_id)
+    && !isCollectionRoomFile(a) && !isCollectionRoomFile(b);
+  if (!sameResolved && !sameCanonical) return false;
+  const refTid = sameResolved ? aTid : null;
+  const aEpisode = roomFileEpisode(a.key, a.canonical_id, refTid);
+  const bEpisode = roomFileEpisode(b.key, b.canonical_id, refTid);
+  if (!aEpisode && !bEpisode) {
+    return !refTid?.startsWith("tmdb:tv:") && !refTid?.startsWith("cid:s:")
+      && !a.canonical_id?.startsWith("s:") && !b.canonical_id?.startsWith("s:");
+  }
+  return !!aEpisode && !!bEpisode
+    && (aEpisode.season ?? 1) === (bEpisode.season ?? 1)
+    && aEpisode.episode === bEpisode.episode;
 }
 
 function addSuggestion(room, user, file) {
@@ -1425,7 +1459,7 @@ function addSuggestion(room, user, file) {
   if (room.spin) return { ok: false, error: "Крутится рулетка: дождитесь итога." };
   const f = cleanFile(file);
   if (!f) return { ok: false, error: "Не тот файл." };
-  if (room.file?.key === f.key) return { ok: false, error: "Этот фильм уже выбран." };
+  if (room.file && sameSuggestion(room.file, f)) return { ok: false, error: "Этот фильм уже выбран." };
   const poster = typeof file.poster === "string" && file.poster.length <= 500 &&
     /^(?:\/api\/poster\/img\/(?:[\w.-]+|w(?:185|342|500|1280)\/[\w-]+\.(?:jpg|png|webp))|[\w.-]+\.(?:jpg|jpeg|png|webp))$/i.test(file.poster)
     ? file.poster : null;
@@ -1505,10 +1539,10 @@ function removeSuggestion(room, user, key, isHost) {
 }
 
 function removeCurrentCandidate(room) {
-  const index = room.candidates.findIndex(c => c.key === room.file?.key);
-  if (index < 0) return false;
-  room.candidates.splice(index, 1);
-  return true;
+  if (!room.file) return false;
+  const before = room.candidates.length;
+  room.candidates = room.candidates.filter(c => !sameSuggestion(c, room.file));
+  return room.candidates.length !== before;
 }
 
 function startPoll(roomId, user, ms = POLL_MS) {
@@ -1613,6 +1647,8 @@ function finishSpin(room) {
     stats.onPartyPick(room, "roulette", win);
     room.candidates = [];
     handleRoomAction(room.id, { id: room.host_id }, { type: "change_file", file: cleanFile(win), client_id: room.host_client_id });
+  } else {
+    removeCurrentCandidate(room);
   }
   broadcast(room.id, "poll_result", win ? { key: win.key, name: win.name, votes: null, roulette: true } : { key: null, roulette: true });
   activityChanged(room);

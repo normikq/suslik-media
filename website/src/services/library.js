@@ -5,7 +5,7 @@ const config = require("../config");
 const { identify, resolveTid, releaseYear, releaseCanonicalId } = require("./titles");
 const { parseMediaName } = require("./title-parser");
 const { resolveRelease, resolvePart } = require("./title-resolver");
-const { videoFiles, collectionVideos, collectionOf, releaseKind } = require("./watch-titles");
+const { videoFiles, collectionVideos, collectionOf, releaseKind, collectionPartTid } = require("./watch-titles");
 const { adAuth, fetchMagnetTrees, treeCache, persistTreeCache } = require("./alldebrid");
 const { cleanupFinishedDownloads, setLibraryChangedHook } = require("./downloads");
 
@@ -246,10 +246,15 @@ function withResolvedTitles(data) {
     m.files = m.files.map(file => {
       if (parts.has(file)) {
         const part = resolvePart(file.path, filmTitles.get(file.path), name || m.name, m.id);
-        return part ? { ...file, meta: part } : file;
+        const partTid = collectionPartTid(m.id, file.path);
+        const reliablePartTid = /^(?:tmdb:(?:movie|tv):[0-9]{1,16}|cid:)/.test(partTid || "") ? partTid : null;
+        if (part || reliablePartTid) {
+          return { ...file, ...(part ? { meta: part } : {}), ...(reliablePartTid ? { tid: reliablePartTid } : {}) };
+        }
+        return file;
       }
-      if (!file.meta) return file;
-      const { meta, ...plain } = file;
+      if (!file.meta && !file.tid) return file;
+      const { meta, tid, ...plain } = file;
       return plain;
     });
     return m;

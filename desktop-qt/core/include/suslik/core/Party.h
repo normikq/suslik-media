@@ -133,23 +133,34 @@ struct PartyWatchTitle {
     QString key, name;
     QList<PartyViewer> viewers;
     QString addedBy, authorId, authorKey;
+    QString canonicalId, tid;
+    bool hasViewers = false;
 };
 
 struct PartyWatchActivity {
     PartyWatchTitle current;
+    bool hasCurrent = false;
     QList<PartyWatchTitle> candidates;
 };
 
+/// Совпадение фильма/серии в очереди и комнате (те же правила, что у сервера rooms.js `sameSuggestion`):
+/// точный key, иначе разные раздачи, надёжный идентификатор (TMDB или non-collection canonical_id), для сериалов — сезон и серия.
+bool sameRoomTitle(const QString &keyA, const QString &canonicalA, const QString &tidA,
+                   const QString &keyB, const QString &canonicalB, const QString &tidB);
+
 /// Комната из JSON сервера. Поля, которых нет, — пустые: merge их не трогает.
 struct RoomUpdate {
-    std::optional<QString> id, hostId, hostKey;
-    QString hostName;
+    std::optional<QString> id, hostId, hostKey, hostName;
+    bool hasHostKey = false;
+    bool hasHostOnly = false;
     bool hostOnly = false;
     std::optional<PartyFileRef> file;
     std::optional<PartyState> state;
     std::optional<QList<PartyMember>> members;
     std::optional<QList<VariantOffset>> variantOffsets;
     std::optional<PartyWatchActivity> watchActivity;
+    bool hasWatchActivity = false;
+    std::optional<QList<PartyWatchTitle>> candidates;
     std::optional<bool> pollActive, spinActive;
     /// state.server_time: ещё одна точка для часов. 0 — нет.
     qint64 serverTime = 0;
@@ -240,6 +251,7 @@ struct PartyRoom {
     bool isHost(const PartyMember &m) const { return isCreator(m); }
     bool isCreator(const PartyMember &m) const;
     bool othersBuffering(const QString &myKey) const;
+    bool matchesActiveOrQueued(const QString &key, const QString &canonicalId = {}, const QString &tid = {}) const;
     PartyRoom putFile(const PartyFileRef &f) const;
     PartyRoom fileRejected() const;
     PartyRoom clearFile() const;

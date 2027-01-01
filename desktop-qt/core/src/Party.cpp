@@ -27,7 +27,41 @@ double optDouble(const QJsonObject &o, const QString &k, double def) {
     if (v.isString()) { bool ok = false; const double d = v.toString().toDouble(&ok); if (ok) return d; }
     return def;
 }
+bool isReliableRoomTid(const QString &s) {
+    return s.startsWith(QLatin1String("tmdb:movie:")) || s.startsWith(QLatin1String("tmdb:tv:"))
+        || s.startsWith(QLatin1String("cid:"));
+}
+QString reliableTitleId(const QString &tid, const QString &canonicalId) {
+    auto isTmdb = [](const QString &s) {
+        return s.startsWith(QLatin1String("tmdb:movie:")) || s.startsWith(QLatin1String("tmdb:tv:"));
+    };
+    if (isTmdb(tid)) return tid;
+    if (isTmdb(canonicalId)) return canonicalId;
+    if (tid.startsWith(QLatin1String("cid:"))) return tid;
+    if (!canonicalId.isEmpty() && !canonicalId.startsWith(QLatin1String("raw:")) && !canonicalId.startsWith(QLatin1String("magnet:")))
+        return canonicalId.startsWith(QLatin1String("cid:")) ? canonicalId : QStringLiteral("cid:") + canonicalId;
+    return {};
+}
 } // namespace
+
+bool sameRoomTitle(const QString &keyA, const QString &canonicalA, const QString &tidA,
+                   const QString &keyB, const QString &canonicalB, const QString &tidB) {
+    if (keyA.isEmpty() || keyB.isEmpty()) return false;
+    if (keyA == keyB) return true;
+    const QString magA = keyA.contains(QLatin1Char('|')) ? keyA.section(QLatin1Char('|'), 0, 0) : QString();
+    const QString magB = keyB.contains(QLatin1Char('|')) ? keyB.section(QLatin1Char('|'), 0, 0) : QString();
+    if (!magA.isEmpty() && magA == magB) return false;
+    const QString idA = reliableTitleId(tidA, canonicalA);
+    const QString idB = reliableTitleId(tidB, canonicalB);
+    if (idA.isEmpty() || idB.isEmpty() || idA != idB) return false;
+    const auto epA = keyA.contains(QLatin1Char('|')) ? episodePair(keyA.section(QLatin1Char('|'), 1)) : std::nullopt;
+    const auto epB = keyB.contains(QLatin1Char('|')) ? episodePair(keyB.section(QLatin1Char('|'), 1)) : std::nullopt;
+    if (!epA && !epB) {
+        return !idA.startsWith(QLatin1String("tmdb:tv:")) && !idA.startsWith(QLatin1String("cid:s:"))
+            && !canonicalA.startsWith(QLatin1String("s:")) && !canonicalB.startsWith(QLatin1String("s:"));
+    }
+    return epA && epB && epA->first == epB->first && epA->second == epB->second;
+}
 
 // ---- часы и дрейф ----
 
@@ -125,6 +159,23 @@ bool PartyRoom::othersBuffering(const QString &myKey) const {
     return false;
 }
 
+bool PartyRoom::matchesActiveOrQueued(const QString &key, const QString &canonicalId, const QString &tid) const {
+    if (key.isEmpty()) return false;
+    if (file) {
+        if (file->key == key) return true;
+        for (const auto &v : file->variants)
+            if (v.key == key) return true;
+        const bool sameCur = watchActivity.current.key == file->key;
+        const QString curTid = sameCur ? watchActivity.current.tid : QString();
+        const QString curCid = file->canonicalId.value_or(sameCur ? watchActivity.current.canonicalId : QString());
+        if (sameRoomTitle(file->key, curCid, curTid, key, canonicalId, tid)) return true;
+    }
+    for (const auto &cand : watchActivity.candidates) {
+        if (sameRoomTitle(cand.key, cand.canonicalId, cand.tid, key, canonicalId, tid)) return true;
+    }
+    return false;
+}
+
 PartyRoom PartyRoom::putFile(const PartyFileRef &f) const {
     PartyRoom r = *this;
     r.file = f;
@@ -145,40 +196,73 @@ PartyRoom PartyRoom::clearFile() const {
     return r;
 }
 
-static void fillCandidateAuthors(QList<PartyWatchTitle> &titles, const QList<PartyWatchTitle> &source) {
-    for (auto &title : titles) {
-        if (!title.addedBy.isEmpty() && !title.authorId.isEmpty()) continue;
-        for (const auto &candidate : source) {
-            if (candidate.key != title.key) continue;
-            if (title.addedBy.isEmpty()) title.addedBy = candidate.addedBy;
-            if (title.authorId.isEmpty()) {
-                title.authorId = candidate.authorId;
-                title.authorKey = candidate.authorKey;
+static void fillCandidateMeta(PartyWatchTitle &target, const PartyWatchTitle &source) {
+    if (target.name.isEmpty()) target.name = source.name;
+    if (target.addedBy.isEmpty()) target.addedBy = source.addedBy;
+    if (target.authorId.isEmpty()) {
+        target.authorId = source.authorId;
+        target.authorKey = source.authorKey;
+    }
+    if (target.canonicalId.isEmpty()) target.canonicalId = source.canonicalId;
+    if (target.tid.isEmpty()) target.tid = source.tid;
+}
+
+static void mergeCandidateList(QList<PartyWatchTitle> &incoming, const QList<PartyWatchTitle> &existing, bool acceptViewers) {
+    QHash<QString, const PartyWatchTitle *> byKey;
+    byKey.reserve(existing.size());
+    for (const auto &c : existing) byKey.insert(c.key, &c);
+    for (auto &candidate : incoming) {
+        if (const auto *old = byKey.value(candidate.key, nullptr)) {
+            fillCandidateMeta(candidate, *old);
+            if (!acceptViewers || !candidate.hasViewers) {
+                candidate.viewers = old->viewers;
+                candidate.hasViewers = old->hasViewers;
             }
-            break;
         }
     }
 }
 
-PartyRoom PartyRoom::merge(const RoomUpdate &u) const {
-    PartyRoom r = *this;
-    if (pendingFileKey && (u.file ? u.file->key : NO_FILE) != *pendingFileKey) {
-        // Старый ответ: участники и ведущий — свежие, фильм и время — ещё прежние
-        if (u.id) r.id = u.id;
-        r.hostId = u.hostId; r.hostKey = u.hostKey; r.hostName = u.hostName; r.hostOnly = u.hostOnly;
-        if (u.members) r.members = *u.members;
-        if (u.variantOffsets) r.variantOffsets = *u.variantOffsets;
-        return r;
+static PartyWatchActivity mergeWatchActivity(const PartyWatchActivity &current, const RoomUpdate &u) {
+    PartyWatchActivity result = current;
+    if (u.candidates) {
+        QList<PartyWatchTitle> next = *u.candidates;
+        mergeCandidateList(next, current.candidates, u.hasWatchActivity);
+        result.candidates = std::move(next);
     }
+    if (u.hasWatchActivity && u.watchActivity && u.watchActivity->hasCurrent) {
+        PartyWatchTitle nextCur = u.watchActivity->current;
+        if (!nextCur.key.isEmpty() && nextCur.key == current.current.key) {
+            fillCandidateMeta(nextCur, current.current);
+            if (!nextCur.hasViewers) {
+                nextCur.viewers = current.current.viewers;
+                nextCur.hasViewers = current.current.hasViewers;
+            }
+        }
+        result.current = std::move(nextCur);
+        result.hasCurrent = true;
+    }
+    return result;
+}
+
+PartyRoom PartyRoom::merge(const RoomUpdate &u) const {
+    if (u.state && u.state->seq < state.seq) return *this;
+    PartyRoom r = *this;
     if (u.id) r.id = u.id;
-    r.hostId = u.hostId; r.hostKey = u.hostKey; r.hostName = u.hostName; r.hostOnly = u.hostOnly;
-    r.file = u.file;
-    if (u.state && u.state->seq >= state.seq) r.state = *u.state;
+    if (u.hostId) r.hostId = u.hostId;
+    if (u.hasHostKey) r.hostKey = u.hostKey;
+    if (u.hostName) r.hostName = *u.hostName;
+    if (u.hasHostOnly) r.hostOnly = u.hostOnly;
     if (u.members) r.members = *u.members;
     if (u.variantOffsets) r.variantOffsets = *u.variantOffsets;
-    if (u.watchActivity) r.watchActivity = *u.watchActivity;
+    r.watchActivity = mergeWatchActivity(r.watchActivity, u);
     if (u.pollActive) r.pollActive = *u.pollActive;
     if (u.spinActive) r.spinActive = *u.spinActive;
+    if (pendingFileKey && (u.file ? u.file->key : NO_FILE) != *pendingFileKey) {
+        // Старый ответ: участники, ведущий и активность — свежие, фильм и время — ещё прежние
+        return r;
+    }
+    r.file = u.file;
+    if (u.state && u.state->seq >= state.seq) r.state = *u.state;
     r.pendingFileKey.reset();
     return r;
 }
@@ -196,7 +280,9 @@ PartyRoom PartyRoom::reduce(const PartyEvent &e) const {
     case PartyEvent::Kind::ActivityChanged: {
         PartyRoom r = *this;
         if (e.room) {
-            if (e.room->watchActivity) r.watchActivity.candidates = e.room->watchActivity->candidates;
+            if (e.room->hostId) r.hostId = e.room->hostId;
+            if (e.room->hostName) r.hostName = *e.room->hostName;
+            r.watchActivity = mergeWatchActivity(r.watchActivity, *e.room);
             if (e.room->pollActive) r.pollActive = *e.room->pollActive;
             if (e.room->spinActive) r.spinActive = *e.room->spinActive;
         }
@@ -204,9 +290,8 @@ PartyRoom PartyRoom::reduce(const PartyEvent &e) const {
     }
     case PartyEvent::Kind::WatchActivity: {
         PartyRoom r = *this;
-        if (e.room && e.room->watchActivity) {
-            r.watchActivity = *e.room->watchActivity;
-            fillCandidateAuthors(r.watchActivity.candidates, watchActivity.candidates);
+        if (e.room) {
+            r.watchActivity = mergeWatchActivity(r.watchActivity, *e.room);
         }
         return r;
     }
@@ -367,25 +452,43 @@ std::optional<QString> PartyProtocol::memberIdOf(const QJsonObject &res) {
 
 namespace {
 PartyWatchTitle readWatchTitle(const QJsonObject &obj) {
-    PartyWatchTitle title{json::str(obj, S("key")), json::str(obj, S("name")), {},
-                          json::str(obj, S("by_name")), json::str(obj, S("by")), json::str(obj, S("by_key"))};
-    for (const auto &value : obj.value(S("viewers")).toArray()) {
-        const auto viewer = value.toObject();
-        const QString name = json::str(viewer, S("name"));
-        const bool watched = json::optBool(viewer, S("watched"));
-        const int score = viewer.value(S("score")).toInt();
-        const int rating = score >= 1 && score <= 10 ? score : 0;
-        if (!name.isEmpty() && (watched || rating > 0)) title.viewers << PartyViewer{name, watched, rating, json::str(viewer, S("id"))};
+    PartyWatchTitle title;
+    title.key = json::str(obj, S("key"));
+    title.name = json::str(obj, S("name"));
+    title.addedBy = json::str(obj, S("by_name"));
+    title.authorId = json::str(obj, S("by"));
+    title.authorKey = json::str(obj, S("by_key"));
+    title.canonicalId = json::str(obj, S("canonical_id")).trimmed();
+    const QString tid = json::str(obj, S("tid")).trimmed();
+    if (isReliableRoomTid(tid)) title.tid = tid;
+    const QJsonValue viewersVal = obj.value(S("viewers"));
+    if (viewersVal.isArray()) {
+        title.hasViewers = true;
+        for (const auto &value : viewersVal.toArray()) {
+            const auto viewer = value.toObject();
+            const QString name = json::str(viewer, S("name"));
+            const bool watched = json::optBool(viewer, S("watched"));
+            const int score = viewer.value(S("score")).toInt();
+            const int rating = score >= 1 && score <= 10 ? score : 0;
+            if (!name.isEmpty() && (watched || rating > 0))
+                title.viewers << PartyViewer{name, watched, rating, json::str(viewer, S("id"))};
+        }
     }
     return title;
 }
 
 PartyWatchActivity readWatchActivity(const QJsonObject &obj) {
     PartyWatchActivity activity;
-    activity.current = readWatchTitle(obj.value(S("current")).toObject());
-    for (const auto &value : obj.value(S("candidates")).toArray()) {
-        auto candidate = readWatchTitle(value.toObject());
-        if (!candidate.key.isEmpty()) activity.candidates << std::move(candidate);
+    if (obj.contains(S("current"))) {
+        activity.hasCurrent = true;
+        if (obj.value(S("current")).isObject())
+            activity.current = readWatchTitle(obj.value(S("current")).toObject());
+    }
+    if (obj.value(S("candidates")).isArray()) {
+        for (const auto &value : obj.value(S("candidates")).toArray()) {
+            auto candidate = readWatchTitle(value.toObject());
+            if (!candidate.key.isEmpty()) activity.candidates << std::move(candidate);
+        }
     }
     return activity;
 }
@@ -395,18 +498,32 @@ RoomUpdate PartyProtocol::parseRoom(const QJsonObject &room) {
     RoomUpdate u;
     u.id = nonBlank(json::str(room, S("id")));
     u.hostId = nonBlank(json::str(room, S("host_id")));
-    u.hostKey = nonBlank(json::str(room, S("host_key")));
-    u.hostName = json::str(room, S("host_name"));
-    u.hostOnly = json::str(room, S("controls")) == S("host");
+    if (room.contains(S("host_key"))) {
+        u.hasHostKey = true;
+        u.hostKey = nonBlank(json::str(room, S("host_key")));
+    }
+    if (auto hn = nonBlank(json::str(room, S("host_name")))) u.hostName = hn;
+    else if (auto hn2 = nonBlank(json::str(room, S("hostName")))) u.hostName = hn2;
+    if (room.contains(S("controls"))) {
+        u.hasHostOnly = true;
+        u.hostOnly = json::str(room, S("controls")) == S("host");
+    }
     if (room.contains(S("poll"))) u.pollActive = room.value(S("poll")).isObject();
     if (room.contains(S("spin"))) u.spinActive = room.value(S("spin")).isObject();
-    if (room.value(S("watch_activity")).isObject()) u.watchActivity = readWatchActivity(room.value(S("watch_activity")).toObject());
+    std::optional<QList<PartyWatchTitle>> watchedCandidates;
+    if (room.value(S("watch_activity")).isObject()) {
+        const QJsonObject wa = room.value(S("watch_activity")).toObject();
+        u.hasWatchActivity = true;
+        u.watchActivity = readWatchActivity(wa);
+        if (wa.value(S("candidates")).isArray()) watchedCandidates = u.watchActivity->candidates;
+    }
     // Older Activity servers only put the author in the room's candidate list.
     if (room.value(S("candidates")).isArray()) {
-        if (!u.watchActivity) u.watchActivity.emplace();
-        const auto candidates = readWatchActivity(room).candidates;
-        if (u.watchActivity->candidates.isEmpty()) u.watchActivity->candidates = candidates;
-        else fillCandidateAuthors(u.watchActivity->candidates, candidates);
+        QList<PartyWatchTitle> roomCandidates = readWatchActivity(room).candidates;
+        if (watchedCandidates) mergeCandidateList(roomCandidates, *watchedCandidates, true);
+        u.candidates = std::move(roomCandidates);
+    } else if (watchedCandidates) {
+        u.candidates = std::move(watchedCandidates);
     }
     const QJsonValue fv = room.value(S("file"));
     if (fv.isObject()) {
@@ -618,7 +735,10 @@ std::optional<PartyEvent> PartyProtocol::parseEvent(const QString &text) {
     if (event == S("watch_activity") && msg.value(S("data")).isObject()) {
         e.kind = PartyEvent::Kind::WatchActivity;
         e.room.emplace();
-        e.room->watchActivity = readWatchActivity(data);
+        e.room->hasWatchActivity = true;
+        auto wa = readWatchActivity(data);
+        if (data.value(S("candidates")).isArray()) e.room->candidates = wa.candidates;
+        e.room->watchActivity = std::move(wa);
         return e;
     }
     if (event == S("member_joined")) {

@@ -157,12 +157,13 @@ public:
 
     /// «Продолжить просмотр»: широкий кадр, описание, год, оценка, логотип названия.
     struct Hero {
-        QString backdrop, overview, year, logo, title, poster;
+        QString backdrop, overview, year, logo, title, poster, tid;
         QString russianTitle, originalTitle;
         double rating = 0;
         QVariantMap details;
     };
     std::optional<Hero> heroFor(const LibraryItem &item, int season = 0, const MFile *collectionFile = nullptr);
+    QString collectionFilmId(const LibraryItem &item, const MFile &file) const;
     static QString collectionTitle(const LibraryItem &item, const MFile &file, const std::optional<Hero> &hero);
     Q_INVOKABLE QVariantMap roomFilm(const QString &key);
     Q_INVOKABLE QVariantList roomChoices() const;

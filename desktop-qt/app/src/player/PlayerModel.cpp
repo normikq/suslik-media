@@ -858,6 +858,12 @@ bool PlayerModel::selectEntry(int i) {
     m_pendingSeek.reset();
     if (const qint64 len = fileLength(); finishedHere && len > 0) savePos(len, len); else savePos(m_time, fileLength());
     m_index = i;
+    if (m_req.collection && m_lib && i < m_req.queue.size()) {
+        if (const auto *it = m_lib->item(m_req.magnetId))
+            m_canonicalId = m_lib->collectionFilmId(*it, m_req.queue[i]);
+        else
+            m_canonicalId.clear();
+    }
     m_currentUrl = m_queue[i].url;
     m_variantSides = {};
     m_variantCustom.clear();

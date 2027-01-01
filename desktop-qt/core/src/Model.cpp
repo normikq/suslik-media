@@ -605,6 +605,11 @@ QList<Magnet> parseLibrary(const QJsonObject &json) {
                 file.isFolder = optString(f, QStringLiteral("type")) == QLatin1String("folder");
                 file.size = optLong(f, QStringLiteral("size"));
                 if (const QString l = optString(f, QStringLiteral("sourceLink")); l.startsWith(QLatin1String("https://"))) file.link = l;
+                const QString ftid = optString(f, QStringLiteral("tid")).trimmed();
+                if (ftid.startsWith(QLatin1String("tmdb:movie:")) || ftid.startsWith(QLatin1String("tmdb:tv:"))
+                    || ftid.startsWith(QLatin1String("cid:"))) {
+                    file.tid = ftid;
+                }
                 file.meta = parseMediaMeta(f.value(QLatin1String("meta")));
                 g.files << file;
             }

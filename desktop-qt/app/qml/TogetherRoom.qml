@@ -654,9 +654,13 @@ Column {
             ListView {
                 id: results
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
-                model: picker.choices.filter(c => c.key !== party.fileKey && !party.queueEntries.some(e => e.key === c.key)
-                                             && (c.name.toLowerCase().includes(picker.query)
-                                                 || c.file.toLowerCase().includes(picker.query)))
+                model: {
+                    party.fileKey
+                    party.queueEntries
+                    return picker.choices.filter(c => !party.matchesRoomOrQueue(c.key, c.canonical_id || "", c.tid || "")
+                                                 && (c.name.toLowerCase().includes(picker.query)
+                                                     || c.file.toLowerCase().includes(picker.query)))
+                }
                 Label { visible: !results.count; text: Ui.tx("party.room_no_results"); color: Theme.muted }
                 delegate: Btn {
                     required property var modelData

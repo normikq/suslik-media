@@ -251,7 +251,21 @@ function identifyRoomFile(file) {
   return identify({ magnetId, cid: releaseCid, name: file.name || (path ? basename(path) : null), kind, skipRaw: Boolean(ai) });
 }
 
-function roomFileTid(file) {
+function isCollectionRoomFile(file) {
+  if (!file) return false;
+  const magnetId = file.ad_id || file.key?.split("|")[0];
+  const magnet = magnetId ? require("./library").watchMagnet(magnetId) : null;
+  const result = magnetId ? require("./aititle").resultFor(magnetId, { link: false }) : null;
+  const ai = result?.status === "accepted" ? result : null;
+  return collectionOf(magnet, ai);
+}
+
+function collectionPartTid(magnetId, filePath) {
+  const part = collectionPart(filePath || "");
+  return resolveTid(collectionPartKey(magnetId, part.rawKey));
+}
+
+function roomFileTid(file, { useName = true } = {}) {
   if (!file) return null;
   const magnetId = file.ad_id || file.key?.split("|")[0];
   const magnet = require("./library").watchMagnet(magnetId);
@@ -259,13 +273,20 @@ function roomFileTid(file) {
   const ai = result?.status === "accepted" ? result : null;
   if (collectionOf(magnet, ai)) {
     const separator = file.key?.indexOf("|") ?? -1;
-    const part = collectionPart(separator >= 0 ? file.key.slice(separator + 1) : file.name || "");
-    return resolveTid(collectionPartKey(magnetId, part.rawKey));
+    const partPath = separator >= 0 ? file.key.slice(separator + 1) : file.name || "";
+    const partTid = collectionPartTid(magnetId, partPath);
+    if (partTid && /^(?:tmdb:(?:movie|tv):[0-9]{1,16}|cid:)/.test(partTid)) return partTid;
+    const partCanonical = file.canonical_id && file.canonical_id !== ai?.canonical_id
+      ? releaseCanonicalId(null, file.canonical_id)
+      : null;
+    if (partCanonical && /^tmdb:movie:[0-9]{1,16}$/.test(partCanonical)) return resolveTid(partCanonical);
+    return partTid;
   }
-  const supplied = "cid:" + (releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id || "");
+  const suppliedRaw = releaseCanonicalId(magnetId, file.canonical_id) || ai?.canonical_id || "";
+  const supplied = /^tmdb:(?:movie|tv):[0-9]{1,16}$/.test(suppliedRaw) ? suppliedRaw : "cid:" + suppliedRaw;
   const cid = TID_RE.test(supplied) ? resolveTid(supplied) : null;
   const release = /^\d{1,20}$/.test(String(magnetId)) ? resolveTid("magnet:" + magnetId) : null;
-  const name = resolveTid(releaseRawTid(magnetId, rawTid(file.name)));
+  const name = useName ? resolveTid(releaseRawTid(magnetId, rawTid(file.name))) : null;
   return [release, cid, name].find(tid => tid?.startsWith("tmdb:")) || cid || release || name;
 }
 
@@ -396,4 +417,4 @@ async function libraryLocations() {
   return locate;
 }
 
-module.exports = { scopedCollectionPartKey, videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, legacyCollectionHistory, posterIdentity, libraryLocations, identifyRoomFile, roomFileTid, roomFileEpisode };
+module.exports = { scopedCollectionPartKey, videoFiles, collectionVideos, episodeOf, collectionOf, releaseKind, watchIdentity, legacyCollectionHistory, posterIdentity, libraryLocations, identifyRoomFile, isCollectionRoomFile, collectionPartTid, roomFileTid, roomFileEpisode };
