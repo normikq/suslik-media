@@ -1941,7 +1941,7 @@ private fun normalizeMovieId(raw: String?, allowBareCid: Boolean): NormalizedMov
     return NormalizedMovieId("cid:$s", false, false)
 }
 
-private fun normalizeFilmEdition(raw: String?): String {
+fun normalizeFilmEdition(raw: String?): String {
     val s = raw?.trim()?.lowercase(Locale.ROOT)?.replace('ё', 'е').orEmpty()
     if (s.isEmpty() || s == "default") return ""
     return parseEdition(s).ifEmpty { s }

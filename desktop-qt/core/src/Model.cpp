@@ -2078,13 +2078,6 @@ NormalizedMovieId normalizeMovieId(const QString &raw, bool allowBareCid) {
     return {QStringLiteral("cid:") + s, false, false};
 }
 
-QString normalizeFilmEdition(const QString &raw) {
-    const QString s = raw.trimmed().toLower().replace(QChar(u'ё'), QChar(u'е'));
-    if (s.isEmpty() || s == QLatin1String("default")) return {};
-    const QString parsed = parseEdition(s);
-    return parsed.isEmpty() ? s : parsed;
-}
-
 std::optional<int> extractPartYear(const MFile &file) {
     if (file.meta.year && *file.meta.year > 0) return file.meta.year;
     if (!isBlank(file.name)) {
@@ -2250,6 +2243,13 @@ bool matchesFilmSourceProfiles(const FilmSourceProfile &target,
 }
 
 } // namespace
+
+QString normalizeFilmEdition(const QString &raw) {
+    const QString s = raw.trimmed().toLower().replace(QChar(u'ё'), QChar(u'е'));
+    if (s.isEmpty() || s == QLatin1String("default")) return {};
+    const QString parsed = parseEdition(s);
+    return parsed.isEmpty() ? s : parsed;
+}
 
 QString effectiveFilmEdition(const LibraryItem &item, const MFile &file) {
     if (isCollection(item.playable, &item.m)) {

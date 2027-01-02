@@ -3,7 +3,12 @@ package ru.suslikovanora.media.player
 import android.os.Handler
 import android.os.SystemClock
 import ru.suslikovanora.media.AppLog
+import ru.suslikovanora.media.core.FilmSource
+import ru.suslikovanora.media.core.Playable
 import ru.suslikovanora.media.core.clockText
+import ru.suslikovanora.media.core.effectiveFilmEdition
+import ru.suslikovanora.media.core.isCollection
+import ru.suslikovanora.media.core.normalizeFilmEdition
 import ru.suslikovanora.media.core.party.PartyFileRef
 import ru.suslikovanora.media.core.party.QueueState
 import ru.suslikovanora.media.core.party.EpisodeFollow
@@ -111,6 +116,167 @@ internal data class RoomVariantTickResult(
     val newBitrateMbps: Double?,
     val report: VariantReport?
 )
+
+/**
+ * Library view consumed by [RoomVariantCoordinator].
+ * In production [PlayerActivity][ru.suslikovanora.media.PlayerActivity] backs this directly with `LibraryStore`.
+ */
+internal interface RoomVariantLibrary {
+    fun filmSource(watchKey: String): FilmSource?
+    fun hasMagnet(magnetId: Long): Boolean
+    fun canMatchFilmProgress(keyA: String, keyB: String): Boolean?
+    fun localVariantsFor(watchKey: String): List<PartyVariant>
+}
+
+private fun isSeriesId(id: String): Boolean =
+    id.startsWith("s:") || id.startsWith("cid:s:") || id.startsWith("tmdb:tv:")
+
+/**
+ * Production coordinator shared by [PlayerActivity][ru.suslikovanora.media.PlayerActivity] and unit tests.
+ * Verifies room-film membership independently of `room.file.variants` and collection-level IDs, merges room variants,
+ * clears stale room variants immediately when the room film no longer matches, and gates BOTH manual switches and
+ * periodic duration reports through one shared authorization check.
+ */
+internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
+    fun baseMatchesRoomFile(
+        baseKey: String?,
+        canonicalId: String?,
+        localVariants: List<PartyVariant>
+    ): Boolean {
+        if (!Party.inRoom || baseKey.isNullOrBlank()) return false
+        val rf = Party.file ?: return false
+        if (rf.key == baseKey) return true
+        val src = library.filmSource(baseKey)
+        if (src != null) {
+            val isCol = isCollection(src.item.playable, src.item.m)
+            val isFilmOrCol = isCol || src.item.playable is Playable.Movie
+            if (isFilmOrCol) {
+                val rfMagId = rf.key.substringBefore('|', "").toLongOrNull()
+                if (rfMagId != null && rfMagId > 0L && library.hasMagnet(rfMagId)) {
+                    return library.canMatchFilmProgress(baseKey, rf.key) == true
+                }
+                // Main file absent locally: NEVER trust rf.variants, activeVariantKey, or collection-level canonicalId.
+                val baseMagId = baseKey.substringBefore('|', "").toLongOrNull()
+                if (rfMagId != null && baseMagId != null && rfMagId > 0L && rfMagId == baseMagId) return false
+                val rfCid = rf.canonicalId?.trim().orEmpty()
+                if (rfCid.isEmpty() || isSeriesId(rfCid)) return false
+                val filmIds = HashSet<String>(2)
+                if (isCol) {
+                    val partTid = src.file.tid?.trim().orEmpty()
+                    if (partTid.startsWith("tmdb:movie:") || (partTid.startsWith("cid:") && !partTid.startsWith("cid:s:"))) {
+                        filmIds += partTid
+                    }
+                } else {
+                    src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId?.trim()
+                        ?.takeIf { it.isNotEmpty() && !isSeriesId(it) }?.let { filmIds += it }
+                    src.item.m.tid?.trim()
+                        ?.takeIf { it.isNotEmpty() && !isSeriesId(it) }?.let { filmIds += it }
+                }
+                if (rfCid !in filmIds) return false
+                val baseEd = effectiveFilmEdition(src.item, src.file)
+                val roomEd = normalizeFilmEdition(rf.edition)
+                return roomEd == baseEd
+            }
+        }
+        return rf.matches(baseKey, canonicalId) || localVariants.any { rf.matches(it.key, canonicalId) }
+    }
+
+    fun mergedVariantsFor(
+        baseKey: String?,
+        canonicalId: String?,
+        localVariants: List<PartyVariant>
+    ): List<PartyVariant> {
+        val rf = Party.file
+        val matchesRoom = rf != null && baseMatchesRoomFile(baseKey, canonicalId, localVariants)
+        return mergeRoomVariants(
+            localVariants = localVariants,
+            roomVariants = rf?.variants.orEmpty(),
+            matchesCurrentRoom = matchesRoom,
+            isKnownLocalMagnet = library::hasMagnet,
+            isAllowedLocalKey = { key -> baseKey != null && library.canMatchFilmProgress(baseKey, key) == true }
+        )
+    }
+
+    /** Single shared authorization check for manual switch, auto switch, and periodic duration report. */
+    fun authorizedVariantForSend(
+        baseKey: String?,
+        canonicalId: String?,
+        targetKey: String,
+        expectedRoomId: String?,
+        expectedRoomFileKey: String?
+    ): PartyVariant? {
+        if (!Party.inRoom || baseKey.isNullOrBlank() || targetKey.isBlank()) return null
+        val rf = Party.file ?: return null
+        if (expectedRoomId.isNullOrBlank() || Party.roomId != expectedRoomId) return null
+        if (expectedRoomFileKey.isNullOrBlank() || rf.key != expectedRoomFileKey) return null
+        val local = library.localVariantsFor(baseKey)
+        if (!baseMatchesRoomFile(baseKey, canonicalId, local)) return null
+        val allowed = mergedVariantsFor(baseKey, canonicalId, local)
+        return allowed.find { it.key == targetKey }
+    }
+
+    fun onTick(
+        roomFilmReady: Boolean,
+        watchKey: String?,
+        canonicalId: String?,
+        activeVariantKey: String?,
+        durationMs: Long,
+        currentUiVariants: List<PartyVariant>,
+        currentBitrateMbps: Double
+    ): RoomVariantTickResult {
+        val localVariants = if (watchKey != null) library.localVariantsFor(watchKey) else emptyList()
+        val rf = Party.file
+        val matchesBase = Party.inRoom && rf != null && baseMatchesRoomFile(watchKey, canonicalId, localVariants)
+        val merged = mergedVariantsFor(watchKey, canonicalId, localVariants)
+        val result = applyRoomVariantTick(
+            inRoom = Party.inRoom,
+            roomFilmReady = roomFilmReady,
+            matchesBase = matchesBase,
+            roomFileKey = rf?.key,
+            roomId = Party.roomId,
+            hostVariantKey = if (rf != null) Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key else null,
+            watchKey = watchKey,
+            activeVariantKey = activeVariantKey,
+            durationMs = durationMs,
+            mergedVariants = merged,
+            currentUiVariants = currentUiVariants,
+            currentBitrateMbps = currentBitrateMbps
+        )
+        result.report?.let { r ->
+            val chosen = authorizedVariantForSend(
+                baseKey = watchKey,
+                canonicalId = canonicalId,
+                targetKey = r.variantKey,
+                expectedRoomId = r.expectedRoomId,
+                expectedRoomFileKey = r.expectedRoomFileKey
+            )
+            if (chosen != null) {
+                Party.reportVariant(r.variantKey, r.durationMs, chosen, r.expectedRoomId, r.expectedRoomFileKey)
+            }
+        }
+        return result
+    }
+
+    fun publishSwitchVariant(
+        wasMatchingRoom: Boolean,
+        expectedRoomId: String?,
+        expectedRoomFileKey: String?,
+        baseKey: String?,
+        canonicalId: String?,
+        targetKey: String
+    ): Boolean {
+        if (!wasMatchingRoom) return false
+        val chosen = authorizedVariantForSend(
+            baseKey = baseKey,
+            canonicalId = canonicalId,
+            targetKey = targetKey,
+            expectedRoomId = expectedRoomId,
+            expectedRoomFileKey = expectedRoomFileKey
+        ) ?: return false
+        Party.sendVariantChange(targetKey, chosen, expectedRoomId, expectedRoomFileKey)
+        return true
+    }
+}
 
 /**
  * Shared tick handler used directly by [PlayerActivity][ru.suslikovanora.media.PlayerActivity].

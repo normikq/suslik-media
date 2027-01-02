@@ -967,44 +967,25 @@ class PlayerActivity : ComponentActivity() {
         return ownVariants
     }
 
-    private fun baseMatchesRoomFile(baseKey: String?, localVariants: List<ru.suslikovanora.media.core.party.PartyVariant>): Boolean {
-        if (!Party.inRoom || baseKey.isNullOrBlank()) return false
-        val rf = Party.file ?: return false
-        if (rf.key == baseKey) return true
-        val src = libraryStore.filmSource(baseKey)
-        var baseCid = canonicalId
-        if (src != null) {
-            val isCol = isCollection(src.item.playable, src.item.m)
-            val isFilmOrCol = isCol || src.item.playable is Playable.Movie
-            val rfMagId = rf.key.substringBefore('|', "").toLongOrNull()
-            if (isFilmOrCol && rfMagId != null && rfMagId > 0L && libraryStore.items.any { it.m.id == rfMagId }) {
-                return libraryStore.canMatchFilmProgress(baseKey, rf.key) == true
-            }
-            baseCid = if (isCol) {
-                src.file.tid?.takeIf {
-                    it.startsWith("tmdb:movie:") || (it.startsWith("cid:") && !it.startsWith("cid:s:"))
-                }
-            } else {
-                src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId
-            }
-        }
-        return rf.matches(baseKey, baseCid) || localVariants.any { rf.matches(it.key, baseCid) }
+    private val roomCoordinator: ru.suslikovanora.media.player.RoomVariantCoordinator by lazy {
+        ru.suslikovanora.media.player.RoomVariantCoordinator(object : ru.suslikovanora.media.player.RoomVariantLibrary {
+            override fun filmSource(watchKey: String) = libraryStore.filmSource(watchKey)
+            override fun hasMagnet(magnetId: Long): Boolean = libraryStore.items.any { it.m.id == magnetId }
+            override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? =
+                libraryStore.canMatchFilmProgress(keyA, keyB)
+            override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
+                cachedOwnVariants(watchKey)
+        })
     }
+
+    private fun baseMatchesRoomFile(baseKey: String?, localVariants: List<ru.suslikovanora.media.core.party.PartyVariant>): Boolean =
+        roomCoordinator.baseMatchesRoomFile(baseKey, canonicalId, localVariants)
 
     private fun mergedVariantsFor(
         baseKey: String?,
         localVariants: List<ru.suslikovanora.media.core.party.PartyVariant>
-    ): List<ru.suslikovanora.media.core.party.PartyVariant> {
-        val rf = Party.file
-        val matchesRoom = rf != null && baseMatchesRoomFile(baseKey, localVariants)
-        return ru.suslikovanora.media.player.mergeRoomVariants(
-            localVariants = localVariants,
-            roomVariants = rf?.variants.orEmpty(),
-            matchesCurrentRoom = matchesRoom,
-            isKnownLocalMagnet = { magId -> libraryStore.items.any { it.m.id == magId } },
-            isAllowedLocalKey = { key -> baseKey != null && libraryStore.canMatchFilmProgress(baseKey, key) == true }
-        )
-    }
+    ): List<ru.suslikovanora.media.core.party.PartyVariant> =
+        roomCoordinator.mergedVariantsFor(baseKey, canonicalId, localVariants)
 
     private fun refreshLiveVariants() {
         val wk = watchProgress.currentWatchKey() ?: return
@@ -1041,21 +1022,12 @@ class PlayerActivity : ComponentActivity() {
             override fun notice(text: String) = showSeekLabel(text)
             override fun onTick(roomFilmReady: Boolean) {
                 val wk = watchProgress.currentWatchKey()
-                val localVariants = cachedOwnVariants(wk)
-                val rf = Party.file
-                val matchesBase = Party.inRoom && rf != null && baseMatchesRoomFile(wk, localVariants)
-                val merged = mergedVariantsFor(wk, localVariants)
-                val tickResult = ru.suslikovanora.media.player.applyRoomVariantTick(
-                    inRoom = Party.inRoom,
+                val tickResult = roomCoordinator.onTick(
                     roomFilmReady = roomFilmReady,
-                    matchesBase = matchesBase,
-                    roomFileKey = rf?.key,
-                    roomId = Party.roomId,
-                    hostVariantKey = if (rf != null) Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key else null,
                     watchKey = wk,
+                    canonicalId = canonicalId,
                     activeVariantKey = ui.activeVariantKey,
                     durationMs = lengthOf(player),
-                    mergedVariants = merged,
                     currentUiVariants = ui.variants,
                     currentBitrateMbps = supervisor.bitrateMbps
                 )
@@ -1064,9 +1036,6 @@ class PlayerActivity : ComponentActivity() {
                 if (tickResult.hostVariantKey != ui.hostVariantKey) ui.hostVariantKey = tickResult.hostVariantKey
                 if (tickResult.newActiveVariantKey != null) ui.activeVariantKey = tickResult.newActiveVariantKey
                 if (tickResult.newBitrateMbps != null) supervisor.bitrateMbps = tickResult.newBitrateMbps
-                tickResult.report?.let { r ->
-                    Party.reportVariant(r.variantKey, r.durationMs, r.variant, r.expectedRoomId, r.expectedRoomFileKey)
-                }
                 val shift = roomShiftMs()
                 if (shift != loggedShift) {
                     loggedShift = shift
@@ -1897,22 +1866,14 @@ class PlayerActivity : ComponentActivity() {
                         ru.suslikovanora.media.library.CloudSync.noteTrack(newFk, null, null, null, alsoAny = false, quality = qv, cid = cid)
                     }
                 }
-                val localAfter = cachedOwnVariants(expectedKey)
-                val allowedAfter = mergedVariantsFor(expectedKey, localAfter)
-                val admissibleKeys = allowedAfter.mapTo(HashSet()) { it.key }
-                if (ru.suslikovanora.media.player.shouldSendRoomVariantChange(
-                        wasMatchingRoom = wasMatchingRoom,
-                        expectedRoomId = expectedRoomId,
-                        expectedRoomFileKey = expectedRoomFileKey,
-                        currentRoomId = Party.roomId,
-                        currentRoomFileKey = Party.file?.key,
-                        stillMatchesRoom = baseMatchesRoomFile(expectedKey, localAfter),
-                        targetKey = variantKey,
-                        admissibleKeys = admissibleKeys
-                    )) {
-                    val chosenVariant = allowedAfter.find { it.key == variantKey }
-                    Party.sendVariantChange(variantKey, chosenVariant, expectedRoomId, expectedRoomFileKey)
-                }
+                roomCoordinator.publishSwitchVariant(
+                    wasMatchingRoom = wasMatchingRoom,
+                    expectedRoomId = expectedRoomId,
+                    expectedRoomFileKey = expectedRoomFileKey,
+                    baseKey = expectedKey,
+                    canonicalId = canonicalId,
+                    targetKey = variantKey
+                )
 
                 val newAudios = ArrayList<String>()
                 val customObj = org.json.JSONObject()

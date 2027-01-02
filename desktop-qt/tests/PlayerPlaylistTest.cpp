@@ -1938,6 +1938,86 @@ private slots:
         }
         QVERIFY(changeIdx >= 0 && varIdx > changeIdx);
     }
+
+    void remoteRoomFileMissingLocallyWithStaleVariantBlocksReportAndManualSwitch() {
+        Fixture f;
+        Party party(f.api);
+        PartySync partySync(f.player, party);
+        QJsonArray roomActions;
+
+        const QString pB1 = QStringLiteral("Gamma.2022.1080p.mkv");
+        const QString pB2 = QStringLiteral("Gamma.2022.720p.mkv");
+        const QString kB1 = QStringLiteral("402|") + pB1;
+        const QString kB2 = QStringLiteral("403|") + pB2;
+        const QString kRemoteA = QStringLiteral("999|Remote/Alpha.2021.2160p.mkv");
+
+        f.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path == "/api/library") {
+                const QJsonObject magB1{{"id", 402}, {"name", "Gamma 2022 1080p"}, {"statusCode", 4}, {"tid", "tmdb:movie:402"},
+                    {"meta", QJsonObject{{"title", "Gamma"}, {"year", 2022}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pB1}, {"name", pB1}, {"size", 8000000000LL}, {"sourceLink", link(1, 402)}}}}};
+                const QJsonObject magB2{{"id", 403}, {"name", "Gamma 2022 720p"}, {"statusCode", 4}, {"tid", "tmdb:movie:402"},
+                    {"meta", QJsonObject{{"title", "Gamma"}, {"year", 2022}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pB2}, {"name", pB2}, {"size", 4000000000LL}, {"sourceLink", link(1, 403)}}}}};
+                return json({{"magnets", QJsonArray{magB1, magB2}}});
+            }
+            if (req.path == "/api/file/mirror-urls") return json({{"url", f.server.base() + "/cur.iso"}});
+            if (req.path == "/api/file/variant-url") return json({{"url", f.server.base() + "/var.iso"}});
+            if (req.path.endsWith("/123456/join")) {
+                return json({{"room", QJsonObject{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", "host-client"},
+                    {"file", QJsonObject{{"key", kRemoteA}, {"name", "Alpha"}, {"variants", QJsonArray{
+                        QJsonObject{{"key", kB1}, {"label", "STALE B1"}, {"quality", "1080p"}, {"score", 200}}
+                    }}}},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 10}, {"seq", 1}}}
+                }}, {"member", QJsonObject{{"id", "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path.endsWith("/123456/action")) {
+                roomActions.append(QJsonDocument::fromJson(req.body).object());
+                return json({});
+            }
+            return json({});
+        };
+
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(402) && f.library.item(403));
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.guest());
+
+        f.play.load(402, pB1);
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.activeVariantKey(), kB1);
+        f.player.m_started = true;
+        f.player.m_length = 5'400'000;
+        f.player.m_lengthFresh = true;
+
+        // Remote main file A is missing locally; stale B1 in room.file.variants must NOT match
+        QVERIFY(!f.player.matchesCurrentRoomFile());
+        QVERIFY(!f.player.canReportRoomVariant(kB1));
+        QVERIFY(!f.player.canReportRoomVariant(kB2));
+
+        // Let real PartySync ticks run
+        QEventLoop waitTicks;
+        int ticks = 0;
+        QTimer ticker;
+        connect(&ticker, &QTimer::timeout, &waitTicks, [&] { if (++ticks >= 3) waitTicks.quit(); });
+        ticker.start(350);
+        waitTicks.exec();
+
+        // Manual switch to local B2 succeeds locally and does NOT emit variant_change
+        f.player.switchVariant(kB2);
+        QTRY_COMPARE(f.player.activeVariantKey(), kB2);
+        QTest::qWait(150);
+        for (const auto &av : roomActions) {
+            const auto o = av.toObject();
+            QVERIFY(o.value("type").toString() != "variant_change");
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerPlaylistTest)

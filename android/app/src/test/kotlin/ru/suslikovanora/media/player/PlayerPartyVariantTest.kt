@@ -4,11 +4,25 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import ru.suslikovanora.media.core.AiTitle
+import ru.suslikovanora.media.core.FilmSource
+import ru.suslikovanora.media.core.FilmSourceIndex
+import ru.suslikovanora.media.core.LibraryItem
+import ru.suslikovanora.media.core.MFile
+import ru.suslikovanora.media.core.Magnet
+import ru.suslikovanora.media.core.MediaMeta
+import ru.suslikovanora.media.core.Playable
+import ru.suslikovanora.media.core.VersionGrouping
+import ru.suslikovanora.media.core.buildPartyVariant
+import ru.suslikovanora.media.core.isCollection
 import ru.suslikovanora.media.core.party.PartyFileRef
 import ru.suslikovanora.media.core.party.PartyRoom
 import ru.suslikovanora.media.core.party.PartyVariant
+import ru.suslikovanora.media.core.party.QueueState
 import ru.suslikovanora.media.core.party.RoomUpdate
 import ru.suslikovanora.media.core.party.SyncPlayer
+import ru.suslikovanora.media.core.prepareItems
+import ru.suslikovanora.media.core.watchKey
 import ru.suslikovanora.media.party.Party
 import java.util.Collections
 import kotlin.test.AfterTest
@@ -20,6 +34,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+/**
+ * Tests the REAL production [RoomVariantCoordinator] + [PlayerPartySync] + [Party.outbox] pipeline
+ * backed by a real [FilmSourceIndex] and [prepareItems] snapshot (no stubbed match/tick results).
+ */
 class PlayerPartyVariantTest {
     @BeforeTest
     fun setUp() {
@@ -35,15 +53,8 @@ class PlayerPartyVariantTest {
     }
 
     private fun roomFileUpdate(id: String, file: PartyFileRef) = RoomUpdate(
-        id = id,
-        hostId = null,
-        hostKey = null,
-        hostName = "",
-        hostOnly = true,
-        file = file,
-        state = null,
-        members = null,
-        serverTime = 0L
+        id = id, hostId = null, hostKey = null, hostName = "", hostOnly = true,
+        file = file, state = null, members = null, serverTime = 0L
     )
 
     private fun stubPlayer(lenMs: Long = 0L): SyncPlayer = object : SyncPlayer {
@@ -60,136 +71,326 @@ class PlayerPartyVariantTest {
         override val minRoomMs: Long = 0L
     }
 
+    private fun realLibrary(items: List<LibraryItem>): RoomVariantLibrary {
+        val index = FilmSourceIndex(items)
+        return object : RoomVariantLibrary {
+            override fun filmSource(watchKey: String): FilmSource? {
+                val bar = watchKey.indexOf('|')
+                if (bar <= 0 || bar + 1 >= watchKey.length) return null
+                val magId = watchKey.substring(0, bar).toLongOrNull() ?: return null
+                val path = watchKey.substring(bar + 1)
+                val it = items.firstOrNull { it.m.id == magId } ?: return null
+                val file = it.m.files.firstOrNull { !it.isFolder && it.path == path } ?: return null
+                return FilmSource(it, file)
+            }
+            override fun hasMagnet(magnetId: Long): Boolean = items.any { it.m.id == magnetId }
+            override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? {
+                val a = filmSource(keyA) ?: return null
+                val b = filmSource(keyB) ?: return null
+                val aCol = isCollection(a.item.playable, a.item.m)
+                val bCol = isCollection(b.item.playable, b.item.m)
+                val aMovie = a.item.playable is Playable.Movie
+                val bMovie = b.item.playable is Playable.Movie
+                if (!aCol && !bCol && !(aMovie && bMovie)) return null
+                return index.matches(a.item, a.file, b.item, b.file, VersionGrouping.SameEdition)
+            }
+            override fun localVariantsFor(watchKey: String): List<PartyVariant> {
+                val src = filmSource(watchKey) ?: return emptyList()
+                return index.find(src.item, src.file, VersionGrouping.SameEdition).map { s ->
+                    val suffix = if (isCollection(s.item.playable, s.item.m)) "из сборника «${s.item.baseTitle}»" else null
+                    buildPartyVariant(s.item, s.file, null, suffix)
+                }.sortedByDescending { it.score }
+            }
+        }
+    }
+
+    private fun movieMagnet(
+        id: Long,
+        name: String,
+        path: String,
+        size: Long,
+        tid: String? = null,
+        cid: String? = null,
+        edition: String = "default",
+        year: Int = 2021
+    ) = Magnet(
+        id = id, name = name, status = "Ready", statusCode = 4, size = size, downloaded = size,
+        files = listOf(MFile(0, path, path, false, size, "https://ad/$id")),
+        canRemove = true, tid = tid,
+        meta = MediaMeta(name.substringBefore(' '), name.substringBefore(' '), year, "movie", edition, "tmdb", emptyList()),
+        aiTitle = cid?.let { AiTitle(name.substringBefore(' '), null, "m", 1, "accepted", kind = "movie", year = year, canonicalId = it) }
+    )
+
     @Test
-    fun periodicReportVariantThroughRealTickRejectsStaleAndSendsValidGuestVariant() = runBlocking {
-        val sent = Collections.synchronizedList(ArrayList<Pair<String, JSONObject>>())
-        var onSent: ((JSONObject) -> Unit)? = null
-        Party.testPost = { path, body ->
-            sent += path to body
-            onSent?.invoke(body)
+    fun scenario1_remoteRoomFileMissingLocallyWithStaleVariantBlocksReportAndManualSwitch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinelArrived = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "SENTINEL") {
+                sentinelArrived.complete(Unit)
+            }
             JSONObject()
         }
 
-        val keyA = "401|A.2160p.mkv"
-        val colPartA = PartyVariant(
-            key = "404|Col/01. A (2021) 720p.mkv",
-            label = "720p · из сборника «Col»",
-            quality = "720p",
-            score = 120
+        // Local library contains ONLY B1 and B2 (and a collection whose shared cid must NOT match remote A)
+        val b1 = movieMagnet(402L, "Gamma 2022 1080p", "Gamma.2022.1080p.mkv", 8_000_000_000L, tid = "tmdb:movie:402", cid = "m:gamma", year = 2022)
+        val b2 = movieMagnet(403L, "Gamma 2022 720p", "Gamma.2022.720p.mkv", 4_000_000_000L, tid = "tmdb:movie:402", cid = "m:gamma", year = 2022)
+        val col = Magnet(
+            id = 410L, name = "Mixed Pack", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Gamma (2022).mkv", "Pack/01. Gamma (2022).mkv", false, 6_000_000_000L, "https://ad/410a"),
+                MFile(1, "02. Other (2020).mkv", "Pack/02. Other (2020).mkv", false, 6_000_000_000L, "https://ad/410b")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Mixed Pack", null, "m", 1, "accepted", kind = "collection", canonicalId = "m:mixed_pack")
         )
-        val localA = PartyVariant(key = keyA, label = "4K · LOCAL", quality = "4K", score = 400)
-        val keyB = "402|B.1080p.mkv"
-        val keyB2 = "403|B.720p.mkv"
-        val localB = PartyVariant(key = keyB, label = "1080p B", quality = "1080p", score = 300)
-        val localB2 = PartyVariant(key = keyB2, label = "720p B", quality = "720p", score = 150)
+        val items = prepareItems(listOf(b1, b2, col))
+        val coordinator = RoomVariantCoordinator(realLibrary(items))
 
-        // Room has A, with STALE B left in room.file.variants
-        val roomFileAWithStaleB = PartyFileRef(
-            key = keyA,
-            title = "A",
-            variants = listOf(PartyVariant(key = keyB, label = "STALE B", quality = "1080p", score = 200))
-        )
+        val keyB1 = "402|Gamma.2022.1080p.mkv"
+        val keyB2 = "403|Gamma.2022.720p.mkv"
+        val keyColPart = "410|Pack/01. Gamma (2022).mkv"
+        val keyRemoteA = "999|Remote/Alpha.2021.2160p.mkv"
+
+        // Room main file A is ABSENT locally; room.file.variants still carries stale B1
         Party.resetForTest(
-            PartyRoom(file = roomFileAWithStaleB, hostId = "host", hostKey = "host-client"),
+            PartyRoom(
+                file = PartyFileRef(
+                    key = keyRemoteA,
+                    title = "Alpha",
+                    canonicalId = "m:mixed_pack", // shared collection ID must NOT match a collection part!
+                    variants = listOf(PartyVariant(keyB1, "STALE B1", "1080p", score = 200))
+                ),
+                hostId = "host",
+                hostKey = "host-client"
+            ),
             roomId = "ROOM1",
             myUserId = "guest-1",
             connected = false
         )
 
-        var currentWatchKey = keyB
-        var activeVariantKey: String? = keyB
-        var localVariants = listOf(localB, localB2)
+        var currentKey = keyB1
+        var activeKey: String? = keyB1
         var uiVariants = emptyList<PartyVariant>()
         var hostVariantKey: String? = null
-        var knownDurationMs = 5_400_000L
-        var baseMatchesRoom = false // authoritative check: B != A even though stale B is in room.file.variants
+        val durationMs = 5_400_000L
 
         val sync = PlayerPartySync(null, object : PlayerPartySync.Callback {
-            override fun watchKey(): String? = currentWatchKey
-            override fun activeVariantKey(): String? = activeVariantKey
-            override fun keys(): List<String> = listOf(currentWatchKey)
-            override fun title(): String = "Film"
+            override fun watchKey(): String? = currentKey
+            override fun activeVariantKey(): String? = activeKey
+            override fun canonicalId(): String? = "m:mixed_pack"
+            override fun baseMatchesRoomFile(): Boolean =
+                coordinator.baseMatchesRoomFile(currentKey, "m:mixed_pack", coordinator.mergedVariantsFor(currentKey, "m:mixed_pack", emptyList()))
+            override fun keys(): List<String> = listOf(currentKey)
+            override fun title(): String = "Gamma"
             override fun ready(): Boolean = true
-            override fun queueState() = ru.suslikovanora.media.core.party.QueueState.Ready
+            override fun queueState() = QueueState.Ready
             override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
             override fun episodeUnavailable() {}
             override fun notice(text: String) {}
-            override fun baseMatchesRoomFile(): Boolean = baseMatchesRoom
             override fun onTick(roomFilmReady: Boolean) {
-                val rf = Party.file
-                val matchesBase = Party.inRoom && rf != null && baseMatchesRoom
-                val merged = mergeRoomVariants(
-                    localVariants = localVariants,
-                    roomVariants = rf?.variants.orEmpty(),
-                    matchesCurrentRoom = matchesBase,
-                    isKnownLocalMagnet = { it in setOf(401L, 402L, 403L, 404L) },
-                    isAllowedLocalKey = { it == colPartA.key }
-                )
-                val r = applyRoomVariantTick(
-                    inRoom = Party.inRoom,
+                val r = coordinator.onTick(
                     roomFilmReady = roomFilmReady,
-                    matchesBase = matchesBase,
-                    roomFileKey = rf?.key,
-                    roomId = Party.roomId,
-                    hostVariantKey = rf?.key,
-                    watchKey = currentWatchKey,
-                    activeVariantKey = activeVariantKey,
-                    durationMs = knownDurationMs,
-                    mergedVariants = merged,
+                    watchKey = currentKey,
+                    canonicalId = "m:mixed_pack",
+                    activeVariantKey = activeKey,
+                    durationMs = durationMs,
                     currentUiVariants = uiVariants,
                     currentBitrateMbps = 0.0
                 )
                 if (r.variantsChanged) uiVariants = r.variants
                 hostVariantKey = r.hostVariantKey
-                r.report?.let { rep ->
-                    Party.reportVariant(rep.variantKey, rep.durationMs, rep.variant, rep.expectedRoomId, rep.expectedRoomFileKey)
-                }
             }
             override fun close() {}
-            override fun variantsFor(key: String): List<PartyVariant> = localVariants
+            override fun variantsFor(key: String): List<PartyVariant> = emptyList()
         })
-        sync.attachForTest(stubPlayer(knownDurationMs))
+        sync.attachForTest(stubPlayer(durationMs))
 
-        // 1. Negative: player watches B while room has A (+ stale B in variants)
+        // Real tick for B1 while room has absent A (+ stale B1 in variants)
         sync.stepForTest()
-        // Flush outbox with a sentinel ping action so we don't rely on arbitrary sleep
-        val flushDone = CompletableDeferred<Unit>()
-        onSent = { if (it.optString("type") == "variant_change" && it.optString("variant_key") == "FLUSH") flushDone.complete(Unit) }
-        // Confirm via a second real tick + switching to A (if B had been queued it would arrive before A!)
-        currentWatchKey = keyA
-        activeVariantKey = colPartA.key
-        localVariants = listOf(localA, colPartA)
-        baseMatchesRoom = true
+        val wasMatchingB1 = coordinator.baseMatchesRoomFile(keyB1, "m:gamma", emptyList())
+        assertFalse(wasMatchingB1)
+        assertFalse(coordinator.publishSwitchVariant(wasMatchingB1, "ROOM1", keyRemoteA, keyB1, "m:gamma", keyB2))
 
-        val validArrived = CompletableDeferred<JSONObject>()
-        onSent = { b -> if (b.optString("type") == "variant_change" && b.optString("variant_key") == colPartA.key) validArrived.complete(b) }
+        // Real tick & switch for collection part sharing collection canonicalId with remote A
+        currentKey = keyColPart
+        activeKey = keyColPart
         sync.stepForTest()
-        val body = withTimeout(5_000) { validArrived.await() }
+        assertFalse(coordinator.baseMatchesRoomFile(keyColPart, "m:mixed_pack", emptyList()))
+        assertFalse(coordinator.publishSwitchVariant(true, "ROOM1", keyRemoteA, keyColPart, "m:mixed_pack", keyB2))
 
-        // Neither B nor B2 was sent; valid guest source A arrived with variant + duration_ms, no change_file
-        val variantChanges = sent.map { it.second }.filter { it.optString("type") == "variant_change" }
-        assertEquals(1, variantChanges.size)
-        assertEquals(colPartA.key, body.optString("variant_key"))
+        // Flush outbox with a sentinel directly on Party to confirm zero variant_change left for B1/B2/colPart
+        Party.sendVariantChange("SENTINEL", null, "ROOM1", keyRemoteA)
+        withTimeout(5_000) { sentinelArrived.await() }
+        val vcs = sent.filter { it.optString("type") == "variant_change" && it.optString("variant_key") != "SENTINEL" }
+        assertTrue(vcs.isEmpty(), "Expected no variant_change for B/B2/colPart, got: $vcs")
+    }
+
+    @Test
+    fun scenario2_confirmedMatchSendsGuestVariantAndDurationWithoutChangeFileAndDedups() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        var onSent: ((JSONObject) -> Unit)? = null
+        Party.testPost = { _, body ->
+            sent += body
+            onSent?.invoke(body)
+            JSONObject()
+        }
+
+        val soloA = movieMagnet(401L, "Alpha 2021 2160p", "Alpha.2021.2160p.mkv", 20_000_000_000L, tid = "tmdb:movie:401", cid = "m:alpha")
+        val colA = Magnet(
+            id = 404L, name = "SciFi Col", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Alpha (2021) 720p.mkv", "Col/01. Alpha (2021) 720p.mkv", false, 4_000_000_000L, "https://ad/404a", tid = "tmdb:movie:401"),
+                MFile(1, "02. Beta (2020) 720p.mkv", "Col/02. Beta (2020) 720p.mkv", false, 4_000_000_000L, "https://ad/404b", tid = "tmdb:movie:499")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("SciFi Col", null, "m", 1, "accepted", kind = "collection")
+        )
+        val items = prepareItems(listOf(soloA, colA))
+        val coordinator = RoomVariantCoordinator(realLibrary(items))
+
+        val keySoloA = "401|Alpha.2021.2160p.mkv"
+        val keyColA = "404|Col/01. Alpha (2021) 720p.mkv"
+        Party.resetForTest(
+            PartyRoom(file = PartyFileRef(keySoloA, "Alpha", canonicalId = "m:alpha", edition = "default", variants = emptyList()), hostId = "host", hostKey = "host-client"),
+            roomId = "ROOM2",
+            myUserId = "guest-1",
+            connected = false
+        )
+
+        var activeKey: String? = keyColA
+        var durationMs = 5_400_000L
+        var uiVariants = emptyList<PartyVariant>()
+        val sync = PlayerPartySync(null, object : PlayerPartySync.Callback {
+            override fun watchKey(): String? = keySoloA
+            override fun activeVariantKey(): String? = activeKey
+            override fun canonicalId(): String? = "m:alpha"
+            override fun baseMatchesRoomFile(): Boolean = coordinator.baseMatchesRoomFile(keySoloA, "m:alpha", emptyList())
+            override fun keys(): List<String> = listOf(keySoloA)
+            override fun title(): String = "Alpha"
+            override fun ready(): Boolean = true
+            override fun queueState() = QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {
+                val r = coordinator.onTick(
+                    roomFilmReady = roomFilmReady,
+                    watchKey = keySoloA,
+                    canonicalId = "m:alpha",
+                    activeVariantKey = activeKey,
+                    durationMs = durationMs,
+                    currentUiVariants = uiVariants,
+                    currentBitrateMbps = 0.0
+                )
+                if (r.variantsChanged) uiVariants = r.variants
+            }
+            override fun close() {}
+            override fun variantsFor(key: String): List<PartyVariant> = emptyList()
+        })
+        sync.attachForTest(stubPlayer(durationMs))
+
+        val firstArrived = CompletableDeferred<JSONObject>()
+        onSent = { b -> if (b.optString("type") == "variant_change" && b.optString("variant_key") == keyColA) firstArrived.complete(b) }
+        sync.stepForTest()
+        val body = withTimeout(5_000) { firstArrived.await() }
+        assertEquals(keyColA, body.optString("variant_key"))
         assertEquals(5_400_000L, body.optLong("duration_ms"))
         assertNotNull(body.optJSONObject("variant"))
-        assertEquals(colPartA.key, body.optJSONObject("variant")!!.optString("key"))
-        assertFalse(sent.any { it.second.optString("type") == "change_file" })
+        assertEquals(keyColA, body.optJSONObject("variant")!!.optString("key"))
+        assertFalse(sent.any { it.optString("type") == "change_file" })
 
-        // Dedup: repeated tick does NOT send a second identical report
-        val secondArrived = CompletableDeferred<Unit>()
-        onSent = { b -> if (b.optString("type") == "variant_change") secondArrived.complete(Unit) }
+        // Repeated tick with identical state does NOT duplicate; changing duration proves dedup held
         sync.stepForTest()
-        // Send a subsequent distinct duration to prove outbox drained cleanly with no duplicate before it
-        knownDurationMs = 5_401_000L
+        durationMs = 5_401_000L
         val nextArrived = CompletableDeferred<JSONObject>()
         onSent = { b -> if (b.optString("type") == "variant_change" && b.optLong("duration_ms") == 5_401_000L) nextArrived.complete(b) }
         sync.stepForTest()
         withTimeout(5_000) { nextArrived.await() }
-        assertEquals(2, sent.count { it.second.optString("type") == "variant_change" })
+        assertEquals(2, sent.count { it.optString("type") == "variant_change" })
     }
 
     @Test
-    fun outboxRechecksRoomFileBeforeHttpSendAndPreservesHostOrder() = runBlocking {
+    fun scenario3_roomOnlyVariantClearedImmediatelyOnLeaveOrRoomFilmChange() {
+        val solo = movieMagnet(701L, "Solo 2021 2160p", "Solo.2021.2160p.mkv", 20_000_000_000L, tid = "tmdb:movie:701", cid = "m:solo")
+        val items = prepareItems(listOf(solo))
+        val coordinator = RoomVariantCoordinator(realLibrary(items))
+
+        val keySolo = "701|Solo.2021.2160p.mkv"
+        val keyRemote = "999|Remote/Solo.1080p.mkv"
+        val roomDup = PartyVariant(keySolo, "4K · ROOM", "4K", score = 400)
+        val roomRemote = PartyVariant(keyRemote, "1080p · REMOTE", "1080p", score = 300)
+        val queue = listOf(keySolo, "701|Next.mkv")
+        var activeKey: String? = keySolo
+        var uiVariants = emptyList<PartyVariant>()
+        var hostVariantKey: String? = null
+
+        val sync = PlayerPartySync(null, object : PlayerPartySync.Callback {
+            override fun watchKey(): String? = queue[0]
+            override fun activeVariantKey(): String? = activeKey
+            override fun canonicalId(): String? = "m:solo"
+            override fun baseMatchesRoomFile(): Boolean = coordinator.baseMatchesRoomFile(queue[0], "m:solo", emptyList())
+            override fun keys(): List<String> = queue
+            override fun title(): String = "Solo"
+            override fun ready(): Boolean = true
+            override fun queueState() = QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {
+                val r = coordinator.onTick(
+                    roomFilmReady = roomFilmReady,
+                    watchKey = queue[0],
+                    canonicalId = "m:solo",
+                    activeVariantKey = activeKey,
+                    durationMs = 0L,
+                    currentUiVariants = uiVariants,
+                    currentBitrateMbps = 0.0
+                )
+                if (r.variantsChanged) uiVariants = r.variants
+                hostVariantKey = r.hostVariantKey
+            }
+            override fun close() {}
+            override fun variantsFor(key: String): List<PartyVariant> = emptyList()
+        })
+        sync.attachForTest(stubPlayer())
+
+        // 1. Watching room film -> room-only variant added, local metadata wins on duplicate key
+        Party.resetForTest(
+            PartyRoom(file = PartyFileRef(keySolo, "Solo", canonicalId = "m:solo", variants = listOf(roomDup, roomRemote)), hostId = "host", hostKey = "host-client"),
+            roomId = "R2", myUserId = "guest-1", connected = false
+        )
+        sync.stepForTest()
+        assertEquals(setOf(keySolo, keyRemote), uiVariants.map { it.key }.toSet())
+        assertTrue(uiVariants.first { it.key == keySolo }.label != "4K · ROOM")
+        assertEquals(keySolo, hostVariantKey)
+
+        // 2. Leave room while personal playback continues -> room-only variant disappears immediately; active key & queue preserved
+        Party.leave()
+        sync.stepForTest()
+        assertEquals(listOf(keySolo), uiVariants.map { it.key })
+        assertNull(hostVariantKey)
+        assertEquals(keySolo, activeKey)
+        assertEquals(listOf(keySolo, "701|Next.mkv"), queue)
+
+        // 3. Re-enter room then switch room film to unrelated remote movie (no library refresh) -> cleared immediately
+        Party.resetForTest(
+            PartyRoom(file = PartyFileRef(keySolo, "Solo", canonicalId = "m:solo", variants = listOf(roomDup, roomRemote)), hostId = "host", hostKey = "host-client"),
+            roomId = "R3", myUserId = "guest-1", connected = false
+        )
+        sync.stepForTest()
+        assertEquals(setOf(keySolo, keyRemote), uiVariants.map { it.key }.toSet())
+        Party.applyForTest(roomFileUpdate("R3", PartyFileRef("888|Other.mkv", "Other")))
+        sync.stepForTest()
+        assertEquals(listOf(keySolo), uiVariants.map { it.key })
+        assertNull(hostVariantKey)
+        assertEquals(keySolo, activeKey)
+        assertEquals(listOf(keySolo, "701|Next.mkv"), queue)
+    }
+
+    @Test
+    fun scenario4_outboxRechecksRoomFileBeforeHttpSendAndPreservesHostOrder() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<JSONObject>())
         val firstEntered = CompletableDeferred<Unit>()
         val releaseFirst = CompletableDeferred<Unit>()
@@ -219,39 +420,24 @@ class PlayerPartyVariantTest {
         val keyB2 = "502|B.720p.mkv"
         Party.resetForTest(
             PartyRoom(file = PartyFileRef(keyA, "A"), hostId = "host", hostKey = "host-client"),
-            roomId = "R1",
-            myUserId = "guest-1",
-            connected = true
+            roomId = "R1", myUserId = "guest-1", connected = true
         )
 
-        // Action #1 blocks inside testPost
         Party.reportBuffering(true)
         withTimeout(5_000) { firstEntered.await() }
-
-        // Queue stale variant_change for A while action #1 is blocked
         Party.sendVariantChange(keyA2, PartyVariant(keyA2, "720p A", "720p"), expectedRoomId = "R1", expectedRoomFileKey = keyA)
-
-        // Room changes to B while variant_change(A) is still waiting in outbox
         Party.applyForTest(roomFileUpdate("R1", PartyFileRef(keyB, "B")))
-
-        // Queue fresh variant_change for B
         Party.sendVariantChange(keyB2, PartyVariant(keyB2, "720p B", "720p"), expectedRoomId = "R1", expectedRoomFileKey = keyB)
-
-        // Release action #1 and wait until fresh B arrives
         releaseFirst.complete(Unit)
         withTimeout(5_000) { validBArrived.await() }
 
-        // Stale variant_change for A MUST have been skipped by outbox
         assertFalse(sent.any { it.optString("type") == "variant_change" && it.optString("variant_key") == keyA2 })
         assertTrue(sent.any { it.optString("type") == "variant_change" && it.optString("variant_key") == keyB2 })
 
-        // Host episode switch: putFilm(ep2) followed immediately by sendVariantChange(ep2Variant)
         sent.clear()
         Party.resetForTest(
             PartyRoom(file = PartyFileRef("601|Ep1.1080p.mkv", "Ep1"), hostId = "me", hostKey = "host-client"),
-            roomId = "R1",
-            myUserId = "me",
-            connected = false
+            roomId = "R1", myUserId = "me", connected = false
         )
         val ep2Key = "602|Ep2.1080p.mkv"
         val ep2Var = PartyVariant("602|Ep2.720p.mkv", "720p Ep2", "720p")
@@ -261,110 +447,5 @@ class PlayerPartyVariantTest {
         assertEquals(listOf("change_file", "variant_change"), sent.map { it.optString("type") })
         assertEquals(ep2Key, sent[0].optJSONObject("file")?.optString("key"))
         assertEquals(ep2Var.key, sent[1].optString("variant_key"))
-    }
-
-    @Test
-    fun roomVariantsClearedImmediatelyWhenLeavingRoomOrSwitchingFilm() {
-        val localSolo = PartyVariant(key = "701|Solo.2160p.mkv", label = "4K · LOCAL", quality = "4K", score = 400)
-        val roomDup = PartyVariant(key = "701|Solo.2160p.mkv", label = "4K · ROOM", quality = "4K", score = 400)
-        val roomRemote = PartyVariant(key = "999|Remote/Solo.1080p.mkv", label = "1080p · REMOTE", quality = "1080p", score = 300)
-
-        val queue = listOf("701|Solo.2160p.mkv", "701|Next.mkv")
-        var activeKey: String? = "701|Solo.2160p.mkv"
-        var uiVariants: List<PartyVariant> = emptyList()
-        var hostVariantKey: String? = null
-        var roomFileMatches = true
-
-        Party.resetForTest(
-            PartyRoom(
-                file = PartyFileRef("701|Solo.2160p.mkv", "Solo", variants = listOf(roomDup, roomRemote)),
-                hostId = "host",
-                hostKey = "host-client"
-            ),
-            roomId = "R2",
-            myUserId = "guest-1",
-            connected = false
-        )
-
-        val sync = PlayerPartySync(null, object : PlayerPartySync.Callback {
-            override fun watchKey(): String? = queue[0]
-            override fun activeVariantKey(): String? = activeKey
-            override fun keys(): List<String> = queue
-            override fun title(): String = "Solo"
-            override fun ready(): Boolean = true
-            override fun queueState() = ru.suslikovanora.media.core.party.QueueState.Ready
-            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
-            override fun episodeUnavailable() {}
-            override fun notice(text: String) {}
-            override fun baseMatchesRoomFile(): Boolean = roomFileMatches
-            override fun onTick(roomFilmReady: Boolean) {
-                val rf = Party.file
-                val matchesBase = Party.inRoom && rf != null && roomFileMatches
-                val merged = mergeRoomVariants(
-                    localVariants = listOf(localSolo),
-                    roomVariants = rf?.variants.orEmpty(),
-                    matchesCurrentRoom = matchesBase,
-                    isKnownLocalMagnet = { it == 701L },
-                    isAllowedLocalKey = { false }
-                )
-                val r = applyRoomVariantTick(
-                    inRoom = Party.inRoom,
-                    roomFilmReady = roomFilmReady,
-                    matchesBase = matchesBase,
-                    roomFileKey = rf?.key,
-                    roomId = Party.roomId,
-                    hostVariantKey = rf?.key,
-                    watchKey = queue[0],
-                    activeVariantKey = activeKey,
-                    durationMs = 0L,
-                    mergedVariants = merged,
-                    currentUiVariants = uiVariants,
-                    currentBitrateMbps = 0.0
-                )
-                if (r.variantsChanged) uiVariants = r.variants
-                hostVariantKey = r.hostVariantKey
-            }
-            override fun close() {}
-            override fun variantsFor(key: String): List<PartyVariant> = listOf(localSolo)
-        })
-        sync.attachForTest(stubPlayer())
-
-        // 1. Watching room film -> remote variant added, local metadata wins on duplicate
-        sync.stepForTest()
-        assertEquals(listOf("701|Solo.2160p.mkv", "999|Remote/Solo.1080p.mkv"), uiVariants.map { it.key })
-        assertEquals("4K · LOCAL", uiVariants.first().label)
-        assertEquals("701|Solo.2160p.mkv", hostVariantKey)
-
-        // 2. Leave room while personal playback continues -> remote variant disappears immediately; active key & queue preserved
-        Party.leave()
-        roomFileMatches = false
-        sync.stepForTest()
-        assertEquals(listOf("701|Solo.2160p.mkv"), uiVariants.map { it.key })
-        assertNull(hostVariantKey)
-        assertEquals("701|Solo.2160p.mkv", activeKey)
-        assertEquals(listOf("701|Solo.2160p.mkv", "701|Next.mkv"), queue)
-
-        // 3. Re-enter room with film A, then switch room film to B without library refresh -> remote variant disappears immediately
-        Party.resetForTest(
-            PartyRoom(
-                file = PartyFileRef("701|Solo.2160p.mkv", "Solo", variants = listOf(roomDup, roomRemote)),
-                hostId = "host",
-                hostKey = "host-client"
-            ),
-            roomId = "R3",
-            myUserId = "guest-1",
-            connected = false
-        )
-        roomFileMatches = true
-        sync.stepForTest()
-        assertEquals(listOf("701|Solo.2160p.mkv", "999|Remote/Solo.1080p.mkv"), uiVariants.map { it.key })
-
-        Party.applyForTest(roomFileUpdate("R3", PartyFileRef("888|Other.mkv", "Other")))
-        roomFileMatches = false
-        sync.stepForTest()
-        assertEquals(listOf("701|Solo.2160p.mkv"), uiVariants.map { it.key })
-        assertNull(hostVariantKey)
-        assertEquals("701|Solo.2160p.mkv", activeKey)
-        assertEquals(listOf("701|Solo.2160p.mkv", "701|Next.mkv"), queue)
     }
 }

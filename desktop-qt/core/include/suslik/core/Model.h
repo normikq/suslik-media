@@ -338,6 +338,9 @@ struct FilmSource {
     bool operator==(const FilmSource &) const = default;
 };
 
+/// Нормализованная строка редакции фильма (`default` и пустая строка → пустая строка).
+QString normalizeFilmEdition(const QString &raw);
+
 /// Нормализованная редакция фильма (для одиночного релиза или конкретной части сборника).
 QString effectiveFilmEdition(const LibraryItem &item, const MFile &file);
 

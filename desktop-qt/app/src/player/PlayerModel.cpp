@@ -793,25 +793,47 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
     const QString baseKey = watchKey(i);
     if (baseKey.isEmpty()) return false;
     if (rf.key == baseKey) return true;
-    QString baseCid = m_canonicalId;
+    auto isSeriesId = [](const QString &id) {
+        return id.startsWith(QLatin1String("s:"))
+            || id.startsWith(QLatin1String("cid:s:"))
+            || id.startsWith(QLatin1String("tmdb:tv:"));
+    };
     if (m_lib) {
         if (const auto src = m_lib->filmSource(baseKey)) {
-            const bool isFilmOrCol = src->item.playable.isMovie() || isCollection(src->item.playable, &src->item.m);
-            const qint64 rfMagId = rf.key.section(QLatin1Char('|'), 0, 0).toLongLong();
-            if (isFilmOrCol && rfMagId > 0 && m_lib->item(rfMagId) != nullptr) {
-                return m_lib->canMatchFilmProgress(baseKey, rf.key).value_or(false);
-            }
-            if (isCollection(src->item.playable, &src->item.m)) {
-                baseCid = m_lib->collectionFilmId(src->item, src->file);
-            } else {
-                const auto *ai = src->item.m.acceptedAi();
-                baseCid = ai ? ai->canonicalId.value_or(QString()) : QString();
+            const bool isCol = isCollection(src->item.playable, &src->item.m);
+            const bool isFilmOrCol = isCol || src->item.playable.isMovie();
+            if (isFilmOrCol) {
+                const qint64 rfMagId = rf.key.section(QLatin1Char('|'), 0, 0).toLongLong();
+                if (rfMagId > 0 && m_lib->item(rfMagId) != nullptr) {
+                    return m_lib->canMatchFilmProgress(baseKey, rf.key).value_or(false);
+                }
+                // Main file absent locally: NEVER trust rf.variants, activeVariantKey, or collection-level canonicalId.
+                const qint64 baseMagId = baseKey.section(QLatin1Char('|'), 0, 0).toLongLong();
+                if (rfMagId > 0 && baseMagId > 0 && rfMagId == baseMagId) return false;
+                const QString rfCid = rf.canonicalId ? rf.canonicalId->trimmed() : QString();
+                if (rfCid.isEmpty() || isSeriesId(rfCid)) return false;
+                QSet<QString> filmIds;
+                if (isCol) {
+                    const QString partId = m_lib->collectionFilmId(src->item, src->file).trimmed();
+                    if (!partId.isEmpty() && !isSeriesId(partId)) filmIds.insert(partId);
+                } else {
+                    if (const auto *ai = src->item.m.acceptedAi(); ai && ai->canonicalId) {
+                        const QString cid = ai->canonicalId->trimmed();
+                        if (!cid.isEmpty() && !isSeriesId(cid)) filmIds.insert(cid);
+                    }
+                    const QString tid = src->item.m.tid.trimmed();
+                    if (!tid.isEmpty() && !isSeriesId(tid)) filmIds.insert(tid);
+                }
+                if (!filmIds.contains(rfCid)) return false;
+                const QString baseEd = core::effectiveFilmEdition(src->item, src->file);
+                const QString roomEd = core::normalizeFilmEdition(rf.edition.value_or(QString()));
+                return roomEd == baseEd;
             }
         }
     }
-    if (rf.matches(baseKey, baseCid)) return true;
+    if (rf.matches(baseKey, m_canonicalId)) return true;
     for (const auto &v : localVariants) {
-        if (rf.matches(v.key, baseCid)) return true;
+        if (rf.matches(v.key, m_canonicalId)) return true;
     }
     return false;
 }
