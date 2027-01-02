@@ -31,6 +31,8 @@ class PlayerWatchProgress(
         fun canMirrorWatchKeys(key: String, variantKey: String): Boolean? = null
         /** File-specific identity for a watch key (`magnetId|path`), avoiding collection-level IDs. */
         fun getWatchFileIdentity(watchKey: String): String? = null
+        /** Unified SameEdition resume lookup for movies and collection parts; null defers to series logic. */
+        fun resolveFilmWatch(watchKey: String): ResolvedResume? = null
     }
 
     private val prefs get() = CloudSync.prefs(context, "positions")
@@ -131,6 +133,53 @@ class PlayerWatchProgress(
 
         internal fun watchKeyForQueue(start: String?, keys: List<String>, index: Int): String? =
             if (index >= 0) keys.getOrNull(index) else start ?: keys.singleOrNull()
+
+        data class ResolvedResume(
+            val info: WatchEntry?,
+            val sourceKey: String?,
+            val resumeAtMs: Long
+        )
+
+        /**
+         * Shared resume resolver for PlaySheet cards and PlayerActivity startup.
+         * Direct watch key always wins; otherwise admissible alternative keys and filtered fallback candidates
+         * are evaluated BEFORE selecting the newest entry.
+         */
+        internal fun resolveResumeProgress(
+            targetKey: String?,
+            alternativeKeys: List<String>,
+            directWatch: WatchEntry?,
+            watchByKey: (String) -> WatchEntry?,
+            storedPosByKey: (String) -> Long?,
+            fallbackCandidates: () -> Sequence<WatchEntry>,
+            allowFallbackCandidate: (WatchEntry) -> Boolean
+        ): ResolvedResume {
+            val chosen: WatchEntry? = if (targetKey != null && directWatch != null) {
+                directWatch
+            } else {
+                var best: WatchEntry? = null
+                for (altKey in alternativeKeys) {
+                    val w = watchByKey(altKey) ?: continue
+                    if (best == null || w.at > best.at) best = w
+                }
+                for (cand in fallbackCandidates()) {
+                    if (cand.key == targetKey) continue
+                    if (!allowFallbackCandidate(cand)) continue
+                    if (best == null || cand.at > best.at) best = cand
+                }
+                best
+            }
+            val resumeAtMs = if (chosen != null) {
+                if (chosen.pos < 5_000L || (chosen.len > 0L && chosen.pos > chosen.len - 15_000L)) 0L
+                else storedPosByKey(chosen.key)?.takeIf { it >= 5_000L } ?: chosen.pos
+            } else {
+                targetKey?.let(storedPosByKey)?.takeIf { it >= 5_000L }
+                    ?: alternativeKeys.firstNotNullOfOrNull { k -> storedPosByKey(k)?.takeIf { it >= 5_000L } }
+                    ?: 0L
+            }
+            return ResolvedResume(chosen, chosen?.key, resumeAtMs)
+        }
+
         internal fun resumePosition(entry: WatchEntry?, stored: Long?, variantStored: Long?, variant: WatchEntry? = null): Long {
             val useVariant = variant != null && variant.at >= (entry?.at ?: 0L)
             val progress = if (useVariant) variant else entry
@@ -203,6 +252,9 @@ class PlayerWatchProgress(
             positions.edit().putString("watch:$urlKey", current).apply()
         }
         val key = current ?: urlKey?.let { positions.getString("watch:$it", null) }
+        if (key != null) {
+            callback.resolveFilmWatch(key)?.let { return it.resumeAtMs }
+        }
         val cid = key?.let { callback.getWatchFileIdentity(it) } ?: callback.getCanonicalId()
         val entry = CloudSync.watchFor(context, key, cid, callback.isSeriesOrCollection())
         if (current == null && urlKey != null && positions.getLong("at:$urlKey", 0L) > (entry?.at ?: 0L))

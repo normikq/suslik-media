@@ -800,6 +800,8 @@ class PlayerActivity : ComponentActivity() {
                     src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId
                 }
             }
+            override fun resolveFilmWatch(watchKey: String): PlayerWatchProgress.Companion.ResolvedResume? =
+                libraryStore.resolveFilmWatch(watchKey, this@PlayerActivity)
         })
     }
 
@@ -965,22 +967,50 @@ class PlayerActivity : ComponentActivity() {
         return ownVariants
     }
 
+    private fun baseMatchesRoomFile(baseKey: String?, localVariants: List<ru.suslikovanora.media.core.party.PartyVariant>): Boolean {
+        if (!Party.inRoom || baseKey.isNullOrBlank()) return false
+        val rf = Party.file ?: return false
+        if (rf.key == baseKey) return true
+        val src = libraryStore.filmSource(baseKey)
+        var baseCid = canonicalId
+        if (src != null) {
+            val isCol = isCollection(src.item.playable, src.item.m)
+            val isFilmOrCol = isCol || src.item.playable is Playable.Movie
+            val rfMagId = rf.key.substringBefore('|', "").toLongOrNull()
+            if (isFilmOrCol && rfMagId != null && rfMagId > 0L && libraryStore.items.any { it.m.id == rfMagId }) {
+                return libraryStore.canMatchFilmProgress(baseKey, rf.key) == true
+            }
+            baseCid = if (isCol) {
+                src.file.tid?.takeIf {
+                    it.startsWith("tmdb:movie:") || (it.startsWith("cid:") && !it.startsWith("cid:s:"))
+                }
+            } else {
+                src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId
+            }
+        }
+        return rf.matches(baseKey, baseCid) || localVariants.any { rf.matches(it.key, baseCid) }
+    }
+
+    private fun mergedVariantsFor(
+        baseKey: String?,
+        localVariants: List<ru.suslikovanora.media.core.party.PartyVariant>
+    ): List<ru.suslikovanora.media.core.party.PartyVariant> {
+        val rf = Party.file
+        val matchesRoom = rf != null && baseMatchesRoomFile(baseKey, localVariants)
+        return ru.suslikovanora.media.player.mergeRoomVariants(
+            localVariants = localVariants,
+            roomVariants = rf?.variants.orEmpty(),
+            matchesCurrentRoom = matchesRoom,
+            isKnownLocalMagnet = { magId -> libraryStore.items.any { it.m.id == magId } },
+            isAllowedLocalKey = { key -> baseKey != null && libraryStore.canMatchFilmProgress(baseKey, key) == true }
+        )
+    }
+
     private fun refreshLiveVariants() {
         val wk = watchProgress.currentWatchKey() ?: return
         val localVariants = cachedOwnVariants(wk)
-        val rf = Party.file
-        val matchesRoom = rf != null && (rf.matches(wk, canonicalId) ||
-            ui.activeVariantKey?.let { rf.matches(it, canonicalId) } == true ||
-            localVariants.any { rf.matches(it.key, canonicalId) })
-        val roomVariants = if (matchesRoom) rf!!.variants else emptyList()
-        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
-        val extra = roomVariants.filter { it.key !in ownKeys }
-        val merged = when {
-            localVariants.isEmpty() -> roomVariants
-            extra.isEmpty() -> localVariants
-            else -> (localVariants + extra).sortedByDescending { it.score }
-        }
-        if (merged.isNotEmpty() && merged != ui.variants) ui.variants = merged
+        val merged = mergedVariantsFor(wk, localVariants)
+        if (merged != ui.variants) ui.variants = merged
     }
 
     private val sharedLibraryListener: () -> Unit = {
@@ -1020,24 +1050,18 @@ class PlayerActivity : ComponentActivity() {
                 val rf = Party.file
                 if (roomFilmReady && rf != null) {
                     ui.hostVariantKey = Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key
-                    if (rf.variants.isNotEmpty()) {
-                        // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
-                        // из комнаты добавляем только те ключи, которых нет локально.
-                        val wk = watchProgress.currentWatchKey()
-                        val localVariants = cachedOwnVariants(wk)
-                        val ownKeys = localVariants.mapTo(HashSet()) { it.key }
-                        val extra = rf.variants.filter { it.key !in ownKeys }
-                        val merged = if (localVariants.isEmpty()) rf.variants
-                            else if (extra.isEmpty()) localVariants
-                            else (localVariants + extra).sortedByDescending { it.score }
-                        if (merged != ui.variants) ui.variants = merged
-                        if (ui.activeVariantKey == null) {
-                            ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
-                        }
-                        val curV = merged.find { it.key == ui.activeVariantKey }
-                        if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
-                            supervisor.bitrateMbps = curV.bitrate
-                        }
+                    // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
+                    // локально известные устаревшие/конфликтные ключи комнаты исключаются при каждом обновлении.
+                    val wk = watchProgress.currentWatchKey()
+                    val localVariants = cachedOwnVariants(wk)
+                    val merged = mergedVariantsFor(wk, localVariants)
+                    if (merged != ui.variants) ui.variants = merged
+                    if (merged.isNotEmpty() && ui.activeVariantKey == null) {
+                        ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
+                    }
+                    val curV = merged.find { it.key == ui.activeVariantKey }
+                    if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
+                        supervisor.bitrateMbps = curV.bitrate
                     }
                 }
             }
@@ -1805,6 +1829,10 @@ class PlayerActivity : ComponentActivity() {
         showSeekLabel(tr("player.pereklyuchenie_kachestva"))
         val currentPos = initialPos ?: perceivedPosition()
         val expectedKey = watchProgress.currentWatchKey()
+        val localBefore = cachedOwnVariants(expectedKey)
+        val wasMatchingRoom = Party.inRoom && baseMatchesRoomFile(expectedKey, localBefore)
+        val expectedRoomId = if (wasMatchingRoom) Party.roomId else null
+        val expectedRoomFileKey = if (wasMatchingRoom) Party.file?.key else null
         switchVariantJob?.cancel()
         switchVariantJob = scope.launch {
             try {
@@ -1860,7 +1888,22 @@ class PlayerActivity : ComponentActivity() {
                         ru.suslikovanora.media.library.CloudSync.noteTrack(newFk, null, null, null, alsoAny = false, quality = qv, cid = cid)
                     }
                 }
-                Party.sendVariantChange(variantKey, currentVariant)
+                val localAfter = cachedOwnVariants(expectedKey)
+                val allowedAfter = mergedVariantsFor(expectedKey, localAfter)
+                val admissibleKeys = allowedAfter.mapTo(HashSet()) { it.key }
+                if (ru.suslikovanora.media.player.shouldSendRoomVariantChange(
+                        wasMatchingRoom = wasMatchingRoom,
+                        expectedRoomId = expectedRoomId,
+                        expectedRoomFileKey = expectedRoomFileKey,
+                        currentRoomId = Party.roomId,
+                        currentRoomFileKey = Party.file?.key,
+                        stillMatchesRoom = baseMatchesRoomFile(expectedKey, localAfter),
+                        targetKey = variantKey,
+                        admissibleKeys = admissibleKeys
+                    )) {
+                    val chosenVariant = allowedAfter.find { it.key == variantKey }
+                    Party.sendVariantChange(variantKey, chosenVariant, expectedRoomId, expectedRoomFileKey)
+                }
 
                 val newAudios = ArrayList<String>()
                 val customObj = org.json.JSONObject()

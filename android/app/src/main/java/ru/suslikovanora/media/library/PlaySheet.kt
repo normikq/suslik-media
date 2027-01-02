@@ -315,45 +315,29 @@ fun PlaySheet(
             }.filter { it != wk }
         }
     }
-    // Same admissible source set drives both resumeAt and info; direct watchKey always wins.
-    val resolvedWatch = remember(target, alternativeKeys, store.watchVersion, canonicalId, isSeries, isColl) {
+    // Same unified resolver as PlayerActivity startup: direct watchKey wins; SameEdition alternatives are filtered
+    // BEFORE choosing the newest entry. Series keep existing episode matching.
+    val resolvedResume = remember(target, alternativeKeys, store.watchVersion, canonicalId, isSeries, isColl, store.items, store.structuralVersion) {
         val wk = watchKey(target.magnetId, target.file)
-        val directInfo = store.watchInfo(wk)
-        if (directInfo != null) {
-            directInfo to wk
+        if (isColl || item?.playable is Playable.Movie) {
+            store.resolveFilmWatch(wk, context)
         } else {
-            var best: Pair<WatchInfo, String>? = null
-            for (altKey in alternativeKeys) {
-                val w = store.watchInfo(altKey) ?: continue
-                if (best == null || w.at > best.first.at) best = w to altKey
-            }
-            if (best != null) best
-            else {
-                val partCid = if (isColl) target.file.tid?.takeIf { it.startsWith("tmdb:movie:") || (it.startsWith("cid:") && !it.startsWith("cid:s:")) } else canonicalId
-                val fallbackEntry = CloudSync.watchFor(context, wk, partCid, isSeries)
-                val allowedFallback = fallbackEntry?.takeIf { entry ->
-                    if (!isColl && item?.playable !is Playable.Movie) true
-                    else store.canMatchFilmProgress(wk, entry.key) ?: true
-                }
-                allowedFallback?.let { WatchInfo(it.pos, it.len, it.at) to it.key }
-            }
+            val posPrefs = CloudSync.prefs(context, "positions")
+            val direct = CloudSync.watchEntry(context, wk)
+            val fallbackEntry = CloudSync.watchFor(context, wk, canonicalId, isSeries)
+            ru.suslikovanora.media.player.PlayerWatchProgress.resolveResumeProgress(
+                targetKey = wk,
+                alternativeKeys = alternativeKeys,
+                directWatch = direct,
+                watchByKey = { k -> CloudSync.watchEntry(context, k) },
+                storedPosByKey = { k -> posPrefs.getLong("w:$k", 0L).takeIf { it > 0L } },
+                fallbackCandidates = { if (fallbackEntry != null) sequenceOf(fallbackEntry) else emptySequence() },
+                allowFallbackCandidate = { true }
+            )
         }
     }
-    // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
-    val resumeAt = remember(target, resolvedWatch, alternativeKeys, store.watchVersion) {
-        val posPrefs = CloudSync.prefs(context, "positions")
-        val wk = watchKey(target.magnetId, target.file)
-        val info = resolvedWatch?.first
-        val infoKey = resolvedWatch?.second
-        if (info != null) {
-            if (info.pos < 5_000L || (info.len > 0L && info.pos > info.len - 15_000L)) null
-            else posPrefs.getLong("w:$infoKey", 0L).takeIf { it >= 5_000L } ?: info.pos
-        } else {
-            posPrefs.getLong("w:$wk", 0L).takeIf { it >= 5_000L }
-                ?: alternativeKeys.firstNotNullOfOrNull { k -> posPrefs.getLong("w:$k", 0L).takeIf { it >= 5_000L } }
-        }
-    }
-    val info = resolvedWatch?.first
+    val resumeAt = resolvedResume?.resumeAtMs?.takeIf { it > 0L }
+    val info = resolvedResume?.info?.let { WatchInfo(it.pos, it.len, it.at) }
     var fromStart by remember(target) { mutableStateOf(false) }
     var personalResume by remember(target, guestCard) { mutableStateOf(false) }
 

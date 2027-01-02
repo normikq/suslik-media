@@ -1451,4 +1451,77 @@ class ModelTest {
         val idx2 = FilmSourceIndex(listOf(itemUpdated, solo))
         assertEquals(2, idx2.find(itemUpdated, f1WithTid).size)
     }
+
+    @Test fun filmSourcesExcludeParentFolderYearForCollectionParts() {
+        val solo = Magnet(
+            id = 50L, name = "The Gift 2021", status = "Ready", statusCode = 4, size = 6_000_000_000L, downloaded = 6_000_000_000L,
+            files = listOf(MFile(0, "The.Gift.2021.1080p.mkv", "The.Gift.2021.1080p.mkv", false, 6_000_000_000L, "https://ad/50")),
+            canRemove = true,
+            meta = MediaMeta("The Gift", "The Gift", 2021, "movie", "default", "tmdb", emptyList())
+        )
+        // Only parent folder has 2021; file itself has no tid and no year
+        val colFolderYearOnly = Magnet(
+            id = 51L, name = "Bundle 2021 [1080p]", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(0, "The Gift.mkv", "Bundle 2021/The Gift.mkv", false, 6_000_000_000L, "https://ad/51a"),
+                MFile(1, "Other.mkv", "Bundle 2021/Other.mkv", false, 6_000_000_000L, "https://ad/51b")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Bundle 2021", null, "m", 1, "accepted", kind = "collection")
+        )
+        // Part with year in file.meta.year
+        val colMetaYear = Magnet(
+            id = 52L, name = "Bundle No Year", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(
+                    0, "The Gift.mkv", "Bundle/The Gift.mkv", false, 6_000_000_000L, "https://ad/52a",
+                    meta = MediaMeta("The Gift", "The Gift", 2021, "movie", "default", "tmdb", emptyList())
+                ),
+                MFile(1, "Other.mkv", "Bundle/Other.mkv", false, 6_000_000_000L, "https://ad/52b")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Bundle No Year", null, "m", 1, "accepted", kind = "collection")
+        )
+        // Part with year in filename itself
+        val colFileYear = Magnet(
+            id = 53L, name = "Anthology", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(0, "The Gift (2021).mkv", "Anthology/The Gift (2021).mkv", false, 6_000_000_000L, "https://ad/53a"),
+                MFile(1, "Other.mkv", "Anthology/Other.mkv", false, 6_000_000_000L, "https://ad/53b")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Anthology", null, "m", 1, "accepted", kind = "collection")
+        )
+        val items = prepareItems(listOf(solo, colFolderYearOnly, colMetaYear, colFileYear))
+        val fromSolo = findFilmSources(items, items[0], items[0].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertFalse("51|Bundle 2021/The Gift.mkv" in fromSolo)
+        assertTrue("52|Bundle/The Gift.mkv" in fromSolo)
+        assertTrue("53|Anthology/The Gift (2021).mkv" in fromSolo)
+
+        val fromFolderOnly = findFilmSources(items, items[1], items[1].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertEquals(setOf("51|Bundle 2021/The Gift.mkv"), fromFolderOnly)
+        assertTrue("50|The.Gift.2021.1080p.mkv" in findFilmSources(items, items[2], items[2].m.files[0]).map { watchKey(it.item.m.id, it.file) })
+        assertTrue("50|The.Gift.2021.1080p.mkv" in findFilmSources(items, items[3], items[3].m.files[0]).map { watchKey(it.item.m.id, it.file) })
+
+        // Exact reliable ID still matches without year
+        val soloNoYear = Magnet(
+            id = 54L, name = "Timeless", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Timeless.mkv", "Timeless.mkv", false, 5_000_000_000L, "https://ad/54")),
+            canRemove = true, tid = "tmdb:movie:555001"
+        )
+        val colNoYearWithId = Magnet(
+            id = 55L, name = "Pack", status = "Ready", statusCode = 4, size = 10_000_000_000L, downloaded = 10_000_000_000L,
+            files = listOf(
+                MFile(0, "Timeless.mkv", "Pack/Timeless.mkv", false, 5_000_000_000L, "https://ad/55a", tid = "tmdb:movie:555001"),
+                MFile(1, "Other.mkv", "Pack/Other.mkv", false, 5_000_000_000L, "https://ad/55b")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Pack", null, "m", 1, "accepted", kind = "collection")
+        )
+        val idItems = prepareItems(listOf(soloNoYear, colNoYearWithId))
+        assertEquals(
+            setOf("54|Timeless.mkv", "55|Pack/Timeless.mkv"),
+            findFilmSources(idItems, idItems[0], idItems[0].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        )
+    }
 }

@@ -2085,7 +2085,7 @@ QString normalizeFilmEdition(const QString &raw) {
     return parsed.isEmpty() ? s : parsed;
 }
 
-std::optional<int> extractPartYear(const LibraryItem &item, const MFile &file) {
+std::optional<int> extractPartYear(const MFile &file) {
     if (file.meta.year && *file.meta.year > 0) return file.meta.year;
     if (!isBlank(file.name)) {
         if (const auto y = extractYear(file.name)) return y;
@@ -2093,13 +2093,6 @@ std::optional<int> extractPartYear(const LibraryItem &item, const MFile &file) {
     const QString base = basename(file.path);
     if (!isBlank(base)) {
         if (const auto y = extractYear(base)) return y;
-    }
-    const QStringList parts = norm(file.path).split(QLatin1Char('/'), Qt::SkipEmptyParts);
-    if (parts.size() >= 2) {
-        const QString parent = parts[parts.size() - 2];
-        if (parent.compare(item.m.name.trimmed(), Qt::CaseInsensitive) != 0 && !contains(COLLECTION_WORDS, parent)) {
-            if (const auto y = extractYear(parent)) return y;
-        }
     }
     return std::nullopt;
 }
@@ -2222,7 +2215,7 @@ std::optional<FilmSourceProfile> analyzeFilmSource(const LibraryItem &item, cons
             }
         }
     }
-    p.year = p.isCollectionPart ? extractPartYear(item, file) : extractStandaloneYear(item, file);
+    p.year = p.isCollectionPart ? extractPartYear(file) : extractStandaloneYear(item, file);
     p.titleKeys = p.isCollectionPart ? collectPartTitleKeys(file) : collectStandaloneTitleKeys(item, file);
     if (p.year && !p.titleKeys.isEmpty()) {
         const QString suffix = QLatin1Char('|') + QString::number(*p.year);

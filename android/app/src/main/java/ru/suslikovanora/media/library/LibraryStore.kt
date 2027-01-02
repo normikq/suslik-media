@@ -789,6 +789,35 @@ class LibraryStore(context: Context) {
         return ensureFilmSourceIndex(all).matches(a.item, a.file, b.item, b.file, VersionGrouping.SameEdition)
     }
 
+    /**
+     * Unified resume lookup for movies and collection parts, shared between PlaySheet and PlayerActivity.
+     * Returns null for non-film entries (real TV series), allowing series episode matching to run as before.
+     */
+    internal fun resolveFilmWatch(
+        watchKey: String,
+        context: Context = app
+    ): ru.suslikovanora.media.player.PlayerWatchProgress.Companion.ResolvedResume? {
+        syncFromShared()
+        if (items.isEmpty()) ensureLoadedSync()
+        val src = filmSource(watchKey) ?: return null
+        val isCol = isCollection(src.item.playable, src.item.m)
+        if (!isCol && src.item.playable !is Playable.Movie) return null
+        val posPrefs = CloudSync.prefs(context, "positions")
+        val altKeys = filmSourcesOf(src.item, src.file, VersionGrouping.SameEdition)
+            .map { watchKey(it.item.m.id, it.file) }
+            .filter { it != watchKey }
+        val direct = CloudSync.watchEntry(context, watchKey)
+        return ru.suslikovanora.media.player.PlayerWatchProgress.resolveResumeProgress(
+            targetKey = watchKey,
+            alternativeKeys = altKeys,
+            directWatch = direct,
+            watchByKey = { k -> CloudSync.watchEntry(context, k) },
+            storedPosByKey = { k -> posPrefs.getLong("w:$k", 0L).takeIf { it > 0L } },
+            fallbackCandidates = { CloudSync.allWatchEntries(context) },
+            allowFallbackCandidate = { cand -> canMatchFilmProgress(watchKey, cand.key) == true }
+        )
+    }
+
     fun variantFor(item: LibraryItem, file: MFile): ru.suslikovanora.media.core.party.PartyVariant {
         val suffix = if (isCollection(item.playable, item.m)) {
             val colTitle = titleOf(item).ifBlank { item.baseTitle }

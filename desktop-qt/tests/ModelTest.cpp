@@ -1359,6 +1359,77 @@ private slots:
                  (QSet<QString>{S("30|BR.mkv"), S("31|BR.Ext.mkv"), S("32|SciFi/Blade.Runner.1982.Extended.1080p.mkv")}));
         QVERIFY(findFilmSources(items, items[2], items[2].m.files[1]).isEmpty());
     }
+
+    void filmSourcesExcludeParentFolderYearForCollectionParts() {
+        Magnet solo;
+        solo.id = 50; solo.name = S("The Gift 2021"); solo.status = S("Ready"); solo.statusCode = 4;
+        solo.size = solo.downloaded = 6'000'000'000LL;
+        solo.meta.title = S("The Gift"); solo.meta.original = S("The Gift"); solo.meta.year = 2021;
+        solo.meta.kind = S("movie"); solo.meta.edition = S("default"); solo.meta.source = S("tmdb");
+        solo.files = {MFile{0, S("The.Gift.2021.1080p.mkv"), S("The.Gift.2021.1080p.mkv"), false, 6'000'000'000LL, S("https://ad/50")}};
+
+        // Only parent folder has 2021; file itself has no tid and no year
+        Magnet colFolderYearOnly;
+        colFolderYearOnly.id = 51; colFolderYearOnly.name = S("Bundle 2021 [1080p]"); colFolderYearOnly.status = S("Ready"); colFolderYearOnly.statusCode = 4;
+        colFolderYearOnly.size = colFolderYearOnly.downloaded = 12'000'000'000LL;
+        colFolderYearOnly.aiTitle = AiTitle{S("Bundle 2021"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        colFolderYearOnly.files = {
+            MFile{0, S("The Gift.mkv"), S("Bundle 2021/The Gift.mkv"), false, 6'000'000'000LL, S("https://ad/51a")},
+            MFile{1, S("Other.mkv"), S("Bundle 2021/Other.mkv"), false, 6'000'000'000LL, S("https://ad/51b")}
+        };
+
+        // Year in file.meta.year
+        Magnet colMetaYear;
+        colMetaYear.id = 52; colMetaYear.name = S("Bundle No Year"); colMetaYear.status = S("Ready"); colMetaYear.statusCode = 4;
+        colMetaYear.size = colMetaYear.downloaded = 12'000'000'000LL;
+        colMetaYear.aiTitle = AiTitle{S("Bundle No Year"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        MFile metaPart{0, S("The Gift.mkv"), S("Bundle/The Gift.mkv"), false, 6'000'000'000LL, S("https://ad/52a")};
+        metaPart.meta = MediaMeta{};
+        metaPart.meta.title = S("The Gift"); metaPart.meta.original = S("The Gift"); metaPart.meta.year = 2021;
+        metaPart.meta.kind = S("movie"); metaPart.meta.edition = S("default"); metaPart.meta.source = S("tmdb");
+        colMetaYear.files = {metaPart, MFile{1, S("Other.mkv"), S("Bundle/Other.mkv"), false, 6'000'000'000LL, S("https://ad/52b")}};
+
+        // Year in file's own name
+        Magnet colFileYear;
+        colFileYear.id = 53; colFileYear.name = S("Anthology"); colFileYear.status = S("Ready"); colFileYear.statusCode = 4;
+        colFileYear.size = colFileYear.downloaded = 12'000'000'000LL;
+        colFileYear.aiTitle = AiTitle{S("Anthology"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        colFileYear.files = {
+            MFile{0, S("The Gift (2021).mkv"), S("Anthology/The Gift (2021).mkv"), false, 6'000'000'000LL, S("https://ad/53a")},
+            MFile{1, S("Other.mkv"), S("Anthology/Other.mkv"), false, 6'000'000'000LL, S("https://ad/53b")}
+        };
+
+        const auto items = prepareItems({solo, colFolderYearOnly, colMetaYear, colFileYear});
+        auto keysOf = [](const QList<FilmSource> &list) {
+            QSet<QString> s;
+            for (const auto &src : list) s.insert(watchKey(src.item.m.id, src.file));
+            return s;
+        };
+        const auto fromSolo = keysOf(findFilmSources(items, items[0], items[0].m.files[0]));
+        QVERIFY(!fromSolo.contains(S("51|Bundle 2021/The Gift.mkv")));
+        QVERIFY(fromSolo.contains(S("52|Bundle/The Gift.mkv")));
+        QVERIFY(fromSolo.contains(S("53|Anthology/The Gift (2021).mkv")));
+        QCOMPARE(keysOf(findFilmSources(items, items[1], items[1].m.files[0])), (QSet<QString>{S("51|Bundle 2021/The Gift.mkv")}));
+        QVERIFY(keysOf(findFilmSources(items, items[2], items[2].m.files[0])).contains(S("50|The.Gift.2021.1080p.mkv")));
+        QVERIFY(keysOf(findFilmSources(items, items[3], items[3].m.files[0])).contains(S("50|The.Gift.2021.1080p.mkv")));
+
+        // Exact reliable ID still matches without year
+        Magnet soloNoYear;
+        soloNoYear.id = 54; soloNoYear.name = S("Timeless"); soloNoYear.status = S("Ready"); soloNoYear.statusCode = 4;
+        soloNoYear.size = soloNoYear.downloaded = 5'000'000'000LL; soloNoYear.tid = S("tmdb:movie:555001");
+        soloNoYear.files = {MFile{0, S("Timeless.mkv"), S("Timeless.mkv"), false, 5'000'000'000LL, S("https://ad/54")}};
+        Magnet colNoYearWithId;
+        colNoYearWithId.id = 55; colNoYearWithId.name = S("Pack"); colNoYearWithId.status = S("Ready"); colNoYearWithId.statusCode = 4;
+        colNoYearWithId.size = colNoYearWithId.downloaded = 10'000'000'000LL;
+        colNoYearWithId.aiTitle = AiTitle{S("Pack"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        colNoYearWithId.files = {
+            MFile{0, S("Timeless.mkv"), S("Pack/Timeless.mkv"), false, 5'000'000'000LL, S("https://ad/55a"), S("tmdb:movie:555001")},
+            MFile{1, S("Other.mkv"), S("Pack/Other.mkv"), false, 5'000'000'000LL, S("https://ad/55b")}
+        };
+        const auto idItems = prepareItems({soloNoYear, colNoYearWithId});
+        QCOMPARE(keysOf(findFilmSources(idItems, idItems[0], idItems[0].m.files[0])),
+                 (QSet<QString>{S("54|Timeless.mkv"), S("55|Pack/Timeless.mkv")}));
+    }
 };
 
 QTEST_APPLESS_MAIN(ModelTest)

@@ -1963,18 +1963,11 @@ fun effectiveFilmEdition(item: LibraryItem, file: MFile): String {
     return parseEdition(item.m.name.lowercase(Locale.ROOT).replace('ё', 'е'))
 }
 
-private fun extractPartYear(item: LibraryItem, file: MFile): Int? {
+private fun extractPartYear(file: MFile): Int? {
     file.meta?.year?.takeIf { it > 0 }?.let { return it }
     if (file.name.isNotBlank()) extractYear(file.name)?.let { return it }
     val base = basename(file.path)
     if (base.isNotBlank()) extractYear(base)?.let { return it }
-    val parts = file.path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
-    if (parts.size >= 2) {
-        val parent = parts[parts.size - 2]
-        if (!parent.equals(item.m.name.trim(), ignoreCase = true) && !COLLECTION_WORDS.containsMatchIn(parent)) {
-            extractYear(parent)?.let { return it }
-        }
-    }
     return null
 }
 
@@ -2087,7 +2080,7 @@ private fun analyzeFilmSource(item: LibraryItem, file: MFile): FilmSourceProfile
             if (cidNorm.isTmdbMovie) tmdbIds += cidNorm.reliableId
         }
     }
-    val year = if (isCol) extractPartYear(item, file) else extractStandaloneYear(item, file)
+    val year = if (isCol) extractPartYear(file) else extractStandaloneYear(item, file)
     val titleKeys = if (isCol) collectPartTitleKeys(file) else collectStandaloneTitleKeys(item, file)
     val titleYears = if (year != null && titleKeys.isNotEmpty()) {
         titleKeys.mapTo(LinkedHashSet(titleKeys.size)) { "$it|$year" }

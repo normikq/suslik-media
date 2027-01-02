@@ -401,24 +401,27 @@ void Party::reportBuffering(bool loading) {
     sendPlayerStatus();
 }
 
-void Party::sendVariantChange(const QString &variantKey, const core::PartyVariant *variant) {
-    if (!m_roomId || variantKey.isEmpty()) return;
-    bool known = !m_room.file || variantKey == m_room.file->key;
-    if (m_room.file && !known)
+void Party::sendVariantChange(const QString &variantKey, const core::PartyVariant *variant,
+                              const QString &expectedRoomId, const QString &expectedRoomFileKey) {
+    if (!m_roomId || !m_room.file || variantKey.isEmpty()) return;
+    if (!expectedRoomId.isEmpty() && *m_roomId != expectedRoomId) return;
+    if (!expectedRoomFileKey.isEmpty() && m_room.file->key != expectedRoomFileKey) return;
+    bool known = (variantKey == m_room.file->key);
+    if (!known)
         for (const auto &v : m_room.file->variants) if (v.key == variantKey) { known = true; break; }
     m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, 0, known ? nullptr : variant), m_clientId));
     pump();
 }
 
 void Party::reportVariant(const QString &variantKey, qint64 durationMs, const core::PartyVariant *variant) {
-    if (!m_roomId || variantKey.isEmpty() || durationMs <= 0) return;
+    if (!m_roomId || !m_room.file || variantKey.isEmpty() || durationMs <= 0) return;
     const QString file = fileKey();
     if (variantKey == m_sentVariant && durationMs == m_sentDuration && file == m_sentVariantFile) return;
     m_sentVariant = variantKey;
     m_sentDuration = durationMs;
     m_sentVariantFile = file;
-    bool known = !m_room.file || variantKey == m_room.file->key;
-    if (m_room.file && !known)
+    bool known = (variantKey == m_room.file->key);
+    if (!known)
         for (const auto &v : m_room.file->variants) if (v.key == variantKey) { known = true; break; }
     log(S("my version %1, %2 s long").arg(variantKey.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1)).arg(durationMs / 1000));
     m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, durationMs, known ? nullptr : variant), m_clientId));

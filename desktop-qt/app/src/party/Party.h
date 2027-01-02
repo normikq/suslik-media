@@ -119,7 +119,8 @@ public:
     void seek(qint64 posMs) override { if (canSeek()) action(core::PartyProtocol::seek(posMs)); }
     void reportBuffering(bool loading) override;
     void reportWatching(bool open);
-    void sendVariantChange(const QString &variantKey, const core::PartyVariant *variant = nullptr);
+    void sendVariantChange(const QString &variantKey, const core::PartyVariant *variant = nullptr,
+                           const QString &expectedRoomId = {}, const QString &expectedRoomFileKey = {});
     /// Свой вариант и длина его раздачи, когда плеер её узнал (PartySync): тот же ключ и длина повторно не шлются.
     /// variant — описание раздачи, которой нет в списке комнаты (гость добавил свою).
     void reportVariant(const QString &variantKey, qint64 durationMs, const core::PartyVariant *variant);

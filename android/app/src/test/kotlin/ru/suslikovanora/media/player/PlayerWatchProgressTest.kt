@@ -202,4 +202,85 @@ class PlayerWatchProgressTest {
             )
         )
     }
+
+    @Test
+    fun resolveResumeProgressMatchesCardAndPlayerAndFiltersBeforeNewest() {
+        val soloKey = "101|The.Gift.2021.1080p.mkv"
+        val colPartKey = "100|Pack/The Gift (2021).mkv"
+        val wrongEditionKey = "102|The.Gift.2021.Extended.mkv"
+        val neighborPartKey = "100|Pack/Other Film (2022).mkv"
+
+        val colWatch = WatchEntry(colPartKey, pos = 420_000L, len = 5_400_000L, at = 1_000L, cid = "m:gift")
+        val wrongEditionNewer = WatchEntry(wrongEditionKey, pos = 900_000L, len = 6_000_000L, at = 2_000L, cid = "m:gift")
+        val neighborNewer = WatchEntry(neighborPartKey, pos = 1_200_000L, len = 5_000_000L, at = 3_000L, cid = "m:gift")
+
+        // Solo -> collection part (linked by title+year): skips newer wrong edition & neighboring part with same cid
+        val fromSolo = PlayerWatchProgress.resolveResumeProgress(
+            targetKey = soloKey,
+            alternativeKeys = listOf(colPartKey),
+            directWatch = null,
+            watchByKey = { k -> if (k == colPartKey) colWatch else null },
+            storedPosByKey = { k -> if (k == colPartKey) 425_000L else null },
+            fallbackCandidates = { sequenceOf(wrongEditionNewer, neighborNewer, colWatch) },
+            allowFallbackCandidate = { cand -> cand.key == colPartKey }
+        )
+        assertEquals(colPartKey, fromSolo.sourceKey)
+        assertEquals(425_000L, fromSolo.resumeAtMs)
+
+        // Reverse direction: collection part -> solo
+        val soloWatch = WatchEntry(soloKey, pos = 600_000L, len = 5_400_000L, at = 1_500L, cid = "m:gift")
+        val fromCol = PlayerWatchProgress.resolveResumeProgress(
+            targetKey = colPartKey,
+            alternativeKeys = listOf(soloKey),
+            directWatch = null,
+            watchByKey = { k -> if (k == soloKey) soloWatch else null },
+            storedPosByKey = { null },
+            fallbackCandidates = { sequenceOf(wrongEditionNewer, soloWatch) },
+            allowFallbackCandidate = { cand -> cand.key == soloKey }
+        )
+        assertEquals(soloKey, fromCol.sourceKey)
+        assertEquals(600_000L, fromCol.resumeAtMs)
+
+        // Direct key always wins even when alternative is newer
+        val directOlder = WatchEntry(soloKey, pos = 180_000L, len = 5_400_000L, at = 500L, cid = "m:gift")
+        val altNewer = WatchEntry(colPartKey, pos = 700_000L, len = 5_400_000L, at = 5_000L, cid = "m:gift")
+        val directWins = PlayerWatchProgress.resolveResumeProgress(
+            targetKey = soloKey,
+            alternativeKeys = listOf(colPartKey),
+            directWatch = directOlder,
+            watchByKey = { k -> if (k == colPartKey) altNewer else directOlder },
+            storedPosByKey = { null },
+            fallbackCandidates = { sequenceOf(altNewer) },
+            allowFallbackCandidate = { true }
+        )
+        assertEquals(soloKey, directWins.sourceKey)
+        assertEquals(180_000L, directWins.resumeAtMs)
+
+        // Unconfirmable cid fallback entry is excluded
+        val unknownCidOnly = WatchEntry("999|Unknown.mkv", pos = 800_000L, len = 5_000_000L, at = 9_000L, cid = "m:gift")
+        val blocked = PlayerWatchProgress.resolveResumeProgress(
+            targetKey = soloKey,
+            alternativeKeys = emptyList(),
+            directWatch = null,
+            watchByKey = { null },
+            storedPosByKey = { null },
+            fallbackCandidates = { sequenceOf(unknownCidOnly) },
+            allowFallbackCandidate = { false }
+        )
+        assertNull(blocked.sourceKey)
+        assertEquals(0L, blocked.resumeAtMs)
+
+        // Completion threshold (> len - 15s) yields 0L
+        val finished = WatchEntry(colPartKey, pos = 5_390_000L, len = 5_400_000L, at = 2_000L)
+        val finishedRes = PlayerWatchProgress.resolveResumeProgress(
+            targetKey = soloKey,
+            alternativeKeys = listOf(colPartKey),
+            directWatch = null,
+            watchByKey = { finished },
+            storedPosByKey = { 5_390_000L },
+            fallbackCandidates = { emptySequence() },
+            allowFallbackCandidate = { true }
+        )
+        assertEquals(0L, finishedRes.resumeAtMs)
+    }
 }

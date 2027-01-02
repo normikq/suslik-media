@@ -13,9 +13,66 @@ import ru.suslikovanora.media.core.party.PartyLink
 import ru.suslikovanora.media.core.party.PartyNotice
 import ru.suslikovanora.media.core.party.PartyState
 import ru.suslikovanora.media.core.party.PartySyncEngine
+import ru.suslikovanora.media.core.party.PartyVariant
 import ru.suslikovanora.media.core.party.SyncPlayer
 import ru.suslikovanora.media.party.Party
 import ru.suslikovanora.media.tr
+
+/**
+ * Merges locally admissible variants with room variants.
+ * - Local metadata always wins on duplicate keys.
+ * - Room variants whose magnetId exists in the local library are kept ONLY if [isAllowedLocalKey] confirms them
+ *   against the current snapshot.
+ * - Room variants absent from the local library are kept ONLY while [matchesCurrentRoom] is true.
+ */
+internal fun mergeRoomVariants(
+    localVariants: List<PartyVariant>,
+    roomVariants: List<PartyVariant>,
+    matchesCurrentRoom: Boolean,
+    isKnownLocalMagnet: (Long) -> Boolean,
+    isAllowedLocalKey: (String) -> Boolean
+): List<PartyVariant> {
+    if (!matchesCurrentRoom || roomVariants.isEmpty()) {
+        return localVariants.sortedByDescending { it.score }
+    }
+    val out = ArrayList<PartyVariant>(localVariants.size + roomVariants.size)
+    val seen = HashSet<String>(localVariants.size + roomVariants.size)
+    for (v in localVariants) {
+        if (v.key.isNotBlank() && seen.add(v.key)) out += v
+    }
+    for (rv in roomVariants) {
+        if (rv.key.isBlank() || rv.key in seen) continue
+        val rvMagId = rv.key.substringBefore('|', "").toLongOrNull()
+        val knownLocally = rvMagId != null && rvMagId > 0L && isKnownLocalMagnet(rvMagId)
+        if (knownLocally) {
+            if (isAllowedLocalKey(rv.key) && seen.add(rv.key)) out += rv
+        } else if (seen.add(rv.key)) {
+            out += rv
+        }
+    }
+    return out.sortedByDescending { it.score }
+}
+
+/**
+ * Guards `variant_change` so it is only emitted when the player's ORIGINAL queue entry matched the current room film
+ * both before and after the async URL resolution, neither room ID nor room film changed, and the target key is
+ * an admissible variant for that entry.
+ */
+internal fun shouldSendRoomVariantChange(
+    wasMatchingRoom: Boolean,
+    expectedRoomId: String?,
+    expectedRoomFileKey: String?,
+    currentRoomId: String?,
+    currentRoomFileKey: String?,
+    stillMatchesRoom: Boolean,
+    targetKey: String,
+    admissibleKeys: Set<String>
+): Boolean {
+    if (!wasMatchingRoom || !stillMatchesRoom) return false
+    if (expectedRoomId.isNullOrBlank() || expectedRoomFileKey.isNullOrBlank()) return false
+    if (currentRoomId != expectedRoomId || currentRoomFileKey != expectedRoomFileKey) return false
+    return targetKey in admissibleKeys
+}
 
 /** The room for the shared sync engine. */
 private object AndroidPartyLink : PartyLink {
@@ -163,8 +220,9 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
                 val nextVariants = cb.variantsFor(key)
                 Party.putFilm(PartyFileRef(key, cb.title(), canonicalId = cid, variants = nextVariants))
                 val curVar = cb.activeVariantKey()?.ifBlank { null }
-                if (curVar != null && curVar != key) {
-                    Party.sendVariantChange(curVar, nextVariants.find { it.key == curVar })
+                val matched = curVar?.let { cv -> nextVariants.find { it.key == cv } }
+                if (curVar != null && curVar != key && matched != null) {
+                    Party.sendVariantChange(curVar, matched, expectedRoomId = Party.roomId, expectedRoomFileKey = key)
                 }
             }
         }

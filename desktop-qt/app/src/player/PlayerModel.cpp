@@ -213,22 +213,10 @@ PlayerModel::PlayerModel(QObject *parent)
     // Ведущий сменил качество или в комнату добавили новую версию: обновляем метку [Хост] и список версий
     connect(this, &PlayerModel::partyChanged, this, [this] {
         bool changed = false;
-        if (m_open && !m_closing && !m_preview && partyFilm()) {
-            const Party *p = Party::instance();
-            if (p && p->file() && !p->file()->variants.isEmpty()) {
-                for (const auto &v : p->file()->variants) {
-                    bool have = false;
-                    for (const auto &e : m_req.variants) if (e.key == v.key) { have = true; break; }
-                    if (!have) {
-                        m_req.variants << v;
-                        changed = true;
-                    }
-                }
-                if (changed) {
-                    std::stable_sort(m_req.variants.begin(), m_req.variants.end(),
-                                     [](const auto &a, const auto &b) { return a.score > b.score; });
-                }
-            }
+        if (m_open && !m_closing && !m_preview && m_req.magnetId > 0 && m_index >= 0 && m_index < m_req.queue.size()) {
+            const auto before = m_req.variants;
+            rebuildVariantsForEntry(m_index);
+            changed = (m_req.variants != before);
         }
         const QString h = hostVariantKey();
         const bool hostChanged = (h != m_shownHostKey);
@@ -381,8 +369,14 @@ void PlayerModel::begin() {
     m_canonicalId = m_req.canonicalId.value_or(QString());
     m_seriesTitle = m_req.seriesTitle.value_or(QString());
     m_activeVariantKey = m_req.activeVariantKey;
-    if (m_req.variants.isEmpty() && Party::instance() && Party::instance()->file() && !Party::instance()->file()->variants.isEmpty()) {
-        m_req.variants = Party::instance()->file()->variants;
+    // Пока список сезона не пришёл, в очереди только этот файл, а место — уже его номер в сезоне.
+    m_queue.clear();
+    const int n = std::max<int>(1, int(m_req.queue.size()));
+    m_index = std::clamp(m_index, 0, n - 1);
+    if (!m_preview && m_lib && m_req.magnetId > 0) {
+        rebuildVariantsForEntry(m_index);
+    } else if (m_req.variants.isEmpty() && Party::instance() && Party::instance()->file() && !Party::instance()->file()->variants.isEmpty()) {
+        m_req.variants = mergeRoomVariants(m_index, {});
     }
     if (m_activeVariantKey.isEmpty()) {
         if (!m_req.variants.isEmpty()) m_activeVariantKey = m_req.variants[0].key;
@@ -411,10 +405,6 @@ void PlayerModel::begin() {
             break;
         }
     }
-    // Пока список сезона не пришёл, в очереди только этот файл, а место — уже его номер в сезоне.
-    m_queue.clear();
-    const int n = std::max<int>(1, int(m_req.queue.size()));
-    m_index = std::clamp(m_index, 0, n - 1);
     m_queueState = n > 1 ? QueueState::Loading : QueueState::Idle;
     m_variantSides = {};
     for (int i = 0; i < n; ++i) m_queue << Entry{i == m_index ? m_req.title : QString(), i == m_index ? m_req.url : QString()};
@@ -744,8 +734,8 @@ void PlayerModel::reopenAt(qint64 t) {
     openQueueEntry(i, t);
 }
 
-void PlayerModel::rebuildVariantsForEntry(int i) {
-    if (!m_lib || i < 0 || i >= m_req.queue.size()) return;
+QList<core::PartyVariant> PlayerModel::localVariantsForEntry(int i) const {
+    if (!m_lib || i < 0 || i >= m_req.queue.size()) return {};
     const core::MFile cur = m_req.queue[i];
     const auto it = m_lib->item(m_req.magnetId);
     QList<core::PartyVariant> vars;
@@ -793,7 +783,75 @@ void PlayerModel::rebuildVariantsForEntry(int i) {
         vars << m_lib->variantFor(*it, cur);
     }
     std::stable_sort(vars.begin(), vars.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
-    m_req.variants = vars;
+    return vars;
+}
+
+bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &localVariants) const {
+    const Party *p = Party::instance();
+    if (!p || !p->inRoom() || !p->file()) return false;
+    const auto &rf = *p->file();
+    const QString baseKey = watchKey(i);
+    if (baseKey.isEmpty()) return false;
+    if (rf.key == baseKey) return true;
+    QString baseCid = m_canonicalId;
+    if (m_lib) {
+        if (const auto src = m_lib->filmSource(baseKey)) {
+            const bool isFilmOrCol = src->item.playable.isMovie() || isCollection(src->item.playable, &src->item.m);
+            const qint64 rfMagId = rf.key.section(QLatin1Char('|'), 0, 0).toLongLong();
+            if (isFilmOrCol && rfMagId > 0 && m_lib->item(rfMagId) != nullptr) {
+                return m_lib->canMatchFilmProgress(baseKey, rf.key).value_or(false);
+            }
+            if (isCollection(src->item.playable, &src->item.m)) {
+                baseCid = m_lib->collectionFilmId(src->item, src->file);
+            } else {
+                const auto *ai = src->item.m.acceptedAi();
+                baseCid = ai ? ai->canonicalId.value_or(QString()) : QString();
+            }
+        }
+    }
+    if (rf.matches(baseKey, baseCid)) return true;
+    for (const auto &v : localVariants) {
+        if (rf.matches(v.key, baseCid)) return true;
+    }
+    return false;
+}
+
+QList<core::PartyVariant> PlayerModel::mergeRoomVariants(int i, const QList<core::PartyVariant> &localVariants) const {
+    QList<core::PartyVariant> merged = localVariants;
+    const Party *p = Party::instance();
+    if (p && p->inRoom() && p->file() && baseMatchesRoomFile(i, localVariants)) {
+        QSet<QString> ownKeys;
+        for (const auto &v : localVariants) ownKeys.insert(v.key);
+        const QString baseKey = watchKey(i);
+        const auto baseSrc = m_lib ? m_lib->filmSource(baseKey) : std::nullopt;
+        const bool isFilmOrCollection = baseSrc && (baseSrc->item.playable.isMovie() || isCollection(baseSrc->item.playable, &baseSrc->item.m));
+        for (const auto &rv : p->file()->variants) {
+            if (rv.key.isEmpty() || ownKeys.contains(rv.key)) continue;
+            const qint64 rvMagId = rv.key.section(QLatin1Char('|'), 0, 0).toLongLong();
+            const bool knownLocally = m_lib && rvMagId > 0 && m_lib->item(rvMagId) != nullptr;
+            if (knownLocally) {
+                if (isFilmOrCollection) {
+                    // Локально известная раздача проверяется по полному ключу и актуальному снимку SameEdition.
+                    if (m_lib->canMatchFilmProgress(baseKey, rv.key).value_or(false)) {
+                        merged << rv;
+                        ownKeys.insert(rv.key);
+                    }
+                }
+                // Если ключ есть локально, но не вошёл в admissible localVariants — исключаем его.
+                continue;
+            }
+            // Раздача отсутствует в локальной библиотеке: сохраняем через механизм комнаты.
+            merged << rv;
+            ownKeys.insert(rv.key);
+        }
+    }
+    std::stable_sort(merged.begin(), merged.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
+    return merged;
+}
+
+void PlayerModel::rebuildVariantsForEntry(int i) {
+    if (!m_lib || i < 0 || i >= m_req.queue.size()) return;
+    m_req.variants = mergeRoomVariants(i, localVariantsForEntry(i));
 }
 
 void PlayerModel::setLibrary(Library *l) {
@@ -815,18 +873,6 @@ void PlayerModel::refreshVariants() {
     if (!m_open || m_closing || m_preview || m_req.magnetId <= 0) return;
     const auto before = m_req.variants;
     rebuildVariantsForEntry(m_index);
-    // Устаревшие локальные варианты не возвращаются: сохраняем только дополнительные варианты из текущей комнаты.
-    if (partyFilm()) {
-        const Party *p = Party::instance();
-        if (p && p->file() && !p->file()->variants.isEmpty()) {
-            for (const auto &v : p->file()->variants) {
-                bool have = false;
-                for (const auto &n : m_req.variants) if (n.key == v.key) { have = true; break; }
-                if (!have) m_req.variants << v;
-            }
-        }
-    }
-    std::stable_sort(m_req.variants.begin(), m_req.variants.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
     if (m_req.variants == before) return;
     PlayerLog::write(S("quality: %1 version(s) of the film now").arg(m_req.variants.size()));
     emit qualityVariantsChanged();
@@ -926,8 +972,12 @@ bool PlayerModel::selectEntry(int i) {
             body.insert(S("ad_id"), targetVar.key.section(QLatin1Char('|'), 0, 0).toLongLong());
             body.insert(S("path"), targetVar.key.section(QLatin1Char('|'), 1));
         }
+        const auto localBefore = localVariantsForEntry(i);
+        const bool wasMatchingRoom = party && party->inRoom() && baseMatchesRoomFile(i, localBefore);
+        const QString expectedRoomId = wasMatchingRoom ? party->roomId() : QString();
+        const QString expectedRoomFileKey = wasMatchingRoom ? party->fileKey() : QString();
         QPointer<PlayerModel> self(this);
-        m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, i, start, targetVar](const ApiResult &r) {
+        m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, i, start, targetVar, wasMatchingRoom, expectedRoomId, expectedRoomFileKey](const ApiResult &r) {
             if (!self || !self->m_open || self->m_closing || self->m_gen != gen || self->m_index != i) return;
             if (!r.ok() || r.json.value(S("url")).toString().isEmpty()) {
                 PlayerLog::apiError(S("POST /api/file/variant-url"), r, S("missing variant URL"));
@@ -955,7 +1005,16 @@ bool PlayerModel::selectEntry(int i) {
             newSides.subs = newSubs;
             self->m_variantSides = newSides;
             self->m_variantCustom = customTracks;
-            if (Party::instance() && Party::instance()->inRoom()) Party::instance()->sendVariantChange(targetVar.key, &targetVar);
+            if (wasMatchingRoom) {
+                if (Party *p = Party::instance(); p && p->inRoom() && p->roomId() == expectedRoomId && p->fileKey() == expectedRoomFileKey) {
+                    const auto localAfter = self->localVariantsForEntry(i);
+                    const auto allowed = self->mergeRoomVariants(i, localAfter);
+                    const bool targetAllowed = std::any_of(allowed.cbegin(), allowed.cend(), [&](const auto &v) { return v.key == targetVar.key; });
+                    if (targetAllowed && self->baseMatchesRoomFile(i, localAfter)) {
+                        p->sendVariantChange(targetVar.key, &targetVar, expectedRoomId, expectedRoomFileKey);
+                    }
+                }
+            }
             self->open(newUrl, start, newSides);
         });
         return true;
@@ -1956,8 +2015,7 @@ void PlayerModel::reopen(bool fresh) {
 void PlayerModel::log(const QString &message) { PlayerLog::write(message); }
 
 void PlayerModel::suggestDowngrade(double currentBitrateMbps) {
-    const auto &vars = m_req.variants.isEmpty() && Party::instance() && Party::instance()->file()
-        ? Party::instance()->file()->variants : m_req.variants;
+    const auto &vars = m_req.variants;
     if (vars.isEmpty()) return;
     double effBitrate = currentBitrateMbps;
     int curScore = INT_MAX;
@@ -1998,10 +2056,7 @@ void PlayerModel::suggestDowngrade(double currentBitrateMbps) {
 
 QVariantList PlayerModel::qualityVariants() const {
     QVariantList list;
-    QList<core::PartyVariant> vars = m_req.variants;
-    if (vars.isEmpty() && Party::instance() && Party::instance()->file()) {
-        vars = Party::instance()->file()->variants;
-    }
+    const QList<core::PartyVariant> &vars = m_req.variants;
     const QString hKey = hostVariantKey();
     for (const auto &v : vars) {
         QVariantMap map;
@@ -2057,8 +2112,15 @@ void PlayerModel::requestVariant(const QString &variantKey, qint64 position) {
         body.insert(S("path"), variantKey.section(QLatin1Char('|'), 1));
     }
     const quint64 gen = m_gen;
+    const int entryIndex = m_index;
+    const QString expectedBaseKey = watchKey(entryIndex);
+    const auto localBefore = localVariantsForEntry(entryIndex);
+    const Party *party = Party::instance();
+    const bool wasMatchingRoom = party && party->inRoom() && baseMatchesRoomFile(entryIndex, localBefore);
+    const QString expectedRoomId = wasMatchingRoom ? party->roomId() : QString();
+    const QString expectedRoomFileKey = wasMatchingRoom ? party->fileKey() : QString();
     QPointer<PlayerModel> self(this);
-    m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, variantKey, position](const ApiResult &r) {
+    m_lib->api().post(S("/api/file/variant-url"), body, [self, gen, entryIndex, expectedBaseKey, variantKey, position, wasMatchingRoom, expectedRoomId, expectedRoomFileKey](const ApiResult &r) {
         if (!self || !self->m_open || self->m_closing || self->m_gen != gen) return;
         self->m_switchingVariant = false;
         self->emit switchingVariantChanged();
@@ -2121,11 +2183,19 @@ void PlayerModel::requestVariant(const QString &variantKey, qint64 position) {
         const qint64 offsetDiff = targetOffsetMs - currentOffsetMs;
         const qint64 targetPos = std::max<qint64>(0, position + offsetDiff);
 
-        const core::PartyVariant *chosenVariant = nullptr;
-        for (const auto &v : self->m_req.variants) {
-            if (v.key == variantKey) { chosenVariant = &v; break; }
+        if (wasMatchingRoom && self->m_index == entryIndex && self->watchKey(entryIndex) == expectedBaseKey) {
+            if (Party *p = Party::instance(); p && p->inRoom() && p->roomId() == expectedRoomId && p->fileKey() == expectedRoomFileKey) {
+                const auto localAfter = self->localVariantsForEntry(entryIndex);
+                const auto allowed = self->mergeRoomVariants(entryIndex, localAfter);
+                const core::PartyVariant *chosenVariant = nullptr;
+                for (const auto &v : allowed) {
+                    if (v.key == variantKey) { chosenVariant = &v; break; }
+                }
+                if (chosenVariant && self->baseMatchesRoomFile(entryIndex, localAfter)) {
+                    p->sendVariantChange(variantKey, chosenVariant, expectedRoomId, expectedRoomFileKey);
+                }
+            }
         }
-        if (Party::instance()) Party::instance()->sendVariantChange(variantKey, chosenVariant);
         self->open(newUrl, targetPos, newSides, /*keepPause=*/true);
         self->emit activeVariantKeyChanged();
         self->emit qualityVariantsChanged();

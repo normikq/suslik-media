@@ -68,7 +68,7 @@ object CloudSync {
         context.applicationContext.getSharedPreferences(scope, Context.MODE_PRIVATE)
     }
 
-    private fun parseWatch(key: String, v: Any?): WatchEntry? {
+    internal fun parseWatch(key: String, v: Any?): WatchEntry? {
         val p = (v as? String)?.split('|') ?: return null
         if (p.size < 3) return null
         val cid = p.getOrNull(3)?.ifEmpty { null }
@@ -196,6 +196,16 @@ object CloudSync {
         }) {
             wPrefs.all.asSequence().mapNotNull { (k, v) -> parseWatch(k, v) }
         }
+    }
+
+    internal fun watchEntry(ctx: Context, key: String): WatchEntry? {
+        val wPrefs = prefs(ctx, "watch")
+        return parseWatch(key, wPrefs.getString(key, null))
+    }
+
+    internal fun allWatchEntries(ctx: Context): Sequence<WatchEntry> {
+        val wPrefs = prefs(ctx, "watch")
+        return wPrefs.all.asSequence().mapNotNull { (k, v) -> parseWatch(k, v) }
     }
 
     /**

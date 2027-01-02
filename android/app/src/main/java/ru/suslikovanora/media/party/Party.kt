@@ -296,12 +296,31 @@ object Party {
         sendPlayerStatus()
     }
 
-    fun sendVariantChange(variantKey: String, variant: ru.suslikovanora.media.core.party.PartyVariant? = null) {
+    /** Test hook for JVM unit tests verifying exact room actions without network. */
+    @Volatile internal var testActionRecorder: ((roomId: String, body: JSONObject) -> Unit)? = null
+
+    internal fun resetForTest(roomState: PartyRoom, roomId: String?, myUserId: String?) {
+        this.room = roomState
+        this.roomId = roomId
+        this.myUserId = myUserId
+        this.sentVariant = null
+    }
+
+    fun sendVariantChange(
+        variantKey: String,
+        variant: ru.suslikovanora.media.core.party.PartyVariant? = null,
+        expectedRoomId: String? = null,
+        expectedRoomFileKey: String? = null
+    ) {
         val id = roomId ?: return
+        val f = file ?: return
         if (variantKey.isBlank()) return
-        val f = file
-        val known = f == null || variantKey == f.key || f.variants.any { it.key == variantKey }
-        outbox.trySend(id to PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, 0, if (known) null else variant), clientId))
+        if (expectedRoomId != null && id != expectedRoomId) return
+        if (expectedRoomFileKey != null && f.key != expectedRoomFileKey) return
+        val known = variantKey == f.key || f.variants.any { it.key == variantKey }
+        val body = PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, 0, if (known) null else variant), clientId)
+        val recorder = testActionRecorder
+        if (recorder != null) recorder(id, body) else outbox.trySend(id to body)
     }
 
     /** Что уже сообщили комнате о своём варианте: ключ, длина и фильм комнаты в тот момент («вариант|длина|фильм»). */
@@ -311,14 +330,16 @@ object Party {
      *  [variant] — описание раздачи, которой нет в списке комнаты (гость добавил свою). */
     fun reportVariant(variantKey: String, durationMs: Long, variant: ru.suslikovanora.media.core.party.PartyVariant?) {
         val id = roomId ?: return
+        val f = file ?: return
         if (variantKey.isBlank() || durationMs <= 0) return
-        val f = file
-        val stamp = "$variantKey|$durationMs|${f?.key.orEmpty()}"
+        val stamp = "$variantKey|$durationMs|${f.key}"
         if (stamp == sentVariant) return
         sentVariant = stamp
-        val known = f == null || variantKey == f.key || f.variants.any { it.key == variantKey }
+        val known = variantKey == f.key || f.variants.any { it.key == variantKey }
+        val body = PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, durationMs, if (known) null else variant), clientId)
         AppLog.write("[party] my version ${variantKey.substringAfterLast('/')}, ${durationMs / 1000} s long")
-        outbox.trySend(id to PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, durationMs, if (known) null else variant), clientId))
+        val recorder = testActionRecorder
+        if (recorder != null) recorder(id, body) else outbox.trySend(id to body)
     }
 
     /** Длина раздачи ведущего, мс; 0 — ещё не знаем. */
