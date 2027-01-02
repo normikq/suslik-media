@@ -1849,7 +1849,14 @@
       card.classList.add('showing');
       var scene = h('div', { class: 'scene' }, [
         bg,
-        h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
+        h('div', { class: 'scene-top' }, [
+          h('span', { class: 'status' }, [h('span', { class: 'dot' + (playing ? ' live' : waiting ? ' wait' : '') }), status]),
+          host ? btn('small scene-clear', 'close', 'Убрать фильм', function (e) {
+            var b = e.currentTarget;
+            b.disabled = true;
+            action({ type: 'change_file', file: null }).finally(function () { b.disabled = false; });
+          }, { title: 'Убрать текущий фильм и закрыть плееры у всех' }) : null
+        ]),
         h('div', { class: 'now-label' }, [icon('film'), 'Сейчас в комнате']),
         h('h2', { id: 'room-film', class: 'now-title', text: info ? collection ? entryTitle(info.it, info.entry) : titleOf(info.it) : roomMediaName(f) || 'Фильм' }),
         info && info.series && !collection ? h('div', { class: 'now-sub', text: info.entry.short }) : null,

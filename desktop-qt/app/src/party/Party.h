@@ -83,6 +83,7 @@ public:
     void openLink(const QString &link);
     Q_INVOKABLE void leave();
     Q_INVOKABLE void startCurrentFilm();
+    Q_INVOKABLE void clearFilm();
     Q_INVOKABLE void suggest(const QString &key, const QString &name, const QString &canonicalId = {},
                              const QString &poster = {}, int year = 0);
     Q_INVOKABLE void removeSuggestion(const QString &key);

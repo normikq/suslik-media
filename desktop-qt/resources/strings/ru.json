@@ -445,6 +445,7 @@
   "party.room_waiting": "Ожидание запуска ведущим",
   "party.room_controls": "Управляет",
   "party.room_remove": "Убрать из очереди",
+  "party.room_clear_film": "Убрать фильм",
   "party.room_play_queue": "Запустить из очереди",
   "party.room_poll_active": "Идёт голосование",
   "party.room_spin_active": "Крутится рулетка",

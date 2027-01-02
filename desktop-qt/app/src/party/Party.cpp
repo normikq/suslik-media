@@ -352,6 +352,15 @@ void Party::startCurrentFilm() {
     if (canControl() && m_room.file && !playing()) m_startedByMe = m_room.file->key;
 }
 
+void Party::clearFilm() {
+    if (!inRoom() || !isHost() || !m_room.file) return;
+    log(S("host removed the film from the room"));
+    m_closeFilmTimer.stop();
+    m_startedByMe.reset();
+    setRoom(m_room.clearFile());
+    action(PartyProtocol::closeFile());
+}
+
 void Party::playerOpened() {
     ++watching;
     m_closeFilmTimer.stop();

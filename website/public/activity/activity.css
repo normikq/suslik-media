@@ -174,7 +174,11 @@ button { font: inherit; color: inherit; }
 .now-bg { background-size: cover; background-position: center 32%; }
 .scene::before { content: ''; z-index: 0; background: linear-gradient(0deg, #10121cf5, #10121c88 34%, transparent 85%), linear-gradient(90deg, #10121cba, transparent 75%); }
 .scene > :not(.now-bg) { position: relative; max-width: 100%; color: var(--text); overflow-wrap: anywhere; }
-.scene .status { margin-bottom: auto; padding: 6px 11px; background: #0a101dd9; font-size: 12px; border-radius: 20px; }
+.scene-top { width: 100%; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: auto; }
+.scene .status { padding: 6px 11px; background: #0a101dd9; font-size: 12px; border-radius: 20px; }
+.scene-clear { background: #0a101da6; border-color: rgba(255, 255, 255, 0.22); color: #f1f2f8; backdrop-filter: blur(8px); padding: 6px 12px; font-size: 12px; border-radius: 10px; }
+.scene-clear:hover { background: #2a171fd9; border-color: #63313c; color: #f27d7d; }
+.scene-clear .ico { width: 14px; height: 14px; }
 .controls { padding: 15px 20px 19px; }
 .timeline { display: flex; align-items: center; gap: 12px; font-size: 12px; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
 .timeline input { flex: 1; min-width: 0; accent-color: var(--lamp); margin: 0; }

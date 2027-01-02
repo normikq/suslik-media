@@ -203,16 +203,16 @@ void PartySync::tick() {
     const QString rk = m_party.fileKey();
     const bool matches = matchesRoomFile();
     m_party.reportWatching(inRoom && matches);
-    // Ведущий закрыл фильм (в комнате его больше нет): гость, смотревший его, тоже закрывает
+    // Фильм убрали из комнаты: плеер, который его показывает, закрывается у всех (и у ведущего, и у гостей)
     if (inRoom && !key.isEmpty() && matches) {
         m_showedRoomFilm = true;
         m_matchedRoomKey = rk;
     } else if (!inRoom || !rk.isEmpty()) {
         m_showedRoomFilm = false;
         m_matchedRoomKey.clear();
-    } else if (m_showedRoomFilm && !m_party.isHost() && !m_player.closing()) {
+    } else if (m_showedRoomFilm && !m_player.closing()) {
         m_showedRoomFilm = false;
-        PlayerLog::write(S("[party] host closed the film: closing the player"));
+        PlayerLog::write(S("[party] room film removed: closing the player"));
         m_player.close();
         return;
     }

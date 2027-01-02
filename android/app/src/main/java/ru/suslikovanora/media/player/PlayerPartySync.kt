@@ -629,7 +629,7 @@ class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
             if (matchesFilm && rk != null) Party.acknowledgeFilm(rk)
         }
         if (Party.inRoom && matchesFilm) showedRoomFilm = true
-        else if (showedRoomFilm && Party.isGuest && cb.ready() && (rk == null || follow == EpisodeFollow.Notify)) {
+        else if (showedRoomFilm && cb.ready() && (rk == null || (Party.isGuest && follow == EpisodeFollow.Notify))) {
             showedRoomFilm = false
             cb.onTick(false)
             cb.close()

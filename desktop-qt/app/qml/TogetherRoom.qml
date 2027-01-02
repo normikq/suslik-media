@@ -380,6 +380,14 @@ Column {
                                 else room.watchTogether()
                             }
                         }
+                        ActionButton {
+                            height: 43; size: 15
+                            ink: "#F27D7D"; fill: "#2A171F"; edge: "#63313C"
+                            visible: film.hasFilm && party.isHost
+                            icon: "close"
+                            text: Ui.tx("party.room_clear_film")
+                            onClicked: party.clearFilm()
+                        }
                         OutlineButton {
                             visible: film.hasFilm && !film.known
                             text: Ui.tx("library.obnovit")
