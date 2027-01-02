@@ -191,7 +191,10 @@ void Updater::check() {
         if (!self) return;
         // При временном сетевом сбое (.ok() == false) не трогаем сохранённые .part/.meta.
         if (!r.ok()) return;
-        if (!r.json.value(S("available")).toBool()) {
+        // Некорректное тело 200 OK (например, HTML/обрыв) разбирается в пустой JSON без поля `available`.
+        const QJsonValue availVal = r.json.value(S("available"));
+        if (!availVal.isBool()) return;
+        if (!availVal.toBool()) {
             if (self->m_progress < 0) cleanup();
             return;
         }

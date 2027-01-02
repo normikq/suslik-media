@@ -49,6 +49,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
@@ -65,8 +67,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * App updates from the own server: the APK put into the site's updates/ folder. The app asks at every start,
@@ -107,9 +107,33 @@ object Updater {
     private val _downloadState = MutableStateFlow<DownloadState?>(null)
     val downloadState: StateFlow<DownloadState?> = _downloadState.asStateFlow()
 
-    @Volatile private var downloadJob: Job? = null
-    private val activeToken = AtomicLong(0L)
-    private val activeCall = AtomicReference<Call?>(null)
+    // Synchronizes ownership checks with `_downloadState` updates and `activeCall` registration/cancellation.
+    private val stateLock = Any()
+    private val fileMutex = Mutex()
+    private var activeToken = 0L
+    private var downloadJob: Job? = null
+    private var activeCall: Call? = null
+
+    private fun isTokenActive(token: Long?): Boolean = synchronized(stateLock) { token == null || activeToken == token }
+
+    private inline fun updateStateIfOwner(token: Long?, transform: (DownloadState?) -> DownloadState?) {
+        synchronized(stateLock) {
+            if (token != null && activeToken != token) return
+            _downloadState.value = transform(_downloadState.value)
+        }
+    }
+
+    private fun registerCallIfOwner(token: Long?, call: Call): Boolean = synchronized(stateLock) {
+        if (token != null && activeToken != token) return false
+        if (token != null) activeCall = call
+        return true
+    }
+
+    private fun clearCall(token: Long?, call: Call) {
+        synchronized(stateLock) {
+            if (token != null && activeCall === call) activeCall = null
+        }
+    }
 
     /** Dedicated HTTP client: short connect/read timeouts detect stalled sockets quickly; no hard total call timeout. */
     private val downloadClient by lazy {
@@ -161,6 +185,8 @@ object Updater {
         val now = System.currentTimeMillis()
         // Distinguish a temporary network/server error (keep .part/.meta) from a real server answer.
         val j = runCatching { Api.get("/api/app/update?platform=android") }.getOrNull() ?: return null
+        // A malformed 200 OK body can parse to an empty object: only clean up when `available` is explicitly boolean.
+        if (!j.has("available") || j.opt("available") !is Boolean) return null
         val info = parseInfo(j)
         if (info == null) {
             withContext(Dispatchers.IO) { cleanup(ctx) }
@@ -231,76 +257,87 @@ object Updater {
 
     /** Starts (or resumes) downloading [info] in an app-scoped coroutine so closing the dialog does not cancel it. */
     fun startDownload(ctx: Context, info: Info, onReady: ((File) -> Unit)? = null) {
-        val current = _downloadState.value
-        if (downloadJob?.isActive == true && current?.version == info.version && current.downloading) return
-        val prevJob = downloadJob
-        val token = activeToken.incrementAndGet()
-        activeCall.getAndSet(null)?.cancel()
-        prevJob?.cancel()
-        val appCtx = ctx.applicationContext
-        _downloadState.value = DownloadState(
-            version = info.version,
-            downloading = true,
-            progress = 0f,
-            doneBytes = 0L,
-            totalBytes = info.size,
-            attempt = 1
-        )
-        downloadJob = downloadScope.launch {
-            try {
-                // Wait for any previous cancelled attempt to release `.part` before starting the new one.
-                prevJob?.join()
-                if (activeToken.get() != token) return@launch
-                val f = downloadInternal(appCtx, info, token) { p ->
-                    if (activeToken.get() != token) return@downloadInternal
-                    val prev = _downloadState.value
-                    if (prev != null && prev.version == info.version && prev.downloading) {
-                        _downloadState.value = prev.copy(progress = p)
+        val prevCall: Call?
+        val prevJob: Job?
+        val token: Long
+        synchronized(stateLock) {
+            val current = _downloadState.value
+            if (downloadJob?.isActive == true && current?.version == info.version && current.downloading) return
+            prevJob = downloadJob
+            prevCall = activeCall
+            activeCall = null
+            token = ++activeToken
+            _downloadState.value = DownloadState(
+                version = info.version,
+                downloading = true,
+                progress = 0f,
+                doneBytes = 0L,
+                totalBytes = info.size,
+                attempt = 1
+            )
+            downloadJob = downloadScope.launch {
+                try {
+                    val f = downloadInternal(ctx.applicationContext, info, token) { p ->
+                        updateStateIfOwner(token) { prev ->
+                            if (prev != null && prev.version == info.version && prev.downloading) prev.copy(progress = p) else prev
+                        }
+                    }
+                    updateStateIfOwner(token) {
+                        DownloadState(
+                            version = info.version,
+                            downloading = false,
+                            progress = 1f,
+                            doneBytes = f.length(),
+                            totalBytes = if (info.size > 0) info.size else f.length(),
+                            file = f,
+                            error = null
+                        )
+                    }
+                    onReady?.let { cb ->
+                        withContext(Dispatchers.Main) {
+                            if (isTokenActive(token)) cb(f)
+                        }
+                    }
+                } catch (_: CancellationException) {
+                    updateStateIfOwner(token) { prev ->
+                        if (prev != null && prev.version == info.version) prev.copy(downloading = false) else prev
+                    }
+                } catch (e: Exception) {
+                    updateStateIfOwner(token) { prev ->
+                        DownloadState(
+                            version = info.version,
+                            downloading = false,
+                            progress = prev?.progress ?: 0f,
+                            doneBytes = prev?.doneBytes ?: 0L,
+                            totalBytes = prev?.totalBytes ?: info.size,
+                            attempt = prev?.attempt ?: 1,
+                            file = null,
+                            error = Api.describe(e)
+                        )
                     }
                 }
-                if (activeToken.get() != token) return@launch
-                _downloadState.value = DownloadState(
-                    version = info.version,
-                    downloading = false,
-                    progress = 1f,
-                    doneBytes = f.length(),
-                    totalBytes = if (info.size > 0) info.size else f.length(),
-                    file = f,
-                    error = null
-                )
-                onReady?.let { cb -> withContext(Dispatchers.Main) { if (activeToken.get() == token) cb(f) } }
-            } catch (_: CancellationException) {
-                if (activeToken.get() != token) return@launch
-                val prev = _downloadState.value
-                if (prev != null && prev.version == info.version) {
-                    _downloadState.value = prev.copy(downloading = false)
-                }
-            } catch (e: Exception) {
-                if (activeToken.get() != token) return@launch
-                val prev = _downloadState.value
-                _downloadState.value = DownloadState(
-                    version = info.version,
-                    downloading = false,
-                    progress = prev?.progress ?: 0f,
-                    doneBytes = prev?.doneBytes ?: 0L,
-                    totalBytes = prev?.totalBytes ?: info.size,
-                    attempt = prev?.attempt ?: 1,
-                    file = null,
-                    error = Api.describe(e)
-                )
             }
         }
+        prevCall?.cancel()
+        prevJob?.cancel()
     }
 
     /** Stops the active download while keeping the `.part` file so a later retry resumes from where it stopped. */
     fun cancelDownload() {
-        activeToken.incrementAndGet()
-        activeCall.getAndSet(null)?.cancel()
-        downloadJob?.cancel()
-        val prev = _downloadState.value
-        if (prev != null && prev.downloading) {
-            _downloadState.value = prev.copy(downloading = false)
+        val callToCancel: Call?
+        val jobToCancel: Job?
+        synchronized(stateLock) {
+            activeToken++
+            callToCancel = activeCall
+            activeCall = null
+            jobToCancel = downloadJob
+            val prev = _downloadState.value
+            if (prev != null && prev.downloading) {
+                _downloadState.value = prev.copy(downloading = false)
+            }
         }
+        callToCancel?.cancel()
+        jobToCancel?.cancel()
     }
 
     /** Streams the APK into the app cache with `.part` resume, retries, and mandatory size/SHA-256 verification. */
@@ -308,211 +345,217 @@ object Updater {
         downloadInternal(ctx, info, ownerToken = null, onProgress = onProgress)
 
     private suspend fun downloadInternal(ctx: Context, info: Info, ownerToken: Long?, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
-        fun isOwner() = ownerToken == null || activeToken.get() == ownerToken
+        fileMutex.withLock {
+            if (!isTokenActive(ownerToken)) throw CancellationException("Superseded")
 
-        // Reject missing or malformed SHA-256 before touching disk or downloading anything.
-        if (!isValidSha256(info.sha256)) {
-            throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
-        }
+            // Reject missing or malformed SHA-256 before touching disk or downloading anything.
+            if (!isValidSha256(info.sha256)) {
+                throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
+            }
 
-        val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
-        // The version and the address come from the server's answer: the name stays a plain file name inside updates/,
-        // and the file is taken only from our own server (a full address or «@host» in `url` would lead elsewhere).
-        val name = safeVersionName(info.version)
-        val out = File(dir, "suslik-media-$name.apk")
-        val part = File(dir, "suslik-media-$name.apk.part")
-        val meta = File(dir, "suslik-media-$name.apk.meta")
-        // Remove stale files of other versions only.
-        dir.listFiles()?.forEach { f ->
-            if (f != out && f != part && f != meta) f.delete()
-        }
+            val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+            // The version and the address come from the server's answer: the name stays a plain file name inside updates/,
+            // and the file is taken only from our own server (a full address or «@host» in `url` would lead elsewhere).
+            val name = safeVersionName(info.version)
+            val out = File(dir, "suslik-media-$name.apk")
+            val part = File(dir, "suslik-media-$name.apk.part")
+            val meta = File(dir, "suslik-media-$name.apk.meta")
+            // Remove stale files of other versions only.
+            dir.listFiles()?.forEach { f ->
+                if (f != out && f != part && f != meta) f.delete()
+            }
 
-        val from = Api.BASE + info.url
-        if (!SiteAddress.isOwn(from, Api.BASE)) throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
+            val from = Api.BASE + info.url
+            if (!SiteAddress.isOwn(from, Api.BASE)) throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
 
-        val metaValue = "${info.sha256.lowercase()}|${info.size}|${info.version}|${info.code ?: ""}"
-        val savedMeta = runCatching { if (meta.exists()) meta.readText() else "" }.getOrDefault("")
-        if (savedMeta != metaValue) {
-            part.delete()
-            out.delete()
-            runCatching { meta.writeText(metaValue) }
-        }
-
-        // Reuse an already downloaded and valid APK.
-        if (out.exists() && verifyApk(ctx, out, info, info.size)) {
-            withContext(Dispatchers.Main) { onProgress(1f) }
-            return@withContext out
-        }
-        out.delete()
-
-        var expectedTotal = info.size
-        var consecutiveNoProgress = 0
-        var totalAttempts = 0
-
-        while (true) {
-            totalAttempts++
-            val existing = if (part.exists()) part.length() else 0L
-            if (expectedTotal > 0 && existing > expectedTotal) {
+            val metaValue = "${info.sha256.lowercase()}|${info.size}|${info.version}|${info.code ?: ""}"
+            val savedMeta = runCatching { if (meta.exists()) meta.readText() else "" }.getOrDefault("")
+            if (savedMeta != metaValue) {
                 part.delete()
+                out.delete()
+                runCatching { meta.writeText(metaValue) }
             }
-            val startOffset = if (part.exists()) part.length() else 0L
 
-            // Check free space before fetching the remaining bytes.
-            if (expectedTotal > 0) {
-                val needed = (expectedTotal - startOffset).coerceAtLeast(0L) + MIN_FREE_MARGIN_BYTES
-                if (dir.usableSpace in 1 until needed) {
-                    throw IOException(tr("updater.server_ne_otdal_fayl", "code" to 0))
+            // Reuse an already downloaded and valid APK.
+            if (out.exists() && verifyApk(ctx, out, info, info.size)) {
+                withContext(Dispatchers.Main) { onProgress(1f) }
+                return@withLock out
+            }
+            out.delete()
+
+            var expectedTotal = info.size
+            var consecutiveNoProgress = 0
+            var totalAttempts = 0
+
+            while (true) {
+                if (!isTokenActive(ownerToken)) throw CancellationException("Superseded")
+                totalAttempts++
+                val existing = if (part.exists()) part.length() else 0L
+                if (expectedTotal > 0 && existing > expectedTotal) {
+                    part.delete()
                 }
-            }
+                val startOffset = if (part.exists()) part.length() else 0L
 
-            if (expectedTotal > 0 && startOffset == expectedTotal) {
-                if (verifyApk(ctx, part, info, expectedTotal)) {
+                // Check free space before fetching the remaining bytes.
+                if (expectedTotal > 0) {
+                    val needed = (expectedTotal - startOffset).coerceAtLeast(0L) + MIN_FREE_MARGIN_BYTES
+                    if (dir.usableSpace in 1 until needed) {
+                        throw IOException(tr("updater.server_ne_otdal_fayl", "code" to 0))
+                    }
+                }
+
+                if (expectedTotal > 0 && startOffset == expectedTotal) {
+                    if (verifyApk(ctx, part, info, expectedTotal)) {
+                        if (!part.renameTo(out)) {
+                            part.copyTo(out, overwrite = true)
+                            part.delete()
+                        }
+                        meta.delete()
+                        withContext(Dispatchers.Main) { onProgress(1f) }
+                        return@withLock out
+                    }
+                    part.delete()
+                }
+
+                val reqOffset = if (part.exists()) part.length() else 0L
+                val reqBuilder = Request.Builder().url(from).get()
+                if (reqOffset > 0) reqBuilder.header("Range", "bytes=$reqOffset-")
+
+                updateStateIfOwner(ownerToken) { prev ->
+                    if (prev != null && prev.version == info.version && prev.downloading) {
+                        val p = if (expectedTotal > 0) (reqOffset.toFloat() / expectedTotal).coerceIn(0f, 1f) else prev.progress
+                        prev.copy(progress = p, doneBytes = reqOffset, totalBytes = expectedTotal, attempt = totalAttempts)
+                    } else prev
+                }
+
+                var bytesThisAttempt = 0L
+                try {
+                    val call = downloadClient.newCall(reqBuilder.build())
+                    if (!registerCallIfOwner(ownerToken, call)) throw CancellationException("Superseded")
+                    try {
+                        call.execute().use { res ->
+                            if (res.code == 416) {
+                                val totalFromHeader = parseContentRangeTotal(res.header("Content-Range")) ?: expectedTotal
+                                if (totalFromHeader > 0) expectedTotal = totalFromHeader
+                                val curLen = if (part.exists()) part.length() else 0L
+                                if (expectedTotal > 0 && curLen == expectedTotal && verifyApk(ctx, part, info, expectedTotal)) {
+                                    if (!part.renameTo(out)) {
+                                        part.copyTo(out, overwrite = true)
+                                        part.delete()
+                                    }
+                                    meta.delete()
+                                    withContext(Dispatchers.Main) { onProgress(1f) }
+                                    return@withLock out
+                                }
+                                part.delete()
+                                throw IOException("Range mismatch (416)")
+                            }
+
+                            if (!res.isSuccessful) {
+                                val err = Api.HttpError(res.code, tr("updater.server_ne_otdal_fayl", "code" to res.code))
+                                if (!isRetryableHttp(res.code)) throw err
+                                throw err
+                            }
+
+                            val body = res.body ?: throw Api.HttpError(res.code, tr("updater.pustoy_otvet"))
+                            val append: Boolean
+                            val baseOffset: Long
+                            if (res.code == 206 && reqOffset > 0) {
+                                val crStart = parseContentRangeStart(res.header("Content-Range"))
+                                val crTotal = parseContentRangeTotal(res.header("Content-Range"))
+                                if (crStart != reqOffset) {
+                                    part.delete()
+                                    throw IOException("Unexpected Content-Range")
+                                }
+                                if (crTotal != null && crTotal > 0) expectedTotal = crTotal
+                                append = true
+                                baseOffset = reqOffset
+                            } else {
+                                // 200 OK (or unexpected partial without matching request offset): restart from 0.
+                                append = false
+                                baseOffset = 0L
+                                val cl = body.contentLength()
+                                if (cl > 0) expectedTotal = cl
+                            }
+
+                            var done = baseOffset
+                            var lastStep = -1
+                            var lastEmitMs = 0L
+                            body.byteStream().use { input ->
+                                FileOutputStream(part, append).use { output ->
+                                    val buf = ByteArray(256 * 1024)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        output.write(buf, 0, n)
+                                        done += n
+                                        bytesThisAttempt += n
+                                        val now = System.currentTimeMillis()
+                                        val step = if (expectedTotal > 0) (done * 100 / expectedTotal).toInt().coerceIn(0, 100) else 0
+                                        if (step != lastStep && (now - lastEmitMs >= 120L || step == 100)) {
+                                            lastStep = step
+                                            lastEmitMs = now
+                                            val frac = step / 100f
+                                            updateStateIfOwner(ownerToken) { prev ->
+                                                if (prev != null && prev.version == info.version && prev.downloading) {
+                                                    prev.copy(progress = frac, doneBytes = done, totalBytes = expectedTotal)
+                                                } else prev
+                                            }
+                                            if (isTokenActive(ownerToken)) {
+                                                withContext(Dispatchers.Main) {
+                                                    if (isTokenActive(ownerToken)) onProgress(frac)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            if (expectedTotal <= 0) expectedTotal = done
+                        }
+                    } finally {
+                        clearCall(ownerToken, call)
+                    }
+
+                    // Completed stream — verify full size, SHA-256 (when provided), and APK package name.
+                    if (expectedTotal > 0 && part.length() != expectedTotal) {
+                        throw IOException("Incomplete download: ${part.length()} / $expectedTotal")
+                    }
+                    if (!verifyApk(ctx, part, info, expectedTotal)) {
+                        part.delete()
+                        meta.delete()
+                        throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
+                    }
                     if (!part.renameTo(out)) {
                         part.copyTo(out, overwrite = true)
                         part.delete()
                     }
                     meta.delete()
                     withContext(Dispatchers.Main) { onProgress(1f) }
-                    return@withContext out
+                    return@withLock out
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Api.HttpError) {
+                    if (e.code != 0 && !isRetryableHttp(e.code)) throw e
+                    if (e.code == 0) throw e
+                    consecutiveNoProgress = if (bytesThisAttempt >= PROGRESS_RESET_BYTES) 0 else consecutiveNoProgress + 1
+                    if (consecutiveNoProgress >= MAX_STALL_RETRIES || totalAttempts >= MAX_TOTAL_ATTEMPTS) throw e
+                    runCatching { downloadClient.connectionPool.evictAll() }
+                    val waitMs = RETRY_DELAYS_MS[(consecutiveNoProgress - 1).coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
+                    AppLog.write("updater: HTTP ${e.code} after +${bytesThisAttempt}B, retrying in ${waitMs}ms ($totalAttempts/$MAX_TOTAL_ATTEMPTS)")
+                    delay(waitMs)
+                } catch (e: IOException) {
+                    consecutiveNoProgress = if (bytesThisAttempt >= PROGRESS_RESET_BYTES) 0 else consecutiveNoProgress + 1
+                    if (consecutiveNoProgress >= MAX_STALL_RETRIES || totalAttempts >= MAX_TOTAL_ATTEMPTS) throw e
+                    runCatching { downloadClient.connectionPool.evictAll() }
+                    val waitMs = RETRY_DELAYS_MS[(consecutiveNoProgress - 1).coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
+                    AppLog.write("updater: ${e.javaClass.simpleName} after +${bytesThisAttempt}B, retrying in ${waitMs}ms ($totalAttempts/$MAX_TOTAL_ATTEMPTS)")
+                    delay(waitMs)
                 }
-                part.delete()
             }
-
-            val reqOffset = if (part.exists()) part.length() else 0L
-            val reqBuilder = Request.Builder().url(from).get()
-            if (reqOffset > 0) reqBuilder.header("Range", "bytes=$reqOffset-")
-
-            if (isOwner()) {
-                _downloadState.value?.takeIf { it.version == info.version && it.downloading }?.let { prev ->
-                    val p = if (expectedTotal > 0) (reqOffset.toFloat() / expectedTotal).coerceIn(0f, 1f) else prev.progress
-                    _downloadState.value = prev.copy(progress = p, doneBytes = reqOffset, totalBytes = expectedTotal, attempt = totalAttempts)
-                }
-            }
-
-            var bytesThisAttempt = 0L
-            try {
-                if (!isOwner()) throw CancellationException("Superseded")
-                val call = downloadClient.newCall(reqBuilder.build())
-                if (ownerToken != null) activeCall.set(call)
-                try {
-                    call.execute().use { res ->
-                        if (res.code == 416) {
-                            val totalFromHeader = parseContentRangeTotal(res.header("Content-Range")) ?: expectedTotal
-                            if (totalFromHeader > 0) expectedTotal = totalFromHeader
-                            val curLen = if (part.exists()) part.length() else 0L
-                            if (expectedTotal > 0 && curLen == expectedTotal && verifyApk(ctx, part, info, expectedTotal)) {
-                                if (!part.renameTo(out)) {
-                                    part.copyTo(out, overwrite = true)
-                                    part.delete()
-                                }
-                                meta.delete()
-                                withContext(Dispatchers.Main) { onProgress(1f) }
-                                return@withContext out
-                            }
-                            part.delete()
-                            throw IOException("Range mismatch (416)")
-                        }
-
-                        if (!res.isSuccessful) {
-                            val err = Api.HttpError(res.code, tr("updater.server_ne_otdal_fayl", "code" to res.code))
-                            if (!isRetryableHttp(res.code)) throw err
-                            throw err
-                        }
-
-                        val body = res.body ?: throw Api.HttpError(res.code, tr("updater.pustoy_otvet"))
-                        val append: Boolean
-                        val baseOffset: Long
-                        if (res.code == 206 && reqOffset > 0) {
-                            val crStart = parseContentRangeStart(res.header("Content-Range"))
-                            val crTotal = parseContentRangeTotal(res.header("Content-Range"))
-                            if (crStart != reqOffset) {
-                                part.delete()
-                                throw IOException("Unexpected Content-Range")
-                            }
-                            if (crTotal != null && crTotal > 0) expectedTotal = crTotal
-                            append = true
-                            baseOffset = reqOffset
-                        } else {
-                            // 200 OK (or unexpected partial without matching request offset): restart from 0.
-                            append = false
-                            baseOffset = 0L
-                            val cl = body.contentLength()
-                            if (cl > 0) expectedTotal = cl
-                        }
-
-                        var done = baseOffset
-                        var lastStep = -1
-                        var lastEmitMs = 0L
-                        body.byteStream().use { input ->
-                            FileOutputStream(part, append).use { output ->
-                                val buf = ByteArray(256 * 1024)
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    output.write(buf, 0, n)
-                                    done += n
-                                    bytesThisAttempt += n
-                                    val now = System.currentTimeMillis()
-                                    val step = if (expectedTotal > 0) (done * 100 / expectedTotal).toInt().coerceIn(0, 100) else 0
-                                    if (step != lastStep && (now - lastEmitMs >= 120L || step == 100)) {
-                                        lastStep = step
-                                        lastEmitMs = now
-                                        val frac = step / 100f
-                                        if (isOwner()) {
-                                            _downloadState.value?.takeIf { it.version == info.version && it.downloading }?.let { prev ->
-                                                _downloadState.value = prev.copy(progress = frac, doneBytes = done, totalBytes = expectedTotal)
-                                            }
-                                            withContext(Dispatchers.Main) { onProgress(frac) }
-                                        }
-                                    }
-                                }
-                                output.flush()
-                            }
-                        }
-                        if (expectedTotal <= 0) expectedTotal = done
-                    }
-                } finally {
-                    if (ownerToken != null) activeCall.compareAndSet(call, null)
-                }
-
-                // Completed stream — verify full size, SHA-256 (when provided), and APK package name.
-                if (expectedTotal > 0 && part.length() != expectedTotal) {
-                    throw IOException("Incomplete download: ${part.length()} / $expectedTotal")
-                }
-                if (!verifyApk(ctx, part, info, expectedTotal)) {
-                    part.delete()
-                    meta.delete()
-                    throw Api.HttpError(0, tr("updater.server_ne_otdal_fayl", "code" to 0))
-                }
-                if (!part.renameTo(out)) {
-                    part.copyTo(out, overwrite = true)
-                    part.delete()
-                }
-                meta.delete()
-                withContext(Dispatchers.Main) { onProgress(1f) }
-                return@withContext out
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Api.HttpError) {
-                if (e.code != 0 && !isRetryableHttp(e.code)) throw e
-                if (e.code == 0) throw e
-                consecutiveNoProgress = if (bytesThisAttempt >= PROGRESS_RESET_BYTES) 0 else consecutiveNoProgress + 1
-                if (consecutiveNoProgress >= MAX_STALL_RETRIES || totalAttempts >= MAX_TOTAL_ATTEMPTS) throw e
-                runCatching { downloadClient.connectionPool.evictAll() }
-                val waitMs = RETRY_DELAYS_MS[(consecutiveNoProgress - 1).coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
-                AppLog.write("updater: HTTP ${e.code} after +${bytesThisAttempt}B, retrying in ${waitMs}ms ($totalAttempts/$MAX_TOTAL_ATTEMPTS)")
-                delay(waitMs)
-            } catch (e: IOException) {
-                consecutiveNoProgress = if (bytesThisAttempt >= PROGRESS_RESET_BYTES) 0 else consecutiveNoProgress + 1
-                if (consecutiveNoProgress >= MAX_STALL_RETRIES || totalAttempts >= MAX_TOTAL_ATTEMPTS) throw e
-                runCatching { downloadClient.connectionPool.evictAll() }
-                val waitMs = RETRY_DELAYS_MS[(consecutiveNoProgress - 1).coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
-                AppLog.write("updater: ${e.javaClass.simpleName} after +${bytesThisAttempt}B, retrying in ${waitMs}ms ($totalAttempts/$MAX_TOTAL_ATTEMPTS)")
-                delay(waitMs)
-            }
+            @Suppress("UNREACHABLE_CODE")
+            error("unreachable")
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("unreachable")
     }
 
     private fun verifyApk(ctx: Context, file: File, info: Info, expectedSize: Long): Boolean {
