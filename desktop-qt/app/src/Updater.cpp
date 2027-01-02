@@ -170,13 +170,15 @@ void Updater::latest(std::function<void(std::optional<Info>)> done) {
     m_api.get(S("/api/app/update?platform=desktop"), [this, done](const ApiResult &r) {
         if (!r.ok() || !r.json.value(S("available")).toBool()) { done(std::nullopt); return; }
         Info i;
-        i.version = r.json.value(S("version")).toString();
+        i.version = r.json.value(S("version")).toString().trimmed();
         i.size = qint64(r.json.value(S("size")).toDouble());
         i.notes = r.json.value(S("notes")).toString();
-        i.url = r.json.value(S("url")).toString();
+        i.url = r.json.value(S("url")).toString().trimmed();
         i.file = r.json.value(S("file")).toString();
         i.beta = r.json.value(S("channel")).toString() == S("beta");
         i.sha256 = r.json.value(S("sha256")).toString().toLower();
+        // `{"available":true}` без версии или адреса — некорректный ответ: не удаляем .part/.meta.
+        if (i.version.isEmpty() || i.url.isEmpty()) { done(std::nullopt); return; }
         i.replace = !PlaybackSettings::betaChannel() && m_current != S("0") && Versions::compare(i.version, m_current) < 0;
         done(i);
     });
@@ -199,13 +201,15 @@ void Updater::check() {
             return;
         }
         Info i;
-        i.version = r.json.value(S("version")).toString();
+        i.version = r.json.value(S("version")).toString().trimmed();
         i.size = qint64(r.json.value(S("size")).toDouble());
         i.notes = r.json.value(S("notes")).toString();
-        i.url = r.json.value(S("url")).toString();
+        i.url = r.json.value(S("url")).toString().trimmed();
         i.file = r.json.value(S("file")).toString();
         i.beta = r.json.value(S("channel")).toString() == S("beta");
         i.sha256 = r.json.value(S("sha256")).toString().toLower();
+        // `{"available":true}` без версии или адреса — некорректный ответ: не удаляем .part/.meta.
+        if (i.version.isEmpty() || i.url.isEmpty()) return;
         i.replace = !PlaybackSettings::betaChannel() && self->m_current != S("0") && Versions::compare(i.version, self->m_current) < 0;
         prefs().put(S("checkedAt"), QString::number(QDateTime::currentMSecsSinceEpoch()));
         if (self->m_current == S("0")) return; // запуск без версии: не предлагать

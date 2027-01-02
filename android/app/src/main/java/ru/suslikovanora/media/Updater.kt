@@ -174,8 +174,13 @@ object Updater {
 
     /** The installer of the previous update is no longer needed once the app starts again: free the space. */
     fun cleanup(ctx: Context) {
-        if (downloadJob?.isActive == true) return
-        runCatching { File(ctx.cacheDir, "updates").listFiles()?.forEach { it.delete() } }
+        if (!fileMutex.tryLock()) return
+        try {
+            if (synchronized(stateLock) { downloadJob?.isActive == true }) return
+            runCatching { File(ctx.cacheDir, "updates").listFiles()?.forEach { it.delete() } }
+        } finally {
+            fileMutex.unlock()
+        }
     }
 
     /** null = nothing new (or not time to ask yet, unless [force]). */
@@ -187,11 +192,13 @@ object Updater {
         val j = runCatching { Api.get("/api/app/update?platform=android") }.getOrNull() ?: return null
         // A malformed 200 OK body can parse to an empty object: only clean up when `available` is explicitly boolean.
         if (!j.has("available") || j.opt("available") !is Boolean) return null
-        val info = parseInfo(j)
-        if (info == null) {
+        if (!j.optBoolean("available")) {
             withContext(Dispatchers.IO) { cleanup(ctx) }
             return null
         }
+        val info = parseInfo(j)
+        // `{"available":true}` without version/url is a malformed answer: keep .part/.meta.
+        if (info == null || info.version.isBlank() || info.url.isBlank()) return null
         prefs.edit().putLong("checkedAt", now).apply()
         // Only what Android can really install (a higher build number); see verdict().
         if (verdict(ctx, info, release = !PlaybackSettings.betaChannel(ctx)) != UpdateChannel.Verdict.Offer) {
