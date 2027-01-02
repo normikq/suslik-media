@@ -1,0 +1,412 @@
+package ru.suslikovanora.media.library
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import ru.suslikovanora.media.core.AiTitle
+import ru.suslikovanora.media.core.FilmSource
+import ru.suslikovanora.media.core.FilmSourceIndex
+import ru.suslikovanora.media.core.LibraryItem
+import ru.suslikovanora.media.core.MFile
+import ru.suslikovanora.media.core.Magnet
+import ru.suslikovanora.media.core.MediaMeta
+import ru.suslikovanora.media.core.Playable
+import ru.suslikovanora.media.core.VersionGrouping
+import ru.suslikovanora.media.core.buildPartyVariant
+import ru.suslikovanora.media.core.isCollection
+import ru.suslikovanora.media.core.party.PartyFileRef
+import ru.suslikovanora.media.core.party.PartyRoom
+import ru.suslikovanora.media.core.party.PartyState
+import ru.suslikovanora.media.core.party.PartyVariant
+import ru.suslikovanora.media.core.prepareItems
+import ru.suslikovanora.media.party.Party
+import ru.suslikovanora.media.player.RoomVariantLibrary
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class RoomPlayLauncherTest {
+    private val clockMs = AtomicLong(10_000L)
+
+    @BeforeTest
+    fun setUp() {
+        clockMs.set(10_000L)
+        Party.testMonoMs = { clockMs.get() }
+    }
+
+    @AfterTest
+    fun tearDown() {
+        Party.testActionRecorder = null
+        Party.testPost = null
+        Party.testMonoMs = null
+        Party.resetForTest(PartyRoom(), null, null, connected = false)
+    }
+
+    private fun movieMagnet(
+        id: Long,
+        title: String,
+        path: String,
+        tid: String? = null,
+        cid: String? = null,
+        edition: String = "extended",
+        year: Int = 2022
+    ) = Magnet(
+        id = id,
+        name = "$title $year $edition 1080p",
+        status = "Ready",
+        statusCode = 4,
+        size = 8_000_000_000L,
+        downloaded = 8_000_000_000L,
+        files = listOf(MFile(0, path, path, false, 8_000_000_000L, "https://ad/$id")),
+        canRemove = true,
+        tid = tid,
+        meta = MediaMeta(title, title, year, "movie", edition, "tmdb", emptyList()),
+        aiTitle = cid?.let {
+            AiTitle(title, null, "test", 1L, "accepted", kind = "movie", edition = edition, year = year, canonicalId = it)
+        }
+    )
+
+    private fun realLibrary(items: List<LibraryItem>): RoomVariantLibrary {
+        val index = FilmSourceIndex(items)
+        return object : RoomVariantLibrary {
+            override fun filmSource(watchKey: String): FilmSource? {
+                val bar = watchKey.indexOf('|')
+                if (bar <= 0 || bar + 1 >= watchKey.length) return null
+                val magId = watchKey.substring(0, bar).toLongOrNull() ?: return null
+                val path = watchKey.substring(bar + 1)
+                val it = items.firstOrNull { it.m.id == magId } ?: return null
+                val file = it.m.files.firstOrNull { !it.isFolder && it.path == path } ?: return null
+                return FilmSource(it, file)
+            }
+
+            override fun hasMagnet(magnetId: Long): Boolean = items.any { it.m.id == magnetId }
+
+            override fun isSeriesMagnet(magnetId: Long): Boolean {
+                val it = items.firstOrNull { it.m.id == magnetId } ?: return false
+                return it.playable is Playable.Series && !isCollection(it.playable, it.m)
+            }
+
+            override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? {
+                val a = filmSource(keyA) ?: return null
+                val b = filmSource(keyB) ?: return null
+                val aCol = isCollection(a.item.playable, a.item.m)
+                val bCol = isCollection(b.item.playable, b.item.m)
+                if (!aCol && !bCol && !(a.item.playable is Playable.Movie && b.item.playable is Playable.Movie)) return null
+                return index.matches(a.item, a.file, b.item, b.file, VersionGrouping.SameEdition)
+            }
+
+            override fun localVariantsFor(watchKey: String): List<PartyVariant> {
+                val src = filmSource(watchKey) ?: return emptyList()
+                return index.find(src.item, src.file, VersionGrouping.SameEdition)
+                    .map { s -> buildPartyVariant(s.item, s.file, null, null) }
+                    .sortedByDescending { it.score }
+            }
+        }
+    }
+
+    private suspend fun flushOutboxAndCollect(sent: List<JSONObject>, sentinel: CompletableDeferred<Unit>): List<JSONObject> {
+        Party.sendVariantChange("FLUSH_SENTINEL", null, Party.roomId, Party.file?.key)
+        withTimeout(5_000) { sentinel.await() }
+        return synchronized(sent) {
+            sent.filter { it.optString("type") == "change_file" }
+        }
+    }
+
+    private fun hostRoom(
+        roomId: String,
+        file: PartyFileRef,
+        posSec: Double = 42.0,
+        playing: Boolean = true,
+        seq: Long = 1L
+    ) {
+        Party.clock.reset()
+        Party.clock.addSample(clockMs.get(), clockMs.get(), 100_000L)
+        Party.resetForTest(
+            PartyRoom(
+                id = roomId,
+                hostId = "host-user",
+                hostKey = Party.myKey,
+                hostName = "Host",
+                file = file,
+                state = PartyState(playing = playing, pos = posSec, rate = 1.0, anchorServerMs = 100_000L, seq = seq)
+            ),
+            roomId = roomId,
+            myUserId = "host-user",
+            connected = true
+        )
+    }
+
+    @Test
+    fun hostOpensCurrentRoomFilmWithEquivalentCidWithoutChangeFile() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinel = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "FLUSH_SENTINEL") {
+                sentinel.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val localItem = prepareItems(
+            listOf(movieMagnet(501L, "Secret", "Secret.2022.Extended.mkv", tid = null, cid = "m:secret", edition = "extended"))
+        )
+        val library = realLibrary(localItem)
+        val roomFile = PartyFileRef(
+            key = "999|Remote.Secret.2022.Extended.mkv",
+            title = "Secret",
+            canonicalId = "cid:m:secret",
+            edition = "extended"
+        )
+        hostRoom("ROOM1", roomFile, posSec = 42.0, playing = true)
+
+        val linkStarted = CompletableDeferred<Unit>()
+        val releaseLink = CompletableDeferred<String>()
+        val launched = ArrayList<Pair<PlayRequest, String?>>()
+
+        val job = async {
+            RoomPlayLauncher.openRoomFilm(
+                items = localItem,
+                roomFile = roomFile,
+                library = library,
+                prepareLinks = {
+                    linkStarted.complete(Unit)
+                    releaseLink.await()
+                },
+                buildRequest = { target, url, startMs, ctx ->
+                    val item = localItem.first { it.m.id == target.magnetId }
+                    requestFor(target, item, url, emptyList(), emptyList(), false, { it.name }, library.localVariantsFor("501|Secret.2022.Extended.mkv"))
+                        .copy(startMs = startMs, roomOpen = ctx)
+                },
+                startPlayer = { req, guestRoom -> launched += req to guestRoom }
+            )
+        }
+
+        withTimeout(5_000) { linkStarted.await() }
+        // Advance room time while link preparation is in flight
+        clockMs.addAndGet(3_500L)
+        releaseLink.complete("https://mirror.invalid/secret.mkv")
+
+        val result = withTimeout(5_000) { job.await() }
+        val ok = assertIs<RoomLaunchResult.Launched>(result)
+        assertEquals(1, launched.size)
+        assertEquals("501|Secret.2022.Extended.mkv", ok.request.watchKey)
+        assertEquals(45_500L, ok.request.startMs)
+        assertNull(ok.guestRoomId)
+        assertEquals(roomFile.key, Party.file?.key)
+
+        val changeFiles = flushOutboxAndCollect(sent, sentinel)
+        assertTrue(changeFiles.isEmpty(), "Expected no change_file when host opens current room film, got: $changeFiles")
+    }
+
+    @Test
+    fun hostRoomOpenAbortsWhenRoomFilmChangesDuringAsyncPrepare() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinel = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "FLUSH_SENTINEL") {
+                sentinel.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val items = prepareItems(
+            listOf(movieMagnet(501L, "Secret", "Secret.2022.Extended.mkv", tid = null, cid = "m:secret", edition = "extended"))
+        )
+        val library = realLibrary(items)
+        val roomFile = PartyFileRef("999|Remote.Secret.mkv", "Secret", canonicalId = "cid:m:secret", edition = "extended")
+        val nextFile = PartyFileRef("998|Other.Film.mkv", "Other", canonicalId = "cid:m:other", edition = "default")
+        hostRoom("ROOM1", roomFile, posSec = 42.0)
+
+        val linkStarted = CompletableDeferred<Unit>()
+        val releaseLink = CompletableDeferred<String>()
+        val launched = ArrayList<PlayRequest>()
+
+        val job = async {
+            RoomPlayLauncher.openRoomFilm(
+                items = items,
+                roomFile = roomFile,
+                library = library,
+                prepareLinks = {
+                    linkStarted.complete(Unit)
+                    releaseLink.await()
+                },
+                buildRequest = { target, url, startMs, ctx ->
+                    val item = items.first { it.m.id == target.magnetId }
+                    requestFor(target, item, url, emptyList(), emptyList(), false, { it.name }, emptyList())
+                        .copy(startMs = startMs, roomOpen = ctx)
+                },
+                startPlayer = { req, _ -> launched += req }
+            )
+        }
+
+        withTimeout(5_000) { linkStarted.await() }
+        // Room switches to another film before link preparation completes
+        hostRoom("ROOM1", nextFile, posSec = 10.0, seq = 2L)
+        releaseLink.complete("https://mirror.invalid/secret.mkv")
+
+        val result = withTimeout(5_000) { job.await() }
+        assertIs<RoomLaunchResult.StaleRoomContext>(result)
+        assertTrue(launched.isEmpty())
+        assertEquals(nextFile.key, Party.file?.key)
+
+        val changeFiles = flushOutboxAndCollect(sent, sentinel)
+        assertTrue(changeFiles.isEmpty(), "Expected no change_file after stale room film switch, got: $changeFiles")
+    }
+
+    @Test
+    fun hostRoomOpenAbortsWhenRoomChangesEvenWithSameFilmKey() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinel = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "FLUSH_SENTINEL") {
+                sentinel.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val items = prepareItems(
+            listOf(movieMagnet(501L, "Secret", "Secret.2022.Extended.mkv", tid = null, cid = "m:secret", edition = "extended"))
+        )
+        val library = realLibrary(items)
+        val roomFile = PartyFileRef("999|Remote.Secret.mkv", "Secret", canonicalId = "cid:m:secret", edition = "extended")
+        hostRoom("ROOM1", roomFile, posSec = 42.0)
+
+        val linkStarted = CompletableDeferred<Unit>()
+        val releaseLink = CompletableDeferred<String>()
+        val launched = ArrayList<PlayRequest>()
+
+        val job = async {
+            RoomPlayLauncher.openRoomFilm(
+                items = items,
+                roomFile = roomFile,
+                library = library,
+                prepareLinks = {
+                    linkStarted.complete(Unit)
+                    releaseLink.await()
+                },
+                buildRequest = { target, url, startMs, ctx ->
+                    val item = items.first { it.m.id == target.magnetId }
+                    requestFor(target, item, url, emptyList(), emptyList(), false, { it.name }, emptyList())
+                        .copy(startMs = startMs, roomOpen = ctx)
+                },
+                startPlayer = { req, _ -> launched += req }
+            )
+        }
+
+        withTimeout(5_000) { linkStarted.await() }
+        // User moved to a different room that happens to have the same file key
+        hostRoom("ROOM2", roomFile, posSec = 5.0, seq = 1L)
+        releaseLink.complete("https://mirror.invalid/secret.mkv")
+
+        val result = withTimeout(5_000) { job.await() }
+        assertIs<RoomLaunchResult.StaleRoomContext>(result)
+        assertTrue(launched.isEmpty())
+
+        val changeFiles = flushOutboxAndCollect(sent, sentinel)
+        assertTrue(changeFiles.isEmpty(), "Expected no change_file after switching rooms, got: $changeFiles")
+    }
+
+    @Test
+    fun directHandleRejectsStaleContextAndMismatchedIdentityOrEdition() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinel = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "FLUSH_SENTINEL") {
+                sentinel.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val items = prepareItems(
+            listOf(
+                movieMagnet(
+                    501L, "Secret", "Secret.2022.Extended.mkv",
+                    tid = "tmdb:movie:9001", cid = "m:secret", edition = "extended"
+                )
+            )
+        )
+        val library = realLibrary(items)
+        val item = items.first()
+        val target = targetFor(item, item.m.files.first())!!
+        val launched = ArrayList<PlayRequest>()
+
+        // 1. Stale room ID
+        val roomFile = PartyFileRef("999|Remote.Secret.mkv", "Secret", canonicalId = "cid:m:secret", edition = "extended")
+        hostRoom("ROOM2", roomFile, posSec = 42.0)
+        val staleReq = requestFor(target, item, "https://mirror.invalid/secret.mkv", emptyList(), emptyList(), false, { it.name }, emptyList())
+            .copy(startMs = 42_000L, roomOpen = RoomFilmOpenContext("ROOM1", roomFile.key))
+        assertIs<RoomLaunchResult.StaleRoomContext>(
+            RoomPlayLauncher.handle(staleReq, library, { req, _ -> launched += req })
+        )
+
+        // 2. Different confirmed TMDB ID (same AI alias and edition)
+        val wrongTmdb = PartyFileRef("999|Remote.Secret.mkv", "Secret", canonicalId = "tmdb:movie:9002", edition = "extended")
+        hostRoom("ROOM2", wrongTmdb, posSec = 42.0)
+        val mismatchReq = staleReq.copy(roomOpen = RoomFilmOpenContext("ROOM2", wrongTmdb.key))
+        assertIs<RoomLaunchResult.RoomFilmMismatch>(
+            RoomPlayLauncher.handle(mismatchReq, library, { req, _ -> launched += req })
+        )
+
+        // 3. Different edition
+        val wrongEdition = PartyFileRef("999|Remote.Secret.mkv", "Secret", canonicalId = "cid:m:secret", edition = "default")
+        hostRoom("ROOM2", wrongEdition, posSec = 42.0)
+        assertIs<RoomLaunchResult.RoomFilmMismatch>(
+            RoomPlayLauncher.handle(mismatchReq.copy(roomOpen = RoomFilmOpenContext("ROOM2", wrongEdition.key)), library, { req, _ -> launched += req })
+        )
+
+        assertTrue(launched.isEmpty())
+        val changeFiles = flushOutboxAndCollect(sent, sentinel)
+        assertTrue(changeFiles.isEmpty())
+    }
+
+    @Test
+    fun positiveControlExplicitHostChoiceOfAnotherFilmSendsSingleChangeFile() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinel = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "FLUSH_SENTINEL") {
+                sentinel.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val items = prepareItems(
+            listOf(
+                movieMagnet(501L, "Secret", "Secret.2022.Extended.mkv", tid = null, cid = "m:secret", edition = "extended"),
+                movieMagnet(502L, "Other", "Other.2023.mkv", tid = "tmdb:movie:5020", cid = "m:other", edition = "default", year = 2023)
+            )
+        )
+        val library = realLibrary(items)
+        val currentRoomFile = PartyFileRef("999|Remote.Secret.mkv", "Secret", canonicalId = "cid:m:secret", edition = "extended")
+        hostRoom("ROOM1", currentRoomFile, posSec = 42.0)
+
+        val otherItem = items.first { it.m.id == 502L }
+        val otherTarget = targetFor(otherItem, otherItem.m.files.first())!!
+        val otherRequest = requestFor(
+            otherTarget, otherItem, "https://mirror.invalid/other.mkv", emptyList(), emptyList(), false, { it.name }, emptyList()
+        )
+        val launched = ArrayList<PlayRequest>()
+
+        val result = RoomPlayLauncher.handle(otherRequest, library, { req, _ -> launched += req })
+        assertIs<RoomLaunchResult.Launched>(result)
+        assertEquals(1, launched.size)
+        assertEquals("502|Other.2023.mkv", launched.first().watchKey)
+
+        val changeFiles = flushOutboxAndCollect(sent, sentinel)
+        assertEquals(1, changeFiles.size, "Expected exactly one change_file, got: $changeFiles")
+        assertEquals("502|Other.2023.mkv", changeFiles.first().getJSONObject("file").getString("key"))
+    }
+}

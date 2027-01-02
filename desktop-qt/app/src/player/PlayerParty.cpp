@@ -15,30 +15,12 @@ qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
 bool PlayerModel::partyGuest() const {
     const Party *p = Party::instance();
-    const QString key = activeWatchKey();
-    if (!p || !m_open || !p->guest() || key.isEmpty()) return false;
-    const auto f = p->file();
-    if (f) {
-        if (f->matches(key, m_canonicalId) || f->matches(watchKey(), m_canonicalId)) return true;
-        for (const auto &v : m_req.variants)
-            if (f->matches(v.key, m_canonicalId)) return true;
-        return false;
-    }
-    return p->fileKey() == key || p->fileKey() == watchKey();
+    return p && m_open && !m_closing && p->guest() && matchesCurrentRoomFile();
 }
 
 bool PlayerModel::partyFilm() const {
     const Party *p = Party::instance();
-    const QString key = activeWatchKey();
-    if (!p || !m_open || !p->inRoom() || key.isEmpty()) return false;
-    const auto f = p->file();
-    if (f) {
-        if (f->matches(key, m_canonicalId) || f->matches(watchKey(), m_canonicalId)) return true;
-        for (const auto &v : m_req.variants)
-            if (f->matches(v.key, m_canonicalId)) return true;
-        return false;
-    }
-    return p->fileKey() == key || p->fileKey() == watchKey();
+    return p && m_open && !m_closing && p->inRoom() && matchesCurrentRoomFile();
 }
 
 bool PlayerModel::playLocked() const {
@@ -86,12 +68,9 @@ bool PlayerModel::roomPlayEntry(int i) {
 bool PlayerModel::followsRoomFile() const {
     const auto *party = Party::instance();
     if (!m_open || m_closing || !party || !party->file()) return false;
-    const auto &file = *party->file();
-    if (file.matches(activeWatchKey(), m_canonicalId) || file.matches(watchKey(), m_canonicalId)) return true;
-    for (const auto &v : m_req.variants)
-        if (file.matches(v.key, m_canonicalId)) return true;
-    const int i = findEpisodeIndex(file);
-    return i >= 0 && (canOpenEntry(i) || m_queueState == QueueState::Loading);
+    if (matchesCurrentRoomFile()) return true;
+    const int i = findEpisodeIndex(*party->file());
+    return i >= 0 && i != m_index && (canOpenEntry(i) || m_queueState == QueueState::Loading);
 }
 
 void PlayerModel::engineRate(double r) { m_engine->setRate(r); }

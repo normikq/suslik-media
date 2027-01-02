@@ -70,6 +70,8 @@ import ru.suslikovanora.media.library.LoginScreen
 import ru.suslikovanora.media.library.PlaySheet
 import ru.suslikovanora.media.library.PlayTarget
 import ru.suslikovanora.media.library.PlayRequest
+import ru.suslikovanora.media.library.RoomFilmOpenContext
+import ru.suslikovanora.media.library.RoomPlayLauncher
 import ru.suslikovanora.media.library.LampButton
 import ru.suslikovanora.media.library.OutlineButton
 import ru.suslikovanora.media.library.roomPlayTarget
@@ -100,7 +102,22 @@ class MainActivity : ComponentActivity() {
     private var tab by mutableStateOf(Tab.Library)
     private var playTarget by mutableStateOf<PlayTarget?>(null)
     /** The file to open after tapping «Смотреть вместе». */
-    private var followTarget by mutableStateOf<Pair<String, PlayTarget>?>(null)
+    private var followTarget by mutableStateOf<Pair<RoomFilmOpenContext, PlayTarget>?>(null)
+    private val roomVariantLibrary = object : ru.suslikovanora.media.player.RoomVariantLibrary {
+        override fun filmSource(watchKey: String) = store.filmSource(watchKey)
+        override fun hasMagnet(magnetId: Long) = store.items.any { it.m.id == magnetId }
+        override fun isSeriesMagnet(magnetId: Long): Boolean {
+            val it = store.items.firstOrNull { it.m.id == magnetId } ?: return false
+            return it.playable is Playable.Series && !isCollection(it.playable, it.m)
+        }
+        override fun canMatchFilmProgress(keyA: String, keyB: String) = store.canMatchFilmProgress(keyA, keyB)
+        override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> {
+            val src = store.filmSource(watchKey) ?: return emptyList()
+            return store.filmSourcesOf(src.item, src.file, VersionGrouping.SameEdition)
+                .map { store.variantFor(it.item, it.file) }
+                .sortedByDescending { it.score }
+        }
+    }
     private val uiScope = MainScope() // outlives tab switches: searches and download tracking keep going
     // Remote control (Android TV): Back first brings focus to the tabs below, only then leaves the app.
     private val navFocus = FocusRequester()
@@ -281,11 +298,14 @@ class MainActivity : ComponentActivity() {
             Party.onRefreshLibrary = { if (!Party.isHost) scope.launch { store.refresh() } }
             onDispose { Party.onRefreshLibrary = null }
         }
+        val currentRoomId = Party.roomId
         val roomFile = Party.file
         val roomKey = roomFile?.key
         val roomTarget = remember(store.items, roomFile) { roomFile?.let { roomPlayTarget(store.items, it) } }
-        LaunchedEffect(guest, roomKey) {
-            if (followTarget?.first != roomKey) followTarget = null
+        LaunchedEffect(guest, currentRoomId, roomKey) {
+            if (followTarget?.first?.let { it.roomId != currentRoomId || it.roomFileKey != roomKey } == true) {
+                followTarget = null
+            }
             if (guest && roomKey != null && roomTarget == null) store.refresh()
         }
         val roomBanner: @Composable () -> Unit = {
@@ -367,19 +387,17 @@ class MainActivity : ComponentActivity() {
             if (recapOpen && recapAvailable) androidx.compose.runtime.key(store.profile?.id) {
                 RecapScreen(store) { recapOpen = false }
             }
-            followTarget?.takeIf { it.first == roomKey }?.let { (key, t) ->
+            followTarget?.takeIf { (ctx, _) -> ctx.roomId == currentRoomId && ctx.roomFileKey == roomKey }?.let { (ctx, t) ->
                 PlaySheet(
                     initial = t,
                     store = store,
                     onDismiss = { followTarget = null },
                     // the room's place at the moment the links are ready, not when the sheet appeared
-                    autoStartMs = { if (Party.file?.matches(key) == true) Party.targetMs() else 0L },
+                    autoStartMs = { RoomPlayLauncher.currentRoomStartMs(ctx) },
+                    roomOpen = ctx,
                     onPlay = { request ->
                         followTarget = null
-                        if (Party.inRoom && Party.file?.key == key) {
-                            Party.startCurrentFilm(request.watchKey)
-                            handlePlayRequest(request)
-                        }
+                        handlePlayRequest(request)
                     }
                 )
             }
@@ -412,16 +430,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openRoomFilm(target: PlayTarget) {
-        val key = Party.file?.key ?: return
-        if (Party.isGuest) Party.acknowledgeFilm(key)
+        val ctx = RoomPlayLauncher.captureCurrentRoomContext() ?: return
+        if (Party.isGuest) Party.acknowledgeFilm(ctx.roomFileKey)
         playTarget = null
-        followTarget = key to target
+        followTarget = ctx to target
     }
 
     private fun handlePlayRequest(r: PlayRequest) = handlePlay(
         r.url, r.title, r.playlistRequest, r.subUrls, r.watchKeys, r.audioUrls,
         r.fromStart, r.episodeSides, r.watchKey, r.collection, r.markers,
-        r.startMs, r.roomTitles, r.variants, r.canonicalId, r.series, r.edition, r.roomCanonicalId
+        r.startMs, r.roomTitles, r.variants, r.canonicalId, r.series, r.edition, r.roomCanonicalId, r.roomOpen
     )
 
     private fun handlePlay(
@@ -431,69 +449,80 @@ class MainActivity : ComponentActivity() {
         collection: Boolean = false, markers: String? = null, startMs: Long? = null, roomTitles: List<String> = emptyList(),
         variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
         canonicalId: String? = null, series: Boolean = false, edition: String? = null,
-        roomCanonicalId: String? = canonicalId
+        roomCanonicalId: String? = canonicalId, roomOpen: RoomFilmOpenContext? = null
     ) {
-        val current = watchKey ?: watchKeys.firstOrNull()
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
-        if (uri.scheme !in listOf("http", "https")) {
-            Toast.makeText(this, tr("main.nepodderzhivaemaya_ssylka"), Toast.LENGTH_SHORT).show()
-            return
-        }
-        // Other host playback entry points can still publish their file to the room.
-        current?.let { key ->
-            if (Party.isHost && (startMs == null || Party.file?.matches(key, roomCanonicalId) != true)) {
-                Party.putFilm(
-                    ru.suslikovanora.media.core.party.PartyFileRef(
-                        key,
-                        roomTitles.getOrNull(watchKeys.indexOf(key)) ?: title ?: tr("main.video"),
-                        canonicalId = roomCanonicalId,
-                        edition = edition,
-                        variants = variants
-                    )
-                )
-            }
-        }
-        startActivity(Intent(this, PlayerActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) // a second tap reuses the running player instead of stacking another
-            putExtra(PlayerActivity.EXTRA_URL, uri.toString())
-            putExtra(PlayerActivity.EXTRA_TITLE, title ?: tr("main.video"))
-            canonicalId?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.CANONICAL_ID, it) }
-            playlistRequest?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.PLAYLIST_REQUEST, it) }
-            putExtra(ru.suslikovanora.media.player.PlayerExtras.SERIES, series)
-            if (subUrls.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_SUB_URLS, ArrayList(subUrls))
-            if (watchKeys.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_WATCH_KEYS, ArrayList(watchKeys))
-            putExtra(ru.suslikovanora.media.player.PlayerExtras.WATCH_KEY, current)
-            if (audioUrls.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_AUDIO_URLS, ArrayList(audioUrls))
-            putExtra(PlayerActivity.EXTRA_FROM_START, fromStart)
-            episodeSides?.let { putExtra(PlayerActivity.EXTRA_EPISODE_SIDES, it) }
-            putExtra(ru.suslikovanora.media.player.PlayerExtras.COLLECTION, collection)
-            putExtra(ru.suslikovanora.media.player.PlayerExtras.MARKERS, markers)
-            putStringArrayListExtra(ru.suslikovanora.media.player.PlayerExtras.ROOM_TITLES, ArrayList(roomTitles))
-            putExtra(ru.suslikovanora.media.player.PlayerExtras.START_MS, startMs ?: -1L)
-            if (startMs != null && Party.isGuest) {
-                putExtra(ru.suslikovanora.media.player.PlayerExtras.GUEST_ROOM, Party.roomId)
-            }
-            if (variants.isNotEmpty()) {
-                val arr = org.json.JSONArray()
-                for (v in variants) {
-                    arr.put(org.json.JSONObject().apply {
-                        put("key", v.key)
-                        put("label", v.label)
-                        put("quality", v.quality)
-                        put("audio", v.audio)
-                        put("bitrate", v.bitrate)
-                        put("offset_ms", v.offsetMs)
-                        put("score", v.score)
-                        if (v.hardwareFlags.isNotEmpty()) {
-                            val hf = org.json.JSONArray()
-                            for (f in v.hardwareFlags) hf.put(f)
-                            put("hardware_flags", hf)
+        val request = PlayRequest(
+            url = url,
+            title = title ?: tr("main.video"),
+            playlistRequest = playlistRequest,
+            subUrls = subUrls,
+            watchKeys = watchKeys,
+            audioUrls = audioUrls,
+            fromStart = fromStart,
+            episodeSides = episodeSides,
+            watchKey = watchKey,
+            collection = collection,
+            markers = markers,
+            startMs = startMs,
+            roomTitles = roomTitles,
+            variants = variants,
+            canonicalId = canonicalId,
+            series = series,
+            edition = edition,
+            roomCanonicalId = roomCanonicalId,
+            roomOpen = roomOpen
+        )
+        RoomPlayLauncher.handle(
+            request = request,
+            library = roomVariantLibrary,
+            startPlayer = { effectiveRequest, guestRoomId ->
+                val uri = runCatching { Uri.parse(effectiveRequest.url) }.getOrNull() ?: return@handle
+                val current = effectiveRequest.watchKey ?: effectiveRequest.watchKeys.firstOrNull()
+                startActivity(Intent(this, PlayerActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) // a second tap reuses the running player instead of stacking another
+                    putExtra(PlayerActivity.EXTRA_URL, uri.toString())
+                    putExtra(PlayerActivity.EXTRA_TITLE, effectiveRequest.title.ifBlank { tr("main.video") })
+                    effectiveRequest.canonicalId?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.CANONICAL_ID, it) }
+                    effectiveRequest.playlistRequest?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.PLAYLIST_REQUEST, it) }
+                    putExtra(ru.suslikovanora.media.player.PlayerExtras.SERIES, effectiveRequest.series)
+                    if (effectiveRequest.subUrls.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_SUB_URLS, ArrayList(effectiveRequest.subUrls))
+                    if (effectiveRequest.watchKeys.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_WATCH_KEYS, ArrayList(effectiveRequest.watchKeys))
+                    putExtra(ru.suslikovanora.media.player.PlayerExtras.WATCH_KEY, current)
+                    if (effectiveRequest.audioUrls.isNotEmpty()) putStringArrayListExtra(PlayerActivity.EXTRA_AUDIO_URLS, ArrayList(effectiveRequest.audioUrls))
+                    putExtra(PlayerActivity.EXTRA_FROM_START, effectiveRequest.fromStart)
+                    effectiveRequest.episodeSides?.let { putExtra(PlayerActivity.EXTRA_EPISODE_SIDES, it) }
+                    putExtra(ru.suslikovanora.media.player.PlayerExtras.COLLECTION, effectiveRequest.collection)
+                    effectiveRequest.markers?.let { putExtra(ru.suslikovanora.media.player.PlayerExtras.MARKERS, it) }
+                    putStringArrayListExtra(ru.suslikovanora.media.player.PlayerExtras.ROOM_TITLES, ArrayList(effectiveRequest.roomTitles))
+                    putExtra(ru.suslikovanora.media.player.PlayerExtras.START_MS, effectiveRequest.startMs ?: -1L)
+                    if (guestRoomId != null) {
+                        putExtra(ru.suslikovanora.media.player.PlayerExtras.GUEST_ROOM, guestRoomId)
+                    }
+                    if (effectiveRequest.variants.isNotEmpty()) {
+                        val arr = org.json.JSONArray()
+                        for (v in effectiveRequest.variants) {
+                            arr.put(org.json.JSONObject().apply {
+                                put("key", v.key)
+                                put("label", v.label)
+                                put("quality", v.quality)
+                                put("audio", v.audio)
+                                put("bitrate", v.bitrate)
+                                put("offset_ms", v.offsetMs)
+                                put("score", v.score)
+                                if (v.hardwareFlags.isNotEmpty()) {
+                                    val hf = org.json.JSONArray()
+                                    for (f in v.hardwareFlags) hf.put(f)
+                                    put("hardware_flags", hf)
+                                }
+                            })
                         }
-                    })
-                }
-                putExtra(ru.suslikovanora.media.player.PlayerExtras.VARIANTS, arr.toString())
-            }
-        })
+                        putExtra(ru.suslikovanora.media.player.PlayerExtras.VARIANTS, arr.toString())
+                    }
+                })
+            },
+            onInvalidUrl = { Toast.makeText(this, tr("main.nepodderzhivaemaya_ssylka"), Toast.LENGTH_SHORT).show() },
+            defaultTitle = tr("main.video")
+        )
     }
 
     override fun onStart() {

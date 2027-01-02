@@ -2315,6 +2315,220 @@ private slots:
         QVERIFY(!g.player.matchesCurrentRoomFile());
         QVERIFY(!g.player.canReportRoomVariant(QStringLiteral("701|") + pExt, nullptr));
     }
+
+    void guestAliasControlsAndPersonalPlaybackControl() {
+        Fixture g;
+        Party guestParty(g.api);
+        PartySync guestSync(g.player, guestParty);
+
+        const QString colPart1 = QStringLiteral("01. Secret (2022) Extended.mkv");
+        const QString colPart2 = QStringLiteral("02. Sequel (2024).mkv");
+        const QString colPart1Key = QStringLiteral("800|") + colPart1;
+        const QString soloAliasPath = QStringLiteral("Secret.2022.Extended.1080p.mkv");
+        const QString soloAliasKey = QStringLiteral("801|") + soloAliasPath;
+        const QString wrongTmdbPath = QStringLiteral("Secret.WrongTmdb.2022.Extended.mkv");
+        const QString wrongTmdbKey = QStringLiteral("802|") + wrongTmdbPath;
+        const QString wrongEditionPath = QStringLiteral("Secret.2022.Theatrical.mkv");
+        const QString wrongEditionKey = QStringLiteral("803|") + wrongEditionPath;
+
+        QJsonObject servedRoomFile{
+            {"key", "999|Remote.Secret.2022.Extended.mkv"},
+            {"title", "Secret"},
+            {"canonical_id", "cid:m:secret"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{}}
+        };
+        int guestSeq = 1;
+        g.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path == "/api/library") {
+                const QJsonObject aiExt{{"base", "Secret"}, {"status", "accepted"}, {"kind", "movie"},
+                    {"canonical_id", "m:secret"}, {"edition", "extended"}};
+                const QJsonObject aiDef{{"base", "Secret"}, {"status", "accepted"}, {"kind", "movie"},
+                    {"canonical_id", "m:secret"}, {"edition", "default"}};
+                const QJsonObject soloAlias{
+                    {"id", 801}, {"name", "Secret 2022 Extended 1080p"}, {"statusCode", 4},
+                    {"meta", QJsonObject{{"title", "Secret"}, {"year", 2022}, {"kind", "movie"}, {"edition", "extended"}, {"source", "tmdb"}}},
+                    {"aiTitle", aiExt},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", soloAliasPath}, {"name", soloAliasPath},
+                        {"size", 9000000000LL}, {"sourceLink", link(1, 801)}}}}
+                };
+                const QJsonObject col{
+                    {"id", 800}, {"name", "Secret Collection"}, {"statusCode", 4},
+                    {"meta", QJsonObject{{"title", "Secret Collection"}, {"year", 2022}, {"kind", "collection"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"aiTitle", QJsonObject{{"base", "Secret Collection"}, {"status", "accepted"}, {"kind", "collection"}, {"edition", "default"}}},
+                    {"files", QJsonArray{
+                        QJsonObject{{"type", "file"}, {"path", colPart1}, {"name", colPart1}, {"tid", "tmdb:movie:8801"},
+                            {"meta", QJsonObject{{"title", "Secret"}, {"year", 2022}, {"kind", "movie"}, {"edition", "extended"}, {"source", "tmdb"}}},
+                            {"size", 8000000000LL}, {"sourceLink", link(1, 800)}},
+                        QJsonObject{{"type", "file"}, {"path", colPart2}, {"name", colPart2}, {"tid", "tmdb:movie:8809"},
+                            {"meta", QJsonObject{{"title", "Sequel"}, {"year", 2024}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                            {"size", 8000000000LL}, {"sourceLink", link(2, 800)}}
+                    }}
+                };
+                const QJsonObject wrongTmdb{
+                    {"id", 802}, {"name", "Secret 2022 Extended 720p"}, {"statusCode", 4},
+                    {"tid", "tmdb:movie:8802"},
+                    {"meta", QJsonObject{{"title", "Secret"}, {"year", 2022}, {"kind", "movie"}, {"edition", "extended"}, {"source", "tmdb"}}},
+                    {"aiTitle", aiExt},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", wrongTmdbPath}, {"name", wrongTmdbPath},
+                        {"size", 5000000000LL}, {"sourceLink", link(1, 802)}}}}
+                };
+                const QJsonObject wrongEdition{
+                    {"id", 803}, {"name", "Secret 2022 1080p"}, {"statusCode", 4},
+                    {"meta", QJsonObject{{"title", "Secret"}, {"year", 2022}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"aiTitle", aiDef},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", wrongEditionPath}, {"name", wrongEditionPath},
+                        {"size", 6000000000LL}, {"sourceLink", link(1, 803)}}}}
+                };
+                return json({{"magnets", QJsonArray{col, soloAlias, wrongTmdb, wrongEdition}}});
+            }
+            if (req.path == "/api/file/mirror-urls") return json({{"url", g.server.base() + "/cur.iso"}});
+            if (req.path == "/api/playlist") return json({{"url", g.server.base() + "/playlist/800.m3u"}});
+            if (req.path == "/playlist/800.m3u") {
+                const QByteArray body = "#EXTM3U\r\n"
+                    "#EXTINF:-1,Secret\r\n" + g.server.base().toUtf8() + "/p1.iso?link=" + QUrl::toPercentEncoding(link(1, 800)) + "\r\n"
+                    "#EXTINF:-1,Sequel\r\n" + g.server.base().toUtf8() + "/p2.iso?link=" + QUrl::toPercentEncoding(link(2, 800)) + "\r\n";
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\n" + body};
+            }
+            if (req.path.endsWith("/123456/join")) {
+                return json({{"room", QJsonObject{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", "other-host"},
+                    {"file", servedRoomFile},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 12}, {"seq", guestSeq}}}
+                }}, {"member", QJsonObject{{"id", "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                const QJsonObject snap{{"id", "123456"}, {"host_id", "host"}, {"host_key", "other-host"},
+                    {"file", servedRoomFile}, {"state", QJsonObject{{"playing", true}, {"pos", 12}, {"seq", guestSeq}}}};
+                const QJsonObject ev{{"event", "state_changed"}, {"data", snap}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(ev).toJson(QJsonDocument::Compact) + "\n\n", 20};
+            }
+            return json({});
+        };
+
+        g.library.refresh();
+        QTRY_VERIFY(g.library.item(800) && g.library.item(801) && g.library.item(802) && g.library.item(803));
+        guestParty.join(QStringLiteral("123456"));
+        QTRY_VERIFY(guestParty.guest());
+        const auto resetRate = qScopeGuard([] { Store::of(QStringLiteral("player_ui")).put(QStringLiteral("rate"), std::nullopt); });
+
+        // 1. Standalone compatible local source with bare m:secret vs room cid:m:secret (absent from room.file.variants)
+        g.play.load(801, soloAliasPath);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_VERIFY(g.player.isOpen());
+        g.player.m_started = true;
+        g.player.m_length = 6'000'000;
+        g.player.m_lengthFresh = true;
+        g.player.roomSeekTo(30'000);
+        QCOMPARE(g.player.time(), 30'000LL);
+        QCOMPARE(g.player.currentWatchKey(), soloAliasKey);
+        QVERIFY(guestParty.file()->variants.isEmpty());
+        QVERIFY(g.player.matchesCurrentRoomFile());
+        QVERIFY(g.player.followsRoomFile());
+        QVERIFY(g.player.partyGuest());
+        QVERIFY(g.player.partyFilm());
+        // Manual seek and speed change are blocked; room seek applies
+        g.player.seekTo(90'000);
+        QCOMPARE(g.player.time(), 30'000LL);
+        g.player.seekBy(10'000);
+        QCOMPARE(g.player.time(), 30'000LL);
+        const double beforeRate = g.player.rate();
+        g.player.setSpeed(1.5);
+        QCOMPARE(g.player.rate(), beforeRate);
+        g.player.roomSeekTo(45'000);
+        QCOMPARE(g.player.time(), 45'000LL);
+
+        // 2. Compatible collection part (absent from room.file.variants): manual part switch, seek and speed are blocked
+        servedRoomFile = QJsonObject{
+            {"key", "998|Remote.Tmdb.Secret.mkv"},
+            {"title", "Secret"},
+            {"canonical_id", "tmdb:movie:8801"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{}}
+        };
+        guestSeq = 2;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("998|Remote.Tmdb.Secret.mkv"));
+        g.play.load(800, colPart1);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_COMPARE(g.player.queueState(), State::Ready);
+        QCOMPARE(g.player.currentWatchKey(), colPart1Key);
+        g.player.m_started = true;
+        g.player.m_length = 6'000'000;
+        g.player.m_lengthFresh = true;
+        QVERIFY(g.player.matchesCurrentRoomFile());
+        QVERIFY(g.player.followsRoomFile());
+        QVERIFY(g.player.partyGuest());
+        QVERIFY(g.player.partyFilm());
+        g.player.playEntry(1);
+        QCOMPARE(g.player.index(), 0);
+        g.player.roomSeekTo(25'000);
+        QCOMPARE(g.player.time(), 25'000LL);
+        g.player.seekTo(75'000);
+        QCOMPARE(g.player.time(), 25'000LL);
+        g.player.setSpeed(1.75);
+        QCOMPARE(g.player.rate(), beforeRate);
+
+        // 3. Control: different confirmed TMDB ID (even with same AI alias, same edition, and STALE room.file.variants entry)
+        servedRoomFile = QJsonObject{
+            {"key", "998|Remote.Tmdb.Secret.mkv"},
+            {"title", "Secret"},
+            {"canonical_id", "tmdb:movie:8801"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{QJsonObject{{"key", wrongTmdbKey}, {"label", "STALE"}}}}
+        };
+        guestSeq = 3;
+        QTRY_VERIFY(!guestParty.file()->variants.isEmpty());
+        g.play.load(802, wrongTmdbPath);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_COMPARE(g.player.currentWatchKey(), wrongTmdbKey);
+        g.player.m_started = true;
+        g.player.m_length = 6'000'000;
+        g.player.m_lengthFresh = true;
+        QVERIFY(!g.player.matchesCurrentRoomFile());
+        QVERIFY(!g.player.followsRoomFile());
+        QVERIFY(!g.player.partyGuest());
+        QVERIFY(!g.player.partyFilm());
+        g.player.seekTo(55'000);
+        QCOMPARE(g.player.time(), 55'000LL);
+        g.player.setSpeed(1.5);
+        QCOMPARE(g.player.rate(), 1.5);
+
+        // 4. Control: different edition (even with equivalent CID and STALE room.file.variants entry)
+        servedRoomFile = QJsonObject{
+            {"key", "999|Remote.Secret.2022.Extended.mkv"},
+            {"title", "Secret"},
+            {"canonical_id", "cid:m:secret"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{QJsonObject{{"key", wrongEditionKey}, {"label", "STALE"}}}}
+        };
+        guestSeq = 4;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("999|Remote.Secret.2022.Extended.mkv"));
+        g.play.load(803, wrongEditionPath);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_COMPARE(g.player.currentWatchKey(), wrongEditionKey);
+        g.player.m_started = true;
+        g.player.m_length = 6'000'000;
+        g.player.m_lengthFresh = true;
+        QVERIFY(!g.player.matchesCurrentRoomFile());
+        QVERIFY(!g.player.followsRoomFile());
+        QVERIFY(!g.player.partyGuest());
+        QVERIFY(!g.player.partyFilm());
+        g.player.seekTo(66'000);
+        QCOMPARE(g.player.time(), 66'000LL);
+        g.player.setSpeed(1.25);
+        QCOMPARE(g.player.rate(), 1.25);
+        g.player.setSpeed(1.0);
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerPlaylistTest)

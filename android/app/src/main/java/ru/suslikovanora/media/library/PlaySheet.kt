@@ -108,7 +108,9 @@ data class PlayRequest(
     val canonicalId: String? = null,
     val series: Boolean = false,
     val edition: String? = null,
-    val roomCanonicalId: String? = canonicalId
+    val roomCanonicalId: String? = canonicalId,
+    /** Expected room and primary film key when opening the current room film via «Смотреть вместе». */
+    val roomOpen: RoomFilmOpenContext? = null
 )
 
 /** A collection ID identifies the whole release, so it cannot identify any of its films. */
@@ -207,6 +209,7 @@ fun PlaySheet(
     onDismiss: () -> Unit,
     /** After «Смотреть вместе», start at the room's position once the links are ready. */
     autoStartMs: (() -> Long)? = null,
+    roomOpen: RoomFilmOpenContext? = null,
     onRoomFilmSelected: () -> Unit = onDismiss,
     onPlay: (PlayRequest) -> Unit
 ) {
@@ -478,7 +481,10 @@ fun PlaySheet(
     LaunchedEffect(prepared) {
         val at = autoStartMs ?: return@LaunchedEffect
         val url = mirror
-        if (prepared && url != null) onPlay(requestFor(url).copy(startMs = at()))
+        if (prepared && url != null) {
+            if (roomOpen != null && !RoomPlayLauncher.isCurrent(roomOpen)) return@LaunchedEffect
+            onPlay(requestFor(url).copy(startMs = at(), roomOpen = roomOpen))
+        }
     }
 
     @Composable

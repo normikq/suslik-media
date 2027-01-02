@@ -70,6 +70,7 @@ private:
     QString m_roomKey;          ///< фильм комнаты в прошлый раз (смена — onRoom)
     QString m_episodeNotice;    ///< ведущий включил другую серию: сказать, когда она пойдёт
     bool m_showedRoomFilm = false;
+    QString m_matchedRoomKey;   ///< последний подтверждённый ключ комнаты, который играл этот плеер
     qint64 m_loggedShift = 0;   ///< сдвиг, о котором уже написали в журнал
     bool m_shownCanNudge = false;
     qint64 m_shownSuggested = 0;
