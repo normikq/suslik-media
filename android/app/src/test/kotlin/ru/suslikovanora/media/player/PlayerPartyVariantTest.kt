@@ -448,4 +448,202 @@ class PlayerPartyVariantTest {
         assertEquals(ep2Key, sent[0].optJSONObject("file")?.optString("key"))
         assertEquals(ep2Var.key, sent[1].optString("variant_key"))
     }
+
+    @Test
+    fun missingSourcePathBlocksStaleRoomVariantAndDirectMatchStillWorks() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinelArrived = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "SENTINEL_MISSING") {
+                sentinelArrived.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val keyB1 = "402|Gamma.2022.1080p.mkv"
+        val keyB2 = "403|Gamma.2022.720p.mkv"
+        val keyRemoteA = "999|Remote/Alpha.2021.2160p.mkv"
+
+        // Updated snapshot: magnet 402 is STILL in library, ONLY path Gamma.2022.1080p.mkv disappeared!
+        val b1Updated = Magnet(
+            id = 402L, name = "Gamma 2022 1080p", status = "Ready", statusCode = 4,
+            size = 8_000_000_000L, downloaded = 8_000_000_000L,
+            files = listOf(MFile(0, "Other.mkv", "Other.mkv", false, 8_000_000_000L, "https://ad/402other")),
+            canRemove = true, tid = "tmdb:movie:402",
+            aiTitle = AiTitle("Gamma", null, "m", 1, "accepted", kind = "movie", year = 2022, canonicalId = "m:gamma")
+        )
+        val b2 = movieMagnet(403L, "Gamma 2022 720p", "Gamma.2022.720p.mkv", 4_000_000_000L, tid = "tmdb:movie:402", cid = "m:gamma", year = 2022)
+        val updatedItems = prepareItems(listOf(b1Updated, b2))
+        val coordinator = RoomVariantCoordinator(realLibrary(updatedItems))
+
+        Party.resetForTest(
+            PartyRoom(
+                file = PartyFileRef(
+                    key = keyRemoteA,
+                    title = "Alpha",
+                    canonicalId = "m:gamma",
+                    edition = "default",
+                    variants = listOf(PartyVariant(keyB1, "STALE B1", "1080p", score = 200))
+                ),
+                hostId = "host",
+                hostKey = "host-client"
+            ),
+            roomId = "RMISS",
+            myUserId = "guest-1",
+            connected = false
+        )
+
+        val durationMs = 5_400_000L
+        var uiVariants = emptyList<PartyVariant>()
+        val sync = PlayerPartySync(null, object : PlayerPartySync.Callback {
+            override fun watchKey(): String? = keyB1
+            override fun activeVariantKey(): String? = keyB1
+            override fun canonicalId(): String? = "m:gamma"
+            override fun baseMatchesRoomFile(): Boolean = coordinator.baseMatchesRoomFile(keyB1, "m:gamma", emptyList())
+            override fun keys(): List<String> = listOf(keyB1)
+            override fun title(): String = "Gamma"
+            override fun ready(): Boolean = true
+            override fun queueState() = QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {
+                val r = coordinator.onTick(
+                    roomFilmReady = roomFilmReady,
+                    watchKey = keyB1,
+                    canonicalId = "m:gamma",
+                    activeVariantKey = keyB1,
+                    durationMs = durationMs,
+                    currentUiVariants = uiVariants,
+                    currentBitrateMbps = 0.0
+                )
+                if (r.variantsChanged) uiVariants = r.variants
+            }
+            override fun close() {}
+            override fun variantsFor(key: String): List<PartyVariant> = emptyList()
+        })
+        sync.attachForTest(stubPlayer(durationMs))
+
+        // Path B1 disappeared: stale B1 in room.file.variants must NOT match or emit variant_change
+        assertFalse(coordinator.baseMatchesRoomFile(keyB1, "m:gamma", listOf(PartyVariant(keyB1, "SYNTH", "1080p"))))
+        sync.stepForTest()
+        assertFalse(coordinator.publishSwitchVariant(false, "RMISS", keyRemoteA, keyB1, "m:gamma", keyB2))
+        assertFalse(coordinator.publishSwitchVariant(true, "RMISS", keyRemoteA, keyB1, "m:gamma", keyB2))
+
+        Party.sendVariantChange("SENTINEL_MISSING", null, "RMISS", keyRemoteA)
+        withTimeout(5_000) { sentinelArrived.await() }
+        assertTrue(sent.none { it.optString("type") == "variant_change" && it.optString("variant_key") != "SENTINEL_MISSING" })
+
+        // Positive control: direct match against room main key succeeds even though path B1 is absent locally
+        Party.applyForTest(roomFileUpdate("RMISS", PartyFileRef(keyB1, "Gamma", canonicalId = null, edition = null)))
+        assertTrue(coordinator.baseMatchesRoomFile(keyB1, "m:gamma", emptyList()))
+    }
+
+    @Test
+    fun hostPublishesExactPartIdAndEditionAndGuestValidatesAgainstIt() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        var onSent: ((JSONObject) -> Unit)? = null
+        Party.testPost = { _, body ->
+            sent += body
+            onSent?.invoke(body)
+            JSONObject()
+        }
+
+        // Collection with wrapper cid "m:col_wrap" and default edition; part 1 has file.tid + extended; part 2 has no tid
+        val p1 = MFile(
+            0, "01. Dune (2021) Extended.mkv", "Col/01. Dune (2021) Extended.mkv", false, 8_000_000_000L, "https://ad/700a",
+            tid = "tmdb:movie:7001",
+            meta = MediaMeta("Dune", "Dune", 2021, "movie", "extended", "tmdb", emptyList())
+        )
+        val p2 = MFile(
+            1, "02. Mystery (2022).mkv", "Col/02. Mystery (2022).mkv", false, 7_000_000_000L, "https://ad/700b",
+            tid = null
+        )
+        val col = Magnet(
+            id = 700L, name = "Dune Collection", status = "Ready", statusCode = 4,
+            size = 15_000_000_000L, downloaded = 15_000_000_000L,
+            files = listOf(p1, p2), canRemove = true,
+            tid = "tmdb:movie:999999",
+            meta = MediaMeta("Dune Collection", "Dune Collection", 2021, "collection", "default", "tmdb", emptyList()),
+            aiTitle = AiTitle("Dune Collection", null, "m", 1, "accepted", kind = "collection", canonicalId = "m:col_wrap", edition = "default")
+        )
+        val hostItems = prepareItems(listOf(col))
+        val hostCoordinator = RoomVariantCoordinator(realLibrary(hostItems))
+
+        val k1 = "700|Col/01. Dune (2021) Extended.mkv"
+        val k2 = "700|Col/02. Mystery (2022).mkv"
+
+        // 1. Host publishes part 1 via buildRoomFileRef -> Party.putFilm -> outbox
+        Party.resetForTest(PartyRoom(hostId = "me", hostKey = "host-client"), roomId = "RPUB", myUserId = "me", connected = false)
+        val part1Sent = CompletableDeferred<JSONObject>()
+        onSent = { b -> if (b.optString("type") == "change_file" && b.optJSONObject("file")?.optString("key") == k1) part1Sent.complete(b) }
+        val ref1 = hostCoordinator.buildFileRefFor(k1, "Dune")!!
+        Party.putFilm(ref1)
+        val part1Json = withTimeout(5_000) { part1Sent.await() }.getJSONObject("file")
+        assertEquals(k1, part1Json.optString("key"))
+        assertEquals("tmdb:movie:7001", part1Json.optString("canonical_id"))
+        assertEquals("extended", part1Json.optString("edition"))
+
+        // Parse exact transmitted JSON back through PartyProtocol for the guest
+        val parsedRoomFile = ru.suslikovanora.media.core.party.PartyProtocol.parseRoom(
+            JSONObject().put("id", "RPUB").put("host_id", "host").put("host_key", "host-client").put("file", part1Json)
+        )!!.file!!
+
+        // 2. Guest lacks magnet 700 locally; has extended release (701) and default release (702)
+        val guestExt = movieMagnet(701L, "Dune 2021 Extended 1080p", "Dune.2021.Extended.mkv", 10_000_000_000L, tid = "tmdb:movie:7001", edition = "extended")
+        val guestDef = movieMagnet(702L, "Dune 2021 1080p", "Dune.2021.mkv", 9_000_000_000L, tid = "tmdb:movie:7001", edition = "default")
+        val guestItems = prepareItems(listOf(guestExt, guestDef))
+        val guestCoordinator = RoomVariantCoordinator(realLibrary(guestItems))
+        val kExt = "701|Dune.2021.Extended.mkv"
+        val kDef = "702|Dune.2021.mkv"
+
+        Party.resetForTest(PartyRoom(file = parsedRoomFile, hostId = "host", hostKey = "host-client"), roomId = "RPUB", myUserId = "guest-1", connected = false)
+        assertTrue(guestCoordinator.baseMatchesRoomFile(kExt, null, emptyList()))
+        assertFalse(guestCoordinator.baseMatchesRoomFile(kDef, null, emptyList()))
+        // Incomplete room message missing edition must NOT match a different key
+        Party.applyForTest(roomFileUpdate("RPUB", parsedRoomFile.copy(edition = null)))
+        assertFalse(guestCoordinator.baseMatchesRoomFile(kExt, null, emptyList()))
+        assertFalse(guestCoordinator.baseMatchesRoomFile(kDef, null, emptyList()))
+
+        // Extended guest sends variant_change with duration_ms when room has exact edition: extended
+        Party.applyForTest(roomFileUpdate("RPUB", parsedRoomFile))
+        val extVcArrived = CompletableDeferred<JSONObject>()
+        onSent = { b -> if (b.optString("type") == "variant_change" && b.optString("variant_key") == kExt) extVcArrived.complete(b) }
+        guestCoordinator.onTick(true, kExt, null, kExt, 6_000_000L, emptyList(), 0.0)
+        val extVc = withTimeout(5_000) { extVcArrived.await() }
+        assertEquals(6_000_000L, extVc.optLong("duration_ms"))
+        assertNotNull(extVc.optJSONObject("variant"))
+
+        // 3. Host advances to part 2 (no reliable file.tid) via real PlayerPartySync.stepForTest()
+        Party.resetForTest(PartyRoom(file = parsedRoomFile, hostId = "me", hostKey = "host-client"), roomId = "RPUB", myUserId = "me", connected = false)
+        var curKey = k1
+        val part2Sent = CompletableDeferred<JSONObject>()
+        onSent = { b -> if (b.optString("type") == "change_file" && b.optJSONObject("file")?.optString("key") == k2) part2Sent.complete(b) }
+        val hostSync = PlayerPartySync(null, object : PlayerPartySync.Callback {
+            override fun watchKey(): String? = curKey
+            override fun activeVariantKey(): String? = curKey
+            override fun canonicalId(): String? = "m:col_wrap"
+            override fun fileRefFor(watchKey: String, title: String, variants: List<PartyVariant>) =
+                hostCoordinator.buildFileRefFor(watchKey, title, variants)
+            override fun keys(): List<String> = listOf(k1, k2)
+            override fun title(): String = "Mystery"
+            override fun ready(): Boolean = true
+            override fun queueState() = QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {}
+            override fun close() {}
+            override fun variantsFor(key: String): List<PartyVariant> = hostCoordinator.mergedVariantsFor(key, null, emptyList())
+        })
+        hostSync.attachForTest(stubPlayer(5_000_000L))
+        hostSync.stepForTest() // seeds lastKey = k1
+        curKey = k2
+        hostSync.stepForTest() // host moves to k2 -> emits change_file with empty canonical_id & edition = "default"
+        val part2Json = withTimeout(5_000) { part2Sent.await() }.getJSONObject("file")
+        assertEquals(k2, part2Json.optString("key"))
+        assertFalse(part2Json.has("canonical_id"))
+        assertEquals("default", part2Json.optString("edition"))
+    }
 }

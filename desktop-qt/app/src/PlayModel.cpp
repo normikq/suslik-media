@@ -26,10 +26,29 @@ bool isTmdbMovieTid(const QString &tid) {
 }
 
 std::optional<QString> fileCanonicalId(const Library *lib, const LibraryItem &item, const MFile &file) {
+    auto isSeriesId = [](const QString &id) {
+        return id.startsWith(QLatin1String("s:"))
+            || id.startsWith(QLatin1String("cid:s:"))
+            || id.startsWith(QLatin1String("tmdb:tv:"));
+    };
+    auto reliableMovieId = [&](const QString &raw) -> QString {
+        const QString s = raw.trimmed();
+        if (s.isEmpty() || isSeriesId(s)) return {};
+        if (s.startsWith(QLatin1String("tmdb:movie:")) || (s.startsWith(QLatin1String("cid:")) && !s.startsWith(QLatin1String("cid:s:"))))
+            return s;
+        return {};
+    };
     if (isCollection(item.playable, &item.m)) {
-        const QString filmId = lib ? lib->collectionFilmId(item, file)
-                                   : (Library::isTmdbTid(file.tid) || file.tid.startsWith(QLatin1String("cid:")) ? file.tid : QString());
-        return filmId.isEmpty() ? std::nullopt : std::optional<QString>(filmId);
+        const QString filmId = lib ? lib->collectionFilmId(item, file) : reliableMovieId(file.tid);
+        return (filmId.isEmpty() || isSeriesId(filmId)) ? std::nullopt : std::optional<QString>(filmId);
+    }
+    if (item.playable.isMovie()) {
+        if (const auto *ai = item.m.acceptedAi(); ai && ai->canonicalId) {
+            const QString cid = ai->canonicalId->trimmed();
+            if (!cid.isEmpty() && !isSeriesId(cid)) return cid;
+        }
+        const QString tid = reliableMovieId(item.m.tid);
+        return tid.isEmpty() ? std::nullopt : std::optional<QString>(tid);
     }
     const auto *ai = item.m.acceptedAi();
     if (!ai) return std::nullopt;
@@ -678,10 +697,15 @@ core::PartyFileRef PlayModel::roomFile(const MFile &file) const {
     const auto *it = item();
     core::PartyFileRef ref{watchKey(m_id, file), roomTitle(file)};
     ref.canonicalId = fileCanonicalId(m_lib, *it, file);
-    const auto ai = it->m.acceptedAi();
-    const auto edition = ai && ai->edition && !ai->edition->isEmpty() && *ai->edition != S("default")
-        ? *ai->edition : core::parseEdition(it->m.name);
-    if (!edition.isEmpty() && edition != S("default")) ref.edition = edition;
+    if (isCollection(it->playable, &it->m) || it->playable.isMovie()) {
+        const QString ed = core::effectiveFilmEdition(*it, file);
+        ref.edition = ed.isEmpty() ? S("default") : ed;
+    } else {
+        const auto ai = it->m.acceptedAi();
+        const auto edition = ai && ai->edition && !ai->edition->isEmpty() && *ai->edition != S("default")
+            ? *ai->edition : core::parseEdition(it->m.name);
+        if (!edition.isEmpty() && edition != S("default")) ref.edition = edition;
+    }
     ref.variants = partyVariants(file);
     return ref;
 }

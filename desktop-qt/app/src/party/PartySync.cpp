@@ -148,11 +148,7 @@ void PartySync::onOpen() {
         // в комнате фильм ведущего становится фильмом комнаты (другой фильм гостя играет только у него)
         const QString key = m_player.activeWatchKey();
         if (!key.isEmpty() && m_party.inRoom() && m_party.isHost() && !matchesRoomFile()) {
-            PartyFileRef ref{key, m_player.entryLabel()};
-            if (!m_player.canonicalId().isEmpty()) ref.canonicalId = m_player.canonicalId();
-            ref.edition = m_player.edition();
-            ref.variants = m_player.requestVariants();
-            m_party.putFilm(ref);
+            m_party.putFilm(m_player.roomFileRefForCurrentEntry());
         }
         m_roomKey = S("\x01"); // onRoom — как при первом показе
         m_lastKey = key;
@@ -180,11 +176,7 @@ void PartySync::onEntry() {
     if (!f || key.isEmpty() || !m_party.isHost()) return;
     if (matchesRoomFile()) return;
     if (m_player.findEpisodeIndex(*f) < 0 && !m_player.watchKeys().contains(f->key)) return;
-    PartyFileRef ref{key, m_player.entryLabel()};
-    if (!m_player.canonicalId().isEmpty()) ref.canonicalId = m_player.canonicalId();
-    ref.edition = m_player.edition();
-    ref.variants = m_player.requestVariants();
-    m_party.putFilm(ref);
+    m_party.putFilm(m_player.roomFileRefForCurrentEntry());
 }
 
 /// Фильм комнаты сменился: плеер гостя включает серию ведущего, если она в его очереди.

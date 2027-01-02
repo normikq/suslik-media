@@ -215,6 +215,7 @@ public:
     Q_INVOKABLE bool followsRoomFile() const;
     bool matchesCurrentRoomFile() const;
     bool canReportRoomVariant(const QString &variantKey, core::PartyVariant *outVariant = nullptr) const;
+    core::PartyFileRef roomFileRefForCurrentEntry() const;
     QStringList watchKeys() const { return m_req.watchKeys; }
     /// Как фильм зовётся в комнате: подпись из медиатеки или название.
     QString entryLabel() const;

@@ -792,11 +792,19 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
     const auto &rf = *p->file();
     const QString baseKey = watchKey(i);
     if (baseKey.isEmpty()) return false;
+    // Direct full-key match is always authoritative even if the local entry vanished.
     if (rf.key == baseKey) return true;
     auto isSeriesId = [](const QString &id) {
         return id.startsWith(QLatin1String("s:"))
             || id.startsWith(QLatin1String("cid:s:"))
             || id.startsWith(QLatin1String("tmdb:tv:"));
+    };
+    auto reliableMovieId = [&](const QString &raw) -> QString {
+        const QString s = raw.trimmed();
+        if (s.isEmpty() || isSeriesId(s)) return {};
+        if (s.startsWith(QLatin1String("tmdb:movie:")) || (s.startsWith(QLatin1String("cid:")) && !s.startsWith(QLatin1String("cid:s:"))))
+            return s;
+        return {};
     };
     if (m_lib) {
         if (const auto src = m_lib->filmSource(baseKey)) {
@@ -812,6 +820,9 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
                 if (rfMagId > 0 && baseMagId > 0 && rfMagId == baseMagId) return false;
                 const QString rfCid = rf.canonicalId ? rf.canonicalId->trimmed() : QString();
                 if (rfCid.isEmpty() || isSeriesId(rfCid)) return false;
+                // Missing edition in an old/incomplete message cannot confirm compatibility with a different key.
+                const QString rfEditionRaw = rf.edition ? rf.edition->trimmed() : QString();
+                if (rfEditionRaw.isEmpty()) return false;
                 QSet<QString> filmIds;
                 if (isCol) {
                     const QString partId = m_lib->collectionFilmId(src->item, src->file).trimmed();
@@ -821,19 +832,33 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
                         const QString cid = ai->canonicalId->trimmed();
                         if (!cid.isEmpty() && !isSeriesId(cid)) filmIds.insert(cid);
                     }
-                    const QString tid = src->item.m.tid.trimmed();
-                    if (!tid.isEmpty() && !isSeriesId(tid)) filmIds.insert(tid);
+                    const QString tid = reliableMovieId(src->item.m.tid);
+                    if (!tid.isEmpty()) filmIds.insert(tid);
                 }
                 if (!filmIds.contains(rfCid)) return false;
                 const QString baseEd = core::effectiveFilmEdition(src->item, src->file);
-                const QString roomEd = core::normalizeFilmEdition(rf.edition.value_or(QString()));
+                const QString roomEd = core::normalizeFilmEdition(rfEditionRaw);
                 return roomEd == baseEd;
             }
+            // Real TV series: preserve existing season/episode matching.
+            if (rf.matches(baseKey, m_canonicalId)) return true;
+            for (const auto &v : localVariants) {
+                if (rf.matches(v.key, m_canonicalId)) return true;
+            }
+            return false;
         }
     }
-    if (rf.matches(baseKey, m_canonicalId)) return true;
-    for (const auto &v : localVariants) {
-        if (rf.matches(v.key, m_canonicalId)) return true;
+    // Source path is missing from current snapshot: NEVER fall back to rf.variants for movies/collections!
+    const qint64 baseMagId = baseKey.section(QLatin1Char('|'), 0, 0).toLongLong();
+    const bool isConfirmedSeries = (m_lib && baseMagId > 0 && [this, baseMagId] {
+        const auto *it = m_lib->item(baseMagId);
+        return it && it->playable.isSeries() && !isCollection(it->playable, &it->m);
+    }()) || (!m_canonicalId.isEmpty() && isSeriesId(m_canonicalId));
+    if (isConfirmedSeries) {
+        if (rf.matches(baseKey, m_canonicalId)) return true;
+        for (const auto &v : localVariants) {
+            if (rf.matches(v.key, m_canonicalId)) return true;
+        }
     }
     return false;
 }
@@ -893,6 +918,51 @@ bool PlayerModel::canReportRoomVariant(const QString &variantKey, core::PartyVar
         }
     }
     return false;
+}
+
+core::PartyFileRef PlayerModel::roomFileRefForCurrentEntry() const {
+    const QString key = watchKey(m_index);
+    core::PartyFileRef ref{key, entryLabel()};
+    ref.variants = m_req.variants;
+    auto isSeriesId = [](const QString &id) {
+        return id.startsWith(QLatin1String("s:"))
+            || id.startsWith(QLatin1String("cid:s:"))
+            || id.startsWith(QLatin1String("tmdb:tv:"));
+    };
+    auto reliableMovieId = [&](const QString &raw) -> QString {
+        const QString s = raw.trimmed();
+        if (s.isEmpty() || isSeriesId(s)) return {};
+        if (s.startsWith(QLatin1String("tmdb:movie:")) || (s.startsWith(QLatin1String("cid:")) && !s.startsWith(QLatin1String("cid:s:"))))
+            return s;
+        return {};
+    };
+    if (m_lib) {
+        if (const auto src = m_lib->filmSource(key)) {
+            if (isCollection(src->item.playable, &src->item.m)) {
+                const QString partId = m_lib->collectionFilmId(src->item, src->file).trimmed();
+                if (!partId.isEmpty() && !isSeriesId(partId)) ref.canonicalId = partId;
+                const QString ed = core::effectiveFilmEdition(src->item, src->file);
+                ref.edition = ed.isEmpty() ? S("default") : ed;
+                return ref;
+            }
+            if (src->item.playable.isMovie()) {
+                if (const auto *ai = src->item.m.acceptedAi(); ai && ai->canonicalId) {
+                    const QString cid = ai->canonicalId->trimmed();
+                    if (!cid.isEmpty() && !isSeriesId(cid)) ref.canonicalId = cid;
+                }
+                if (!ref.canonicalId) {
+                    const QString tid = reliableMovieId(src->item.m.tid);
+                    if (!tid.isEmpty()) ref.canonicalId = tid;
+                }
+                const QString ed = core::effectiveFilmEdition(src->item, src->file);
+                ref.edition = ed.isEmpty() ? S("default") : ed;
+                return ref;
+            }
+        }
+    }
+    if (!m_canonicalId.isEmpty() && !m_req.collection) ref.canonicalId = m_canonicalId;
+    ref.edition = edition();
+    return ref;
 }
 
 void PlayerModel::setLibrary(Library *l) {

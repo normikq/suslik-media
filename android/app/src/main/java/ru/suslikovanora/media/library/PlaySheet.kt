@@ -106,7 +106,8 @@ data class PlayRequest(
     /** Варианты качества фильма/серии */
     val variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
     val canonicalId: String? = null,
-    val series: Boolean = false
+    val series: Boolean = false,
+    val edition: String? = null
 )
 
 /** A collection ID identifies the whole release, so it cannot identify any of its films. */
@@ -133,6 +134,7 @@ internal fun requestFor(
         .put("magnetId", target.magnetId).put("title", title)
         .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
         .toString() else null
+    val fileRef = ru.suslikovanora.media.player.buildRoomFileRef(item, target.file, target.magnetId, title, variants)
     return PlayRequest(
         url = url,
         title = title,
@@ -147,18 +149,14 @@ internal fun requestFor(
         markers = item?.let { markersJson(it, series, files, collection) },
         roomTitles = files.map(roomTitleOf),
         variants = variants,
-        canonicalId = canonicalId,
-        series = isPlaybackSeries(series, collection, canonicalId)
+        canonicalId = fileRef.canonicalId,
+        series = isPlaybackSeries(series, collection, canonicalId),
+        edition = fileRef.edition
     )
 }
 
-internal fun roomRef(target: PlayTarget, item: LibraryItem?, title: String): PartyFileRef {
-    val edition = item?.m?.let { magnet ->
-        magnet.aiTitle?.takeIf { it.accepted }?.edition?.takeUnless { it.isBlank() || it == "default" }
-            ?: parseEdition(magnet.name).takeUnless { it.isBlank() || it == "default" }
-    }
-    return PartyFileRef(watchKey(target.magnetId, target.file), title, item?.effectiveCanonicalId, edition)
-}
+internal fun roomRef(target: PlayTarget, item: LibraryItem?, title: String): PartyFileRef =
+    ru.suslikovanora.media.player.buildRoomFileRef(item, target.file, target.magnetId, title)
 
 private fun isPlaybackSeries(series: Playable.Series?, collection: Boolean, canonicalId: String?): Boolean =
     (series != null && !collection) || canonicalId?.startsWith("s:") == true

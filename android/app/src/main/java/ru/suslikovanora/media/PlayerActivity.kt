@@ -971,6 +971,10 @@ class PlayerActivity : ComponentActivity() {
         ru.suslikovanora.media.player.RoomVariantCoordinator(object : ru.suslikovanora.media.player.RoomVariantLibrary {
             override fun filmSource(watchKey: String) = libraryStore.filmSource(watchKey)
             override fun hasMagnet(magnetId: Long): Boolean = libraryStore.items.any { it.m.id == magnetId }
+            override fun isSeriesMagnet(magnetId: Long): Boolean {
+                val it = libraryStore.items.firstOrNull { it.m.id == magnetId } ?: return false
+                return it.playable is Playable.Series && !isCollection(it.playable, it.m)
+            }
             override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? =
                 libraryStore.canMatchFilmProgress(keyA, keyB)
             override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
@@ -1007,6 +1011,11 @@ class PlayerActivity : ComponentActivity() {
                 val wk = watchProgress.currentWatchKey()
                 return baseMatchesRoomFile(wk, cachedOwnVariants(wk))
             }
+            override fun fileRefFor(
+                watchKey: String,
+                title: String,
+                variants: List<ru.suslikovanora.media.core.party.PartyVariant>
+            ) = roomCoordinator.buildFileRefFor(watchKey, title, variants)
             override fun keys(): List<String> = watchProgress.keys
             override fun title(): String = roomTitles.getOrNull(watchProgress.keys.indexOf(watchProgress.currentWatchKey())) ?: currentTitle
             override fun ready(): Boolean = alive && !leaving && !keptOnStop && player != null && !waitingForEpisodeVariant
