@@ -739,7 +739,8 @@ private val TITLE_SPECIAL_MARK = Regex("""(?<![\p{L}\p{N}])(?:specials?|спец
 private val POST_YEAR_TAG = Regex("""^(.+?)([\[(](?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?[\])]|(?<=[\s._])(?:19|20)\d{2})([\s._]+|-)([a-zA-Z]+)([\s._\[(-]*)$""", IC)
 private val ROMAN_NUMERAL = Regex("""^(?=[IVXLCDM])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$""")
 private val RELEASE_LABELS = """ts(?:[ ._-]?rip)?|tc|hd[ ._-]?cam(?:[ ._-]?rip)?|hd[ ._-]?ts|telesync|telecine|multi(?:lang)?|nordic|truefrench|vff|vfq|vfi|vostfr|french|english|russian|german|spanish|italian|rus|eng|fre|fra|ger|deu|spa|ita|v[1-9]\d*|ai[ ._-]+upscal(?:e|ed)|upscal(?:e|ed)[ ._-]+ai|lic|local|d|cc|jaskier|red[ ._-]+head[ ._-]+sound|\d{1,3}(?:st|nd|rd|th)[ ._-]+anniversary|criterion[ ._-]+collection|(?:uk[ ._-]+)?mubi|kino[ ._-]+lorber|arrow[ ._-]+films|shout[ ._-]+factory|(?:custom[ ._-]+)?open[ ._-]+matte|hybrid|imax(?:[ ._-]+edition)?"""
-private val TITLE_EDITION = Regex("""(?<![\p{L}\p{N}])(?:(?:the[ ._-]+)?(?:director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|assembly[ ._-]+cut|ultimate[ ._-]+cut)|redux|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия|(?:the[ ._-]+)?(?:extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition))|расширенная[ ._-]+версия|полная[ ._-]+версия|(?:the[ ._-]+)?theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия|unrated|uncut[ ._-]+(?:cut|edition|version)|(?<=[\p{L}\p{N}][\s._(\[-]+)uncut|без[ ._-]+цензуры|remaster(?:ed)?)(?![\p{L}\p{N}])""", IC)
+private val TITLE_EDITION = Regex("""(?<![\p{L}\p{N}])(?:(?:the[ ._-]+)?(?:director(?:['’]?s)?[ ._-]+cut|final[ ._-]+cut|assembly[ ._-]+cut|ultimate[ ._-]+cut)|redux|режисс[её]рская[ ._-]+версия|авторская[ ._-]+версия|(?:the[ ._-]+)?(?:extended(?:[ ._-]+(?:cut|edition))?|special[ ._-]+edition|collector(?:['’]?s)?[ ._-]+(?:cut|edition))|расширенная[ ._-]+версия|полная[ ._-]+версия|(?:the[ ._-]+)?theatrical(?:[ ._-]+(?:cut|edition))?|театральная[ ._-]+версия|unrated|uncut(?:[ ._-]+(?:cut|edition|version))?|без[ ._-]+цензуры|remaster(?:ed)?)(?![\p{L}\p{N}])""", IC)
+private val BARE_UNCUT_PREFIX = Regex("""[\p{L}\p{N}][\s._(\[-]+\z""")
 private val DATED_SCENE = Regex("""((?<![\p{L}\p{N}])(?:19|20)\d{2}[\s._()\[\]{}–—-]+)(?:proper|repack|limited|internal|imax|open[ ._-]+matte|hybrid|3d|(?:half[ ._-]?)?(?:h?sbs|h?ou|tab)|(?:dcp|tv|sat|dvd|hd[ ._-]?dvd|br|web)[ ._-]?rip|dc|itunes|лицензи\p{L}*|дубляж\p{L}*|многоголос\p{L}*|одноголос\p{L}*|авторск\p{L}*|перевод\p{L}*|озвуч\p{L}*|закадр\p{L}*|профессиональн\p{L}*|любительск\p{L}*|субтитр\p{L}*|оригинальн\p{L}*|полный[ ._-]+дубляж|чистый[ ._-]+звук|от[ ._-]+\p{L}+|kinozal(?:\.tv)?|rutor|nnmclub)(?![\p{L}\p{N}]).*$""", IC)
 private val TITLE_YEAR = Regex("""[\[(]\s*((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?\s*[\])]|(?<![\p{L}\p{N}])((?:19|20)\d{2})(?:\s*[-–—]\s*((?:19|20)\d{2})|\s*г\.?)?(?![\p{L}\p{N}])""", IC)
 private val LEADING_GROUPS = Regex("""^(?:\[[^\]]+\][ ._-]*)+""")
@@ -799,6 +800,12 @@ private fun stripReleaseLabels(segment: String, afterSlash: Boolean): String {
     if (validReleaseYear(start, end) == null || YEAR_COLON.containsMatchIn(prefix)
         || (!afterSlash && !WORD_CHAR.containsMatchIn(prefix))) return segment
     return prefix + date
+}
+
+private fun stripTitleEditions(title: String): String = TITLE_EDITION.replace(title) { match ->
+    // Android ICU requires bounded lookbehind. Check the original prefix for bare "uncut".
+    if (match.value.equals("uncut", ignoreCase = true) &&
+        !BARE_UNCUT_PREFIX.containsMatchIn(title.subSequence(0, match.range.first))) match.value else " "
 }
 
 private fun stripUnknownReleaseGroup(segment: String, hasTech: Boolean): String {
@@ -879,7 +886,7 @@ private fun parseReleaseName(value: String): ReleaseName {
         val withoutLabels = stripReleaseLabels(trimmed, index > 0)
         datedSceneLabels = datedSceneLabels || (hasTech && withoutLabels != trimmed)
         title = stripUnknownReleaseGroup(withoutLabels, hasTech)
-        title = stripReleaseLabels(title.replace(TITLE_EDITION, " ").replace(DATED_SCENE, "$1").trim(), index > 0)
+        title = stripReleaseLabels(stripTitleEditions(title).replace(DATED_SCENE, "$1").trim(), index > 0)
         if (title.isNotEmpty()) segments += title
         if ('|' in tail) break
     }

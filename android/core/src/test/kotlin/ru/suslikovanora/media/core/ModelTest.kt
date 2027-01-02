@@ -723,6 +723,21 @@ class ModelTest {
     }
 
     @Test
+    fun releaseNameDistinguishesUncutEditionFromTitleWord() {
+        for ((name, title) in listOf(
+            "Uncut Gems (2019).mkv" to "Uncut Gems",
+            "Film (Uncut).mkv" to "Film",
+            "Film${".".repeat(32)}UNCUT.mkv" to "Film",
+            "Film.Uncut.Edition.mkv" to "Film",
+            "Uncut Edition Film.mkv" to "Film",
+            "Film.Remastered.Uncut.mkv" to "Film",
+            "Film.Uncuttable.mkv" to "Film Uncuttable"
+        )) {
+            assertEquals(title, cleanTitle(name), name)
+        }
+    }
+
+    @Test
     fun releasePostersUseCleanAliasesAndCollectionFileDates() {
         assertReleaseQueries("Пример / Example / 2024 / MULTI VFF / NORDiC / HDCam",
             listOf("Example", "Пример"))
