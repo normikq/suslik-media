@@ -95,7 +95,10 @@ Item {
         id: ma
         anchors.fill: parent
         hoverEnabled: true
-        cursorShape: ub.busy ? Qt.ArrowCursor : Qt.PointingHandCursor
-        onClicked: if (!ub.busy) updater.install()
+        cursorShape: ub.busy && updater.progress >= 1 ? Qt.ArrowCursor : Qt.PointingHandCursor
+        onClicked: {
+            if (!ub.busy) updater.install()
+            else if (updater.progress < 1) updater.cancel()
+        }
     }
 }
