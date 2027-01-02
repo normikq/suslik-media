@@ -786,10 +786,7 @@ QList<core::PartyVariant> PlayerModel::localVariantsForEntry(int i) const {
     return vars;
 }
 
-bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &localVariants) const {
-    const Party *p = Party::instance();
-    if (!p || !p->inRoom() || !p->file()) return false;
-    const auto &rf = *p->file();
+bool PlayerModel::entryMatchesRoomFile(int i, const core::PartyFileRef &rf, const QList<core::PartyVariant> &localVariants) const {
     const QString baseKey = watchKey(i);
     if (baseKey.isEmpty()) return false;
     // Direct full-key match is always authoritative even if the local entry vanished.
@@ -843,6 +840,12 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
         }
     }
     return false;
+}
+
+bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &localVariants) const {
+    const Party *p = Party::instance();
+    if (!p || !p->inRoom() || !p->file()) return false;
+    return entryMatchesRoomFile(i, *p->file(), localVariants);
 }
 
 QList<core::PartyVariant> PlayerModel::mergeRoomVariants(int i, const QList<core::PartyVariant> &localVariants) const {

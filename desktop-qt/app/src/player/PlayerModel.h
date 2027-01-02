@@ -342,6 +342,7 @@ private:
     QStringList preferFirst(const QStringList &urls, const std::optional<QString> &saved, const QString &videoUrl) const;
     void rebuildVariantsForEntry(int i);
     QList<core::PartyVariant> localVariantsForEntry(int i) const;
+    bool entryMatchesRoomFile(int i, const core::PartyFileRef &rf, const QList<core::PartyVariant> &localVariants) const;
     bool baseMatchesRoomFile(int i, const QList<core::PartyVariant> &localVariants) const;
     QList<core::PartyVariant> mergeRoomVariants(int i, const QList<core::PartyVariant> &localVariants) const;
     /// Медиатека изменилась (добавили раздачу): список качества открытого фильма пересобирается.

@@ -2528,6 +2528,66 @@ private slots:
         g.player.setSpeed(1.25);
         QCOMPARE(g.player.rate(), 1.25);
         g.player.setSpeed(1.0);
+
+        // 5. Neighbor queue entry: stale variant pointing at part 2 MUST NOT auto-switch the guest from part 1
+        const QString colPart2Key = QStringLiteral("800|") + colPart2;
+        servedRoomFile = QJsonObject{
+            {"key", "998|Remote.Tmdb.Secret.mkv"},
+            {"title", "Secret"},
+            {"canonical_id", "tmdb:movie:8801"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{}}
+        };
+        guestSeq = 5;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("998|Remote.Tmdb.Secret.mkv"));
+        g.play.load(800, colPart1);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_COMPARE(g.player.queueState(), State::Ready);
+        QCOMPARE(g.player.index(), 0);
+        g.player.m_started = true;
+
+        // 5a. Room switches to an unrelated movie whose stale variants list neighbor colPart2Key
+        servedRoomFile = QJsonObject{
+            {"key", "997|Remote.Other.mkv"},
+            {"title", "Other"},
+            {"canonical_id", "tmdb:movie:8899"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{QJsonObject{{"key", colPart2Key}, {"label", "STALE PART 2"}}}}
+        };
+        guestSeq = 6;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("997|Remote.Other.mkv"));
+        QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), -1);
+        QVERIFY(!g.player.followsRoomFile());
+        QCOMPARE(g.player.index(), 0);
+
+        // 5b. Same TMDB ID as part 2, wrong edition, stale colPart2Key in variants -> still no switch
+        servedRoomFile = QJsonObject{
+            {"key", "996|Remote.Sequel.Extended.mkv"},
+            {"title", "Sequel Extended"},
+            {"canonical_id", "tmdb:movie:8809"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{QJsonObject{{"key", colPart2Key}, {"label", "STALE PART 2"}}}}
+        };
+        guestSeq = 7;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("996|Remote.Sequel.Extended.mkv"));
+        QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), -1);
+        QVERIFY(!g.player.followsRoomFile());
+        QCOMPARE(g.player.index(), 0);
+
+        // 5c. Positive control: confirmed matching TMDB ID and edition for part 2 auto-switches to index 1
+        servedRoomFile = QJsonObject{
+            {"key", "995|Remote.Sequel.Default.mkv"},
+            {"title", "Sequel"},
+            {"canonical_id", "tmdb:movie:8809"},
+            {"edition", "default"},
+            {"variants", QJsonArray{}}
+        };
+        guestSeq = 8;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("995|Remote.Sequel.Default.mkv"));
+        QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), 1);
+        QTRY_COMPARE(g.player.index(), 1);
     }
 };
 

@@ -329,30 +329,55 @@ fun targetForKey(items: List<LibraryItem>, key: String): PlayTarget? {
     return targetFor(item, file)
 }
 
+private fun roomTargetLibrary(items: List<LibraryItem>): ru.suslikovanora.media.player.RoomVariantLibrary {
+    val index = FilmSourceIndex(items)
+    return object : ru.suslikovanora.media.player.RoomVariantLibrary {
+        override fun filmSource(watchKey: String): FilmSource? {
+            val id = watchKey.substringBefore('|').toLongOrNull() ?: return null
+            val path = watchKey.substringAfter('|', "")
+            val item = items.firstOrNull { it.m.id == id && it.m.ready } ?: return null
+            val file = item.m.files.firstOrNull { !it.isFolder && it.path == path } ?: return null
+            return FilmSource(item, file)
+        }
+
+        override fun hasMagnet(magnetId: Long): Boolean = items.any { it.m.id == magnetId }
+
+        override fun isSeriesMagnet(magnetId: Long): Boolean {
+            val it = items.firstOrNull { it.m.id == magnetId } ?: return false
+            return it.playable is Playable.Series && !isCollection(it.playable, it.m)
+        }
+
+        override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? {
+            val a = filmSource(keyA) ?: return null
+            val b = filmSource(keyB) ?: return null
+            val aCol = isCollection(a.item.playable, a.item.m)
+            val bCol = isCollection(b.item.playable, b.item.m)
+            if (!aCol && !bCol && !(a.item.playable is Playable.Movie && b.item.playable is Playable.Movie)) return null
+            return index.matches(a.item, a.file, b.item, b.file, VersionGrouping.SameEdition)
+        }
+
+        override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
+    }
+}
+
 internal fun roomPlayTarget(items: List<LibraryItem>, file: ru.suslikovanora.media.core.party.PartyFileRef): PlayTarget? {
     targetForKey(items, file.key)?.let { return it }
-    file.variants.firstNotNullOfOrNull { targetForKey(items, it.key) }?.let { return it }
+    val coordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(roomTargetLibrary(items))
+    fun matchesCandidate(item: LibraryItem, candidate: MFile): Boolean =
+        coordinator.matchesRoomFile(file, watchKey(item.m.id, candidate), item.effectiveCanonicalId, emptyList())
+    file.variants.firstNotNullOfOrNull { variant ->
+        val target = targetForKey(items, variant.key) ?: return@firstNotNullOfOrNull null
+        val item = items.firstOrNull { it.m.id == target.magnetId && it.m.ready } ?: return@firstNotNullOfOrNull null
+        target.takeIf { matchesCandidate(item, target.file) }
+    }?.let { return it }
     return items.firstNotNullOfOrNull { item ->
         if (!item.m.ready) return@firstNotNullOfOrNull null
-        val playable = item.playable
-        val candidates = when (playable) {
+        val candidates = when (val playable = item.playable) {
             is Playable.Movie -> listOf(playable.file)
             is Playable.Series -> playable.seasons.flatMap { season -> season.items.map { it.file } }
             else -> emptyList()
         }
-        val canonicalId = item.effectiveCanonicalId
-        val collection = isCollection(playable, item.m)
-        candidates.firstOrNull { candidate ->
-            if (collection || playable is Playable.Movie) {
-                val sameRelease = file.adId == item.m.id
-                val tid = if (collection) candidate.tid else item.m.tid
-                !sameRelease && matchesRoomMovieId(tid, canonicalId, file.canonicalId) &&
-                    (file.edition.isNullOrBlank() ||
-                        effectiveFilmEdition(item, candidate) == normalizeFilmEdition(file.edition))
-            } else {
-                file.matches(watchKey(item.m.id, candidate), canonicalId)
-            }
-        }?.let { targetFor(item, it) }
+        candidates.firstOrNull { candidate -> matchesCandidate(item, candidate) }?.let { targetFor(item, it) }
     }
 }
 

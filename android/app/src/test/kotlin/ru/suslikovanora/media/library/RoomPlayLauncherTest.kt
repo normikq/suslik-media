@@ -409,4 +409,87 @@ class RoomPlayLauncherTest {
         assertEquals(1, changeFiles.size, "Expected exactly one change_file, got: $changeFiles")
         assertEquals("502|Other.2023.mkv", changeFiles.first().getJSONObject("file").getString("key"))
     }
+
+    @Test
+    fun roomPlayTargetSkipsStaleVariantsAndMatchesLaunchRules() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<JSONObject>())
+        val sentinel = CompletableDeferred<Unit>()
+        Party.testPost = { _, body ->
+            sent += body
+            if (body.optString("type") == "variant_change" && body.optString("variant_key") == "FLUSH_SENTINEL") {
+                sentinel.complete(Unit)
+            }
+            JSONObject()
+        }
+
+        val wrongEdition = movieMagnet(601L, "Secret", "Secret.2022.Default.mkv", tid = null, cid = "m:secret", edition = "default")
+        val wrongMovie = movieMagnet(602L, "Other", "Other.2022.Extended.mkv", tid = "tmdb:movie:9002", cid = "m:other", edition = "extended")
+        val wrongTmdbSameAlias = movieMagnet(604L, "Secret", "Secret.2022.WrongTmdb.mkv", tid = "tmdb:movie:9002", cid = "m:secret", edition = "extended")
+        val good = movieMagnet(603L, "Secret", "Secret.2022.Extended.mkv", tid = "tmdb:movie:9001", cid = "m:secret", edition = "extended")
+        val allItems = prepareItems(listOf(wrongEdition, wrongMovie, wrongTmdbSameAlias, good))
+        val onlyStaleItems = prepareItems(listOf(wrongEdition, wrongMovie, wrongTmdbSameAlias))
+
+        // 1. Stale/mismatched variants appear BEFORE the compatible variant in room.file.variants
+        val roomFileWithGoodLater = PartyFileRef(
+            key = "999|Remote.Secret.2022.Extended.mkv",
+            title = "Secret",
+            canonicalId = "cid:m:secret",
+            edition = "extended",
+            variants = listOf(
+                PartyVariant("601|Secret.2022.Default.mkv", "Wrong edition"),
+                PartyVariant("602|Other.2022.Extended.mkv", "Wrong movie"),
+                PartyVariant("603|Secret.2022.Extended.mkv", "Good extended")
+            )
+        )
+        val pickedFromVariants = roomPlayTarget(allItems, roomFileWithGoodLater)
+        assertEquals(603L, pickedFromVariants?.magnetId)
+
+        // 1b. Confirmed TMDB ID mismatch is rejected even when AI alias and edition match
+        val tmdbRoomFile = roomFileWithGoodLater.copy(
+            canonicalId = "tmdb:movie:9001",
+            variants = listOf(
+                PartyVariant("604|Secret.2022.WrongTmdb.mkv", "Wrong TMDB"),
+                PartyVariant("603|Secret.2022.Extended.mkv", "Good TMDB")
+            )
+        )
+        assertEquals(603L, roomPlayTarget(allItems, tmdbRoomFile)?.magnetId)
+        assertNull(roomPlayTarget(onlyStaleItems, tmdbRoomFile))
+
+        // 2. Only stale variants are listed, while the compatible source exists elsewhere in the library
+        val roomFileWithOnlyStaleVariants = roomFileWithGoodLater.copy(
+            canonicalId = "tmdb:movie:9001",
+            variants = listOf(
+                PartyVariant("601|Secret.2022.Default.mkv", "Wrong edition"),
+                PartyVariant("602|Other.2022.Extended.mkv", "Wrong movie"),
+                PartyVariant("604|Secret.2022.WrongTmdb.mkv", "Wrong TMDB")
+            )
+        )
+        val pickedFromLibrary = roomPlayTarget(allItems, roomFileWithOnlyStaleVariants)
+        assertEquals(603L, pickedFromLibrary?.magnetId)
+
+        // 3. Only stale/incompatible local items exist -> no button / null target
+        assertNull(roomPlayTarget(onlyStaleItems, roomFileWithOnlyStaleVariants))
+
+        // 4. Opening the picked compatible source via the production path succeeds without change_file
+        val library = realLibrary(allItems)
+        hostRoom("ROOM1", roomFileWithOnlyStaleVariants, posSec = 30.0, playing = true)
+        val launched = ArrayList<PlayRequest>()
+        val result = RoomPlayLauncher.openRoomFilm(
+            items = allItems,
+            roomFile = roomFileWithOnlyStaleVariants,
+            library = library,
+            prepareLinks = { "https://mirror.invalid/secret.mkv" },
+            buildRequest = { target, url, startMs, ctx ->
+                val item = allItems.first { it.m.id == target.magnetId }
+                requestFor(target, item, url, emptyList(), emptyList(), false, { it.name }, library.localVariantsFor("603|Secret.2022.Extended.mkv"))
+                    .copy(startMs = startMs, roomOpen = ctx)
+            },
+            startPlayer = { req, _ -> launched += req }
+        )
+        val ok = assertIs<RoomLaunchResult.Launched>(result)
+        assertEquals("603|Secret.2022.Extended.mkv", ok.request.watchKey)
+        assertEquals(1, launched.size)
+        val changeFiles = flushOutboxAndCollect(sent, sentinel)
+        assertTrue(changeFiles.isEmpty(), "Expected no change_file, got: $changeFiles")
+    }
 }

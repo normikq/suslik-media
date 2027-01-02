@@ -184,13 +184,13 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
         return buildRoomFileRef(src.item, src.file, src.item.m.id, title, variants)
     }
 
-    fun baseMatchesRoomFile(
+    fun matchesRoomFile(
+        rf: PartyFileRef,
         baseKey: String?,
         canonicalId: String?,
         localVariants: List<PartyVariant>
     ): Boolean {
-        if (!Party.inRoom || baseKey.isNullOrBlank()) return false
-        val rf = Party.file ?: return false
+        if (baseKey.isNullOrBlank()) return false
         // Direct full-key match is always authoritative even when local metadata vanished.
         if (rf.key == baseKey) return true
         val src = library.filmSource(baseKey)
@@ -226,6 +226,16 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
             return rf.matches(baseKey, canonicalId) || localVariants.any { rf.matches(it.key, canonicalId) }
         }
         return false
+    }
+
+    fun baseMatchesRoomFile(
+        baseKey: String?,
+        canonicalId: String?,
+        localVariants: List<PartyVariant>
+    ): Boolean {
+        if (!Party.inRoom) return false
+        val rf = Party.file ?: return false
+        return matchesRoomFile(rf, baseKey, canonicalId, localVariants)
     }
 
     fun mergedVariantsFor(

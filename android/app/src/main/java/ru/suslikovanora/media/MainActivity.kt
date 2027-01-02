@@ -71,6 +71,7 @@ import ru.suslikovanora.media.library.PlaySheet
 import ru.suslikovanora.media.library.PlayTarget
 import ru.suslikovanora.media.library.PlayRequest
 import ru.suslikovanora.media.library.RoomFilmOpenContext
+import ru.suslikovanora.media.library.RoomLaunchResult
 import ru.suslikovanora.media.library.RoomPlayLauncher
 import ru.suslikovanora.media.library.LampButton
 import ru.suslikovanora.media.library.OutlineButton
@@ -397,7 +398,13 @@ class MainActivity : ComponentActivity() {
                     roomOpen = ctx,
                     onPlay = { request ->
                         followTarget = null
-                        handlePlayRequest(request)
+                        when (handlePlayRequest(request)) {
+                            is RoomLaunchResult.Launched,
+                            RoomLaunchResult.InvalidUrl,
+                            RoomLaunchResult.StaleRoomContext -> Unit
+                            RoomLaunchResult.RoomFilmMismatch ->
+                                Toast.makeText(this@MainActivity, tr("party.net_v_mediateke"), Toast.LENGTH_SHORT).show()
+                        }
                     }
                 )
             }
@@ -436,7 +443,7 @@ class MainActivity : ComponentActivity() {
         followTarget = ctx to target
     }
 
-    private fun handlePlayRequest(r: PlayRequest) = handlePlay(
+    private fun handlePlayRequest(r: PlayRequest): RoomLaunchResult = handlePlay(
         r.url, r.title, r.playlistRequest, r.subUrls, r.watchKeys, r.audioUrls,
         r.fromStart, r.episodeSides, r.watchKey, r.collection, r.markers,
         r.startMs, r.roomTitles, r.variants, r.canonicalId, r.series, r.edition, r.roomCanonicalId, r.roomOpen
@@ -450,7 +457,7 @@ class MainActivity : ComponentActivity() {
         variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
         canonicalId: String? = null, series: Boolean = false, edition: String? = null,
         roomCanonicalId: String? = canonicalId, roomOpen: RoomFilmOpenContext? = null
-    ) {
+    ): RoomLaunchResult {
         val request = PlayRequest(
             url = url,
             title = title ?: tr("main.video"),
@@ -472,7 +479,7 @@ class MainActivity : ComponentActivity() {
             roomCanonicalId = roomCanonicalId,
             roomOpen = roomOpen
         )
-        RoomPlayLauncher.handle(
+        return RoomPlayLauncher.handle(
             request = request,
             library = roomVariantLibrary,
             startPlayer = { effectiveRequest, guestRoomId ->

@@ -39,10 +39,11 @@ class PlaybackCanonicalIdTest {
         assertEquals(MOVIE_ID, request.canonicalId)
         assertEquals("tmdb:movie:42", request.roomCanonicalId)
 
-        val remote = PartyFileRef("2|Other release.mkv", "Room film", request.roomCanonicalId)
+        val remote = PartyFileRef("2|Other release.mkv", "Room film", request.roomCanonicalId, edition = "default")
         assertEquals(target, roomPlayTarget(listOf(item), remote))
         assertEquals(target, roomPlayTarget(listOf(item), remote.copy(canonicalId = "cid:$MOVIE_ID")))
         assertNull(roomPlayTarget(listOf(item), remote.copy(canonicalId = "tmdb:movie:43")))
+        assertNull(roomPlayTarget(listOf(item), remote.copy(edition = null)))
     }
 
     @Test
@@ -78,7 +79,7 @@ class PlaybackCanonicalIdTest {
         assertEquals(expectedId, request.canonicalId)
         assertEquals(expectedId?.let { "vmagnet:c$it" }, item.canonicalVersionPreferenceKey())
 
-        val roomFile = PartyFileRef(otherKey, "Room film", id)
+        val roomFile = PartyFileRef(otherKey, "Room film", id, edition = "default")
         assertEquals(target.takeIf { expected }, roomPlayTarget(listOf(item), roomFile))
 
         val remote = WatchEntry(otherKey, 20_000L, 80_000L, 2L, id)

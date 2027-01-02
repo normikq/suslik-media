@@ -94,6 +94,24 @@ std::optional<QString> PlayerModel::edition() const {
 }
 
 int PlayerModel::findEpisodeIndex(const core::PartyFileRef &f) const {
+    if (const int d = int(m_req.watchKeys.indexOf(f.key)); d >= 0) return d;
+    bool isFilmOrCol = m_req.collection;
+    if (!isFilmOrCol && m_lib && m_req.magnetId > 0) {
+        if (const auto *it = m_lib->item(m_req.magnetId)) {
+            isFilmOrCol = isCollection(it->playable, &it->m) || it->playable.isMovie();
+        }
+    }
+    if (isFilmOrCol) {
+        // For movies and collections, never trust room.file.variants without verifying film identity and edition.
+        for (const auto &v : f.variants) {
+            const int i = int(m_req.watchKeys.indexOf(v.key));
+            if (i >= 0 && entryMatchesRoomFile(i, f, localVariantsForEntry(i))) return i;
+        }
+        for (int i = 0; i < m_req.watchKeys.size(); ++i) {
+            if (entryMatchesRoomFile(i, f, localVariantsForEntry(i))) return i;
+        }
+        return -1;
+    }
     // Две раздачи, которые медиатека считает версиями одной работы, — та же работа и без canonical_id
     bool hint = false;
     if (m_lib && m_req.magnetId > 0) {
