@@ -1001,7 +1001,13 @@ class PlayerActivity : ComponentActivity() {
                 return baseMatchesRoomFile(wk, cachedOwnVariants(wk))
             }
             override fun resolveRoomEntryIndex(keys: List<String>, roomFile: ru.suslikovanora.media.core.party.PartyFileRef): Int =
-                roomCoordinator.resolveEntryIndex(keys, roomFile, canonicalId)
+                roomCoordinator.resolveEntryIndex(
+                    keys = keys,
+                    f = roomFile,
+                    canonicalId = canonicalId,
+                    isCollectionQueue = panel.collection,
+                    isSeriesQueue = seriesProgress && !panel.collection
+                )
             override fun fileRefFor(
                 watchKey: String,
                 title: String,

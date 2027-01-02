@@ -243,12 +243,21 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
         return false
     }
 
-    fun resolveEntryIndex(keys: List<String>, f: PartyFileRef, canonicalId: String?): Int {
+    fun resolveEntryIndex(
+        keys: List<String>,
+        f: PartyFileRef,
+        canonicalId: String?,
+        isCollectionQueue: Boolean = false,
+        isSeriesQueue: Boolean = false
+    ): Int {
         val direct = keys.indexOf(f.key)
         if (direct >= 0) return direct
-        val firstSrc = keys.firstOrNull()?.let { library.filmSource(it) }
-        val isFilmOrCol = firstSrc != null &&
-            (isCollection(firstSrc.item.playable, firstSrc.item.m) || firstSrc.item.playable is Playable.Movie)
+        val firstMagId = keys.firstOrNull()?.substringBefore('|', "")?.toLongOrNull()
+        val isFilmOrCol = isCollectionQueue ||
+            keys.any { k ->
+                val magId = k.substringBefore('|', "").toLongOrNull()
+                magId != null && magId > 0L && library.isMovieOrCollectionMagnet(magId)
+            }
         if (isFilmOrCol) {
             for (v in f.variants) {
                 val i = keys.indexOf(v.key)
@@ -266,6 +275,10 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
         ) {
             return -1
         }
+        val isConfirmedSeries = (isSeriesQueue && !isCollectionQueue) ||
+            (firstMagId != null && firstMagId > 0L && library.isSeriesMagnet(firstMagId)) ||
+            (!canonicalId.isNullOrBlank() && isSeriesId(canonicalId))
+        if (!isConfirmedSeries) return -1
         return f.resolveIndex(keys, canonicalId)
     }
 
@@ -565,9 +578,8 @@ class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
         if (direct >= 0) return direct
         val rfCid = f.canonicalId?.trim().orEmpty()
         val cid = cb.canonicalId()
-        if (rfCid.isNotEmpty() && isMovieId(rfCid) && !cid.isNullOrBlank() && isSeriesId(cid)) {
-            return -1
-        }
+        if (rfCid.isNotEmpty() && isMovieId(rfCid)) return -1
+        if (cid.isNullOrBlank() || !isSeriesId(cid)) return -1
         return f.resolveIndex(keys, cid)
     }
 

@@ -695,4 +695,106 @@ class RoomPlayLauncherTest {
         sync.stepForTest()
         assertEquals(listOf(1 to "971|Show.S01E02.mkv"), switched)
     }
+
+    @Test
+    fun collectionWithMissingFirstFileNeverFallsBackToSeriesResolver() {
+        val part2 = MFile(1, "02. Sequel (2024).mkv", "Col/02. Sequel (2024).mkv", false, 4_000_000_000L, "https://ad/800b", tid = "tmdb:movie:8809")
+        val colWithoutPart1 = Magnet(
+            id = 800L,
+            name = "Secret Collection",
+            status = "Ready",
+            statusCode = 4,
+            size = 4_000_000_000L,
+            downloaded = 4_000_000_000L,
+            files = listOf(part2),
+            canRemove = true,
+            aiTitle = AiTitle("Secret Collection", null, "test", 1L, "accepted", kind = "collection")
+        )
+        val items = prepareItems(listOf(colWithoutPart1))
+        val library = object : RoomVariantLibrary by realLibrary(items) {
+            override fun isMovieOrCollectionMagnet(magnetId: Long): Boolean {
+                val it = items.firstOrNull { it.m.id == magnetId } ?: return false
+                return isCollection(it.playable, it.m) || it.playable is Playable.Movie
+            }
+        }
+        val coordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(library)
+        val keys = listOf("800|Col/01. Secret (2022).mkv", "800|Col/02. Sequel (2024).mkv")
+        val staleRoomNoId = PartyFileRef(
+            key = "999|Remote.Unknown.mkv",
+            title = "Unknown",
+            canonicalId = null,
+            edition = null,
+            variants = listOf(PartyVariant(keys[1], "STALE PART 2"))
+        )
+
+        // 1. Both explicit collection launch flag and missing-first-file snapshot reject stale part 2
+        assertEquals(-1, coordinator.resolveEntryIndex(keys, staleRoomNoId, null, isCollectionQueue = true, isSeriesQueue = false))
+        assertEquals(-1, coordinator.resolveEntryIndex(keys, staleRoomNoId, null))
+        assertTrue(!coordinator.matchesRoomFile(staleRoomNoId, keys[1], null, emptyList()))
+
+        // 2. Unconfirmed queue (empty snapshot, no flags, no series canonicalId) never runs series fallback
+        val emptyLibrary = object : RoomVariantLibrary by realLibrary(emptyList()) {}
+        val emptyCoordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(emptyLibrary)
+        assertEquals(-1, emptyCoordinator.resolveEntryIndex(keys, staleRoomNoId, null))
+
+        // 3. Through PlayerPartySync.step(): stale part 2 MUST NOT trigger playIndex()
+        val switched = ArrayList<Pair<Int, String>>()
+        val syncPlayer = object : ru.suslikovanora.media.core.party.SyncPlayer {
+            override val timeMs: Long = 0L
+            override val busy: Boolean = false
+            override val engineMs: Long = 0L
+            override val seekStamp: Long = 0L
+            override val paused: Boolean = false
+            override val running: Boolean = true
+            override val userRate: Float = 1f
+            override fun applyPaused(paused: Boolean) {}
+            override fun seekTo(ms: Long) {}
+            override fun setRate(rate: Float) {}
+            override val minRoomMs: Long = 0L
+        }
+        val sync = ru.suslikovanora.media.player.PlayerPartySync(null, object : ru.suslikovanora.media.player.PlayerPartySync.Callback {
+            override fun watchKey(): String = keys[0]
+            override fun canonicalId(): String? = null
+            override fun baseMatchesRoomFile(): Boolean = coordinator.baseMatchesRoomFile(keys[0], null, emptyList())
+            override fun resolveRoomEntryIndex(keys: List<String>, roomFile: PartyFileRef): Int =
+                coordinator.resolveEntryIndex(keys, roomFile, null, isCollectionQueue = true, isSeriesQueue = false)
+            override fun keys(): List<String> = keys
+            override fun title(): String = "Secret"
+            override fun ready(): Boolean = true
+            override fun queueState() = ru.suslikovanora.media.core.party.QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean {
+                switched += i to roomKey
+                return true
+            }
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {}
+            override fun close() {}
+        })
+        sync.attachForTest(syncPlayer)
+        Party.resetForTest(
+            PartyRoom(
+                id = "ROOM_C",
+                hostId = "host-user",
+                hostKey = "other-host",
+                hostName = "Host",
+                file = staleRoomNoId,
+                state = PartyState(playing = true, pos = 10.0, rate = 1.0, anchorServerMs = 100_000L, seq = 1L)
+            ),
+            roomId = "ROOM_C",
+            myUserId = "guest-user",
+            connected = true
+        )
+        sync.stepForTest()
+        assertTrue(switched.isEmpty(), "Expected no switch to stale part 2, got: $switched")
+
+        // 4. Positive control: matching part 2 by confirmed TMDB ID and edition resolves to index 1
+        val matchingPart2 = PartyFileRef(
+            key = "995|Remote.Sequel.mkv",
+            title = "Sequel",
+            canonicalId = "tmdb:movie:8809",
+            edition = "default"
+        )
+        assertEquals(1, coordinator.resolveEntryIndex(keys, matchingPart2, null, isCollectionQueue = true, isSeriesQueue = false))
+    }
 }
