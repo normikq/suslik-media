@@ -75,6 +75,10 @@ if(SM_BUILD_APP)
   if(WIN32)
     target_link_libraries(PlayerPlaylistTest PRIVATE msi)
   endif()
+
+  sm_test(MpvEngineTest)
+  target_include_directories(MpvEngineTest PRIVATE ../app/src ../third_party)
+  target_sources(MpvEngineTest PRIVATE ../app/src/player/MpvEngine.cpp ../app/src/AppDir.cpp)
 endif()
 
 if(WIN32 AND SM_BUILD_APP)

@@ -8,6 +8,8 @@
 #include <QDir>
 #include <QFile>
 #include <QLocale>
+#include <cstring>
+#include <limits>
 
 namespace suslik::app {
 
@@ -39,7 +41,33 @@ QVariant fromNode(const mpv_node &n) {
     }
 }
 
-constexpr quint64 TAG_SUB = 1, TAG_AUDIO = 2;
+constexpr quint64 TAG_SUB = 1, TAG_AUDIO = 2, TAG_VIDEO_PARAMS = 3;
+
+bool readPositiveInt(const mpv_node &n, int &out) {
+    if (n.format != MPV_FORMAT_INT64 || n.u.int64 <= 0 || n.u.int64 > std::numeric_limits<int>::max()) return false;
+    out = int(n.u.int64);
+    return true;
+}
+
+bool readVideoSize(const mpv_node &node, int &width, int &height) {
+    if (node.format != MPV_FORMAT_NODE_MAP || !node.u.list) return false;
+    const mpv_node_list *list = node.u.list;
+    if (list->num <= 0 || !list->keys || !list->values) return false;
+    int dw = 0, dh = 0, w = 0, h = 0;
+    for (int i = 0; i < list->num; ++i) {
+        const char *key = list->keys[i];
+        if (!key) continue;
+        int parsed = 0;
+        const bool ok = readPositiveInt(list->values[i], parsed);
+        if (std::strcmp(key, "dw") == 0) dw = ok ? parsed : 0;
+        else if (std::strcmp(key, "dh") == 0) dh = ok ? parsed : 0;
+        else if (std::strcmp(key, "w") == 0) w = ok ? parsed : 0;
+        else if (std::strcmp(key, "h") == 0) h = ok ? parsed : 0;
+    }
+    if (dw > 0 && dh > 0) { width = dw; height = dh; return true; }
+    if (w > 0 && h > 0) { width = w; height = h; return true; }
+    return false;
+}
 } // namespace
 
 MpvEngine::MpvEngine(QObject *parent) : QObject(parent) {}
@@ -102,7 +130,7 @@ mpv::Handle MpvEngine::handle() {
     a->observe_property(p, 6, "eof-reached", MPV_FORMAT_FLAG);
     a->observe_property(p, 7, "cache-buffering-state", MPV_FORMAT_INT64);
     a->observe_property(p, 8, "track-list", MPV_FORMAT_NONE);
-    a->observe_property(p, 9, "video-params", MPV_FORMAT_NONE);
+    a->observe_property(p, 9, "video-params", MPV_FORMAT_NODE);
     a->observe_property(p, 10, "chapter-list", MPV_FORMAT_NONE);
     // Последний отпустивший (движок или вывод кадров) закрывает ядро.
     m_h = mpv::Handle(p, [a](mpv_handle *h) { a->terminate_destroy(h); });
@@ -148,7 +176,7 @@ void MpvEngine::onEvent(const mpv_event &ev) {
         }
         addSideTracks();
         readTracks();
-        updateVideoSize();
+        requestVideoSize();
         emit opened();
         emit stateChanged();
         break;
@@ -157,7 +185,6 @@ void MpvEngine::onEvent(const mpv_event &ev) {
         if (m_loaded) m_seeking = true;
         break;
     case MPV_EVENT_PLAYBACK_RESTART:
-        updateVideoSize();
         if (m_seeking && m_loaded) {
             m_seeking = false;
             emit seekDone(timeMs());
@@ -167,6 +194,16 @@ void MpvEngine::onEvent(const mpv_event &ev) {
     case MPV_EVENT_PROPERTY_CHANGE:
         onProperty(*static_cast<mpv_event_property *>(ev.data));
         break;
+    case MPV_EVENT_GET_PROPERTY_REPLY: {
+        if (ev.error < 0 || !ev.data) break;
+        if ((ev.reply_userdata >> 8) != m_openGen) break;
+        if ((ev.reply_userdata & 0xff) != TAG_VIDEO_PARAMS) break;
+        if (!m_loaded) break;
+        const auto *p = static_cast<const mpv_event_property *>(ev.data);
+        if (p->data && p->format == MPV_FORMAT_NODE)
+            updateVideoSize(*static_cast<const mpv_node *>(p->data));
+        break;
+    }
     case MPV_EVENT_COMMAND_REPLY: {
         // озвучка или субтитры добавлены (или не вышло): этого открытия — меньше ждём
         if ((ev.reply_userdata >> 8) != m_openGen) break;
@@ -214,7 +251,9 @@ void MpvEngine::onProperty(const mpv_event_property &p) {
     } else if (name == "track-list" || name == "chapter-list") {
         readTracks();
     } else if (name == "video-params") {
-        updateVideoSize();
+        // До открытия нового файла video-params ещё от прошлого: не берём.
+        if (!m_loaded || !has || p.format != MPV_FORMAT_NODE) return;
+        updateVideoSize(*static_cast<const mpv_node *>(p.data));
     }
 }
 
@@ -256,13 +295,15 @@ void MpvEngine::readTracks() {
     emit tracksChanged();
 }
 
-void MpvEngine::updateVideoSize() {
-    int w = property(S("video-params/dw")).toInt(), h = property(S("video-params/dh")).toInt(); // размер на экране (с учётом пропорций пикселя)
-    if (w <= 0 || h <= 0) {
-        w = property(S("video-params/w")).toInt();
-        h = property(S("video-params/h")).toInt();
-    }
-    if (w > 0 && h > 0 && (w != m_videoW || h != m_videoH)) { m_videoW = w; m_videoH = h; emit videoSizeChanged(); }
+void MpvEngine::updateVideoSize(const mpv_node &node) {
+    int w = 0, h = 0; // размер на экране (dw/dh с учётом пропорций пикселя, иначе w/h)
+    if (!readVideoSize(node, w, h)) return;
+    if (w != m_videoW || h != m_videoH) { m_videoW = w; m_videoH = h; emit videoSizeChanged(); }
+}
+
+void MpvEngine::requestVideoSize() {
+    if (!m_h) return;
+    mpv::api()->get_property_async(m_h.get(), (m_openGen << 8) | TAG_VIDEO_PARAMS, "video-params", MPV_FORMAT_NODE);
 }
 
 QString MpvEngine::property(const QString &name) {

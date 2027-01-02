@@ -62,6 +62,7 @@ const Api *api() {
             && resolve(*lib, a.terminate_destroy, "mpv_terminate_destroy") && resolve(*lib, a.set_option_string, "mpv_set_option_string")
             && resolve(*lib, a.set_property_string, "mpv_set_property_string") && resolve(*lib, a.set_property_async, "mpv_set_property_async")
             && resolve(*lib, a.get_property_string, "mpv_get_property_string") && resolve(*lib, a.get_property, "mpv_get_property")
+            && resolve(*lib, a.get_property_async, "mpv_get_property_async")
             && resolve(*lib, a.free, "mpv_free") && resolve(*lib, a.free_node_contents, "mpv_free_node_contents") && resolve(*lib, a.command, "mpv_command")
             && resolve(*lib, a.command_async, "mpv_command_async") && resolve(*lib, a.observe_property, "mpv_observe_property")
             && resolve(*lib, a.wait_event, "mpv_wait_event") && resolve(*lib, a.set_wakeup_callback, "mpv_set_wakeup_callback")

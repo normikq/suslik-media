@@ -119,7 +119,8 @@ private:
     void commandAsync(quint64 tag, const QStringList &args);
     void addSideTracks();
     void readTracks();
-    void updateVideoSize();
+    void updateVideoSize(const mpv_node &node);
+    void requestVideoSize();
 
     mpv::Handle m_h;
     bool m_failedStart = false;

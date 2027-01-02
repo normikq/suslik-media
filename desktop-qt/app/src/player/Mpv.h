@@ -18,6 +18,7 @@ struct Api {
     decltype(&::mpv_set_property_async) set_property_async;
     decltype(&::mpv_get_property_string) get_property_string;
     decltype(&::mpv_get_property) get_property;
+    decltype(&::mpv_get_property_async) get_property_async;
     decltype(&::mpv_free) free;
     decltype(&::mpv_free_node_contents) free_node_contents;
     decltype(&::mpv_command) command;
