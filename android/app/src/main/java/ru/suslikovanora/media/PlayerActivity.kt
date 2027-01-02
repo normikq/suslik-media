@@ -1022,6 +1022,10 @@ class PlayerActivity : ComponentActivity() {
             override fun watchKey(): String? = watchProgress.currentWatchKey()
             override fun activeVariantKey(): String? = ui.activeVariantKey
             override fun canonicalId(): String? = canonicalId
+            override fun baseMatchesRoomFile(): Boolean {
+                val wk = watchProgress.currentWatchKey()
+                return baseMatchesRoomFile(wk, cachedOwnVariants(wk))
+            }
             override fun keys(): List<String> = watchProgress.keys
             override fun title(): String = roomTitles.getOrNull(watchProgress.keys.indexOf(watchProgress.currentWatchKey())) ?: currentTitle
             override fun ready(): Boolean = alive && !leaving && !keptOnStop && player != null && !waitingForEpisodeVariant
@@ -1036,33 +1040,38 @@ class PlayerActivity : ComponentActivity() {
             }
             override fun notice(text: String) = showSeekLabel(text)
             override fun onTick(roomFilmReady: Boolean) {
+                val wk = watchProgress.currentWatchKey()
+                val localVariants = cachedOwnVariants(wk)
+                val rf = Party.file
+                val matchesBase = Party.inRoom && rf != null && baseMatchesRoomFile(wk, localVariants)
+                val merged = mergedVariantsFor(wk, localVariants)
+                val tickResult = ru.suslikovanora.media.player.applyRoomVariantTick(
+                    inRoom = Party.inRoom,
+                    roomFilmReady = roomFilmReady,
+                    matchesBase = matchesBase,
+                    roomFileKey = rf?.key,
+                    roomId = Party.roomId,
+                    hostVariantKey = if (rf != null) Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key else null,
+                    watchKey = wk,
+                    activeVariantKey = ui.activeVariantKey,
+                    durationMs = lengthOf(player),
+                    mergedVariants = merged,
+                    currentUiVariants = ui.variants,
+                    currentBitrateMbps = supervisor.bitrateMbps
+                )
                 ui.live = partyGuest()
-                // Длина своей раздачи: по ней гости выравнивают время (у ведущего сервер сдвигает комнату при смене раздачи)
-                val len = lengthOf(player)
-                val vk = ui.activeVariantKey ?: watchProgress.currentWatchKey()
-                if (roomFilmReady && vk != null && len > 0L) Party.reportVariant(vk, len, ui.variants.find { it.key == vk })
+                if (tickResult.variantsChanged) ui.variants = tickResult.variants
+                if (tickResult.hostVariantKey != ui.hostVariantKey) ui.hostVariantKey = tickResult.hostVariantKey
+                if (tickResult.newActiveVariantKey != null) ui.activeVariantKey = tickResult.newActiveVariantKey
+                if (tickResult.newBitrateMbps != null) supervisor.bitrateMbps = tickResult.newBitrateMbps
+                tickResult.report?.let { r ->
+                    Party.reportVariant(r.variantKey, r.durationMs, r.variant, r.expectedRoomId, r.expectedRoomFileKey)
+                }
                 val shift = roomShiftMs()
                 if (shift != loggedShift) {
                     loggedShift = shift
                     AppLog.write(if (shift == 0L) "[party] my version is on the host's timeline"
                         else "[party] my version is ${kotlin.math.abs(shift)} ms ${if (shift > 0) "longer" else "shorter"} than the host's: time shifted")
-                }
-                val rf = Party.file
-                if (roomFilmReady && rf != null) {
-                    ui.hostVariantKey = Party.members.find { Party.isHost(it) }?.variantKey ?: rf.key
-                    // Локальные варианты содержат полные метаданные (качество, битрейт, аудио, флаги HDR/DV);
-                    // локально известные устаревшие/конфликтные ключи комнаты исключаются при каждом обновлении.
-                    val wk = watchProgress.currentWatchKey()
-                    val localVariants = cachedOwnVariants(wk)
-                    val merged = mergedVariantsFor(wk, localVariants)
-                    if (merged != ui.variants) ui.variants = merged
-                    if (merged.isNotEmpty() && ui.activeVariantKey == null) {
-                        ui.activeVariantKey = merged.find { it.key == wk }?.key ?: merged.first().key
-                    }
-                    val curV = merged.find { it.key == ui.activeVariantKey }
-                    if (curV != null && curV.bitrate > 0 && supervisor.bitrateMbps <= 0.0) {
-                        supervisor.bitrateMbps = curV.bitrate
-                    }
                 }
             }
             override fun close() = leave()

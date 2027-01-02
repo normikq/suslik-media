@@ -390,7 +390,7 @@ void Party::sendPlayerStatus() {
     if (!m_roomId || !m_connected) return;
     auto body = PartyProtocol::buffering(m_reportedBuffering);
     body.insert(S("watching"), m_playerWatching);
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
+    m_outbox << OutboxItem{*m_roomId, PartyProtocol::withClient(body, m_clientId), {}, {}};
     pump();
 }
 
@@ -405,26 +405,38 @@ void Party::sendVariantChange(const QString &variantKey, const core::PartyVarian
                               const QString &expectedRoomId, const QString &expectedRoomFileKey) {
     if (!m_roomId || !m_room.file || variantKey.isEmpty()) return;
     if (!expectedRoomId.isEmpty() && *m_roomId != expectedRoomId) return;
-    if (!expectedRoomFileKey.isEmpty() && m_room.file->key != expectedRoomFileKey) return;
+    const QString expectedFile = expectedRoomFileKey.isEmpty() ? m_room.file->key : expectedRoomFileKey;
+    if (m_room.file->key != expectedFile) return;
     bool known = (variantKey == m_room.file->key);
     if (!known)
         for (const auto &v : m_room.file->variants) if (v.key == variantKey) { known = true; break; }
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, 0, known ? nullptr : variant), m_clientId));
+    m_outbox << OutboxItem{*m_roomId,
+                           PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, 0, known ? nullptr : variant), m_clientId),
+                           expectedFile,
+                           {}};
     pump();
 }
 
-void Party::reportVariant(const QString &variantKey, qint64 durationMs, const core::PartyVariant *variant) {
+void Party::reportVariant(const QString &variantKey, qint64 durationMs, const core::PartyVariant *variant,
+                          const QString &expectedRoomId, const QString &expectedRoomFileKey) {
     if (!m_roomId || !m_room.file || variantKey.isEmpty() || durationMs <= 0) return;
+    if (!expectedRoomId.isEmpty() && *m_roomId != expectedRoomId) return;
+    const QString expectedFile = expectedRoomFileKey.isEmpty() ? m_room.file->key : expectedRoomFileKey;
+    if (m_room.file->key != expectedFile) return;
     const QString file = fileKey();
     if (variantKey == m_sentVariant && durationMs == m_sentDuration && file == m_sentVariantFile) return;
     m_sentVariant = variantKey;
     m_sentDuration = durationMs;
     m_sentVariantFile = file;
+    const QString stamp = variantKey + QLatin1Char('|') + QString::number(durationMs) + QLatin1Char('|') + file;
     bool known = (variantKey == m_room.file->key);
     if (!known)
         for (const auto &v : m_room.file->variants) if (v.key == variantKey) { known = true; break; }
     log(S("my version %1, %2 s long").arg(variantKey.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1)).arg(durationMs / 1000));
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, durationMs, known ? nullptr : variant), m_clientId));
+    m_outbox << OutboxItem{*m_roomId,
+                           PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, durationMs, known ? nullptr : variant), m_clientId),
+                           expectedFile,
+                           stamp};
     pump();
 }
 
@@ -493,7 +505,7 @@ void Party::setShift(const QString &myKey, qint64 offsetMs) {
             const auto p = *m_pendingOffset;
             m_pendingOffset.reset();
             log(S("my version is set %1 ms from the host's").arg(p.offsetMs));
-            m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantOffset(p.from, p.to, p.offsetMs), m_clientId));
+            m_outbox << OutboxItem{*m_roomId, PartyProtocol::withClient(PartyProtocol::variantOffset(p.from, p.to, p.offsetMs), m_clientId), {}, {}};
             pump();
         });
     }
@@ -539,16 +551,37 @@ void Party::action(const QJsonObject &body) {
 
 void Party::enqueueAction(const QJsonObject &body) {
     if (!m_roomId) return;
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(body, m_clientId));
+    m_outbox << OutboxItem{*m_roomId, PartyProtocol::withClient(body, m_clientId), {}, {}};
     pump();
 }
 
 /// По одному и по порядку: «поставить фильм» должно дойти до сервера раньше «пуск отсюда».
 void Party::pump() {
     if (m_sending) return;
-    if (m_outbox.isEmpty()) { emit outboxDrained(); return; }
+    OutboxItem item;
+    bool have = false;
+    while (!m_outbox.isEmpty()) {
+        item = m_outbox.takeFirst();
+        if (!item.expectedRoomFileKey.isEmpty()) {
+            const bool roomMatches = m_roomId && *m_roomId == item.roomId && m_room.file && m_room.file->key == item.expectedRoomFileKey;
+            if (!roomMatches) {
+                const QString curStamp = m_sentVariant + QLatin1Char('|') + QString::number(m_sentDuration) + QLatin1Char('|') + m_sentVariantFile;
+                if (!item.reportStamp.isEmpty() && item.reportStamp == curStamp) {
+                    m_sentVariant.clear();
+                    m_sentDuration = 0;
+                    m_sentVariantFile.clear();
+                }
+                log(S("skipping stale variant_change for %1 (room file is %2)").arg(item.expectedRoomFileKey, fileKey()));
+                continue;
+            }
+        }
+        have = true;
+        break;
+    }
+    if (!have) { emit outboxDrained(); return; }
     m_sending = true;
-    const auto [id, body] = m_outbox.takeFirst();
+    const QString id = item.roomId;
+    const QJsonObject body = item.body;
     const int gen = m_clockGen;
     timedPost(PartyProtocol::actionPath(id), body, [this, id, body, gen](const ApiResult &r, qint64 t0) {
         m_sending = false;

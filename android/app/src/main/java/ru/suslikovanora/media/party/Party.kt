@@ -130,8 +130,10 @@ object Party {
     /** Where the room is now, ms (estimated from the server's anchor with the calibrated clock). */
     fun targetMs(): Long = state.targetMs(clock.serverNow(mono()))
 
+    @Volatile internal var testMonoMs: (() -> Long)? = null
+
     /** Monotonic clock for the room: changing the system time (NTP) does not move the room's place. */
-    private fun mono() = android.os.SystemClock.elapsedRealtime()
+    private fun mono() = testMonoMs?.invoke() ?: android.os.SystemClock.elapsedRealtime()
 
     fun othersBuffering(): Boolean = room.othersBuffering(myKey)
 
@@ -245,12 +247,37 @@ object Party {
     fun pause(posMs: Long) = action(PartyProtocol.pause(posMs))
     fun seek(posMs: Long) { if (canSeek) action(PartyProtocol.seek(posMs)) }
 
+    internal data class OutboxItem(
+        val roomId: String,
+        val body: JSONObject,
+        val expectedRoomFileKey: String? = null,
+        val reportStamp: String? = null
+    )
+
     // One at a time, in order: «put the film» must reach the server before «play from here»
-    private val outbox = Channel<Pair<String, JSONObject>>(Channel.UNLIMITED).also { ch ->
+    private val outbox = Channel<OutboxItem>(Channel.UNLIMITED).also { ch ->
         scope.launch {
-            for ((id, body) in ch) {
+            for (item in ch) {
+                val id = item.roomId
+                val body = item.body
+                if (item.expectedRoomFileKey != null) {
+                    val matches = synchronized(this@Party) {
+                        roomId == id && file?.key == item.expectedRoomFileKey
+                    }
+                    if (!matches) {
+                        if (item.reportStamp != null && item.reportStamp == sentVariant) {
+                            sentVariant = null
+                        }
+                        AppLog.write("[party] skipping stale variant_change for ${item.expectedRoomFileKey} (room file is ${file?.key})")
+                        continue
+                    }
+                }
                 try {
-                    val res = timed { Api.post(PartyProtocol.actionPath(id), body) }
+                    val post = testPost
+                    val res = timed {
+                        if (post != null) post(PartyProtocol.actionPath(id), body)
+                        else Api.post(PartyProtocol.actionPath(id), body)
+                    }
                     // My own change comes back at once (the stream may be a moment later)
                     if (roomId == id) PartyProtocol.roomOf(res)?.let { apply(it) }
                 } catch (e: Exception) {
@@ -284,7 +311,7 @@ object Party {
         val id = roomId ?: return
         if (!connected) return
         val body = PartyProtocol.buffering(reportedBuffering).put("watching", playerWatching)
-        outbox.trySend(id to PartyProtocol.withClient(body, clientId))
+        outbox.trySend(OutboxItem(id, PartyProtocol.withClient(body, clientId)))
     }
 
     /** «My player is loading» / «ready»: while anyone is loading the room waits (any member may say it). */
@@ -298,13 +325,23 @@ object Party {
 
     /** Test hook for JVM unit tests verifying exact room actions without network. */
     @Volatile internal var testActionRecorder: ((roomId: String, body: JSONObject) -> Unit)? = null
+    /** Test transport injected into the real outbox coroutine (replaces Api.post inside outbox). */
+    @Volatile internal var testPost: (suspend (path: String, body: JSONObject) -> JSONObject)? = null
 
-    internal fun resetForTest(roomState: PartyRoom, roomId: String?, myUserId: String?) {
-        this.room = roomState
-        this.roomId = roomId
-        this.myUserId = myUserId
-        this.sentVariant = null
+    internal fun resetForTest(roomState: PartyRoom, roomId: String?, myUserId: String?, connected: Boolean = false) {
+        synchronized(this) {
+            this.room = roomState
+            this.roomId = roomId
+            this.myUserId = myUserId
+            this.connected = connected
+            this.sentVariant = null
+            this.reportedBuffering = false
+            this.playerWatching = false
+            this.startedByMe = null
+        }
     }
+
+    internal fun applyForTest(update: RoomUpdate) = apply(update)
 
     fun sendVariantChange(
         variantKey: String,
@@ -316,11 +353,12 @@ object Party {
         val f = file ?: return
         if (variantKey.isBlank()) return
         if (expectedRoomId != null && id != expectedRoomId) return
-        if (expectedRoomFileKey != null && f.key != expectedRoomFileKey) return
+        val expectedFile = expectedRoomFileKey ?: f.key
+        if (f.key != expectedFile) return
         val known = variantKey == f.key || f.variants.any { it.key == variantKey }
         val body = PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, 0, if (known) null else variant), clientId)
         val recorder = testActionRecorder
-        if (recorder != null) recorder(id, body) else outbox.trySend(id to body)
+        if (recorder != null) recorder(id, body) else outbox.trySend(OutboxItem(id, body, expectedFile))
     }
 
     /** Что уже сообщили комнате о своём варианте: ключ, длина и фильм комнаты в тот момент («вариант|длина|фильм»). */
@@ -328,10 +366,19 @@ object Party {
 
     /** Свой вариант и длина его раздачи, когда плеер её узнал: тот же ключ и длина повторно не шлются.
      *  [variant] — описание раздачи, которой нет в списке комнаты (гость добавил свою). */
-    fun reportVariant(variantKey: String, durationMs: Long, variant: ru.suslikovanora.media.core.party.PartyVariant?) {
+    fun reportVariant(
+        variantKey: String,
+        durationMs: Long,
+        variant: ru.suslikovanora.media.core.party.PartyVariant?,
+        expectedRoomId: String? = null,
+        expectedRoomFileKey: String? = null
+    ) {
         val id = roomId ?: return
         val f = file ?: return
         if (variantKey.isBlank() || durationMs <= 0) return
+        if (expectedRoomId != null && id != expectedRoomId) return
+        val expectedFile = expectedRoomFileKey ?: f.key
+        if (f.key != expectedFile) return
         val stamp = "$variantKey|$durationMs|${f.key}"
         if (stamp == sentVariant) return
         sentVariant = stamp
@@ -339,7 +386,7 @@ object Party {
         val body = PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, durationMs, if (known) null else variant), clientId)
         AppLog.write("[party] my version ${variantKey.substringAfterLast('/')}, ${durationMs / 1000} s long")
         val recorder = testActionRecorder
-        if (recorder != null) recorder(id, body) else outbox.trySend(id to body)
+        if (recorder != null) recorder(id, body) else outbox.trySend(OutboxItem(id, body, expectedFile, stamp))
     }
 
     /** Длина раздачи ведущего, мс; 0 — ещё не знаем. */
@@ -356,7 +403,7 @@ object Party {
     private fun action(body: JSONObject) {
         val id = roomId ?: return
         if (!canControl) return
-        outbox.trySend(id to PartyProtocol.withClient(body, clientId))
+        outbox.trySend(OutboxItem(id, PartyProtocol.withClient(body, clientId)))
     }
 
     /** A request whose answer carries `server_time`: one more sample for the clock. */

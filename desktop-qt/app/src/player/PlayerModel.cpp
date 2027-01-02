@@ -854,6 +854,25 @@ void PlayerModel::rebuildVariantsForEntry(int i) {
     m_req.variants = mergeRoomVariants(i, localVariantsForEntry(i));
 }
 
+bool PlayerModel::matchesCurrentRoomFile() const {
+    if (!m_open || m_closing || m_index < 0 || m_index >= m_req.queue.size()) return false;
+    return baseMatchesRoomFile(m_index, localVariantsForEntry(m_index));
+}
+
+bool PlayerModel::canReportRoomVariant(const QString &variantKey, core::PartyVariant *outVariant) const {
+    if (!m_open || m_closing || variantKey.isEmpty() || m_index < 0 || m_index >= m_req.queue.size()) return false;
+    const auto local = localVariantsForEntry(m_index);
+    if (!baseMatchesRoomFile(m_index, local)) return false;
+    const auto allowed = mergeRoomVariants(m_index, local);
+    for (const auto &v : allowed) {
+        if (v.key == variantKey) {
+            if (outVariant) *outVariant = v;
+            return true;
+        }
+    }
+    return false;
+}
+
 void PlayerModel::setLibrary(Library *l) {
     if (m_lib == l) return;
     if (m_lib) disconnect(m_lib, nullptr, this, nullptr);

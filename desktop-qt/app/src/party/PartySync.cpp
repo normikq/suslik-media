@@ -69,8 +69,11 @@ QString PartySync::myVariantKey() const {
 
 bool PartySync::matchesRoomFile() const {
     const auto &f = m_party.file();
-    const QString activeKey = m_player.activeWatchKey();
     const QString baseKey = m_player.currentWatchKey();
+    if (!baseKey.isEmpty() && m_player.isOpen()) {
+        return m_player.matchesCurrentRoomFile();
+    }
+    const QString activeKey = m_player.activeWatchKey();
     if (!f) {
         const QString rk = m_party.fileKey();
         return !rk.isEmpty() && ((!activeKey.isEmpty() && rk == activeKey) || (!baseKey.isEmpty() && rk == baseKey));
@@ -234,11 +237,9 @@ void PartySync::tick() {
         }
         // Длина своей раздачи: по ней гости выравнивают время (у ведущего — сервер сдвигает комнату при смене раздачи)
         const QString vk = m_player.activeVariantKey().isEmpty() ? key : m_player.activeVariantKey();
-        if (m_player.fileLength() > 0) {
-            const auto vars = m_player.requestVariants();
-            const core::PartyVariant *mine = nullptr;
-            for (const auto &v : vars) if (v.key == vk) { mine = &v; break; }
-            m_party.reportVariant(vk, m_player.fileLength(), mine);
+        core::PartyVariant mine;
+        if (m_player.fileLength() > 0 && m_player.canReportRoomVariant(vk, &mine)) {
+            m_party.reportVariant(vk, m_player.fileLength(), &mine, m_party.roomId(), rk);
         }
         const qint64 shift = shiftMs();
         const bool can = canNudge();

@@ -123,7 +123,8 @@ public:
                            const QString &expectedRoomId = {}, const QString &expectedRoomFileKey = {});
     /// Свой вариант и длина его раздачи, когда плеер её узнал (PartySync): тот же ключ и длина повторно не шлются.
     /// variant — описание раздачи, которой нет в списке комнаты (гость добавил свою).
-    void reportVariant(const QString &variantKey, qint64 durationMs, const core::PartyVariant *variant);
+    void reportVariant(const QString &variantKey, qint64 durationMs, const core::PartyVariant *variant,
+                       const QString &expectedRoomId = {}, const QString &expectedRoomFileKey = {});
     /// Длина раздачи ведущего, мс; 0 — ещё не знаем.
     qint64 hostDurationMs() const;
     /// Раздача, которую сейчас смотрит ведущий (иначе — фильм комнаты).
@@ -211,7 +212,13 @@ private:
     bool m_busy = false;
     QString m_error;
 
-    QList<std::pair<QString, QJsonObject>> m_outbox;
+    struct OutboxItem {
+        QString roomId;
+        QJsonObject body;
+        QString expectedRoomFileKey;
+        QString reportStamp;
+    };
+    QList<OutboxItem> m_outbox;
     bool m_sending = false;
 
     QPointer<QNetworkReply> m_stream;

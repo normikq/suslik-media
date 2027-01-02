@@ -213,6 +213,8 @@ public:
     /// Открыт ли этот файл в очереди плеера (гость комнаты: ведущий перешёл к серии, которая уже в ней).
     Q_INVOKABLE bool hasWatchKey(const QString &key) const;
     Q_INVOKABLE bool followsRoomFile() const;
+    bool matchesCurrentRoomFile() const;
+    bool canReportRoomVariant(const QString &variantKey, core::PartyVariant *outVariant = nullptr) const;
     QStringList watchKeys() const { return m_req.watchKeys; }
     /// Как фильм зовётся в комнате: подпись из медиатеки или название.
     QString entryLabel() const;

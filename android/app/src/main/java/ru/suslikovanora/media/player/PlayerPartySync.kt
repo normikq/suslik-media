@@ -95,12 +95,87 @@ private object AndroidPartyLink : PartyLink {
     override fun reportBuffering(loading: Boolean) = Party.reportBuffering(loading)
 }
 
+internal data class VariantReport(
+    val variantKey: String,
+    val durationMs: Long,
+    val variant: PartyVariant?,
+    val expectedRoomId: String?,
+    val expectedRoomFileKey: String?
+)
+
+internal data class RoomVariantTickResult(
+    val variants: List<PartyVariant>,
+    val variantsChanged: Boolean,
+    val hostVariantKey: String?,
+    val newActiveVariantKey: String?,
+    val newBitrateMbps: Double?,
+    val report: VariantReport?
+)
+
+/**
+ * Shared tick handler used directly by [PlayerActivity][ru.suslikovanora.media.PlayerActivity].
+ * - Always publishes [mergedVariants] (clearing stale room variants immediately when leaving the room
+ *   or when the player no longer matches the room's film, even if `roomFilmReady == false` or `roomFileKey == null`).
+ * - Never changes activeVariantKey or queue when clearing room variants.
+ * - Reports duration via `variant_change` ONLY when `roomFilmReady && matchesBase` AND `vk` is in [mergedVariants].
+ */
+internal fun applyRoomVariantTick(
+    inRoom: Boolean,
+    roomFilmReady: Boolean,
+    matchesBase: Boolean,
+    roomFileKey: String?,
+    roomId: String?,
+    hostVariantKey: String?,
+    watchKey: String?,
+    activeVariantKey: String?,
+    durationMs: Long,
+    mergedVariants: List<PartyVariant>,
+    currentUiVariants: List<PartyVariant>,
+    currentBitrateMbps: Double
+): RoomVariantTickResult {
+    val active = activeVariantKey?.ifBlank { null } ?: watchKey
+    val variantsChanged = mergedVariants != currentUiVariants
+    if (!inRoom || !roomFilmReady || !matchesBase || roomFileKey == null) {
+        return RoomVariantTickResult(
+            variants = mergedVariants,
+            variantsChanged = variantsChanged,
+            hostVariantKey = null,
+            newActiveVariantKey = null,
+            newBitrateMbps = null,
+            report = null
+        )
+    }
+    val nextActive = if (activeVariantKey == null && mergedVariants.isNotEmpty()) {
+        mergedVariants.find { it.key == watchKey }?.key ?: mergedVariants.first().key
+    } else null
+    val curV = mergedVariants.find { it.key == (activeVariantKey ?: nextActive) }
+    val nextBitrate = if (curV != null && curV.bitrate > 0.0 && currentBitrateMbps <= 0.0) curV.bitrate else null
+    val reportVariant = active?.let { key -> mergedVariants.find { it.key == key } }
+    val report = if (active != null && durationMs > 0L && reportVariant != null) {
+        VariantReport(
+            variantKey = active,
+            durationMs = durationMs,
+            variant = reportVariant,
+            expectedRoomId = roomId,
+            expectedRoomFileKey = roomFileKey
+        )
+    } else null
+    return RoomVariantTickResult(
+        variants = mergedVariants,
+        variantsChanged = variantsChanged,
+        hostVariantKey = hostVariantKey,
+        newActiveVariantKey = nextActive,
+        newBitrateMbps = nextBitrate,
+        report = report
+    )
+}
+
 /**
  * Keeps [PlayerActivity][ru.suslikovanora.media.PlayerActivity] in the room's film: the loop is the shared
  * [PartySyncEngine] (the PC port is `desktop-qt/core/src/Party.cpp`), ticked every 400 ms on the main thread.
  * Works only while the player shows the room's film; otherwise it does nothing (and tells the room «not loading»).
  */
-class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
+class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
     interface Callback {
         /** Watch key (`magnetId|path`) of what is playing, null — not from the library. */
         fun watchKey(): String?
@@ -108,6 +183,8 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         fun activeVariantKey(): String? = null
         /** Canonical ID of the current film/series, if known. */
         fun canonicalId(): String? = null
+        /** Authoritative check against the ORIGINAL queue entry (never trusting stale room variants). */
+        fun baseMatchesRoomFile(): Boolean? = null
         /** The playlist's watch keys: index = the playlist's entry. */
         fun keys(): List<String>
         fun title(): String
@@ -152,16 +229,24 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         override fun run() {
             if (!running) return
             step()
-            handler.postDelayed(this, PartySyncEngine.TICK_MS)
+            handler?.postDelayed(this, PartySyncEngine.TICK_MS)
         }
     }
+
+    internal fun attachForTest(p: SyncPlayer) {
+        player = p
+        running = true
+        visible = true
+    }
+
+    internal fun stepForTest() = step()
 
     fun start(p: SyncPlayer) {
         if (running) return
         player = p
         running = true
         Party.playerOpened()
-        handler.post(tick)
+        handler?.post(tick)
     }
 
     fun sessionOpened(roomId: String?) {
@@ -175,7 +260,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         if (!running) return
         hostAway(player?.timeMs ?: Party.targetMs())
         running = false
-        handler.removeCallbacks(tick)
+        handler?.removeCallbacks(tick)
         Party.watching--
         Party.playerHandlingFile = null
         player?.let { engine.idle(it) }
@@ -185,6 +270,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
 
     private fun matchesRoomFilm(): Boolean {
         val film = Party.file ?: return false
+        cb.baseMatchesRoomFile()?.let { return it }
         val cid = cb.canonicalId()
         val key = cb.watchKey()
         if (film.matches(cb.activeVariantKey(), cid) || film.matches(key, cid)) return true
@@ -230,9 +316,10 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         val rf = Party.file
         val rk = rf?.key
         val roomEpIdx = if (rf != null) findEpisodeIndex(keys, rf) else -1
-        val matchesFilm = rf?.matches(activeKey, cid) == true || rf?.matches(key, cid) == true ||
-            (rf != null && key != null && cb.variantsFor(key).any { rf.matches(it.key, cid) }) ||
-            (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
+        val matchesFilm = (rf != null && cb.baseMatchesRoomFile()?.let { it } ?: (
+            rf.matches(activeKey, cid) || rf.matches(key, cid) ||
+                (key != null && cb.variantsFor(key).any { rf.matches(it.key, cid) })
+            )) || (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
         Party.reportWatching(Party.inRoom && matchesFilm)
         val roomId = Party.roomId
         episodeRetry.select(if (Party.isGuest && !matchesFilm && roomId != null && rk != null) roomId to rk else null)
@@ -245,6 +332,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
         if (Party.inRoom && matchesFilm) showedRoomFilm = true
         else if (showedRoomFilm && Party.isGuest && cb.ready() && (rk == null || follow == EpisodeFollow.Notify)) {
             showedRoomFilm = false
+            cb.onTick(false)
             cb.close()
             return
         } else if (!Party.inRoom) showedRoomFilm = false

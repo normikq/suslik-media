@@ -1712,6 +1712,232 @@ private slots:
         QVERIFY(afterRepeat.contains(kRemote));
         QVERIFY(afterRepeat.contains(kA1));
     }
+
+    void periodicReportVariantChecksRoomFilmAndSendsValidGuestVariant() {
+        Fixture f;
+        Party party(f.api);
+        PartySync partySync(f.player, party);
+        QJsonArray roomActions;
+
+        const QString pA = QStringLiteral("Alpha.2021.2160p.mkv");
+        const QString pACol = QStringLiteral("Col/01. Alpha (2021) 720p.mkv");
+        const QString pAColOther = QStringLiteral("Col/02. Beta (2020) 720p.mkv");
+        const QString pB1 = QStringLiteral("Gamma.2022.1080p.mkv");
+        const QString pB2 = QStringLiteral("Gamma.2022.720p.mkv");
+        const QString kA = QStringLiteral("401|") + pA;
+        const QString kACol = QStringLiteral("404|") + pACol;
+        const QString kB1 = QStringLiteral("402|") + pB1;
+        const QString kB2 = QStringLiteral("403|") + pB2;
+
+        f.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path == "/api/library") {
+                const QJsonObject magA{{"id", 401}, {"name", "Alpha 2021 2160p"}, {"statusCode", 4}, {"tid", "tmdb:movie:401"},
+                    {"meta", QJsonObject{{"title", "Alpha"}, {"year", 2021}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pA}, {"name", pA}, {"size", 20000000000LL}, {"sourceLink", link(1, 401)}}}}};
+                const QJsonObject magCol{{"id", 404}, {"name", "SciFi Col"}, {"statusCode", 4},
+                    {"aiTitle", QJsonObject{{"base", "SciFi Col"}, {"status", "accepted"}, {"kind", "collection"}}},
+                    {"files", QJsonArray{
+                        QJsonObject{{"type", "file"}, {"path", pACol}, {"name", "01. Alpha (2021) 720p.mkv"}, {"size", 4000000000LL},
+                            {"sourceLink", link(1, 404)}, {"tid", "tmdb:movie:401"}},
+                        QJsonObject{{"type", "file"}, {"path", pAColOther}, {"name", "02. Beta (2020) 720p.mkv"}, {"size", 4000000000LL},
+                            {"sourceLink", link(2, 404)}, {"tid", "tmdb:movie:499"}}
+                    }}};
+                const QJsonObject magB1{{"id", 402}, {"name", "Gamma 2022 1080p"}, {"statusCode", 4}, {"tid", "tmdb:movie:402"},
+                    {"meta", QJsonObject{{"title", "Gamma"}, {"year", 2022}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pB1}, {"name", pB1}, {"size", 8000000000LL}, {"sourceLink", link(1, 402)}}}}};
+                const QJsonObject magB2{{"id", 403}, {"name", "Gamma 2022 720p"}, {"statusCode", 4}, {"tid", "tmdb:movie:402"},
+                    {"meta", QJsonObject{{"title", "Gamma"}, {"year", 2022}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pB2}, {"name", pB2}, {"size", 4000000000LL}, {"sourceLink", link(1, 403)}}}}};
+                return json({{"magnets", QJsonArray{magA, magCol, magB1, magB2}}});
+            }
+            if (req.path == "/api/file/mirror-urls") return json({{"url", f.server.base() + "/cur.iso"}});
+            if (req.path == "/api/file/variant-url") return json({{"url", f.server.base() + "/var.iso"}});
+            if (req.path.endsWith("/123456/join")) {
+                return json({{"room", QJsonObject{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", "host-client"},
+                    {"file", QJsonObject{{"key", kA}, {"name", "Alpha"}, {"variants", QJsonArray{
+                        QJsonObject{{"key", kB1}, {"label", "STALE B"}, {"quality", "1080p"}, {"score", 200}}
+                    }}}},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 10}, {"seq", 1}}}
+                }}, {"member", QJsonObject{{"id", "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path.endsWith("/123456/action")) {
+                roomActions.append(QJsonDocument::fromJson(req.body).object());
+                return json({});
+            }
+            return json({});
+        };
+
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(401) && f.library.item(402) && f.library.item(403) && f.library.item(404));
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.guest());
+
+        // 1. Negative: room has A (+ stale B in room.file.variants), player plays B with known length
+        f.play.load(402, pB1);
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_VERIFY(f.player.isOpen());
+        f.player.m_started = true;
+        f.player.m_length = 5'400'000;
+        f.player.m_lengthFresh = true;
+        QVERIFY(!f.player.matchesCurrentRoomFile());
+        // Let the real PartySync timer tick at least twice
+        QEventLoop waitTicks;
+        int ticks = 0;
+        QTimer ticker;
+        connect(&ticker, &QTimer::timeout, &waitTicks, [&] { if (++ticks >= 3) waitTicks.quit(); });
+        ticker.start(350);
+        waitTicks.exec();
+        for (const auto &av : roomActions) {
+            const auto o = av.toObject();
+            if (o.value("type").toString() == "variant_change") {
+                QVERIFY(o.value("variant_key").toString() != kB1);
+                QVERIFY(o.value("variant_key").toString() != kB2);
+            }
+        }
+
+        // 2. Positive: player opens A from admissible collection part missing from room.file.variants
+        f.play.load(404, pACol);
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.activeVariantKey(), kACol);
+        f.player.m_started = true;
+        f.player.m_length = 5'400'000;
+        f.player.m_lengthFresh = true;
+        QVERIFY(f.player.matchesCurrentRoomFile());
+        QTRY_VERIFY(std::any_of(roomActions.cbegin(), roomActions.cend(), [&](const QJsonValue &av) {
+            const auto o = av.toObject();
+            return o.value("type").toString() == "variant_change" &&
+                o.value("variant_key").toString() == kACol &&
+                o.value("duration_ms").toVariant().toLongLong() == 5'400'000LL;
+        }));
+        bool sawPayload = false;
+        bool sawChangeFile = false;
+        for (const auto &av : roomActions) {
+            const auto o = av.toObject();
+            if (o.value("type").toString() == "change_file") sawChangeFile = true;
+            if (o.value("type").toString() == "variant_change" && o.value("variant_key").toString() == kACol) {
+                sawPayload = o.value("variant").isObject() &&
+                    o.value("variant").toObject().value("key").toString() == kACol;
+            }
+        }
+        QVERIFY(sawPayload);
+        QVERIFY(!sawChangeFile);
+    }
+
+    void outboxRechecksRoomFileBeforeHttpSendAndKeepsHostOrder() {
+        Fixture f;
+        Party party(f.api);
+        QJsonArray sent;
+        int heldDelay = 0;
+        bool holdFirst = false;
+        const QString kA = QStringLiteral("501|A.1080p.mkv");
+        const QString kA2 = QStringLiteral("501|A.720p.mkv");
+        const QString kB = QStringLiteral("502|B.1080p.mkv");
+        const QString kB2 = QStringLiteral("502|B.720p.mkv");
+        QString roomFilmKey = kA;
+        int roomSeq = 1;
+        QString hostKey = QStringLiteral("host-client");
+        QString memberId = QStringLiteral("guest");
+
+        f.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path.endsWith("/123456/join")) {
+                return json({{"room", QJsonObject{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", hostKey},
+                    {"file", QJsonObject{{"key", roomFilmKey}, {"name", "Film"}, {"variants", QJsonArray{}}}},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 5}, {"seq", roomSeq}}}
+                }}, {"member", QJsonObject{{"id", memberId}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                const QJsonObject snapshot{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", hostKey},
+                    {"file", QJsonObject{{"key", roomFilmKey}, {"name", "Film"}, {"variants", QJsonArray{}}}},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 5}, {"seq", roomSeq}}}
+                };
+                const QJsonObject event{{"event", "state_changed"}, {"data", snapshot}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n", 20};
+            }
+            if (req.path.endsWith("/123456/action")) {
+                const auto body = QJsonDocument::fromJson(req.body).object();
+                sent.append(body);
+                if (holdFirst) {
+                    holdFirst = false;
+                    return json({}, 200, heldDelay);
+                }
+                return json({});
+            }
+            return json({});
+        };
+
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.guest());
+        QTRY_COMPARE(party.fileKey(), kA);
+
+        // Hold response to action #1 so outbox stays busy while room changes to B via SSE
+        holdFirst = true;
+        heldDelay = 2500;
+        party.sendVariantChange(kA, nullptr, QStringLiteral("123456"), kA);
+        QTRY_COMPARE(sent.size(), 1);
+        const PartyVariant vA2{kA2, QStringLiteral("720p A"), QStringLiteral("720p")};
+        party.sendVariantChange(kA2, &vA2, QStringLiteral("123456"), kA);
+
+        // Deliver film switch to B via real SSE BEFORE action #1 returns
+        roomFilmKey = kB;
+        roomSeq = 2;
+        QTRY_COMPARE_WITH_TIMEOUT(party.fileKey(), kB, 5000);
+        const PartyVariant vB2{kB2, QStringLiteral("720p B"), QStringLiteral("720p")};
+        party.sendVariantChange(kB2, &vB2, QStringLiteral("123456"), kB);
+
+        // Wait until valid B arrives on FakeServer
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(sent.cbegin(), sent.cend(), [&](const QJsonValue &v) {
+            return v.toObject().value("type").toString() == "variant_change" &&
+                v.toObject().value("variant_key").toString() == kB2;
+        }), 5000);
+
+        // Stale variant_change for A must NOT have been sent
+        for (const auto &v : sent) {
+            const auto o = v.toObject();
+            if (o.value("type").toString() == "variant_change") {
+                QVERIFY(o.value("variant_key").toString() != kA2);
+            }
+        }
+
+        // Positive host order: putFilm(ep2) followed immediately by sendVariantChange(ep2Variant)
+        party.leave();
+        Party hostParty(f.api);
+        sent = QJsonArray{};
+        hostKey = hostParty.myKey();
+        memberId = QStringLiteral("host");
+        const QString ep1 = QStringLiteral("601|Ep1.1080p.mkv");
+        const QString ep2 = QStringLiteral("602|Ep2.1080p.mkv");
+        const QString ep2VarKey = QStringLiteral("602|Ep2.720p.mkv");
+        roomFilmKey = ep1;
+        roomSeq = 3;
+        hostParty.join(QStringLiteral("123456"));
+        QTRY_VERIFY(hostParty.isHost());
+        const PartyVariant ep2Var{ep2VarKey, QStringLiteral("720p Ep2"), QStringLiteral("720p")};
+        hostParty.putFilm(PartyFileRef{ep2, QStringLiteral("Ep2"), std::nullopt, std::nullopt, {ep2Var}});
+        hostParty.sendVariantChange(ep2VarKey, &ep2Var, QStringLiteral("123456"), ep2);
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(sent.cbegin(), sent.cend(), [&](const QJsonValue &v) {
+            return v.toObject().value("type").toString() == "variant_change" &&
+                v.toObject().value("variant_key").toString() == ep2VarKey;
+        }), 5000);
+        int changeIdx = -1, varIdx = -1;
+        for (int i = 0; i < sent.size(); ++i) {
+            const auto o = sent[i].toObject();
+            if (o.value("type").toString() == "change_file" && o.value("file").toObject().value("key").toString() == ep2) changeIdx = i;
+            if (o.value("type").toString() == "variant_change" && o.value("variant_key").toString() == ep2VarKey) varIdx = i;
+        }
+        QVERIFY(changeIdx >= 0 && varIdx > changeIdx);
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerPlaylistTest)
