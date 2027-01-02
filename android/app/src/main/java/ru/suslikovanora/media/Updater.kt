@@ -196,9 +196,7 @@ object Updater {
             withContext(Dispatchers.IO) { cleanup(ctx) }
             return null
         }
-        val info = parseInfo(j)
-        // `{"available":true}` without version/url is a malformed answer: keep .part/.meta.
-        if (info == null || info.version.isBlank() || info.url.isBlank()) return null
+        val info = parseInfo(j) ?: return null
         prefs.edit().putLong("checkedAt", now).apply()
         // Only what Android can really install (a higher build number); see verdict().
         if (verdict(ctx, info, release = !PlaybackSettings.betaChannel(ctx)) != UpdateChannel.Verdict.Offer) {
@@ -210,16 +208,23 @@ object Updater {
     }
 
     private fun parseInfo(j: org.json.JSONObject): Info? {
-        if (!j.optBoolean("available")) return null
-        val code = Regex("""-b(\d+)\.apk$""", RegexOption.IGNORE_CASE).find(j.optString("file"))?.groupValues?.get(1)?.toLongOrNull()
+        if (j.opt("available") != true) return null
+        val version = (j.opt("version") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val url = (j.opt("url") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val file = (j.opt("file") as? String).orEmpty()
+        val notes = (j.opt("notes") as? String).orEmpty()
+        val channel = (j.opt("channel") as? String).orEmpty()
+        val sha256 = (j.opt("sha256") as? String).orEmpty().trim().lowercase()
+        val size = (j.opt("size") as? Number)?.toLong()?.takeIf { it >= 0L } ?: 0L
+        val code = Regex("""-b(\d+)\.apk$""", RegexOption.IGNORE_CASE).find(file)?.groupValues?.get(1)?.toLongOrNull()
         return Info(
-            version = j.optString("version"),
-            size = j.optLong("size"),
-            notes = j.optString("notes"),
-            url = j.optString("url"),
-            beta = j.optString("channel") == "beta",
+            version = version,
+            size = size,
+            notes = notes,
+            url = url,
+            beta = channel == "beta",
             code = code,
-            sha256 = j.optString("sha256").lowercase()
+            sha256 = sha256
         )
     }
 
