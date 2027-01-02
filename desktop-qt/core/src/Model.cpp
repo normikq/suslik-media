@@ -2045,4 +2045,405 @@ QList<MFile> externalAudioFor(const Magnet &m, const MFile &video) {
 
 QString watchKey(qint64 magnetId, const MFile &file) { return QString::number(magnetId) + QLatin1Char('|') + file.path; }
 
+namespace {
+
+struct NormalizedMovieId {
+    QString reliableId;
+    bool isSeriesId = false;
+    bool isTmdbMovie = false;
+};
+
+const RE &tmdbMovieIdRe() {
+    static const RE re = rx(QStringLiteral(R"(^tmdb:movie:[1-9][0-9]{0,15}$)"));
+    return re;
+}
+
+NormalizedMovieId normalizeMovieId(const QString &raw, bool allowBareCid) {
+    const QString s = raw.trimmed();
+    if (s.isEmpty()) return {};
+    if (s.startsWith(QLatin1String("tmdb:tv:"))) return {{}, true, false};
+    if (s.startsWith(QLatin1String("tmdb:movie:"))) {
+        return contains(tmdbMovieIdRe(), s) ? NormalizedMovieId{s, false, true} : NormalizedMovieId{};
+    }
+    if (s.startsWith(QLatin1String("cid:"))) {
+        const QString body = s.mid(4).trimmed();
+        if (body.isEmpty()) return {};
+        if (body.startsWith(QLatin1String("s:"))) return {{}, true, false};
+        if (body.startsWith(QLatin1String("raw:")) || body.startsWith(QLatin1String("magnet:"))) return {};
+        return {QStringLiteral("cid:") + body, false, false};
+    }
+    if (s.startsWith(QLatin1String("raw:")) || s.startsWith(QLatin1String("magnet:"))) return {};
+    if (!allowBareCid) return {};
+    if (s.startsWith(QLatin1String("s:"))) return {{}, true, false};
+    return {QStringLiteral("cid:") + s, false, false};
+}
+
+QString normalizeFilmEdition(const QString &raw) {
+    const QString s = raw.trimmed().toLower().replace(QChar(u'ё'), QChar(u'е'));
+    if (s.isEmpty() || s == QLatin1String("default")) return {};
+    const QString parsed = parseEdition(s);
+    return parsed.isEmpty() ? s : parsed;
+}
+
+std::optional<int> extractPartYear(const LibraryItem &item, const MFile &file) {
+    if (file.meta.year && *file.meta.year > 0) return file.meta.year;
+    if (!isBlank(file.name)) {
+        if (const auto y = extractYear(file.name)) return y;
+    }
+    const QString base = basename(file.path);
+    if (!isBlank(base)) {
+        if (const auto y = extractYear(base)) return y;
+    }
+    const QStringList parts = norm(file.path).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.size() >= 2) {
+        const QString parent = parts[parts.size() - 2];
+        if (parent.compare(item.m.name.trimmed(), Qt::CaseInsensitive) != 0 && !contains(COLLECTION_WORDS, parent)) {
+            if (const auto y = extractYear(parent)) return y;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<int> extractStandaloneYear(const LibraryItem &item, const MFile &file) {
+    if (item.m.meta.year && *item.m.meta.year > 0) return item.m.meta.year;
+    if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->year && *ai->year > 0) return ai->year;
+    if (const auto y = extractYear(item.m.name)) return y;
+    if (!isBlank(file.name)) {
+        if (const auto y = extractYear(file.name)) return y;
+    }
+    if (const auto y = extractYear(basename(file.path))) return y;
+    return extractYear(file.path);
+}
+
+void addTitleKey(QSet<QString> &out, const QString &raw) {
+    const QString s = raw.trimmed();
+    if (s.isEmpty()) return;
+    const QString k = titleKey(s);
+    if (!k.isEmpty()) out.insert(k);
+}
+
+QSet<QString> collectPartTitleKeys(const MFile &file) {
+    QSet<QString> out;
+    addTitleKey(out, file.meta.title);
+    addTitleKey(out, file.meta.original);
+    addTitleKey(out, file.meta.titleRu);
+    const QString raw = fileRawName(file);
+    if (!isBlank(raw)) {
+        const QString withoutExt = replaced(raw, EXT, QString());
+        const QString stripped = ifBlank(replaced(stripLeadingGroups(withoutExt), TRACK_PREFIX, QString()).trimmed(), withoutExt);
+        const ReleaseName parsed = parseReleaseName(stripped);
+        addTitleKey(out, parsed.title);
+        for (const QString &alias : parsed.aliases) addTitleKey(out, alias);
+        addTitleKey(out, cleanCollectionFilmTitle(raw));
+    }
+    return out;
+}
+
+QSet<QString> collectStandaloneTitleKeys(const LibraryItem &item, const MFile &file) {
+    QSet<QString> out;
+    addTitleKey(out, item.m.meta.title);
+    addTitleKey(out, item.m.meta.original);
+    addTitleKey(out, item.m.meta.titleRu);
+    if (const AiTitle *ai = item.m.acceptedAi()) {
+        addTitleKey(out, ai->base);
+        if (ai->original) addTitleKey(out, *ai->original);
+    }
+    const bool hasAuthoritative = item.m.meta.authoritative() && !item.m.meta.title.isEmpty();
+    if (!hasAuthoritative) {
+        addTitleKey(out, item.baseTitle);
+        const ReleaseName parsed = parseReleaseName(item.m.name);
+        addTitleKey(out, parsed.title);
+        for (const QString &alias : parsed.aliases) addTitleKey(out, alias);
+        const QString fileRaw = fileRawName(file);
+        if (!isBlank(fileRaw)) {
+            const ReleaseName fParsed = parseReleaseName(fileRaw);
+            addTitleKey(out, fParsed.title);
+            for (const QString &alias : fParsed.aliases) addTitleKey(out, alias);
+        }
+    }
+    return out;
+}
+
+bool isEligibleFilmFile(const LibraryItem &item, const MFile &file) {
+    if (!item.m.ready() || file.isFolder || isBlank(file.path)) return false;
+    bool owned = false;
+    for (const MFile &f : item.m.files) {
+        if (!f.isFolder && f.path == file.path) { owned = true; break; }
+    }
+    if (!owned) return false;
+    if (isCollection(item.playable, &item.m)) {
+        if (isCollectionBonusFile(file)) return false;
+        for (const Episode &ep : collectionFilms(item)) {
+            if (!ep.file.isFolder && ep.file.path == file.path) return true;
+        }
+        return false;
+    }
+    return item.playable.isMovie() && item.playable.file.path == file.path;
+}
+
+struct FilmSourceProfile {
+    FilmSource source;
+    QString key;
+    bool isCollectionPart = false;
+    QSet<QString> tmdbMovieIds;
+    QSet<QString> reliableIds;
+    QString edition;
+    std::optional<int> year;
+    QSet<QString> titleKeys;
+    QSet<QString> titleYears;
+};
+
+std::optional<FilmSourceProfile> analyzeFilmSource(const LibraryItem &item, const MFile &file) {
+    if (!isEligibleFilmFile(item, file)) return std::nullopt;
+    FilmSourceProfile p;
+    p.source = FilmSource{item, file};
+    p.key = watchKey(item.m.id, file);
+    p.isCollectionPart = isCollection(item.playable, &item.m);
+    if (p.isCollectionPart) {
+        const auto normId = normalizeMovieId(file.tid, false);
+        if (normId.isSeriesId) return std::nullopt;
+        if (!normId.reliableId.isEmpty()) {
+            p.reliableIds.insert(normId.reliableId);
+            if (normId.isTmdbMovie) p.tmdbMovieIds.insert(normId.reliableId);
+        }
+    } else {
+        const auto tidNorm = normalizeMovieId(item.m.tid, false);
+        if (tidNorm.isSeriesId) return std::nullopt;
+        if (!tidNorm.reliableId.isEmpty()) {
+            p.reliableIds.insert(tidNorm.reliableId);
+            if (tidNorm.isTmdbMovie) p.tmdbMovieIds.insert(tidNorm.reliableId);
+        }
+        if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->canonicalId) {
+            const auto cidNorm = normalizeMovieId(*ai->canonicalId, true);
+            if (cidNorm.isSeriesId) return std::nullopt;
+            if (!cidNorm.reliableId.isEmpty()) {
+                p.reliableIds.insert(cidNorm.reliableId);
+                if (cidNorm.isTmdbMovie) p.tmdbMovieIds.insert(cidNorm.reliableId);
+            }
+        }
+    }
+    p.year = p.isCollectionPart ? extractPartYear(item, file) : extractStandaloneYear(item, file);
+    p.titleKeys = p.isCollectionPart ? collectPartTitleKeys(file) : collectStandaloneTitleKeys(item, file);
+    if (p.year && !p.titleKeys.isEmpty()) {
+        const QString suffix = QLatin1Char('|') + QString::number(*p.year);
+        for (const QString &tk : std::as_const(p.titleKeys)) p.titleYears.insert(tk + suffix);
+    }
+    p.edition = effectiveFilmEdition(item, file);
+    return p;
+}
+
+bool hasTmdbMovieConflict(const FilmSourceProfile &a, const FilmSourceProfile &b) {
+    return !a.tmdbMovieIds.isEmpty() && !b.tmdbMovieIds.isEmpty() && a.tmdbMovieIds != b.tmdbMovieIds;
+}
+
+bool matchesFilmSourceProfiles(const FilmSourceProfile &target,
+                               const FilmSourceProfile &candidate,
+                               VersionGrouping grouping,
+                               const QSet<QString> &ambiguousTitleYears,
+                               bool isLegacyStandalonePair) {
+    if (target.key == candidate.key) return true;
+    if (hasTmdbMovieConflict(target, candidate)) return false;
+    if (grouping == VersionGrouping::SameEdition && target.edition != candidate.edition) return false;
+    for (const QString &id : std::as_const(target.reliableIds)) {
+        if (candidate.reliableIds.contains(id)) return true;
+    }
+    if (target.year && candidate.year && *target.year == *candidate.year) {
+        for (const QString &ty : std::as_const(target.titleYears)) {
+            if (!ambiguousTitleYears.contains(ty) && candidate.titleYears.contains(ty)) return true;
+        }
+    }
+    if (isLegacyStandalonePair && !target.isCollectionPart && !candidate.isCollectionPart) return true;
+    return false;
+}
+
+} // namespace
+
+QString effectiveFilmEdition(const LibraryItem &item, const MFile &file) {
+    if (isCollection(item.playable, &item.m)) {
+        if (const QString ed = normalizeFilmEdition(file.meta.edition); !ed.isEmpty()) return ed;
+        if (const QString ed = parseEdition(file.name.toLower().replace(QChar(u'ё'), QChar(u'е'))); !ed.isEmpty()) return ed;
+        if (const QString ed = parseEdition(file.path.toLower().replace(QChar(u'ё'), QChar(u'е'))); !ed.isEmpty()) return ed;
+        if (const QString ed = normalizeFilmEdition(item.m.meta.edition); !ed.isEmpty()) return ed;
+        return {};
+    }
+    if (!item.m.meta.edition.trimmed().isEmpty()) return normalizeFilmEdition(item.m.meta.edition);
+    if (const AiTitle *ai = item.m.acceptedAi(); ai && ai->edition && !ai->edition->trimmed().isEmpty())
+        return normalizeFilmEdition(*ai->edition);
+    return parseEdition(item.m.name.toLower().replace(QChar(u'ё'), QChar(u'е')));
+}
+
+struct FilmSourceIndex::Data {
+    QList<FilmSourceProfile> profiles;
+    QHash<QString, int> byWatchKey;
+    QHash<QString, QList<int>> byId;
+    QHash<QString, QList<int>> byTitleYear;
+    QSet<QString> ambiguousTitleYears;
+    QHash<qint64, QSet<qint64>> legacySameEditionByMagnet;
+    QHash<qint64, QSet<qint64>> legacyAllEditionsByMagnet;
+    QHash<qint64, int> standaloneIndexByMagnet;
+
+    std::optional<int> addCandidate(const LibraryItem &item, const MFile &file,
+                                    QHash<QString, QSet<QString>> &tmdbByTitleYear) {
+        auto p = analyzeFilmSource(item, file);
+        if (!p) return std::nullopt;
+        if (const auto hit = byWatchKey.constFind(p->key); hit != byWatchKey.cend()) return *hit;
+        const int idx = int(profiles.size());
+        byWatchKey.insert(p->key, idx);
+        for (const QString &id : std::as_const(p->reliableIds)) byId[id].append(idx);
+        for (const QString &ty : std::as_const(p->titleYears)) {
+            byTitleYear[ty].append(idx);
+            if (!p->tmdbMovieIds.isEmpty()) tmdbByTitleYear[ty].unite(p->tmdbMovieIds);
+        }
+        profiles.append(std::move(*p));
+        return idx;
+    }
+
+    static void fillLegacyGroups(const QList<LibraryItem> &standaloneItems,
+                                 VersionGrouping grouping,
+                                 const PosterOf &posterOf,
+                                 QHash<qint64, QSet<qint64>> &out) {
+        const auto [_, versionsMap] = groupVersions(standaloneItems, posterOf, grouping);
+        for (auto it = versionsMap.cbegin(); it != versionsMap.cend(); ++it) {
+            if (it->size() <= 1) continue;
+            QSet<qint64> ids;
+            for (const LibraryItem &v : *it) ids.insert(v.m.id);
+            for (qint64 id : std::as_const(ids)) out.insert(id, ids);
+        }
+    }
+
+    const QSet<qint64> *legacyGroupOf(qint64 magnetId, VersionGrouping grouping) const {
+        const auto &map = grouping == VersionGrouping::SameEdition ? legacySameEditionByMagnet : legacyAllEditionsByMagnet;
+        const auto it = map.constFind(magnetId);
+        return it == map.cend() ? nullptr : &(*it);
+    }
+};
+
+FilmSourceIndex::FilmSourceIndex(const QList<LibraryItem> &allItems, const PosterOf &posterOf)
+    : d(std::make_unique<Data>()) {
+    QHash<QString, QSet<QString>> tmdbByTitleYear;
+    for (const LibraryItem &item : allItems) {
+        if (!item.m.ready()) continue;
+        if (isCollection(item.playable, &item.m)) {
+            for (const Episode &ep : collectionFilms(item)) {
+                d->addCandidate(item, ep.file, tmdbByTitleYear);
+            }
+        } else if (item.playable.isMovie()) {
+            if (const auto idx = d->addCandidate(item, item.playable.file, tmdbByTitleYear)) {
+                d->standaloneIndexByMagnet.insert(item.m.id, *idx);
+            }
+        }
+    }
+    for (auto it = tmdbByTitleYear.cbegin(); it != tmdbByTitleYear.cend(); ++it) {
+        if (it->size() >= 2) d->ambiguousTitleYears.insert(it.key());
+    }
+    if (!d->standaloneIndexByMagnet.isEmpty()) {
+        QList<LibraryItem> standaloneItems;
+        for (const LibraryItem &item : allItems) {
+            if (d->standaloneIndexByMagnet.contains(item.m.id)) standaloneItems << item;
+        }
+        Data::fillLegacyGroups(standaloneItems, VersionGrouping::SameEdition, posterOf, d->legacySameEditionByMagnet);
+        Data::fillLegacyGroups(standaloneItems, VersionGrouping::AllMovieEditions, posterOf, d->legacyAllEditionsByMagnet);
+    }
+}
+
+FilmSourceIndex::~FilmSourceIndex() = default;
+FilmSourceIndex::FilmSourceIndex(FilmSourceIndex &&) noexcept = default;
+FilmSourceIndex &FilmSourceIndex::operator=(FilmSourceIndex &&) noexcept = default;
+
+bool FilmSourceIndex::matches(const LibraryItem &targetItem, const MFile &targetFile,
+                              const LibraryItem &candidateItem, const MFile &candidateFile,
+                              VersionGrouping grouping) const {
+    const auto target = analyzeFilmSource(targetItem, targetFile);
+    const auto candidate = analyzeFilmSource(candidateItem, candidateFile);
+    if (!target || !candidate) return false;
+    bool legacyPair = false;
+    if (!target->isCollectionPart && !candidate->isCollectionPart) {
+        if (const auto *grp = d->legacyGroupOf(targetItem.m.id, grouping)) {
+            legacyPair = grp->contains(candidateItem.m.id);
+        }
+    }
+    return matchesFilmSourceProfiles(*target, *candidate, grouping, d->ambiguousTitleYears, legacyPair);
+}
+
+QList<FilmSource> FilmSourceIndex::find(const LibraryItem &targetItem, const MFile &targetFile,
+                                        VersionGrouping grouping) const {
+    std::optional<FilmSourceProfile> targetOpt;
+    const QString targetKey = watchKey(targetItem.m.id, targetFile);
+    const FilmSourceProfile *targetPtr = nullptr;
+    if (const auto hit = d->byWatchKey.constFind(targetKey); hit != d->byWatchKey.cend()) {
+        targetPtr = &d->profiles[*hit];
+    } else {
+        targetOpt = analyzeFilmSource(targetItem, targetFile);
+        if (!targetOpt) return {};
+        targetPtr = &*targetOpt;
+    }
+    const FilmSourceProfile &target = *targetPtr;
+
+    QSet<QString> seenKeys;
+    QList<FilmSource> result;
+    seenKeys.insert(target.key);
+    result.append(target.source);
+
+    QList<int> candidateIndices;
+    QSet<int> seenIndices;
+    auto addIdx = [&](int idx) {
+        if (!seenIndices.contains(idx)) {
+            seenIndices.insert(idx);
+            candidateIndices.append(idx);
+        }
+    };
+    for (const QString &id : std::as_const(target.reliableIds)) {
+        if (const auto it = d->byId.constFind(id); it != d->byId.cend()) {
+            for (int idx : *it) addIdx(idx);
+        }
+    }
+    for (const QString &ty : std::as_const(target.titleYears)) {
+        if (d->ambiguousTitleYears.contains(ty)) continue;
+        if (const auto it = d->byTitleYear.constFind(ty); it != d->byTitleYear.cend()) {
+            for (int idx : *it) addIdx(idx);
+        }
+    }
+    const QSet<qint64> *legacyIds = target.isCollectionPart ? nullptr : d->legacyGroupOf(targetItem.m.id, grouping);
+    if (legacyIds) {
+        for (qint64 id : *legacyIds) {
+            if (const auto it = d->standaloneIndexByMagnet.constFind(id); it != d->standaloneIndexByMagnet.cend()) {
+                addIdx(*it);
+            }
+        }
+    }
+
+    for (int idx : std::as_const(candidateIndices)) {
+        const FilmSourceProfile &cand = d->profiles[idx];
+        if (seenKeys.contains(cand.key)) continue;
+        const bool isLegacyPair = !target.isCollectionPart && !cand.isCollectionPart &&
+                                  legacyIds && legacyIds->contains(cand.source.item.m.id);
+        if (matchesFilmSourceProfiles(target, cand, grouping, d->ambiguousTitleYears, isLegacyPair)) {
+            seenKeys.insert(cand.key);
+            result.append(cand.source);
+        }
+    }
+    return result;
+}
+
+std::optional<FilmSource> FilmSourceIndex::sourceForKey(const QString &key) const {
+    const auto hit = d->byWatchKey.constFind(key);
+    return hit == d->byWatchKey.cend() ? std::nullopt : std::optional<FilmSource>(d->profiles[*hit].source);
+}
+
+bool FilmSourceIndex::isTitleYearAmbiguous(const QString &title, int year) const {
+    return d->ambiguousTitleYears.contains(titleKey(title) + QLatin1Char('|') + QString::number(year));
+}
+
+int FilmSourceIndex::candidateCount() const {
+    return int(d->profiles.size());
+}
+
+QList<FilmSource> findFilmSources(const QList<LibraryItem> &allItems,
+                                  const LibraryItem &targetItem,
+                                  const MFile &targetFile,
+                                  VersionGrouping grouping,
+                                  const PosterOf &posterOf) {
+    return FilmSourceIndex(allItems, posterOf).find(targetItem, targetFile, grouping);
+}
+
 } // namespace suslik::core

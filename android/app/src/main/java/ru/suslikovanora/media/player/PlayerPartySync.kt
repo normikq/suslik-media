@@ -164,7 +164,7 @@ class PlayerPartySync(private val handler: Handler, private val cb: Callback) {
                 Party.putFilm(PartyFileRef(key, cb.title(), canonicalId = cid, variants = nextVariants))
                 val curVar = cb.activeVariantKey()?.ifBlank { null }
                 if (curVar != null && curVar != key) {
-                    Party.sendVariantChange(curVar)
+                    Party.sendVariantChange(curVar, nextVariants.find { it.key == curVar })
                 }
             }
         }

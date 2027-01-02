@@ -1161,6 +1161,204 @@ private slots:
         QCOMPARE(idsOf(rSearch.shown), (QList<qint64>{10}));
         QCOMPARE(rSearch.versions.value(10).size(), 2);
     }
+
+    void filmSourcesBidirectionalAcrossCollectionsAndStandalone() {
+        Magnet solo;
+        solo.id = 1; solo.name = S("Dune.2021.2160p.Remux.mkv"); solo.status = S("Ready"); solo.statusCode = 4;
+        solo.size = solo.downloaded = 40'000'000'000LL; solo.tid = S("tmdb:movie:438631");
+        solo.files = {MFile{0, S("Dune.2021.2160p.Remux.mkv"), S("Dune.2021.2160p.Remux.mkv"), false, 40'000'000'000LL, S("https://ad/1")}};
+
+        Magnet colA;
+        colA.id = 2; colA.name = S("Dune Trilogy"); colA.status = S("Ready"); colA.statusCode = 4;
+        colA.size = colA.downloaded = 30'000'000'000LL; colA.tid = S("tmdb:movie:999999");
+        colA.aiTitle = AiTitle{S("Dune Trilogy"), std::nullopt, S("m"), 1, S("accepted"), S("collection"), false, std::nullopt, std::nullopt, std::nullopt, S("m:dune_trilogy")};
+        colA.files = {
+            MFile{0, S("01. Dune (2021) 1080p.BDRip.mkv"), S("ColA/01. Dune (2021) 1080p.BDRip.mkv"), false, 8'000'000'000LL, S("https://ad/2a"), S("tmdb:movie:438631")},
+            MFile{1, S("02. Dune Part Two (2024) 1080p.mkv"), S("ColA/02. Dune Part Two (2024) 1080p.mkv"), false, 9'000'000'000LL, S("https://ad/2b"), S("tmdb:movie:693134")}
+        };
+
+        Magnet colB;
+        colB.id = 3; colB.name = S("SciFi Anthology Collection"); colB.status = S("Ready"); colB.statusCode = 4;
+        colB.size = colB.downloaded = 40'000'000'000LL;
+        colB.aiTitle = AiTitle{S("SciFi Anthology Collection"), std::nullopt, S("m"), 1, S("accepted"), S("collection"), false, std::nullopt, std::nullopt, std::nullopt, S("m:scifi_col")};
+        colB.files = {
+            MFile{0, S("01. Arrival (2016) 720p.mkv"), S("ColB/01. Arrival (2016) 720p.mkv"), false, 4'000'000'000LL, S("https://ad/3a"), S("tmdb:movie:329865")},
+            MFile{1, S("02. Interstellar (2014) 720p.mkv"), S("ColB/02. Interstellar (2014) 720p.mkv"), false, 5'000'000'000LL, S("https://ad/3b"), S("tmdb:movie:157336")},
+            MFile{2, S("03. Dune (2021) 720p.WEB-DL.mkv"), S("ColB/03. Dune (2021) 720p.WEB-DL.mkv"), false, 3'500'000'000LL, S("https://ad/3c"), S("tmdb:movie:438631")}
+        };
+
+        const QList<LibraryItem> items = prepareItems({solo, colA, colB});
+        auto keysOf = [](const QList<FilmSource> &list) {
+            QSet<QString> s;
+            for (const auto &src : list) s.insert(watchKey(src.item.m.id, src.file));
+            return s;
+        };
+        const QSet<QString> expected{
+            watchKey(1, items[0].m.files[0]),
+            watchKey(2, items[1].m.files[0]),
+            watchKey(3, items[2].m.files[2])
+        };
+        const auto fromSolo = findFilmSources(items, items[0], items[0].m.files[0]);
+        QCOMPARE(keysOf(fromSolo), expected);
+        QCOMPARE(fromSolo.size(), 3);
+        const auto fromColA = findFilmSources(items, items[1], items[1].m.files[0]);
+        QCOMPARE(keysOf(fromColA), expected);
+        QCOMPARE(fromColA.size(), 3);
+        const auto fromColB = findFilmSources(items, items[2], items[2].m.files[2]);
+        QCOMPARE(keysOf(fromColB), expected);
+        QCOMPARE(fromColB.size(), 3);
+        // Tiles stay separate between standalone movie and collections
+        QCOMPARE(groupVersions(items).first.size(), 3);
+    }
+
+    void filmSourcesIdsTmdbConflictSeriesAndCollectionIds() {
+        Magnet soloCid;
+        soloCid.id = 10; soloCid.name = S("Secret Film"); soloCid.status = S("Ready"); soloCid.statusCode = 4;
+        soloCid.size = soloCid.downloaded = 5'000'000'000LL;
+        soloCid.aiTitle = AiTitle{S("Secret Film"), std::nullopt, S("m"), 1, S("accepted"), S("movie"), false, std::nullopt, std::nullopt, std::nullopt, S("m:secret")};
+        soloCid.files = {MFile{0, S("Secret.mkv"), S("Secret.mkv"), false, 5'000'000'000LL, S("https://ad/10")}};
+
+        Magnet colCid;
+        colCid.id = 11; colCid.name = S("Mystery Pack"); colCid.status = S("Ready"); colCid.statusCode = 4;
+        colCid.size = colCid.downloaded = 12'000'000'000LL; colCid.tid = S("tmdb:movie:111111");
+        colCid.aiTitle = AiTitle{S("Mystery Pack"), std::nullopt, S("m"), 1, S("accepted"), S("collection"), false, std::nullopt, std::nullopt, std::nullopt, S("m:pack")};
+        colCid.files = {
+            MFile{0, S("Part A.mkv"), S("Pack/Part A.mkv"), false, 5'000'000'000LL, S("https://ad/11a"), S("cid:m:secret")},
+            MFile{1, S("Part B.mkv"), S("Pack/Part B.mkv"), false, 5'000'000'000LL, S("https://ad/11b")}
+        };
+
+        Magnet conflictMovie;
+        conflictMovie.id = 12; conflictMovie.name = S("Secret Film 2020"); conflictMovie.status = S("Ready"); conflictMovie.statusCode = 4;
+        conflictMovie.size = conflictMovie.downloaded = 5'000'000'000LL; conflictMovie.tid = S("tmdb:movie:222222");
+        conflictMovie.aiTitle = AiTitle{S("Secret Film"), std::nullopt, S("m"), 1, S("accepted"), S("movie"), false, std::nullopt, 2020, std::nullopt, S("m:secret")};
+        conflictMovie.files = {MFile{0, S("Secret.2020.mkv"), S("Secret.2020.mkv"), false, 5'000'000'000LL, S("https://ad/12")}};
+
+        Magnet baseMovie;
+        baseMovie.id = 13; baseMovie.name = S("Secret Film 2020"); baseMovie.status = S("Ready"); baseMovie.statusCode = 4;
+        baseMovie.size = baseMovie.downloaded = 6'000'000'000LL; baseMovie.tid = S("tmdb:movie:333333");
+        baseMovie.aiTitle = AiTitle{S("Secret Film"), std::nullopt, S("m"), 1, S("accepted"), S("movie"), false, std::nullopt, 2020, std::nullopt, S("m:secret")};
+        baseMovie.files = {MFile{0, S("Secret.2020.4K.mkv"), S("Secret.2020.4K.mkv"), false, 6'000'000'000LL, S("https://ad/13")}};
+
+        Magnet tvItem;
+        tvItem.id = 14; tvItem.name = S("Secret Film 2020"); tvItem.status = S("Ready"); tvItem.statusCode = 4;
+        tvItem.size = tvItem.downloaded = 6'000'000'000LL; tvItem.tid = S("tmdb:tv:444444");
+        tvItem.files = {MFile{0, S("Secret.2020.mkv"), S("Secret.2020.mkv"), false, 6'000'000'000LL, S("https://ad/14")}};
+
+        Magnet colSeriesPart;
+        colSeriesPart.id = 15; colSeriesPart.name = S("Mixed Pack"); colSeriesPart.status = S("Ready"); colSeriesPart.statusCode = 4;
+        colSeriesPart.size = colSeriesPart.downloaded = 12'000'000'000LL;
+        colSeriesPart.aiTitle = AiTitle{S("Mixed Pack"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        colSeriesPart.files = {
+            MFile{0, S("Part X.mkv"), S("Mix/Part X.mkv"), false, 5'000'000'000LL, S("https://ad/15a"), S("cid:s:show")},
+            MFile{1, S("Part Y.mkv"), S("Mix/Part Y.mkv"), false, 5'000'000'000LL, S("https://ad/15b"), S("tmdb:movie:333333")}
+        };
+
+        const auto items = prepareItems({soloCid, colCid, conflictMovie, baseMovie, tvItem, colSeriesPart});
+        auto keysOf = [](const QList<FilmSource> &list) {
+            QSet<QString> s;
+            for (const auto &src : list) s.insert(watchKey(src.item.m.id, src.file));
+            return s;
+        };
+        const auto fromSoloCid = keysOf(findFilmSources(items, items[0], items[0].m.files[0]));
+        QVERIFY(fromSoloCid.contains(watchKey(11, items[1].m.files[0])));
+        QVERIFY(!fromSoloCid.contains(watchKey(11, items[1].m.files[1])));
+
+        const auto fromBase = keysOf(findFilmSources(items, items[3], items[3].m.files[0]));
+        QVERIFY(!fromBase.contains(watchKey(12, items[2].m.files[0])));
+        QVERIFY(!fromBase.contains(watchKey(14, items[4].m.files[0])));
+        QVERIFY(!fromBase.contains(watchKey(15, items[5].m.files[0])));
+        QVERIFY(fromBase.contains(watchKey(15, items[5].m.files[1])));
+        QVERIFY(findFilmSources(items, items[4], items[4].m.files[0]).isEmpty());
+    }
+
+    void filmSourcesFallbackTitleYearAmbiguityAndLegacyStandalone() {
+        Magnet solo;
+        solo.id = 20; solo.name = S("Начало 2010"); solo.status = S("Ready"); solo.statusCode = 4;
+        solo.size = solo.downloaded = 10'000'000'000LL;
+        solo.meta.title = S("Начало"); solo.meta.original = S("Inception"); solo.meta.year = 2010;
+        solo.meta.kind = S("movie"); solo.meta.edition = S("default"); solo.meta.source = S("tmdb");
+        solo.files = {MFile{0, S("Inception.2010.mkv"), S("Inception.2010.mkv"), false, 10'000'000'000LL, S("https://ad/20")}};
+
+        Magnet colNoTid;
+        colNoTid.id = 21; colNoTid.name = S("Nolan Collection"); colNoTid.status = S("Ready"); colNoTid.statusCode = 4;
+        colNoTid.size = colNoTid.downloaded = 30'000'000'000LL;
+        colNoTid.aiTitle = AiTitle{S("Nolan Collection"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        colNoTid.files = {
+            MFile{0, S("01. Inception (2010) 1080p.mkv"), S("Nolan/01. Inception (2010) 1080p.mkv"), false, 8'000'000'000LL, S("https://ad/21a")},
+            MFile{1, S("02. Inception (2012) 1080p.mkv"), S("Nolan/02. Inception (2012) 1080p.mkv"), false, 8'000'000'000LL, S("https://ad/21b")},
+            MFile{2, S("03. Inception 1080p.mkv"), S("Nolan/03. Inception 1080p.mkv"), false, 8'000'000'000LL, S("https://ad/21c")}
+        };
+
+        auto keysOf = [](const QList<FilmSource> &list) {
+            QSet<QString> s;
+            for (const auto &src : list) s.insert(watchKey(src.item.m.id, src.file));
+            return s;
+        };
+        const auto items = prepareItems({solo, colNoTid});
+        QCOMPARE(keysOf(findFilmSources(items, items[0], items[0].m.files[0])),
+                 (QSet<QString>{S("20|Inception.2010.mkv"), S("21|Nolan/01. Inception (2010) 1080p.mkv")}));
+
+        // Ambiguous title+year blocks fallback
+        Magnet ambA; ambA.id = 22; ambA.name = S("Crash 2004"); ambA.statusCode = 4; ambA.tid = S("tmdb:movie:1001");
+        ambA.files = {MFile{0, S("Crash.2004.mkv"), S("Crash.2004.mkv"), false, 5'000'000'000LL, S("https://ad/22")}};
+        Magnet ambB; ambB.id = 23; ambB.name = S("Crash 2004"); ambB.statusCode = 4; ambB.tid = S("tmdb:movie:1002");
+        ambB.files = {MFile{0, S("Crash.2004.mkv"), S("Crash.2004.mkv"), false, 5'000'000'000LL, S("https://ad/23")}};
+        Magnet ambCol; ambCol.id = 25; ambCol.name = S("Drama Pack"); ambCol.statusCode = 4;
+        ambCol.aiTitle = AiTitle{S("Drama Pack"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        ambCol.files = {
+            MFile{0, S("01. Crash (2004).mkv"), S("Pack/01. Crash (2004).mkv"), false, 4'000'000'000LL, S("https://ad/25a")},
+            MFile{1, S("02. Other (2004).mkv"), S("Pack/02. Other (2004).mkv"), false, 4'000'000'000LL, S("https://ad/25b")}
+        };
+        const auto ambItems = prepareItems({ambA, ambB, ambCol});
+        QCOMPARE(keysOf(findFilmSources(ambItems, ambItems[2], ambItems[2].m.files[0])),
+                 (QSet<QString>{S("25|Pack/01. Crash (2004).mkv")}));
+
+        // Legacy standalone group without year remains available; collection part without year does not join
+        Magnet leg1; leg1.id = 26; leg1.name = S("Rare Film 1080p"); leg1.statusCode = 4;
+        leg1.files = {MFile{0, S("Rare.1080p.mkv"), S("Rare.1080p.mkv"), false, 4'000'000'000LL, S("https://ad/26")}};
+        Magnet leg2; leg2.id = 27; leg2.name = S("Rare Film 720p"); leg2.statusCode = 4;
+        leg2.files = {MFile{0, S("Rare.720p.mkv"), S("Rare.720p.mkv"), false, 2'000'000'000LL, S("https://ad/27")}};
+        Magnet legCol; legCol.id = 28; legCol.name = S("Rare Pack"); legCol.statusCode = 4;
+        legCol.aiTitle = AiTitle{S("Rare Pack"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        legCol.files = {
+            MFile{0, S("01. Rare Film.mkv"), S("RarePack/01. Rare Film.mkv"), false, 4'000'000'000LL, S("https://ad/28a")},
+            MFile{1, S("02. Other Film.mkv"), S("RarePack/02. Other Film.mkv"), false, 4'000'000'000LL, S("https://ad/28b")}
+        };
+        const auto legItems = prepareItems({leg1, leg2, legCol});
+        QCOMPARE(keysOf(findFilmSources(legItems, legItems[0], legItems[0].m.files[0])),
+                 (QSet<QString>{S("26|Rare.1080p.mkv"), S("27|Rare.720p.mkv")}));
+    }
+
+    void filmSourcesEditionsAndBonuses() {
+        Magnet theatrical; theatrical.id = 30; theatrical.name = S("Blade Runner 1982 Theatrical"); theatrical.statusCode = 4; theatrical.tid = S("tmdb:movie:78");
+        theatrical.meta.title = S("Blade Runner"); theatrical.meta.year = 1982; theatrical.meta.edition = S("theatrical"); theatrical.meta.source = S("tmdb");
+        theatrical.files = {MFile{0, S("BR.mkv"), S("BR.mkv"), false, 10'000'000'000LL, S("https://ad/30")}};
+
+        Magnet extended; extended.id = 31; extended.name = S("Blade Runner 1982 Extended"); extended.statusCode = 4; extended.tid = S("tmdb:movie:78");
+        extended.meta.title = S("Blade Runner"); extended.meta.year = 1982; extended.meta.edition = S("extended"); extended.meta.source = S("tmdb");
+        extended.files = {MFile{0, S("BR.Ext.mkv"), S("BR.Ext.mkv"), false, 12'000'000'000LL, S("https://ad/31")}};
+
+        Magnet colWithBonus; colWithBonus.id = 32; colWithBonus.name = S("SciFi Pack"); colWithBonus.statusCode = 4;
+        colWithBonus.aiTitle = AiTitle{S("SciFi Pack"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        colWithBonus.files = {
+            MFile{0, S("Blade.Runner.1982.Extended.1080p.mkv"), S("SciFi/Blade.Runner.1982.Extended.1080p.mkv"), false, 10'000'000'000LL, S("https://ad/32a"), S("tmdb:movie:78")},
+            MFile{1, S("Blade.Runner.1982.Trailer.mkv"), S("SciFi/Extras/Blade.Runner.1982.Trailer.mkv"), false, 500'000'000LL, S("https://ad/32b"), S("tmdb:movie:78")},
+            MFile{2, S("Other.1982.mkv"), S("SciFi/Other.1982.mkv"), false, 10'000'000'000LL, S("https://ad/32c"), S("tmdb:movie:79")}
+        };
+        const auto items = prepareItems({theatrical, extended, colWithBonus});
+        auto keysOf = [](const QList<FilmSource> &list) {
+            QSet<QString> s;
+            for (const auto &src : list) s.insert(watchKey(src.item.m.id, src.file));
+            return s;
+        };
+        QCOMPARE(keysOf(findFilmSources(items, items[0], items[0].m.files[0], VersionGrouping::SameEdition)),
+                 (QSet<QString>{S("30|BR.mkv")}));
+        QCOMPARE(keysOf(findFilmSources(items, items[1], items[1].m.files[0], VersionGrouping::SameEdition)),
+                 (QSet<QString>{S("31|BR.Ext.mkv"), S("32|SciFi/Blade.Runner.1982.Extended.1080p.mkv")}));
+        QCOMPARE(keysOf(findFilmSources(items, items[0], items[0].m.files[0], VersionGrouping::AllMovieEditions)),
+                 (QSet<QString>{S("30|BR.mkv"), S("31|BR.Ext.mkv"), S("32|SciFi/Blade.Runner.1982.Extended.1080p.mkv")}));
+        QVERIFY(findFilmSources(items, items[2], items[2].m.files[1]).isEmpty());
+    }
 };
 
 QTEST_APPLESS_MAIN(ModelTest)

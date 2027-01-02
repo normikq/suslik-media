@@ -99,6 +99,10 @@ void PlayerModel::engineRate(double r) { m_engine->setRate(r); }
 std::optional<QString> PlayerModel::edition() const {
     if (!m_lib) return std::nullopt;
     const QString k = activeWatchKey();
+    if (const auto src = m_lib->filmSource(k)) {
+        const QString ed = core::effectiveFilmEdition(src->item, src->file);
+        return ed.isEmpty() ? std::nullopt : std::optional<QString>(ed);
+    }
     const qint64 magId = k.section(QLatin1Char('|'), 0, 0).toLongLong();
     const core::LibraryItem *it = magId > 0 ? m_lib->item(magId) : m_lib->item(m_req.magnetId);
     if (!it) return std::nullopt;

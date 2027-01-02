@@ -2,9 +2,11 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -329,6 +331,45 @@ QList<MFile> subtitlesFor(const Magnet &m, const MFile &video);
 QList<MFile> externalAudioFor(const Magnet &m, const MFile &video);
 
 QString watchKey(qint64 magnetId, const MFile &file);
+
+struct FilmSource {
+    LibraryItem item;
+    MFile file;
+    bool operator==(const FilmSource &) const = default;
+};
+
+/// Нормализованная редакция фильма (для одиночного релиза или конкретной части сборника).
+QString effectiveFilmEdition(const LibraryItem &item, const MFile &file);
+
+/// Ленивый индекс источников фильмов для одного снимка медиатеки.
+class FilmSourceIndex {
+public:
+    explicit FilmSourceIndex(const QList<LibraryItem> &allItems, const PosterOf &posterOf = {});
+    ~FilmSourceIndex();
+    FilmSourceIndex(FilmSourceIndex &&) noexcept;
+    FilmSourceIndex &operator=(FilmSourceIndex &&) noexcept;
+    FilmSourceIndex(const FilmSourceIndex &) = delete;
+    FilmSourceIndex &operator=(const FilmSourceIndex &) = delete;
+
+    QList<FilmSource> find(const LibraryItem &targetItem, const MFile &targetFile,
+                           VersionGrouping grouping = VersionGrouping::SameEdition) const;
+    bool matches(const LibraryItem &targetItem, const MFile &targetFile,
+                 const LibraryItem &candidateItem, const MFile &candidateFile,
+                 VersionGrouping grouping = VersionGrouping::SameEdition) const;
+    std::optional<FilmSource> sourceForKey(const QString &key) const;
+    bool isTitleYearAmbiguous(const QString &title, int year) const;
+    int candidateCount() const;
+
+private:
+    struct Data;
+    std::unique_ptr<Data> d;
+};
+
+QList<FilmSource> findFilmSources(const QList<LibraryItem> &allItems,
+                                  const LibraryItem &targetItem,
+                                  const MFile &targetFile,
+                                  VersionGrouping grouping = VersionGrouping::SameEdition,
+                                  const PosterOf &posterOf = {});
 
 /// Сохраняет плеер: место, длина, когда.
 struct WatchInfo {

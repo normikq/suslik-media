@@ -780,6 +780,26 @@ class PlayerActivity : ComponentActivity() {
             override fun isSeriesOrCollection(): Boolean = seriesProgress || panel.collection
             override fun getWatchTitleId(magnetId: Long): String? =
                 libraryStore.magnets.firstOrNull { it.id == magnetId }?.tid
+            override fun canMirrorWatchKeys(key: String, variantKey: String): Boolean? {
+                libraryStore.syncFromShared()
+                libraryStore.canMatchFilmProgress(key, variantKey)?.let { return it }
+                val a = libraryStore.filmSource(key)
+                val b = libraryStore.filmSource(variantKey)
+                if (a != null && isCollection(a.item.playable, a.item.m)) return false
+                if (b != null && isCollection(b.item.playable, b.item.m)) return false
+                return null
+            }
+            override fun getWatchFileIdentity(watchKey: String): String? {
+                libraryStore.syncFromShared()
+                val src = libraryStore.filmSource(watchKey) ?: return null
+                return if (isCollection(src.item.playable, src.item.m)) {
+                    src.file.tid?.takeIf {
+                        it.startsWith("tmdb:movie:") || (it.startsWith("cid:") && !it.startsWith("cid:s:"))
+                    }
+                } else {
+                    src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId
+                }
+            }
         })
     }
 
@@ -928,15 +948,18 @@ class PlayerActivity : ComponentActivity() {
     /** Версии фильма из своей медиатеки для ключа ownVariantsKey: пересчитываются при смене файла или обновлении медиатеки. */
     private var ownVariantsKey: String? = null
     private var ownVariantsRev: Long = -1L
+    private var ownVariantsStructVer: Int = -1
     private var ownVariants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList()
 
     private fun cachedOwnVariants(wk: String?): List<ru.suslikovanora.media.core.party.PartyVariant> {
         if (wk == null) return emptyList()
         libraryStore.syncFromShared()
         val rev = LibraryStore.sharedRevision
-        if (wk != ownVariantsKey || rev != ownVariantsRev || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
+        val sVer = libraryStore.structuralVersion
+        if (wk != ownVariantsKey || rev != ownVariantsRev || sVer != ownVariantsStructVer || (ownVariants.isEmpty() && libraryStore.items.isNotEmpty())) {
             ownVariantsKey = wk
             ownVariantsRev = rev
+            ownVariantsStructVer = sVer
             ownVariants = variantsForWatchKey(wk)
         }
         return ownVariants
@@ -1029,27 +1052,35 @@ class PlayerActivity : ComponentActivity() {
         val magnetId = key.substringBefore('|').toLongOrNull() ?: return emptyList()
         val filePath = key.substringAfter('|')
         val store = libraryStore
-        val versions = store.versionsOf(magnetId)
-        val item = versions.find { it.m.id == magnetId } ?: store.items.find { it.m.id == magnetId }
-        val isSeries = item?.playable is Playable.Series || seriesProgress
+        val item = store.items.find { it.m.id == magnetId }
+        val isCol = item != null && isCollection(item.playable, item.m)
+        val isSeries = item?.playable is Playable.Series && !isCol
         val sNum = episodePair(filePath)
 
         val vars = ArrayList<ru.suslikovanora.media.core.party.PartyVariant>()
-        for (ver in versions) {
-            val vFile = if (ver.m.id == magnetId) {
-                ver.m.files.find { it.path == filePath } ?: ru.suslikovanora.media.core.MFile(0, filePath, filePath, false, 0L, null)
-            } else if (isSeries || sNum != null) {
-                sNum?.let { number -> ver.m.files.firstOrNull { !it.isFolder && episodePair(it.path) == number } }
-            } else {
-                (ver.playable as? Playable.Movie)?.file
+        if (item != null && (isCol || item.playable is Playable.Movie)) {
+            val file = item.m.files.find { !it.isFolder && it.path == filePath }
+            if (file != null) {
+                for (src in store.filmSourcesOf(item, file, VersionGrouping.SameEdition)) {
+                    vars += store.variantFor(src.item, src.file)
+                }
             }
-            if (vFile != null) {
-                vars += ru.suslikovanora.media.core.buildPartyVariant(ver, vFile, store.serverProfiles[ver.m.id])
+        } else {
+            val versions = store.versionsOf(magnetId)
+            for (ver in versions) {
+                val vFile = if (ver.m.id == magnetId) {
+                    ver.m.files.find { it.path == filePath } ?: ru.suslikovanora.media.core.MFile(0, filePath, filePath, false, 0L, null)
+                } else if (isSeries || sNum != null) {
+                    sNum?.let { number -> ver.m.files.firstOrNull { !it.isFolder && episodePair(it.path) == number } }
+                } else {
+                    (ver.playable as? Playable.Movie)?.file
+                }
+                if (vFile != null) vars += store.variantFor(ver, vFile)
             }
         }
         if (vars.isEmpty() && item != null) {
             val f = item.m.files.find { it.path == filePath } ?: ru.suslikovanora.media.core.MFile(0, filePath, filePath, false, 0L, null)
-            vars += ru.suslikovanora.media.core.buildPartyVariant(item, f, store.serverProfiles[magnetId])
+            vars += store.variantFor(item, f)
         }
         vars.sortByDescending { it.score }
         return vars
@@ -1829,7 +1860,7 @@ class PlayerActivity : ComponentActivity() {
                         ru.suslikovanora.media.library.CloudSync.noteTrack(newFk, null, null, null, alsoAny = false, quality = qv, cid = cid)
                     }
                 }
-                Party.sendVariantChange(variantKey)
+                Party.sendVariantChange(variantKey, currentVariant)
 
                 val newAudios = ArrayList<String>()
                 val customObj = org.json.JSONObject()

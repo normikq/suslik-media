@@ -173,6 +173,7 @@ void Library::bump() {
     // Любое изменение медиатеки (флаги «Моё»/«Избранное», названия, постеры) делает версии versionsOf() устаревшими
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
+    m_filmSourceIndex.reset();
     if (m_quiet) { m_quietDirty = true; return; } // пачка ответов: пересчёт один раз в конце
     if (m_bumpQueued) return;
     m_bumpQueued = true;
@@ -208,6 +209,7 @@ void Library::commitStructuralSnapshot(bool automatic) {
     m_catalogSnapshot.genres = m_genres;
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
+    m_filmSourceIndex.reset();
     m_pendingRefinements = false;
     m_autoRefineQueued = false;
     m_bumpAt = now();
@@ -412,6 +414,62 @@ QList<LibraryItem> Library::versionsOf(qint64 magnetId, VersionGrouping grouping
     }
     if (const LibraryItem *single = item(magnetId)) return {*single};
     return {};
+}
+
+const core::FilmSourceIndex &Library::ensureFilmSourceIndex() const {
+    if (!m_filmSourceIndex) {
+        m_filmSourceIndex = std::make_unique<core::FilmSourceIndex>(
+            m_items, [this](const LibraryItem &i) { return posterPathOf(i); });
+    }
+    return *m_filmSourceIndex;
+}
+
+std::optional<core::FilmSource> Library::filmSource(const QString &watchKey) const {
+    const qsizetype bar = watchKey.indexOf(QLatin1Char('|'));
+    if (bar <= 0 || bar + 1 >= watchKey.size()) return std::nullopt;
+    const qint64 magId = watchKey.left(bar).toLongLong();
+    const QString path = watchKey.mid(bar + 1);
+    const LibraryItem *it = item(magId);
+    if (!it) return std::nullopt;
+    for (const MFile &f : it->m.files) {
+        if (!f.isFolder && f.path == path) return core::FilmSource{*it, f};
+    }
+    return std::nullopt;
+}
+
+QList<core::FilmSource> Library::filmSourcesOf(const core::LibraryItem &targetItem, const core::MFile &targetFile,
+                                               core::VersionGrouping grouping) const {
+    if (m_items.isEmpty()) return {};
+    return ensureFilmSourceIndex().find(targetItem, targetFile, grouping);
+}
+
+QList<core::FilmSource> Library::filmSourcesOf(const QString &watchKey, core::VersionGrouping grouping) const {
+    const auto src = filmSource(watchKey);
+    if (!src) return {};
+    return filmSourcesOf(src->item, src->file, grouping);
+}
+
+std::optional<bool> Library::canMatchFilmProgress(const QString &keyA, const QString &keyB) const {
+    const auto a = filmSource(keyA);
+    const auto b = filmSource(keyB);
+    if (!a || !b) return std::nullopt;
+    const bool aCol = isCollection(a->item.playable, &a->item.m);
+    const bool bCol = isCollection(b->item.playable, &b->item.m);
+    const bool aMovie = a->item.playable.isMovie();
+    const bool bMovie = b->item.playable.isMovie();
+    if (!aCol && !bCol && !(aMovie && bMovie)) return std::nullopt;
+    return ensureFilmSourceIndex().matches(a->item, a->file, b->item, b->file, core::VersionGrouping::SameEdition);
+}
+
+core::PartyVariant Library::variantFor(const core::LibraryItem &item, const core::MFile &file) const {
+    const auto [w, h] = cachedMediaDimensions(item.m.id, file.path);
+    QString suffix;
+    if (isCollection(item.playable, &item.m)) {
+        const QString colTitle = titleOf(item);
+        const QString display = colTitle.trimmed().isEmpty() ? item.baseTitle : colTitle;
+        suffix = tx(S("player.iz_sbornika"), {{"title", display}});
+    }
+    return core::buildPartyVariant(item, file, serverProfile(item.m.id), w, h, suffix);
 }
 
 std::optional<core::PartyVariant> Library::serverProfile(qint64 magnetId) const {
@@ -655,6 +713,7 @@ void Library::logout() {
     m_hasLibrary = false;
     m_sameEditionGroups.reset();
     m_allMovieEditionGroups.reset();
+    m_filmSourceIndex.reset();
     m_voiceOvers.clear();
     m_collectionFallbacks.clear();
     m_heroFallbackWaiters.clear();
@@ -2251,36 +2310,61 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     const qint64 magId = bar > 0 ? key.left(bar).toLongLong() : 0;
     const QString path = bar >= 0 ? key.mid(bar + 1) : QString();
     const LibraryItem *target = magId > 0 ? item(magId) : nullptr;
-    const bool targetIsSeries = target && target->playable.isSeries();
-    const QString targetTmdb = target ? confirmedTmdbTid(target->m.tid) : QString();
-    const auto targetEp = resolveEpisodePair(target, path);
+    const auto targetSrc = filmSource(key);
+    const bool targetIsCollection = target && isCollection(target->playable, &target->m);
+    const bool targetIsFilm = targetSrc && (targetIsCollection || targetSrc->item.playable.isMovie());
+    const bool targetIsSeries = target && target->playable.isSeries() && !targetIsCollection;
+    const QString targetTmdb = targetIsCollection
+        ? (targetSrc ? confirmedTmdbTid(collectionFilmId(targetSrc->item, targetSrc->file)) : QString())
+        : (target ? confirmedTmdbTid(target->m.tid) : QString());
+    const auto targetEp = targetIsCollection ? std::nullopt : resolveEpisodePair(target, path);
 
-    std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
-    if (!effCid && target) {
-        if (const auto ai = target->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
+    std::optional<QString> effCid = std::nullopt;
+    if (targetIsCollection) {
+        if (targetSrc) {
+            const QString filmId = collectionFilmId(targetSrc->item, targetSrc->file);
+            if (!filmId.isEmpty()) effCid = filmId;
+        }
+    } else {
+        effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
+        if (!effCid && target) {
+            if (const auto ai = target->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
+        }
     }
-    // У сериала без распознанного номера серии подходит только прогресс самого файла.
-    if (!targetEp && (targetIsSeries || (effCid && effCid->startsWith(QLatin1String("s:")))))
-        return std::nullopt;
 
     std::optional<WatchInfo> best;
-    // 1. Поиск среди других версий (groupVersions) того же фильма/сериала
-    if (magId > 0) {
-        const auto versions = versionsOf(magId);
-        for (const auto &ver : versions) {
-            if (ver.m.id == magId) continue;
-            if (!compatibleTmdbTarget(targetTmdb, &ver)) continue;
-            if (ver.playable.isMovie()) {
-                if (targetEp) continue;
-                const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, ver.playable.file)));
-                if (w && (!best || w->at > best->at)) best = w;
-            } else if (targetEp) {
-                for (const auto &s : ver.playable.seasons) {
-                    if (s.season != targetEp->first) continue;
-                    for (const auto &e : s.items) {
-                        if (e.episode == targetEp->second) {
-                            const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, e.file)));
-                            if (w && (!best || w->at > best->at)) best = w;
+    // 1. Для фильма или части сборника проверяем допустимые источники (SameEdition) до раннего выхода для сериала.
+    if (targetIsFilm) {
+        const auto sources = filmSourcesOf(targetSrc->item, targetSrc->file, VersionGrouping::SameEdition);
+        for (const auto &src : sources) {
+            const QString srcKey = watchKey(src.item.m.id, src.file);
+            if (srcKey == key) continue;
+            const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(srcKey));
+            if (w && (!best || w->at > best->at)) best = w;
+        }
+    } else {
+        // У сериала без распознанного номера серии подходит только прогресс самого файла.
+        if (!targetEp && (targetIsSeries || (effCid && effCid->startsWith(QLatin1String("s:")))))
+            return std::nullopt;
+
+        // 1b. Поиск среди других версий (groupVersions) того же сериала / неизвестного фильма
+        if (magId > 0 && !targetIsCollection) {
+            const auto versions = versionsOf(magId);
+            for (const auto &ver : versions) {
+                if (ver.m.id == magId) continue;
+                if (!compatibleTmdbTarget(targetTmdb, &ver)) continue;
+                if (ver.playable.isMovie()) {
+                    if (targetEp) continue;
+                    const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, ver.playable.file)));
+                    if (w && (!best || w->at > best->at)) best = w;
+                } else if (targetEp) {
+                    for (const auto &s : ver.playable.seasons) {
+                        if (s.season != targetEp->first) continue;
+                        for (const auto &e : s.items) {
+                            if (e.episode == targetEp->second) {
+                                const auto w = parseWatchInfoVal(m_sync.accountStore(S("watch")).get(watchKey(ver.m.id, e.file)));
+                                if (w && (!best || w->at > best->at)) best = w;
+                            }
                         }
                     }
                 }
@@ -2291,6 +2375,7 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
     // 2. Поиск по canonicalId (cid), включая прогресс с других устройств
     if (effCid && !effCid->isEmpty()) {
         const QString sameMagPrefix = magId > 0 ? QString::number(magId) + QLatin1Char('|') : QString();
+        const QString targetEd = targetIsFilm ? effectiveFilmEdition(targetSrc->item, targetSrc->file) : QString();
         const QHash<QString, QString> all = m_sync.accountStore(S("watch")).all();
         for (auto it = all.cbegin(); it != all.cend(); ++it) {
             if (it.key() == key) continue;
@@ -2300,9 +2385,22 @@ std::optional<WatchInfo> Library::watchInfoWithFallback(const QString &key, cons
             if (p.size() < 4 || p[3] != *effCid) continue;
             const qint64 kMagId = before(it.key(), QLatin1Char('|')).toLongLong();
             const LibraryItem *cand = kMagId > 0 ? item(kMagId) : nullptr;
-            if (!compatibleTmdbTarget(targetTmdb, cand)) continue;
-            const QString kPath = after(it.key(), QLatin1Char('|'));
-            if (targetEp != resolveEpisodePair(cand, kPath)) continue;
+            if (targetIsFilm) {
+                if (const auto candSrc = filmSource(it.key())) {
+                    if (!ensureFilmSourceIndex().matches(targetSrc->item, targetSrc->file, candSrc->item, candSrc->file, VersionGrouping::SameEdition))
+                        continue;
+                } else if (cand) {
+                    if (isCollection(cand->playable, &cand->m) || cand->playable.isSeries()) continue;
+                    if (!compatibleTmdbTarget(targetTmdb, cand)) continue;
+                    const QString candEd = cand->playable.isMovie() ? effectiveFilmEdition(*cand, cand->playable.file) : QString();
+                    if (candEd != targetEd) continue;
+                }
+            } else {
+                if (cand && isCollection(cand->playable, &cand->m)) continue;
+                if (!compatibleTmdbTarget(targetTmdb, cand)) continue;
+                const QString kPath = after(it.key(), QLatin1Char('|'));
+                if (targetEp != resolveEpisodePair(cand, kPath)) continue;
+            }
             bool ok = false;
             const qint64 pos = p[0].toLongLong(&ok);
             if (!ok) continue;
@@ -2377,10 +2475,19 @@ void Library::noteWatch(const QString &key, qint64 pos, qint64 len, const std::o
     const qint64 at = atMs > 0 ? atMs : QDateTime::currentMSecsSinceEpoch();
     std::optional<QString> effCid = (cid && !cid->isEmpty()) ? cid : std::nullopt;
     if (!effCid) {
-        const qint64 magId = before(key, QLatin1Char('|')).toLongLong();
-        if (magId > 0) {
-            if (const LibraryItem *it = item(magId)) {
-                if (const auto ai = it->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
+        if (const auto src = filmSource(key)) {
+            if (isCollection(src->item.playable, &src->item.m)) {
+                const QString filmId = collectionFilmId(src->item, src->file);
+                if (!filmId.isEmpty()) effCid = filmId;
+            } else if (const auto ai = src->item.m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) {
+                effCid = ai->canonicalId;
+            }
+        } else {
+            const qint64 magId = before(key, QLatin1Char('|')).toLongLong();
+            if (magId > 0) {
+                if (const LibraryItem *it = item(magId); it && !isCollection(it->playable, &it->m)) {
+                    if (const auto ai = it->m.acceptedAi(); ai && ai->canonicalId && !ai->canonicalId->isEmpty()) effCid = ai->canonicalId;
+                }
             }
         }
     }

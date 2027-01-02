@@ -1184,4 +1184,271 @@ class ModelTest {
         assertEquals(listOf(10L), rSearch.shown.map { it.m.id })
         assertEquals(2, rSearch.versions.getValue(10L).size)
     }
+
+    @Test fun filmSourcesBidirectionalAcrossCollectionsAndStandalone() {
+        val solo = Magnet(
+            id = 1L, name = "Dune.2021.2160p.Remux.mkv", status = "Ready", statusCode = 4,
+            size = 40_000_000_000L, downloaded = 40_000_000_000L,
+            files = listOf(MFile(0, "Dune.2021.2160p.Remux.mkv", "Dune.2021.2160p.Remux.mkv", false, 40_000_000_000L, "https://ad/1")),
+            canRemove = true, tid = "tmdb:movie:438631"
+        )
+        val colA = Magnet(
+            id = 2L, name = "Dune Trilogy", status = "Ready", statusCode = 4, size = 30_000_000_000L, downloaded = 30_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Dune (2021) 1080p.BDRip.mkv", "ColA/01. Dune (2021) 1080p.BDRip.mkv", false, 8_000_000_000L, "https://ad/2a", tid = "tmdb:movie:438631"),
+                MFile(1, "02. Dune Part Two (2024) 1080p.mkv", "ColA/02. Dune Part Two (2024) 1080p.mkv", false, 9_000_000_000L, "https://ad/2b", tid = "tmdb:movie:693134")
+            ),
+            canRemove = true, tid = "tmdb:movie:999999",
+            aiTitle = AiTitle("Dune Trilogy", null, "m", 1, "accepted", kind = "collection", canonicalId = "m:dune_trilogy")
+        )
+        val colB = Magnet(
+            id = 3L, name = "SciFi Anthology Collection", status = "Ready", statusCode = 4, size = 40_000_000_000L, downloaded = 40_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Arrival (2016) 720p.mkv", "ColB/01. Arrival (2016) 720p.mkv", false, 4_000_000_000L, "https://ad/3a", tid = "tmdb:movie:329865"),
+                MFile(1, "02. Interstellar (2014) 720p.mkv", "ColB/02. Interstellar (2014) 720p.mkv", false, 5_000_000_000L, "https://ad/3b", tid = "tmdb:movie:157336"),
+                MFile(2, "03. Dune (2021) 720p.WEB-DL.mkv", "ColB/03. Dune (2021) 720p.WEB-DL.mkv", false, 3_500_000_000L, "https://ad/3c", tid = "tmdb:movie:438631")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("SciFi Anthology Collection", null, "m", 1, "accepted", kind = "collection", canonicalId = "m:scifi_col")
+        )
+        val items = prepareItems(listOf(solo, colA, colB))
+        val itSolo = items[0]; val itA = items[1]; val itB = items[2]
+        val expectedKeys = setOf(
+            watchKey(1L, itSolo.m.files[0]),
+            watchKey(2L, itA.m.files[0]),
+            watchKey(3L, itB.m.files[2])
+        )
+        val fromSolo = findFilmSources(items, itSolo, itSolo.m.files[0])
+        assertEquals(expectedKeys, fromSolo.map { watchKey(it.item.m.id, it.file) }.toSet())
+        assertEquals(3, fromSolo.size)
+        assertEquals(1, fromSolo.count { watchKey(it.item.m.id, it.file) == watchKey(1L, itSolo.m.files[0]) })
+
+        val fromColA = findFilmSources(items, itA, itA.m.files[0])
+        assertEquals(expectedKeys, fromColA.map { watchKey(it.item.m.id, it.file) }.toSet())
+        assertEquals(3, fromColA.size)
+        assertEquals(1, fromColA.count { watchKey(it.item.m.id, it.file) == watchKey(2L, itA.m.files[0]) })
+
+        val fromColB = findFilmSources(items, itB, itB.m.files[2])
+        assertEquals(expectedKeys, fromColB.map { watchKey(it.item.m.id, it.file) }.toSet())
+        assertEquals(3, fromColB.size)
+
+        // Tiles, mine/favorite groups stay separate between standalone movie and collections
+        val grouped = groupVersions(items)
+        assertEquals(3, grouped.first.size)
+    }
+
+    @Test fun filmSourcesIdsTmdbConflictSeriesAndCollectionIds() {
+        val soloCid = Magnet(
+            id = 10L, name = "Secret Film", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Secret.mkv", "Secret.mkv", false, 5_000_000_000L, "https://ad/10")),
+            canRemove = true, aiTitle = AiTitle("Secret Film", null, "m", 1, "accepted", kind = "movie", canonicalId = "m:secret")
+        )
+        val colCid = Magnet(
+            id = 11L, name = "Mystery Pack", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(0, "Part A.mkv", "Pack/Part A.mkv", false, 5_000_000_000L, "https://ad/11a", tid = "cid:m:secret"),
+                MFile(1, "Part B.mkv", "Pack/Part B.mkv", false, 5_000_000_000L, "https://ad/11b")
+            ),
+            canRemove = true, tid = "tmdb:movie:111111",
+            aiTitle = AiTitle("Mystery Pack", null, "m", 1, "accepted", kind = "collection", canonicalId = "m:pack")
+        )
+        val conflictMovie = Magnet(
+            id = 12L, name = "Secret Film 2020", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Secret.2020.mkv", "Secret.2020.mkv", false, 5_000_000_000L, "https://ad/12")),
+            canRemove = true, tid = "tmdb:movie:222222",
+            aiTitle = AiTitle("Secret Film", null, "m", 1, "accepted", kind = "movie", year = 2020, canonicalId = "m:secret")
+        )
+        val baseMovie = Magnet(
+            id = 13L, name = "Secret Film 2020", status = "Ready", statusCode = 4, size = 6_000_000_000L, downloaded = 6_000_000_000L,
+            files = listOf(MFile(0, "Secret.2020.4K.mkv", "Secret.2020.4K.mkv", false, 6_000_000_000L, "https://ad/13")),
+            canRemove = true, tid = "tmdb:movie:333333",
+            aiTitle = AiTitle("Secret Film", null, "m", 1, "accepted", kind = "movie", year = 2020, canonicalId = "m:secret")
+        )
+        val tvItem = Magnet(
+            id = 14L, name = "Secret Film 2020", status = "Ready", statusCode = 4, size = 6_000_000_000L, downloaded = 6_000_000_000L,
+            files = listOf(MFile(0, "Secret.2020.mkv", "Secret.2020.mkv", false, 6_000_000_000L, "https://ad/14")),
+            canRemove = true, tid = "tmdb:tv:444444"
+        )
+        val colSeriesPart = Magnet(
+            id = 15L, name = "Mixed Pack", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(
+                MFile(0, "Part X.mkv", "Mix/Part X.mkv", false, 5_000_000_000L, "https://ad/15a", tid = "cid:s:show"),
+                MFile(1, "Part Y.mkv", "Mix/Part Y.mkv", false, 5_000_000_000L, "https://ad/15b", tid = "tmdb:movie:333333")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Mixed Pack", null, "m", 1, "accepted", kind = "collection")
+        )
+        val items = prepareItems(listOf(soloCid, colCid, conflictMovie, baseMovie, tvItem, colSeriesPart))
+        // cid match works even without year; collection Part B does NOT inherit collection tid/canonicalId
+        val fromSoloCid = findFilmSources(items, items[0], items[0].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertTrue(watchKey(11L, items[1].m.files[0]) in fromSoloCid)
+        assertFalse(watchKey(11L, items[1].m.files[1]) in fromSoloCid)
+        // TMDB conflict blocks matching baseMovie <-> conflictMovie even with same title, year, and cid
+        val fromBase = findFilmSources(items, items[3], items[3].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertFalse(watchKey(12L, items[2].m.files[0]) in fromBase)
+        assertFalse(watchKey(14L, items[4].m.files[0]) in fromBase) // series excluded
+        assertFalse(watchKey(15L, items[5].m.files[0]) in fromBase) // cid:s:* excluded
+        assertTrue(watchKey(15L, items[5].m.files[1]) in fromBase)  // tmdb:movie:333333 matches
+        // Series source itself returns empty list
+        assertTrue(findFilmSources(items, items[4], items[4].m.files[0]).isEmpty())
+    }
+
+    @Test fun filmSourcesFallbackTitleYearAmbiguityAndLegacyStandalone() {
+        val solo = Magnet(
+            id = 20L, name = "Начало 2010", status = "Ready", statusCode = 4, size = 10_000_000_000L, downloaded = 10_000_000_000L,
+            files = listOf(MFile(0, "Inception.2010.mkv", "Inception.2010.mkv", false, 10_000_000_000L, "https://ad/20")),
+            canRemove = true,
+            meta = MediaMeta("Начало", "Inception", 2010, "movie", "default", "tmdb", emptyList())
+        )
+        val colNoTid = Magnet(
+            id = 21L, name = "Nolan Collection", status = "Ready", statusCode = 4, size = 30_000_000_000L, downloaded = 30_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Inception (2010) 1080p.mkv", "Nolan/01. Inception (2010) 1080p.mkv", false, 8_000_000_000L, "https://ad/21a"),
+                MFile(1, "02. Inception (2012) 1080p.mkv", "Nolan/02. Inception (2012) 1080p.mkv", false, 8_000_000_000L, "https://ad/21b"),
+                MFile(2, "03. Inception 1080p.mkv", "Nolan/03. Inception 1080p.mkv", false, 8_000_000_000L, "https://ad/21c")
+            ),
+            canRemove = true,
+            aiTitle = AiTitle("Nolan Collection", null, "m", 1, "accepted", kind = "collection")
+        )
+        val items = prepareItems(listOf(solo, colNoTid))
+        val found = findFilmSources(items, items[0], items[0].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertEquals(setOf("20|Inception.2010.mkv", "21|Nolan/01. Inception (2010) 1080p.mkv"), found)
+
+        // Ambiguous title+year (two different TMDB movies) disables fallback
+        val ambA = Magnet(
+            id = 22L, name = "Crash 2004", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Crash.2004.mkv", "Crash.2004.mkv", false, 5_000_000_000L, "https://ad/22")),
+            canRemove = true, tid = "tmdb:movie:1001"
+        )
+        val ambB = Magnet(
+            id = 23L, name = "Crash 2004", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Crash.2004.mkv", "Crash.2004.mkv", false, 5_000_000_000L, "https://ad/23")),
+            canRemove = true, tid = "tmdb:movie:1002"
+        )
+        val ambNoId = Magnet(
+            id = 24L, name = "Crash 2004 1080p", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Crash.2004.mkv", "Crash.2004.mkv", false, 5_000_000_000L, "https://ad/24")),
+            canRemove = true
+        )
+        val ambCol = Magnet(
+            id = 25L, name = "Drama Pack", status = "Ready", statusCode = 4, size = 10_000_000_000L, downloaded = 10_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Crash (2004).mkv", "Pack/01. Crash (2004).mkv", false, 4_000_000_000L, "https://ad/25a"),
+                MFile(1, "02. Other (2004).mkv", "Pack/02. Other (2004).mkv", false, 4_000_000_000L, "https://ad/25b")
+            ),
+            canRemove = true, aiTitle = AiTitle("Drama Pack", null, "m", 1, "accepted", kind = "collection")
+        )
+        val ambItems = prepareItems(listOf(ambA, ambB, ambNoId, ambCol))
+        val ambFound = findFilmSources(ambItems, ambItems[3], ambItems[3].m.files[0])
+        assertEquals(listOf("25|Pack/01. Crash (2004).mkv"), ambFound.map { watchKey(it.item.m.id, it.file) })
+
+        // Legacy standalone group without year remains available; collection part without year does not join
+        val leg1 = Magnet(
+            id = 26L, name = "Rare Film 1080p", status = "Ready", statusCode = 4, size = 4_000_000_000L, downloaded = 4_000_000_000L,
+            files = listOf(MFile(0, "Rare.1080p.mkv", "Rare.1080p.mkv", false, 4_000_000_000L, "https://ad/26")),
+            canRemove = true
+        )
+        val leg2 = Magnet(
+            id = 27L, name = "Rare Film 720p", status = "Ready", statusCode = 4, size = 2_000_000_000L, downloaded = 2_000_000_000L,
+            files = listOf(MFile(0, "Rare.720p.mkv", "Rare.720p.mkv", false, 2_000_000_000L, "https://ad/27")),
+            canRemove = true
+        )
+        val legCol = Magnet(
+            id = 28L, name = "Rare Pack", status = "Ready", statusCode = 4, size = 8_000_000_000L, downloaded = 8_000_000_000L,
+            files = listOf(
+                MFile(0, "01. Rare Film.mkv", "RarePack/01. Rare Film.mkv", false, 4_000_000_000L, "https://ad/28a"),
+                MFile(1, "02. Other Film.mkv", "RarePack/02. Other Film.mkv", false, 4_000_000_000L, "https://ad/28b")
+            ),
+            canRemove = true, aiTitle = AiTitle("Rare Pack", null, "m", 1, "accepted", kind = "collection")
+        )
+        val legItems = prepareItems(listOf(leg1, leg2, legCol))
+        val legFound = findFilmSources(legItems, legItems[0], legItems[0].m.files[0]).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertEquals(setOf("26|Rare.1080p.mkv", "27|Rare.720p.mkv"), legFound)
+    }
+
+    @Test fun filmSourcesEditionsBonusesAndParseFileTid() {
+        val theatrical = Magnet(
+            id = 30L, name = "Blade Runner 1982 Theatrical", status = "Ready", statusCode = 4, size = 10_000_000_000L, downloaded = 10_000_000_000L,
+            files = listOf(MFile(0, "BR.mkv", "BR.mkv", false, 10_000_000_000L, "https://ad/30")),
+            canRemove = true, tid = "tmdb:movie:78",
+            meta = MediaMeta("Blade Runner", "Blade Runner", 1982, "movie", "theatrical", "tmdb", emptyList())
+        )
+        val extended = Magnet(
+            id = 31L, name = "Blade Runner 1982 Extended", status = "Ready", statusCode = 4, size = 12_000_000_000L, downloaded = 12_000_000_000L,
+            files = listOf(MFile(0, "BR.Ext.mkv", "BR.Ext.mkv", false, 12_000_000_000L, "https://ad/31")),
+            canRemove = true, tid = "tmdb:movie:78",
+            meta = MediaMeta("Blade Runner", "Blade Runner", 1982, "movie", "extended", "tmdb", emptyList())
+        )
+        val colWithBonus = Magnet(
+            id = 32L, name = "SciFi Pack", status = "Ready", statusCode = 4, size = 25_000_000_000L, downloaded = 25_000_000_000L,
+            files = listOf(
+                MFile(0, "Blade.Runner.1982.Extended.1080p.mkv", "SciFi/Blade.Runner.1982.Extended.1080p.mkv", false, 10_000_000_000L, "https://ad/32a", tid = "tmdb:movie:78"),
+                MFile(1, "Blade.Runner.1982.Trailer.mkv", "SciFi/Extras/Blade.Runner.1982.Trailer.mkv", false, 500_000_000L, "https://ad/32b", tid = "tmdb:movie:78"),
+                MFile(2, "Other.1982.mkv", "SciFi/Other.1982.mkv", false, 10_000_000_000L, "https://ad/32c", tid = "tmdb:movie:79")
+            ),
+            canRemove = true, aiTitle = AiTitle("SciFi Pack", null, "m", 1, "accepted", kind = "collection")
+        )
+        val items = prepareItems(listOf(theatrical, extended, colWithBonus))
+        val same = findFilmSources(items, items[0], items[0].m.files[0], VersionGrouping.SameEdition).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertEquals(setOf("30|BR.mkv"), same)
+        val sameExt = findFilmSources(items, items[1], items[1].m.files[0], VersionGrouping.SameEdition).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertEquals(setOf("31|BR.Ext.mkv", "32|SciFi/Blade.Runner.1982.Extended.1080p.mkv"), sameExt)
+        val allEd = findFilmSources(items, items[0], items[0].m.files[0], VersionGrouping.AllMovieEditions).map { watchKey(it.item.m.id, it.file) }.toSet()
+        assertEquals(setOf("30|BR.mkv", "31|BR.Ext.mkv", "32|SciFi/Blade.Runner.1982.Extended.1080p.mkv"), allEd)
+        // Bonus file itself returns empty
+        assertTrue(findFilmSources(items, items[2], items[2].m.files[1]).isEmpty())
+
+        // parseLibrary parses file.tid and handles legacy JSON without tid
+        val parsed = parseLibrary(JSONObject("""
+        {"magnets":[{"id":50,"name":"Col","statusCode":4,"files":[
+          {"name":"a.mkv","path":"Col/a.mkv","type":"file","size":1000,"tid":"tmdb:movie:78"},
+          {"name":"b.mkv","path":"Col/b.mkv","type":"file","size":1000},
+          {"name":"c.mkv","path":"Col/c.mkv","type":"file","size":1000,"tid":"raw:123"}
+        ]}]}
+        """))
+        assertEquals("tmdb:movie:78", parsed[0].files[0].tid)
+        assertNull(parsed[0].files[1].tid)
+        assertNull(parsed[0].files[2].tid)
+    }
+
+    @Test fun collectionPartyVariantIgnoresSiblingProfileAndCollectionSize() {
+        val f1 = MFile(0, "Film1.720p.mkv", "Col/Film1.720p.mkv", false, 0L, "https://ad/40a")
+        val f2 = MFile(1, "Film2.2160p.mkv", "Col/Film2.2160p.mkv", false, 15_000_000_000L, "https://ad/40b")
+        val col = Magnet(
+            id = 40L, name = "Big Trilogy 2160p HDR", status = "Ready", statusCode = 4, size = 50_000_000_000L, downloaded = 50_000_000_000L,
+            files = listOf(f1, f2), canRemove = true,
+            aiTitle = AiTitle("Big Trilogy", null, "m", 1, "accepted", kind = "collection")
+        )
+        val item = prepareItems(listOf(col)).first()
+        val siblingProfile = ru.suslikovanora.media.core.party.PartyVariant(
+            key = "40|Col/Film2.2160p.mkv", label = "4K", quality = "4K", audio = "TrueHD Atmos", bitrate = 55.0, score = 500
+        )
+        val v1 = buildPartyVariant(item, f1, siblingProfile)
+        assertEquals("720p", v1.quality)
+        assertEquals("Stereo", v1.audio)
+        assertEquals(0.0, v1.bitrate)
+        assertFalse(v1.label.contains("GB"))
+        assertFalse(v1.label.contains("Мбит/с"))
+        assertTrue(v1.label.contains("из сборника «Big Trilogy»"))
+
+        val exactProfile = siblingProfile.copy(key = "40|Col/Film1.720p.mkv", bitrate = 12.5)
+        val v1Exact = buildPartyVariant(item, f1, exactProfile)
+        assertEquals(12.5, v1Exact.bitrate)
+        assertTrue(v1Exact.label.contains("12.5 Мбит/с"))
+        assertTrue(v1Exact.label.contains("из сборника «Big Trilogy»"))
+
+        // Index reuse and snapshot update
+        val idx1 = FilmSourceIndex(listOf(item))
+        assertEquals(2, idx1.candidateCount)
+        assertEquals(1, idx1.find(item, f1).size)
+        val solo = prepareItems(listOf(Magnet(
+            id = 41L, name = "Film1 1080p", status = "Ready", statusCode = 4, size = 5_000_000_000L, downloaded = 5_000_000_000L,
+            files = listOf(MFile(0, "Film1.1080p.mkv", "Film1.1080p.mkv", false, 5_000_000_000L, "https://ad/41", tid = "tmdb:movie:77")),
+            canRemove = true, tid = "tmdb:movie:77"
+        ))).first()
+        val f1WithTid = f1.copy(tid = "tmdb:movie:77")
+        val itemUpdated = prepareItems(listOf(col.copy(files = listOf(f1WithTid, f2)))).first()
+        val idx2 = FilmSourceIndex(listOf(itemUpdated, solo))
+        assertEquals(2, idx2.find(itemUpdated, f1WithTid).size)
+    }
 }

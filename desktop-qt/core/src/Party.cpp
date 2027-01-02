@@ -944,13 +944,19 @@ qint64 PartySyncEngine::seekRoom(SyncPlayer &player, qint64 target, qint64 now) 
     return target;
 }
 
-PartyVariant buildPartyVariant(const LibraryItem &item, const MFile &file, const std::optional<PartyVariant> &serverProfile, int width, int height) {
+PartyVariant buildPartyVariant(const LibraryItem &item, const MFile &file, const std::optional<PartyVariant> &serverProfile, int width, int height, const QString &sourceSuffix) {
     const QString wKey = watchKey(item.m.id, file);
+    const bool isCol = isCollection(item.playable, &item.m);
     const QString mPrefix = QString::number(item.m.id) + QLatin1Char('|');
-    const PartyVariant *sp = (serverProfile.has_value() && (serverProfile->key.isEmpty() || serverProfile->key == wKey || serverProfile->key.startsWith(mPrefix)))
-                                 ? &*serverProfile
-                                 : nullptr;
-    const QString combined = (item.m.name + QLatin1Char(' ') + file.name).trimmed();
+    const PartyVariant *sp = nullptr;
+    if (serverProfile.has_value()) {
+        const bool match = isCol
+            ? (serverProfile->key == wKey)
+            : (serverProfile->key.isEmpty() || serverProfile->key == wKey || serverProfile->key.startsWith(mPrefix));
+        if (match) sp = &*serverProfile;
+    }
+    const QString fileBase = file.name.isEmpty() ? file.path.section(QLatin1Char('/'), -1).section(QLatin1Char('\\'), -1) : file.name;
+    const QString combined = isCol ? fileBase.trimmed() : (item.m.name + QLatin1Char(' ') + file.name).trimmed();
     const QString l = combined.toLower();
 
     static const auto rx = [](const char *pat) {
@@ -1029,12 +1035,12 @@ PartyVariant buildPartyVariant(const LibraryItem &item, const MFile &file, const
     }
     if (sp && sp->score > score) score = sp->score;
 
-    const qint64 sizeBytes = file.size > 0 ? file.size : item.m.size;
-    const bool isSeries = item.playable.isSeries();
+    const bool isSeries = item.playable.isSeries() && !isCol;
+    const qint64 sizeBytes = file.size > 0 ? file.size : (isCol ? 0 : item.m.size);
     const double estDuration = isSeries ? 2700.0 : 6600.0;
     // Размер всей раздачи годится только для одного фильма: сезон или сборник на длину одной серии давали
     // сотни Мбит/с и ложное «снизить качество» (битрейт 0 — неизвестен)
-    const qint64 rateBytes = file.size > 0 ? file.size : (isSeries || isCollection(item.playable, &item.m)) ? 0 : item.m.size;
+    const qint64 rateBytes = file.size > 0 ? file.size : (isSeries || isCol) ? 0 : item.m.size;
     double bitrate = rateBytes > 0 ? std::round((rateBytes * 8.0) / (estDuration * 1000000.0) * 10.0) / 10.0 : 0.0;
     bool hasExactBitrate = false;
     if (sp && sp->bitrate > 0) {
@@ -1064,6 +1070,13 @@ PartyVariant buildPartyVariant(const LibraryItem &item, const MFile &file, const
         if (!label.isEmpty()) label += QLatin1Char(' ');
         label += QStringLiteral("(%1)").arg(formatBytes(sizeBytes));
     }
+    if (isCol) {
+        const QString colName = item.baseTitle.trimmed().isEmpty() ? cleanTitle(item.m.name) : item.baseTitle;
+        const QString suffix = sourceSuffix.trimmed().isEmpty()
+            ? QStringLiteral("из сборника «%1»").arg(colName)
+            : sourceSuffix;
+        label = label.isEmpty() ? suffix : (label + QStringLiteral(" · ") + suffix);
+    }
 
     PartyVariant v;
     v.key = wKey;
@@ -1071,7 +1084,7 @@ PartyVariant buildPartyVariant(const LibraryItem &item, const MFile &file, const
     v.quality = quality;
     v.audio = audio;
     v.bitrate = bitrate;
-    v.offsetMs = 0;
+    v.offsetMs = sp ? sp->offsetMs : 0;
     v.score = score;
     v.hardwareFlags = hwFlags;
     return v;

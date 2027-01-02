@@ -296,9 +296,12 @@ object Party {
         sendPlayerStatus()
     }
 
-    fun sendVariantChange(variantKey: String) {
+    fun sendVariantChange(variantKey: String, variant: ru.suslikovanora.media.core.party.PartyVariant? = null) {
         val id = roomId ?: return
-        outbox.trySend(id to PartyProtocol.withClient(PartyProtocol.variantChange(variantKey), clientId))
+        if (variantKey.isBlank()) return
+        val f = file
+        val known = f == null || variantKey == f.key || f.variants.any { it.key == variantKey }
+        outbox.trySend(id to PartyProtocol.withClient(PartyProtocol.variantChange(variantKey, 0, if (known) null else variant), clientId))
     }
 
     /** Что уже сообщили комнате о своём варианте: ключ, длина и фильм комнаты в тот момент («вариант|длина|фильм»). */

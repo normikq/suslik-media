@@ -47,7 +47,8 @@ data class MFile(
     val isFolder: Boolean,
     val size: Long,
     val link: String?,
-    val meta: MediaMeta? = null
+    val meta: MediaMeta? = null,
+    val tid: String? = null
 )
 
 data class Magnet(
@@ -137,6 +138,9 @@ fun parseLibrary(json: JSONObject): List<Magnet> {
         val files = ArrayList<MFile>()
         if (filesArr != null) for (j in 0 until filesArr.length()) {
             val f = filesArr.optJSONObject(j) ?: continue
+            val ftid = (f.opt("tid") as? String)?.trim()?.takeIf {
+                it.startsWith("tmdb:movie:") || it.startsWith("tmdb:tv:") || it.startsWith("cid:")
+            }
             files += MFile(
                 index = j,
                 name = f.optString("name"),
@@ -144,7 +148,8 @@ fun parseLibrary(json: JSONObject): List<Magnet> {
                 isFolder = f.optString("type") == "folder",
                 size = f.optLong("size", 0L),
                 link = f.optString("sourceLink").takeIf { it.startsWith("https://") },
-                meta = parseMediaMeta(f.optJSONObject("meta"))
+                meta = parseMediaMeta(f.optJSONObject("meta")),
+                tid = ftid
             )
         }
         out += Magnet(
@@ -1334,13 +1339,16 @@ fun smartQualityScore(name: String): Int {
 fun buildPartyVariant(
     item: LibraryItem,
     file: MFile,
-    serverProfile: ru.suslikovanora.media.core.party.PartyVariant? = null
+    serverProfile: ru.suslikovanora.media.core.party.PartyVariant? = null,
+    sourceSuffix: String? = null
 ): ru.suslikovanora.media.core.party.PartyVariant {
     val key = watchKey(item.m.id, file)
+    val isCol = isCollection(item.playable, item.m)
     val prof = serverProfile?.takeIf {
-        it.key.isBlank() || it.key == key || it.key.startsWith("${item.m.id}|")
+        if (isCol) it.key == key
+        else it.key.isBlank() || it.key == key || it.key.startsWith("${item.m.id}|")
     }
-    val combined = "${item.m.name} ${file.name}".trim()
+    val combined = if (isCol) file.name.ifBlank { basename(file.path) }.trim() else "${item.m.name} ${file.name}".trim()
     val lower = combined.lowercase(Locale.ROOT)
 
     val has4k = Q_RES_4K.containsMatchIn(lower)
@@ -1393,12 +1401,16 @@ fun buildPartyVariant(
     }
     if (prof != null && prof.score > score) score = prof.score
 
-    val sizeBytes = if (file.size > 0) file.size else item.m.size
-    val isSeries = item.playable is Playable.Series
+    val isSeries = item.playable is Playable.Series && !isCol
+    val sizeBytes = when {
+        file.size > 0L -> file.size
+        isCol -> 0L
+        else -> item.m.size
+    }
     val estDuration = if (isSeries) 2700.0 else 6600.0
     // Size of the whole torrent only stands for one film: a season or a collection over one episode's length gave
     // hundreds of Mbit/s and a false «lower the quality» (bitrate 0 = unknown)
-    val rateBytes = if (file.size > 0) file.size else if (isSeries || isCollection(item.playable, item.m)) 0L else item.m.size
+    val rateBytes = if (file.size > 0L) file.size else if (isSeries || isCol) 0L else item.m.size
     var bitrate = if (rateBytes > 0) Math.round((rateBytes * 8.0) / (estDuration * 1_000_000.0) * 10.0) / 10.0 else 0.0
     var hasExactBitrate = false
     if (prof != null && prof.bitrate > 0) {
@@ -1420,9 +1432,14 @@ fun buildPartyVariant(
     if (hasExactBitrate) {
         if (label.isNotEmpty()) label += " "
         label += "(%.1f Мбит/с)".format(Locale.ROOT, bitrate)
-    } else if (sizeBytes > 0) {
+    } else if (sizeBytes > 0L) {
         if (label.isNotEmpty()) label += " "
         label += "(${formatBytes(sizeBytes)})"
+    }
+    if (isCol) {
+        val colName = item.baseTitle.ifBlank { cleanTitle(item.m.name) }
+        val suffix = sourceSuffix?.takeIf { it.isNotBlank() } ?: "из сборника «$colName»"
+        label = if (label.isNotEmpty()) "$label · $suffix" else suffix
     }
 
     return ru.suslikovanora.media.core.party.PartyVariant(
@@ -1892,6 +1909,363 @@ fun subtitlesFor(m: Magnet, video: MFile): List<MFile> {
 }
 
 fun watchKey(magnetId: Long, file: MFile) = "$magnetId|${file.path}"
+
+data class FilmSource(val item: LibraryItem, val file: MFile)
+
+private val TMDB_MOVIE_ID_RE = Regex("""^tmdb:movie:[1-9][0-9]{0,15}$""")
+
+private data class NormalizedMovieId(
+    val reliableId: String?,
+    val isSeriesId: Boolean,
+    val isTmdbMovie: Boolean
+)
+
+private fun normalizeMovieId(raw: String?, allowBareCid: Boolean): NormalizedMovieId {
+    val s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return NormalizedMovieId(null, false, false)
+    if (s.startsWith("tmdb:tv:")) return NormalizedMovieId(null, true, false)
+    if (s.startsWith("tmdb:movie:")) {
+        return if (TMDB_MOVIE_ID_RE.matches(s)) NormalizedMovieId(s, false, true)
+        else NormalizedMovieId(null, false, false)
+    }
+    if (s.startsWith("cid:")) {
+        val body = s.substring(4).trim()
+        if (body.isEmpty()) return NormalizedMovieId(null, false, false)
+        if (body.startsWith("s:")) return NormalizedMovieId(null, true, false)
+        if (body.startsWith("raw:") || body.startsWith("magnet:")) return NormalizedMovieId(null, false, false)
+        return NormalizedMovieId("cid:$body", false, false)
+    }
+    if (s.startsWith("raw:") || s.startsWith("magnet:")) return NormalizedMovieId(null, false, false)
+    if (!allowBareCid) return NormalizedMovieId(null, false, false)
+    if (s.startsWith("s:")) return NormalizedMovieId(null, true, false)
+    return NormalizedMovieId("cid:$s", false, false)
+}
+
+private fun normalizeFilmEdition(raw: String?): String {
+    val s = raw?.trim()?.lowercase(Locale.ROOT)?.replace('ё', 'е').orEmpty()
+    if (s.isEmpty() || s == "default") return ""
+    return parseEdition(s).ifEmpty { s }
+}
+
+/** Normalized movie edition for a standalone release or a specific collection part. */
+fun effectiveFilmEdition(item: LibraryItem, file: MFile): String {
+    if (isCollection(item.playable, item.m)) {
+        normalizeFilmEdition(file.meta?.edition).takeIf { it.isNotEmpty() }?.let { return it }
+        parseEdition(file.name.lowercase(Locale.ROOT).replace('ё', 'е')).takeIf { it.isNotEmpty() }?.let { return it }
+        parseEdition(file.path.lowercase(Locale.ROOT).replace('ё', 'е')).takeIf { it.isNotEmpty() }?.let { return it }
+        normalizeFilmEdition(item.m.meta?.edition).takeIf { it.isNotEmpty() }?.let { return it }
+        return ""
+    }
+    val metaEd = item.m.meta?.edition
+    if (!metaEd.isNullOrBlank()) return normalizeFilmEdition(metaEd)
+    val aiEd = item.m.aiTitle?.takeIf { it.accepted }?.edition
+    if (!aiEd.isNullOrBlank()) return normalizeFilmEdition(aiEd)
+    return parseEdition(item.m.name.lowercase(Locale.ROOT).replace('ё', 'е'))
+}
+
+private fun extractPartYear(item: LibraryItem, file: MFile): Int? {
+    file.meta?.year?.takeIf { it > 0 }?.let { return it }
+    if (file.name.isNotBlank()) extractYear(file.name)?.let { return it }
+    val base = basename(file.path)
+    if (base.isNotBlank()) extractYear(base)?.let { return it }
+    val parts = file.path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+    if (parts.size >= 2) {
+        val parent = parts[parts.size - 2]
+        if (!parent.equals(item.m.name.trim(), ignoreCase = true) && !COLLECTION_WORDS.containsMatchIn(parent)) {
+            extractYear(parent)?.let { return it }
+        }
+    }
+    return null
+}
+
+private fun extractStandaloneYear(item: LibraryItem, file: MFile): Int? {
+    item.m.meta?.year?.takeIf { it > 0 }?.let { return it }
+    item.m.aiTitle?.takeIf { it.accepted }?.year?.takeIf { it > 0 }?.let { return it }
+    extractYear(item.m.name)?.let { return it }
+    if (file.name.isNotBlank()) extractYear(file.name)?.let { return it }
+    extractYear(basename(file.path))?.let { return it }
+    return extractYear(file.path)
+}
+
+private fun addTitleKey(out: MutableSet<String>, raw: String?) {
+    val s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return
+    val k = titleKey(s)
+    if (k.isNotEmpty()) out += k
+}
+
+private fun collectPartTitleKeys(file: MFile): Set<String> {
+    val out = LinkedHashSet<String>()
+    addTitleKey(out, file.meta?.title)
+    addTitleKey(out, file.meta?.original)
+    addTitleKey(out, file.meta?.titleRu)
+    val raw = file.name.ifBlank { basename(file.path) }
+    if (raw.isNotBlank()) {
+        val withoutExt = raw.replace(EXT, "")
+        val stripped = stripLeadingGroups(withoutExt).replace(TRACK_PREFIX, "").trim().ifBlank { withoutExt }
+        val parsed = parseReleaseName(stripped)
+        addTitleKey(out, parsed.title)
+        for (alias in parsed.aliases) addTitleKey(out, alias)
+        addTitleKey(out, cleanCollectionFilmTitle(raw))
+    }
+    return out
+}
+
+private fun collectStandaloneTitleKeys(item: LibraryItem, file: MFile): Set<String> {
+    val out = LinkedHashSet<String>()
+    addTitleKey(out, item.m.meta?.title)
+    addTitleKey(out, item.m.meta?.original)
+    addTitleKey(out, item.m.meta?.titleRu)
+    item.m.aiTitle?.takeIf { it.accepted }?.let { ai ->
+        addTitleKey(out, ai.base)
+        addTitleKey(out, ai.original)
+    }
+    val hasAuthoritative = item.m.meta?.authoritative == true && !item.m.meta.title.isNullOrBlank()
+    if (!hasAuthoritative) {
+        addTitleKey(out, item.baseTitle)
+        val parsed = parseReleaseName(item.m.name)
+        addTitleKey(out, parsed.title)
+        for (alias in parsed.aliases) addTitleKey(out, alias)
+        val fileRaw = file.name.ifBlank { basename(file.path) }
+        if (fileRaw.isNotBlank()) {
+            val fParsed = parseReleaseName(fileRaw)
+            addTitleKey(out, fParsed.title)
+            for (alias in fParsed.aliases) addTitleKey(out, alias)
+        }
+    }
+    return out
+}
+
+private fun isReliableFilmFile(item: LibraryItem, file: MFile): Boolean {
+    if (!item.m.ready || file.isFolder || file.path.isBlank()) return false
+    val owned = item.m.files.any { !it.isFolder && it.path == file.path }
+    if (!owned) return false
+    if (isCollection(item.playable, item.m)) {
+        if (isCollectionBonusFile(file)) return false
+        return collectionFilms(item).any { !it.file.isFolder && it.file.path == file.path }
+    }
+    val movie = item.playable as? Playable.Movie ?: return false
+    return movie.file.path == file.path
+}
+
+private class FilmSourceProfile(
+    val source: FilmSource,
+    val watchKey: String,
+    val isCollectionPart: Boolean,
+    val tmdbMovieIds: Set<String>,
+    val reliableIds: Set<String>,
+    val edition: String,
+    val year: Int?,
+    val titleKeys: Set<String>,
+    val titleYears: Set<String>
+)
+
+private fun analyzeFilmSource(item: LibraryItem, file: MFile): FilmSourceProfile? {
+    if (!isReliableFilmFile(item, file)) return null
+    val isCol = isCollection(item.playable, item.m)
+    val tmdbIds = LinkedHashSet<String>()
+    val reliableIds = LinkedHashSet<String>()
+    if (isCol) {
+        val norm = normalizeMovieId(file.tid, allowBareCid = false)
+        if (norm.isSeriesId) return null
+        if (norm.reliableId != null) {
+            reliableIds += norm.reliableId
+            if (norm.isTmdbMovie) tmdbIds += norm.reliableId
+        }
+    } else {
+        val tidNorm = normalizeMovieId(item.m.tid, allowBareCid = false)
+        if (tidNorm.isSeriesId) return null
+        if (tidNorm.reliableId != null) {
+            reliableIds += tidNorm.reliableId
+            if (tidNorm.isTmdbMovie) tmdbIds += tidNorm.reliableId
+        }
+        val aiCid = item.m.aiTitle?.takeIf { it.accepted }?.canonicalId
+        val cidNorm = normalizeMovieId(aiCid, allowBareCid = true)
+        if (cidNorm.isSeriesId) return null
+        if (cidNorm.reliableId != null) {
+            reliableIds += cidNorm.reliableId
+            if (cidNorm.isTmdbMovie) tmdbIds += cidNorm.reliableId
+        }
+    }
+    val year = if (isCol) extractPartYear(item, file) else extractStandaloneYear(item, file)
+    val titleKeys = if (isCol) collectPartTitleKeys(file) else collectStandaloneTitleKeys(item, file)
+    val titleYears = if (year != null && titleKeys.isNotEmpty()) {
+        titleKeys.mapTo(LinkedHashSet(titleKeys.size)) { "$it|$year" }
+    } else emptySet()
+    val edition = effectiveFilmEdition(item, file)
+    return FilmSourceProfile(
+        source = FilmSource(item, file),
+        watchKey = watchKey(item.m.id, file),
+        isCollectionPart = isCol,
+        tmdbMovieIds = tmdbIds,
+        reliableIds = reliableIds,
+        edition = edition,
+        year = year,
+        titleKeys = titleKeys,
+        titleYears = titleYears
+    )
+}
+
+private fun hasTmdbMovieConflict(a: FilmSourceProfile, b: FilmSourceProfile): Boolean =
+    a.tmdbMovieIds.isNotEmpty() && b.tmdbMovieIds.isNotEmpty() && a.tmdbMovieIds != b.tmdbMovieIds
+
+private fun matchesFilmSourceProfiles(
+    target: FilmSourceProfile,
+    candidate: FilmSourceProfile,
+    grouping: VersionGrouping,
+    ambiguousTitleYears: Set<String>,
+    isLegacyStandalonePair: Boolean
+): Boolean {
+    if (target.watchKey == candidate.watchKey) return true
+    if (hasTmdbMovieConflict(target, candidate)) return false
+    if (grouping == VersionGrouping.SameEdition && target.edition != candidate.edition) return false
+    if (target.reliableIds.any { it in candidate.reliableIds }) return true
+    if (target.year != null && candidate.year != null && target.year == candidate.year) {
+        if (target.titleYears.any { it !in ambiguousTitleYears && it in candidate.titleYears }) return true
+    }
+    if (isLegacyStandalonePair && !target.isCollectionPart && !candidate.isCollectionPart) return true
+    return false
+}
+
+class FilmSourceIndex(
+    allItems: List<LibraryItem>,
+    posterOf: (LibraryItem) -> String? = { null }
+) {
+    private val profiles = ArrayList<FilmSourceProfile>()
+    private val byWatchKey = HashMap<String, Int>()
+    private val byId = HashMap<String, MutableList<Int>>()
+    private val byTitleYear = HashMap<String, MutableList<Int>>()
+    private val ambiguousTitleYears = HashSet<String>()
+    private val legacySameEditionByMagnet = HashMap<Long, List<Long>>()
+    private val legacyAllEditionsByMagnet = HashMap<Long, List<Long>>()
+    private val standaloneIndexByMagnet = HashMap<Long, Int>()
+
+    init {
+        val tmdbByTitleYear = HashMap<String, MutableSet<String>>()
+        for (item in allItems) {
+            if (!item.m.ready) continue
+            if (isCollection(item.playable, item.m)) {
+                for (ep in collectionFilms(item)) {
+                    addCandidate(item, ep.file, tmdbByTitleYear)
+                }
+            } else if (item.playable is Playable.Movie) {
+                val idx = addCandidate(item, item.playable.file, tmdbByTitleYear)
+                if (idx != null) standaloneIndexByMagnet[item.m.id] = idx
+            }
+        }
+        for ((ty, ids) in tmdbByTitleYear) {
+            if (ids.size >= 2) ambiguousTitleYears += ty
+        }
+        if (standaloneIndexByMagnet.isNotEmpty()) {
+            val standaloneItems = allItems.filter { it.m.id in standaloneIndexByMagnet }
+            fillLegacyGroups(standaloneItems, VersionGrouping.SameEdition, posterOf, legacySameEditionByMagnet)
+            fillLegacyGroups(standaloneItems, VersionGrouping.AllMovieEditions, posterOf, legacyAllEditionsByMagnet)
+        }
+    }
+
+    private fun addCandidate(
+        item: LibraryItem,
+        file: MFile,
+        tmdbByTitleYear: MutableMap<String, MutableSet<String>>
+    ): Int? {
+        val p = analyzeFilmSource(item, file) ?: return null
+        val existing = byWatchKey[p.watchKey]
+        if (existing != null) return existing
+        val idx = profiles.size
+        profiles += p
+        byWatchKey[p.watchKey] = idx
+        for (id in p.reliableIds) byId.getOrPut(id) { ArrayList() }.add(idx)
+        for (ty in p.titleYears) {
+            byTitleYear.getOrPut(ty) { ArrayList() }.add(idx)
+            if (p.tmdbMovieIds.isNotEmpty()) {
+                tmdbByTitleYear.getOrPut(ty) { HashSet() }.addAll(p.tmdbMovieIds)
+            }
+        }
+        return idx
+    }
+
+    private fun fillLegacyGroups(
+        standaloneItems: List<LibraryItem>,
+        grouping: VersionGrouping,
+        posterOf: (LibraryItem) -> String?,
+        out: MutableMap<Long, List<Long>>
+    ) {
+        val (_, versionsMap) = groupVersions(standaloneItems, grouping, posterOf)
+        for (group in versionsMap.values) {
+            val ids = group.map { it.m.id }
+            if (ids.size > 1) {
+                for (id in ids) out[id] = ids
+            }
+        }
+    }
+
+    private fun legacyGroupOf(magnetId: Long, grouping: VersionGrouping): List<Long> =
+        (if (grouping == VersionGrouping.SameEdition) legacySameEditionByMagnet else legacyAllEditionsByMagnet)[magnetId].orEmpty()
+
+    /** Checks whether two concrete `(item, file)` sources refer to the same film under this snapshot's index. */
+    fun matches(
+        targetItem: LibraryItem,
+        targetFile: MFile,
+        candidateItem: LibraryItem,
+        candidateFile: MFile,
+        grouping: VersionGrouping = VersionGrouping.SameEdition
+    ): Boolean {
+        val target = analyzeFilmSource(targetItem, targetFile) ?: return false
+        val candidate = analyzeFilmSource(candidateItem, candidateFile) ?: return false
+        val legacyPair = !target.isCollectionPart && !candidate.isCollectionPart &&
+            candidateItem.m.id in legacyGroupOf(targetItem.m.id, grouping)
+        return matchesFilmSourceProfiles(target, candidate, grouping, ambiguousTitleYears, legacyPair)
+    }
+
+    /** Finds all admissible film sources matching `(targetItem, targetFile)` in this index. */
+    fun find(
+        targetItem: LibraryItem,
+        targetFile: MFile,
+        grouping: VersionGrouping = VersionGrouping.SameEdition
+    ): List<FilmSource> {
+        val target = byWatchKey[watchKey(targetItem.m.id, targetFile)]?.let { profiles[it] }
+            ?: analyzeFilmSource(targetItem, targetFile)
+            ?: return emptyList()
+        val seenKeys = LinkedHashSet<String>()
+        val result = ArrayList<FilmSource>()
+        seenKeys += target.watchKey
+        result += target.source
+
+        val candidateIndices = LinkedHashSet<Int>()
+        for (id in target.reliableIds) byId[id]?.let { candidateIndices.addAll(it) }
+        for (ty in target.titleYears) {
+            if (ty !in ambiguousTitleYears) byTitleYear[ty]?.let { candidateIndices.addAll(it) }
+        }
+        val legacyIds = if (!target.isCollectionPart) legacyGroupOf(targetItem.m.id, grouping).toSet() else emptySet()
+        for (id in legacyIds) standaloneIndexByMagnet[id]?.let { candidateIndices += it }
+
+        for (idx in candidateIndices) {
+            val cand = profiles[idx]
+            if (cand.watchKey in seenKeys) continue
+            val isLegacyPair = !target.isCollectionPart && !cand.isCollectionPart && cand.source.item.m.id in legacyIds
+            if (matchesFilmSourceProfiles(target, cand, grouping, ambiguousTitleYears, isLegacyPair)) {
+                seenKeys += cand.watchKey
+                result += cand.source
+            }
+        }
+        return result
+    }
+
+    /** Returns the indexed film source for a full `watchKey` (`magnetId|path`), if eligible. */
+    fun sourceForKey(key: String): FilmSource? = byWatchKey[key]?.let { profiles[it].source }
+
+    /** Counts how many times index lookup touched candidate keys (exposed for tests). */
+    internal fun isTitleYearAmbiguous(title: String, year: Int): Boolean = "${titleKey(title)}|$year" in ambiguousTitleYears
+    val candidateCount: Int get() = profiles.size
+}
+
+fun findFilmSources(
+    allItems: List<LibraryItem>,
+    targetItem: LibraryItem,
+    targetFile: MFile,
+    grouping: VersionGrouping = VersionGrouping.SameEdition,
+    posterOf: (LibraryItem) -> String? = { null }
+): List<FilmSource> = FilmSourceIndex(allItems, posterOf).find(targetItem, targetFile, grouping)
 
 /** Saved by the player: position, length, when. */
 data class WatchInfo(val pos: Long, val len: Long, val at: Long) {

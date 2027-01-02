@@ -748,63 +748,51 @@ void PlayerModel::rebuildVariantsForEntry(int i) {
     if (!m_lib || i < 0 || i >= m_req.queue.size()) return;
     const core::MFile cur = m_req.queue[i];
     const auto it = m_lib->item(m_req.magnetId);
-    const auto versions = m_lib->versionsOf(m_req.magnetId);
-
-    int curSeasonNum = -1, curEpNum = -1;
-    if (it && it->playable.isSeries()) {
-        for (const auto &s : it->playable.seasons) {
-            for (const auto &e : s.items) {
-                if (e.file.path == cur.path) {
-                    curSeasonNum = s.season;
-                    curEpNum = e.episode;
-                    break;
+    QList<core::PartyVariant> vars;
+    if (it) {
+        const bool isCol = isCollection(it->playable, &it->m);
+        if (isCol || it->playable.isMovie()) {
+            const auto sources = m_lib->filmSourcesOf(*it, cur, VersionGrouping::SameEdition);
+            for (const auto &src : sources) {
+                vars << m_lib->variantFor(src.item, src.file);
+            }
+        } else {
+            const auto versions = m_lib->versionsOf(m_req.magnetId);
+            int curSeasonNum = -1, curEpNum = -1;
+            if (it->playable.isSeries()) {
+                for (const auto &s : it->playable.seasons) {
+                    for (const auto &e : s.items) {
+                        if (e.file.path == cur.path) {
+                            curSeasonNum = s.season;
+                            curEpNum = e.episode;
+                            break;
+                        }
+                    }
+                    if (curSeasonNum >= 0) break;
                 }
             }
-            if (curSeasonNum >= 0) break;
-        }
-    }
-    int colIndex = -1;
-    if (it && isCollection(it->playable, &it->m)) {
-        const auto colFilms = collectionFilms(*it);
-        for (int idx = 0; idx < colFilms.size(); ++idx) {
-            if (colFilms[idx].file.path == cur.path) {
-                colIndex = idx;
-                break;
-            }
-        }
-    }
-
-    QList<core::PartyVariant> vars;
-    for (const auto &ver : versions) {
-        core::MFile vFile;
-        if (ver.m.id == m_req.magnetId) {
-            vFile = cur;
-        } else if (curSeasonNum >= 0 && curEpNum >= 0 && ver.playable.isSeries()) {
-            for (const auto &s : ver.playable.seasons) {
-                if (s.season == curSeasonNum) {
-                    for (const auto &e : s.items) {
-                        if (e.episode == curEpNum && !e.file.path.isEmpty()) { vFile = e.file; break; }
+            for (const auto &ver : versions) {
+                core::MFile vFile;
+                if (ver.m.id == m_req.magnetId) {
+                    vFile = cur;
+                } else if (curSeasonNum >= 0 && curEpNum >= 0 && ver.playable.isSeries()) {
+                    for (const auto &s : ver.playable.seasons) {
+                        if (s.season == curSeasonNum) {
+                            for (const auto &e : s.items) {
+                                if (e.episode == curEpNum && !e.file.path.isEmpty()) { vFile = e.file; break; }
+                            }
+                        }
+                        if (!vFile.path.isEmpty()) break;
                     }
                 }
-                if (!vFile.path.isEmpty()) break;
+                if (!vFile.path.isEmpty()) vars << m_lib->variantFor(ver, vFile);
             }
-        } else if (colIndex >= 0 && isCollection(ver.playable, &ver.m)) {
-            const auto colFilms = collectionFilms(ver);
-            if (colIndex >= 0 && colIndex < colFilms.size()) vFile = colFilms[colIndex].file;
-        } else {
-            if (auto mf = ver.playable.movieFile()) vFile = *mf;
-            else if (auto mv = mainVideo(ver.m)) vFile = *mv;
-        }
-        if (!vFile.path.isEmpty()) {
-            const auto [w, h] = m_lib ? m_lib->cachedMediaDimensions(ver.m.id, vFile.path) : std::pair{0, 0};
-            vars << core::buildPartyVariant(ver, vFile, m_lib->serverProfile(ver.m.id), w, h);
         }
     }
     if (vars.isEmpty() && it) {
-        const auto [w, h] = m_lib ? m_lib->cachedMediaDimensions(m_req.magnetId, cur.path) : std::pair{0, 0};
-        vars << core::buildPartyVariant(*it, cur, m_lib->serverProfile(m_req.magnetId), w, h);
+        vars << m_lib->variantFor(*it, cur);
     }
-    std::sort(vars.begin(), vars.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
+    std::stable_sort(vars.begin(), vars.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
     m_req.variants = vars;
 }
 
@@ -827,11 +815,16 @@ void PlayerModel::refreshVariants() {
     if (!m_open || m_closing || m_preview || m_req.magnetId <= 0) return;
     const auto before = m_req.variants;
     rebuildVariantsForEntry(m_index);
-    // Новые раздачи добавляются к прежнему списку: варианты, пришедшие от комнаты (их нет в своей медиатеке), не теряются
-    for (const auto &v : before) {
-        bool have = false;
-        for (const auto &n : m_req.variants) if (n.key == v.key) { have = true; break; }
-        if (!have) m_req.variants << v;
+    // Устаревшие локальные варианты не возвращаются: сохраняем только дополнительные варианты из текущей комнаты.
+    if (partyFilm()) {
+        const Party *p = Party::instance();
+        if (p && p->file() && !p->file()->variants.isEmpty()) {
+            for (const auto &v : p->file()->variants) {
+                bool have = false;
+                for (const auto &n : m_req.variants) if (n.key == v.key) { have = true; break; }
+                if (!have) m_req.variants << v;
+            }
+        }
     }
     std::stable_sort(m_req.variants.begin(), m_req.variants.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
     if (m_req.variants == before) return;
@@ -962,7 +955,7 @@ bool PlayerModel::selectEntry(int i) {
             newSides.subs = newSubs;
             self->m_variantSides = newSides;
             self->m_variantCustom = customTracks;
-            if (Party::instance() && Party::instance()->inRoom()) Party::instance()->sendVariantChange(targetVar.key);
+            if (Party::instance() && Party::instance()->inRoom()) Party::instance()->sendVariantChange(targetVar.key, &targetVar);
             self->open(newUrl, start, newSides);
         });
         return true;
@@ -2128,7 +2121,11 @@ void PlayerModel::requestVariant(const QString &variantKey, qint64 position) {
         const qint64 offsetDiff = targetOffsetMs - currentOffsetMs;
         const qint64 targetPos = std::max<qint64>(0, position + offsetDiff);
 
-        if (Party::instance()) Party::instance()->sendVariantChange(variantKey);
+        const core::PartyVariant *chosenVariant = nullptr;
+        for (const auto &v : self->m_req.variants) {
+            if (v.key == variantKey) { chosenVariant = &v; break; }
+        }
+        if (Party::instance()) Party::instance()->sendVariantChange(variantKey, chosenVariant);
         self->open(newUrl, targetPos, newSides, /*keepPause=*/true);
         self->emit activeVariantKeyChanged();
         self->emit qualityVariantsChanged();
@@ -2158,15 +2155,21 @@ QString PlayerModel::watchKey(int i) const {
 
 bool PlayerModel::canMirrorWatch(const QString &key) const {
     if (!m_lib || m_activeVariantKey.isEmpty() || m_activeVariantKey == key) return false;
+    if (const auto filmMatch = m_lib->canMatchFilmProgress(key, m_activeVariantKey); filmMatch.has_value()) {
+        return *filmMatch;
+    }
     const auto activeId = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();
     const auto *active = m_lib->item(activeId);
     if (!active) return false;
+    if (isCollection(active->playable, &active->m)) return false;
+    const auto keyMagId = key.section(QLatin1Char('|'), 0, 0).toLongLong();
+    if (const auto *orig = keyMagId > 0 ? m_lib->item(keyMagId) : nullptr; orig && isCollection(orig->playable, &orig->m))
+        return false;
     if (Library::isTmdbTid(m_req.tid)) return active->m.tid == m_req.tid;
     if (!m_req.tid.isEmpty() && !active->m.tid.isEmpty() && m_req.tid == active->m.tid) return true;
     const auto *activeAi = active->m.acceptedAi();
     const QString activeCid = activeAi ? activeAi->canonicalId.value_or(QString()) : QString();
     if (!m_canonicalId.isEmpty() && !activeCid.isEmpty() && m_canonicalId == activeCid) return true;
-    const auto keyMagId = key.section(QLatin1Char('|'), 0, 0).toLongLong();
     if (keyMagId > 0) {
         for (const auto &ver : m_lib->versionsOf(keyMagId)) {
             if (ver.m.id == activeId) return true;
@@ -2176,14 +2179,35 @@ bool PlayerModel::canMirrorWatch(const QString &key) const {
 }
 
 std::pair<QString, std::optional<QString>> PlayerModel::watchTarget(const QString &key, bool mirror) const {
+    const auto identityOf = [this](const QString &wk) -> std::optional<QString> {
+        if (!m_lib) return std::nullopt;
+        if (const auto src = m_lib->filmSource(wk)) {
+            if (isCollection(src->item.playable, &src->item.m)) {
+                const QString filmId = m_lib->collectionFilmId(src->item, src->file);
+                return filmId.isEmpty() ? std::nullopt : std::optional<QString>(filmId);
+            }
+            const auto *ai = src->item.m.acceptedAi();
+            return ai ? ai->canonicalId : std::nullopt;
+        }
+        return std::nullopt;
+    };
     const qsizetype bar = m_activeVariantKey.indexOf(QLatin1Char('|'));
     const bool playingVariant = key == watchKey() && bar > 0 && bar + 1 < m_activeVariantKey.size()
         && m_activeVariantKey != key;
-    if (!playingVariant || mirror) {
+    if (!playingVariant) {
+        if (const auto id = identityOf(key)) return {key, id};
         const auto cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
-        return {playingVariant ? m_activeVariantKey : key, cid};
+        return {key, cid};
     }
-    const auto *item = m_lib->item(m_activeVariantKey.left(bar).toLongLong());
+    if (const auto activeId = identityOf(m_activeVariantKey)) return {m_activeVariantKey, activeId};
+    if (mirror) {
+        const auto src = m_lib ? m_lib->filmSource(m_activeVariantKey) : std::nullopt;
+        if (src && isCollection(src->item.playable, &src->item.m)) return {m_activeVariantKey, std::nullopt};
+        const auto cid = m_canonicalId.isEmpty() ? std::nullopt : std::optional<QString>(m_canonicalId);
+        return {m_activeVariantKey, cid};
+    }
+    const auto *item = m_lib ? m_lib->item(m_activeVariantKey.left(bar).toLongLong()) : nullptr;
+    if (item && isCollection(item->playable, &item->m)) return {m_activeVariantKey, std::nullopt};
     const auto *ai = item ? item->m.acceptedAi() : nullptr;
     return {m_activeVariantKey, ai ? ai->canonicalId : std::nullopt};
 }
@@ -2278,10 +2302,23 @@ void PlayerModel::savePos(qint64 t, qint64 len, int i) {
                      key == watchKey() ? actualSubtitleState() : std::nullopt, playId, seq);
     if (playingKey != key) {
         if (mirror) {
+            std::optional<QString> mirrorCid;
+            if (const auto src = m_lib->filmSource(key)) {
+                if (isCollection(src->item.playable, &src->item.m)) {
+                    const QString filmId = m_lib->collectionFilmId(src->item, src->file);
+                    if (!filmId.isEmpty()) mirrorCid = filmId;
+                } else {
+                    const auto *ai = src->item.m.acceptedAi();
+                    if (ai && ai->canonicalId && !ai->canonicalId->isEmpty()) mirrorCid = ai->canonicalId;
+                    else if (!m_canonicalId.isEmpty()) mirrorCid = m_canonicalId;
+                }
+            } else {
+                mirrorCid = cid;
+            }
             const auto existing = m_lib->watchInfo(key);
             const qint64 mirrorLen = existing && existing->len > 0 ? existing->len : len;
             const qint64 mirrorPos = mirrorLen > 0 ? (done ? mirrorLen : std::min(t, mirrorLen)) : t;
-            m_lib->noteWatch(key, mirrorPos, mirrorLen, cid, at, std::nullopt, true);
+            m_lib->noteWatch(key, mirrorPos, mirrorLen, mirrorCid, at, std::nullopt, true);
         }
         if (m_queue.size() > 1) {
             const qint64 activeMag = m_activeVariantKey.section(QLatin1Char('|'), 0, 0).toLongLong();

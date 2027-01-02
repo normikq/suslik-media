@@ -231,6 +231,7 @@ class LibraryStore(context: Context) {
         if (sharedRevision == localSharedRevision || sharedRevision == 0L) return
         magnets = sharedMagnets
         items = sharedItems
+        cachedFilmSources = null
         localSharedRevision = sharedRevision
         metadataVersion++
     }
@@ -339,6 +340,7 @@ class LibraryStore(context: Context) {
         val prepared = withContext(Dispatchers.Default) { prepareItems(list) }
         magnets = list
         items = prepared
+        cachedFilmSources = null
         sharedMagnets = list
         sharedItems = prepared
         sharedRevision++
@@ -616,6 +618,7 @@ class LibraryStore(context: Context) {
         stopEvents(resetRev = true)
         magnets = emptyList()
         items = emptyList()
+        cachedFilmSources = null
         sharedMagnets = emptyList()
         sharedItems = emptyList()
         sharedRevision++
@@ -728,6 +731,71 @@ class LibraryStore(context: Context) {
         val items: List<LibraryItem>, val structuralVersion: Int, val byId: Map<Long, List<LibraryItem>>
     )
     private val cachedVersions = java.util.concurrent.ConcurrentHashMap<VersionGrouping, CachedVersions>()
+
+    private data class CachedFilmSources(
+        val items: List<LibraryItem>, val structuralVersion: Int, val index: FilmSourceIndex
+    )
+    @Volatile private var cachedFilmSources: CachedFilmSources? = null
+
+    private fun ensureFilmSourceIndex(all: List<LibraryItem>): FilmSourceIndex {
+        val sVer = structuralVersion
+        cachedFilmSources?.takeIf { it.items === all && it.structuralVersion == sVer }?.let { return it.index }
+        val built = FilmSourceIndex(all, ::posterPathOf)
+        cachedFilmSources = CachedFilmSources(all, sVer, built)
+        return built
+    }
+
+    fun filmSource(watchKey: String): FilmSource? {
+        if (items.isEmpty()) ensureLoadedSync()
+        val bar = watchKey.indexOf('|')
+        if (bar <= 0 || bar + 1 >= watchKey.length) return null
+        val magId = watchKey.substring(0, bar).toLongOrNull() ?: return null
+        val path = watchKey.substring(bar + 1)
+        val it = items.firstOrNull { it.m.id == magId } ?: return null
+        val file = it.m.files.firstOrNull { !it.isFolder && it.path == path } ?: return null
+        return FilmSource(it, file)
+    }
+
+    fun filmSourcesOf(
+        targetItem: LibraryItem,
+        targetFile: MFile,
+        grouping: VersionGrouping = VersionGrouping.SameEdition
+    ): List<FilmSource> {
+        if (items.isEmpty()) ensureLoadedSync()
+        val all = items
+        if (all.isEmpty()) return emptyList()
+        return ensureFilmSourceIndex(all).find(targetItem, targetFile, grouping)
+    }
+
+    fun filmSourcesOf(
+        watchKey: String,
+        grouping: VersionGrouping = VersionGrouping.SameEdition
+    ): List<FilmSource> {
+        val src = filmSource(watchKey) ?: return emptyList()
+        return filmSourcesOf(src.item, src.file, grouping)
+    }
+
+    fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? {
+        if (items.isEmpty()) ensureLoadedSync()
+        val all = items
+        if (all.isEmpty()) return null
+        val a = filmSource(keyA) ?: return null
+        val b = filmSource(keyB) ?: return null
+        val aCol = isCollection(a.item.playable, a.item.m)
+        val bCol = isCollection(b.item.playable, b.item.m)
+        val aMovie = a.item.playable is Playable.Movie
+        val bMovie = b.item.playable is Playable.Movie
+        if (!aCol && !bCol && !(aMovie && bMovie)) return null
+        return ensureFilmSourceIndex(all).matches(a.item, a.file, b.item, b.file, VersionGrouping.SameEdition)
+    }
+
+    fun variantFor(item: LibraryItem, file: MFile): ru.suslikovanora.media.core.party.PartyVariant {
+        val suffix = if (isCollection(item.playable, item.m)) {
+            val colTitle = titleOf(item).ifBlank { item.baseTitle }
+            tr("player.iz_sbornika", "title" to colTitle)
+        } else null
+        return buildPartyVariant(item, file, serverProfiles[item.m.id], suffix)
+    }
 
     fun versionsOf(magnetId: Long, grouping: VersionGrouping = VersionGrouping.SameEdition): List<LibraryItem> {
         if (items.isEmpty()) ensureLoadedSync()

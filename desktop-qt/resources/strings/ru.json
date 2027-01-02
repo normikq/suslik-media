@@ -530,6 +530,7 @@
   "player.gromkost_v": "Громкость: {v}%",
   "player.informaciya_i": "ⓘ Информация (I)",
   "player.kachestvo": "Качество",
+  "player.iz_sbornika": "из сборника «{title}»",
   "player.sdvig_k_vedushchemu": "Время к ведущему: {shift}",
   "player.raznica_dlin": "Длина отличается на {diff} — сдвинуть?",
   "player.sdvinut_vpered": "Вперёд +{diff}",

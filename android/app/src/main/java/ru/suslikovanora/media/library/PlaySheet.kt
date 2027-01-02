@@ -285,6 +285,13 @@ fun PlaySheet(
     val canonicalId = item?.effectiveCanonicalId
     val isSeries = isPlaybackSeries(series, isColl, canonicalId)
     var prepared by remember(target) { mutableStateOf(false) }
+    val compatibleFilmSources = remember(target, item, isColl, store.items, store.structuralVersion, store.posterVersion) {
+        if (item != null && (isColl || item.playable is Playable.Movie)) {
+            store.filmSourcesOf(item, target.file, VersionGrouping.SameEdition)
+        } else {
+            emptyList()
+        }
+    }
     fun matchingFileInVersion(ver: LibraryItem, targetEp: Pair<Int, Int>?): MFile? {
         if (targetEp != null) {
             val vs = ver.playable as? Playable.Series
@@ -296,45 +303,57 @@ fun PlaySheet(
         if (isSeries || isColl || ver.playable is Playable.Series) return null
         return (ver.playable as? Playable.Movie)?.file ?: mainVideo(ver.m)
     }
+    val alternativeKeys = remember(target, compatibleFilmSources, isSeries, isColl, store.items, store.structuralVersion) {
+        val wk = watchKey(target.magnetId, target.file)
+        if (isColl || item?.playable is Playable.Movie) {
+            compatibleFilmSources.map { watchKey(it.item.m.id, it.file) }.filter { it != wk }
+        } else {
+            val targetEp = episodePair(target.file.path)
+            store.versionsOf(target.magnetId).mapNotNull { ver ->
+                if (ver.m.id == target.magnetId) null
+                else matchingFileInVersion(ver, targetEp)?.let { watchKey(ver.m.id, it) }
+            }.filter { it != wk }
+        }
+    }
+    // Same admissible source set drives both resumeAt and info; direct watchKey always wins.
+    val resolvedWatch = remember(target, alternativeKeys, store.watchVersion, canonicalId, isSeries, isColl) {
+        val wk = watchKey(target.magnetId, target.file)
+        val directInfo = store.watchInfo(wk)
+        if (directInfo != null) {
+            directInfo to wk
+        } else {
+            var best: Pair<WatchInfo, String>? = null
+            for (altKey in alternativeKeys) {
+                val w = store.watchInfo(altKey) ?: continue
+                if (best == null || w.at > best.first.at) best = w to altKey
+            }
+            if (best != null) best
+            else {
+                val partCid = if (isColl) target.file.tid?.takeIf { it.startsWith("tmdb:movie:") || (it.startsWith("cid:") && !it.startsWith("cid:s:")) } else canonicalId
+                val fallbackEntry = CloudSync.watchFor(context, wk, partCid, isSeries)
+                val allowedFallback = fallbackEntry?.takeIf { entry ->
+                    if (!isColl && item?.playable !is Playable.Movie) true
+                    else store.canMatchFilmProgress(wk, entry.key) ?: true
+                }
+                allowedFallback?.let { WatchInfo(it.pos, it.len, it.at) to it.key }
+            }
+        }
+    }
     // Where the player stopped last time (the same place the player itself resumes from); null = nothing to resume.
-    val resumeAt = remember(target, store.watchVersion, canonicalId, isSeries, isColl) {
+    val resumeAt = remember(target, resolvedWatch, alternativeKeys, store.watchVersion) {
         val posPrefs = CloudSync.prefs(context, "positions")
         val wk = watchKey(target.magnetId, target.file)
-        val direct = posPrefs.getLong("w:$wk", 0L).takeIf { it >= 5_000L }
-        if (direct != null) direct
-        else {
-            val versions = store.versionsOf(target.magnetId)
-            val targetEp = episodePair(target.file.path)
-            var sibPos: Long? = null
-            for (ver in versions) {
-                if (ver.m.id == target.magnetId) continue
-                val vFile = matchingFileInVersion(ver, targetEp)
-                if (vFile != null) {
-                    val p = posPrefs.getLong("w:${watchKey(ver.m.id, vFile)}", 0L)
-                    if (p >= 5_000L) { sibPos = p; break }
-                }
-            }
-            sibPos ?: CloudSync.watchFor(context, wk, canonicalId, isSeries || isColl)
-                ?.takeIf { it.pos >= 5_000L && !(it.len > 0L && it.pos > it.len - 15_000L) }?.pos
+        val info = resolvedWatch?.first
+        val infoKey = resolvedWatch?.second
+        if (info != null) {
+            if (info.pos < 5_000L || (info.len > 0L && info.pos > info.len - 15_000L)) null
+            else posPrefs.getLong("w:$infoKey", 0L).takeIf { it >= 5_000L } ?: info.pos
+        } else {
+            posPrefs.getLong("w:$wk", 0L).takeIf { it >= 5_000L }
+                ?: alternativeKeys.firstNotNullOfOrNull { k -> posPrefs.getLong("w:$k", 0L).takeIf { it >= 5_000L } }
         }
     }
-    val info = remember(target, store.watchVersion, canonicalId, isSeries, isColl) {
-        val wk = watchKey(target.magnetId, target.file)
-        store.watchInfo(wk) ?: run {
-            val versions = store.versionsOf(target.magnetId)
-            val targetEp = episodePair(target.file.path)
-            var best: WatchInfo? = null
-            for (ver in versions) {
-                if (ver.m.id == target.magnetId) continue
-                val vFile = matchingFileInVersion(ver, targetEp)
-                if (vFile != null) {
-                    val w = store.watchInfo(watchKey(ver.m.id, vFile))
-                    if (w != null && (best == null || w.at > best.at)) best = w
-                }
-            }
-            best ?: CloudSync.watchFor(context, wk, canonicalId, isSeries || isColl)?.let { WatchInfo(it.pos, it.len, it.at) }
-        }
-    }
+    val info = resolvedWatch?.first
     var fromStart by remember(target) { mutableStateOf(false) }
     var personalResume by remember(target, guestCard) { mutableStateOf(false) }
 
@@ -415,20 +434,26 @@ fun PlaySheet(
             else tr("library.sezon_seriya", "season" to s.season, "episode" to e.episode)
     }
     fun partyVariants(): List<ru.suslikovanora.media.core.party.PartyVariant> {
-        val versions = store.versionsOf(target.magnetId)
         val vars = ArrayList<ru.suslikovanora.media.core.party.PartyVariant>()
-        for (ver in versions) {
-            val vFile = if (ver.m.id == target.magnetId) {
-                target.file
-            } else {
-                matchingFileInVersion(ver, episodePair(target.file.path))
+        if (isColl || item?.playable is Playable.Movie) {
+            for (src in compatibleFilmSources) {
+                vars += store.variantFor(src.item, src.file)
             }
-            if (vFile != null) {
-                vars += ru.suslikovanora.media.core.buildPartyVariant(ver, vFile, store.serverProfiles[ver.m.id])
+        } else {
+            val versions = store.versionsOf(target.magnetId)
+            for (ver in versions) {
+                val vFile = if (ver.m.id == target.magnetId) {
+                    target.file
+                } else {
+                    matchingFileInVersion(ver, episodePair(target.file.path))
+                }
+                if (vFile != null) {
+                    vars += store.variantFor(ver, vFile)
+                }
             }
         }
         if (vars.isEmpty() && item != null) {
-            vars += ru.suslikovanora.media.core.buildPartyVariant(item, target.file, store.serverProfiles[target.magnetId])
+            vars += store.variantFor(item, target.file)
         }
         vars.sortByDescending { it.score }
         return vars
@@ -498,7 +523,7 @@ fun PlaySheet(
             }
         }
         if (roomCard && item != null) {
-            val label = buildPartyVariant(item, target.file, store.serverProfiles[item.m.id]).label
+            val label = store.variantFor(item, target.file).label
             val quality = tr("player.kachestvo")
             if (versionChoices.size > 1) {
                 OutlineButton("$quality · $label", Modifier.fillMaxWidth().padding(top = 12.dp)) { pickingVersion = true }

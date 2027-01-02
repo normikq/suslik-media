@@ -878,6 +878,34 @@ private slots:
         QCOMPARE(vProbed.quality, S("4K"));
         QVERIFY(vProbed.label.startsWith(S("4K")));
         QCOMPARE(vProbed.score, 400);
+
+        // Часть сборника: профиль соседнего файла и размер всего сборника не влияют на характеристики
+        const MFile cf1 = testutil::file(0, S("Col/Film1.720p.mkv"), 0);
+        const MFile cf2 = testutil::file(1, S("Col/Film2.2160p.mkv"), 15000);
+        Magnet col = testutil::magnet(44, S("Big Trilogy 2160p HDR"), S("Ready"), 4, 50000000000LL, 50000000000LL, {cf1, cf2});
+        col.aiTitle = AiTitle{S("Big Trilogy"), std::nullopt, S("m"), 1, S("accepted"), S("collection")};
+        const LibraryItem colItem = prepareItems({col}).first();
+        PartyVariant siblingProf;
+        siblingProf.key = S("44|Col/Film2.2160p.mkv");
+        siblingProf.quality = S("4K");
+        siblingProf.audio = S("TrueHD Atmos");
+        siblingProf.bitrate = 55.0;
+        siblingProf.score = 500;
+        const PartyVariant cv = buildPartyVariant(colItem, cf1, siblingProf);
+        QCOMPARE(cv.quality, S("720p"));
+        QCOMPARE(cv.audio, S("Stereo"));
+        QCOMPARE(cv.bitrate, 0.0);
+        QVERIFY(!cv.label.contains(S("GB")));
+        QVERIFY(!cv.label.contains(S("Мбит/с")));
+        QVERIFY(cv.label.contains(S("из сборника «Big Trilogy»")));
+
+        PartyVariant exactProf = siblingProf;
+        exactProf.key = S("44|Col/Film1.720p.mkv");
+        exactProf.bitrate = 12.5;
+        const PartyVariant cvExact = buildPartyVariant(colItem, cf1, exactProf);
+        QCOMPARE(cvExact.bitrate, 12.5);
+        QVERIFY(cvExact.label.contains(S("12.5 Мбит/с")));
+        QVERIFY(cvExact.label.contains(S("из сборника «Big Trilogy»")));
     }
 
     void negativeShiftBeforeStartPausesWithoutSeekLoop() {

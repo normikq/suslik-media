@@ -401,9 +401,12 @@ void Party::reportBuffering(bool loading) {
     sendPlayerStatus();
 }
 
-void Party::sendVariantChange(const QString &variantKey) {
-    if (!m_roomId) return;
-    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantChange(variantKey), m_clientId));
+void Party::sendVariantChange(const QString &variantKey, const core::PartyVariant *variant) {
+    if (!m_roomId || variantKey.isEmpty()) return;
+    bool known = !m_room.file || variantKey == m_room.file->key;
+    if (m_room.file && !known)
+        for (const auto &v : m_room.file->variants) if (v.key == variantKey) { known = true; break; }
+    m_outbox << std::make_pair(*m_roomId, PartyProtocol::withClient(PartyProtocol::variantChange(variantKey, 0, known ? nullptr : variant), m_clientId));
     pump();
 }
 

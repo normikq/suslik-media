@@ -126,4 +126,80 @@ class PlayerWatchProgressTest {
         tracker.invalidate()
         assertNull(tracker.confirm(generation = 2, actualPositionMs = 60_000L))
     }
+
+    @Test fun watchEntriesKeepSeparateFileIdentitiesForPlayingAndMirror() {
+        val (playing, mirror) = PlayerWatchProgress.watchEntries(
+            key = "10|Col/Dune.2021.mkv",
+            playingVariant = "20|Dune.2021.4K.mkv",
+            time = 1_200_000L,
+            length = 3_600_000L,
+            isEnded = false,
+            at = 500L,
+            cid = "tmdb:movie:438631",
+            savedLength = 3_500_000L,
+            mirrorCid = "cid:m:dune_2021"
+        )
+        assertEquals("20|Dune.2021.4K.mkv", playing.key)
+        assertEquals("tmdb:movie:438631", playing.cid)
+        assertEquals("10|Col/Dune.2021.mkv", mirror.key)
+        assertEquals("cid:m:dune_2021", mirror.cid)
+        assertTrue(mirror.mirrored)
+    }
+
+    @Test fun mirroredWatchKeyPrefersFilmSourceCallbackOverLegacySeriesRules() {
+        assertEquals(
+            "20|Dune.2021.4K.mkv",
+            PlayerWatchProgress.resolveMirroredWatchKey(
+                key = "10|Col/Dune.2021.mkv",
+                variantKey = "20|Dune.2021.4K.mkv",
+                cid = "m:dune_trilogy",
+                isSeriesOrCollection = true,
+                canMirrorKeys = { _, _ -> true },
+                titleIdOf = { id -> if (id == 10L) "tmdb:movie:999" else "tmdb:movie:438631" }
+            )
+        )
+        assertNull(
+            PlayerWatchProgress.resolveMirroredWatchKey(
+                key = "10|Col/Dune.2021.mkv",
+                variantKey = "10|Col/Dune.2024.mkv",
+                cid = "m:dune_trilogy",
+                isSeriesOrCollection = true,
+                canMirrorKeys = { _, _ -> false },
+                titleIdOf = { "tmdb:movie:438631" }
+            )
+        )
+        // Different editions blocked by film source callback even with same tid
+        assertNull(
+            PlayerWatchProgress.resolveMirroredWatchKey(
+                key = "10|Dune.2021.Theatrical.mkv",
+                variantKey = "20|Dune.2021.Extended.mkv",
+                cid = "m:dune",
+                isSeriesOrCollection = false,
+                canMirrorKeys = { _, _ -> false },
+                titleIdOf = { "tmdb:movie:438631" }
+            )
+        )
+        // Real TV series defers to legacy canShareFileProgress + getWatchTitleId
+        assertNull(
+            PlayerWatchProgress.resolveMirroredWatchKey(
+                key = "10|Show.S01E01.mkv",
+                variantKey = "20|Show.S01E02.mkv",
+                cid = "s:show",
+                isSeriesOrCollection = true,
+                canMirrorKeys = { _, _ -> null },
+                titleIdOf = { "tmdb:tv:123" }
+            )
+        )
+        assertEquals(
+            "20|Show.S01E01.mkv",
+            PlayerWatchProgress.resolveMirroredWatchKey(
+                key = "10|Show.S01E01.mkv",
+                variantKey = "20|Show.S01E01.mkv",
+                cid = "s:show",
+                isSeriesOrCollection = true,
+                canMirrorKeys = { _, _ -> null },
+                titleIdOf = { "tmdb:tv:123" }
+            )
+        )
+    }
 }

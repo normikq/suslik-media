@@ -84,6 +84,16 @@ public:
     /// Все версии одного фильма / сериала, сгруппированные groupVersions.
     QList<core::LibraryItem> versionsOf(qint64 magnetId) const;
     QList<core::LibraryItem> versionsOf(qint64 magnetId, core::VersionGrouping grouping) const;
+    /// Источники фильма (одиночный релиз и части сборников) по актуальному снимку медиатеки.
+    QList<core::FilmSource> filmSourcesOf(const core::LibraryItem &targetItem, const core::MFile &targetFile,
+                                          core::VersionGrouping grouping = core::VersionGrouping::SameEdition) const;
+    QList<core::FilmSource> filmSourcesOf(const QString &watchKey,
+                                          core::VersionGrouping grouping = core::VersionGrouping::SameEdition) const;
+    std::optional<core::FilmSource> filmSource(const QString &watchKey) const;
+    /// Проверка совместимости двух полных ключей для переноса прогресса (SameEdition для фильмов и частей сборников).
+    std::optional<bool> canMatchFilmProgress(const QString &keyA, const QString &keyB) const;
+    /// Вариант качества с учётом кэшированных размеров, точного профиля и подписи сборника.
+    core::PartyVariant variantFor(const core::LibraryItem &item, const core::MFile &file) const;
     qint64 seasonVersion(const core::SeasonOptions &season, qint64 fallback = 0) const;
     void saveSeasonVersion(qint64 id, int number);
     /// Профиль медиафайла от сервера (/api/tags profiles).
@@ -381,8 +391,10 @@ private:
         QHash<qint64, qint64> roots;
     };
     const VersionGroups &ensureVersionGroups(core::VersionGrouping grouping) const;
+    const core::FilmSourceIndex &ensureFilmSourceIndex() const;
     mutable std::optional<VersionGroups> m_sameEditionGroups;
     mutable std::optional<VersionGroups> m_allMovieEditionGroups;
+    mutable std::unique_ptr<core::FilmSourceIndex> m_filmSourceIndex;
     friend class ::LibraryPosterTest;
 };
 

@@ -27,6 +27,10 @@ class PlayerWatchProgress(
         fun getCanonicalId(): String? = null
         fun isSeriesOrCollection(): Boolean = false
         fun getWatchTitleId(magnetId: Long): String? = null
+        /** Full-key film/collection-part compatibility check; null defers to legacy release/series rules. */
+        fun canMirrorWatchKeys(key: String, variantKey: String): Boolean? = null
+        /** File-specific identity for a watch key (`magnetId|path`), avoiding collection-level IDs. */
+        fun getWatchFileIdentity(watchKey: String): String? = null
     }
 
     private val prefs get() = CloudSync.prefs(context, "positions")
@@ -135,10 +139,30 @@ class PlayerWatchProgress(
             return stored?.takeIf { it > 0 } ?: progress?.pos ?: variantStored?.takeIf { it > 0 } ?: 0L
         }
 
+        internal fun resolveMirroredWatchKey(
+            key: String,
+            variantKey: String?,
+            cid: String?,
+            isSeriesOrCollection: Boolean,
+            canMirrorKeys: (String, String) -> Boolean?,
+            titleIdOf: (Long) -> String?
+        ): String? {
+            if (variantKey == null || variantKey == key) return null
+            canMirrorKeys(key, variantKey)?.let { allowed ->
+                return if (allowed) variantKey else null
+            }
+            if (!canShareFileProgress(key, variantKey, isSeriesOrCollection || cid?.startsWith("s:") == true)) return null
+            val magnetId = key.substringBefore('|', "").toLongOrNull() ?: return null
+            val variantId = variantKey.substringBefore('|', "").toLongOrNull() ?: return null
+            val tid = titleIdOf(magnetId)
+            val variantTid = titleIdOf(variantId)
+            return variantKey.takeIf { WatchSync.canMirrorTitle(tid, variantTid, cid) }
+        }
+
         internal fun watchEntries(
             key: String, playingVariant: String?, time: Long, length: Long, isEnded: Boolean,
             at: Long, cid: String?, savedLength: Long?, subState: SubtitleState? = null,
-            playId: String? = null, seq: Long? = null
+            playId: String? = null, seq: Long? = null, mirrorCid: String? = cid
         ): List<WatchEntry> {
             val len = length.coerceAtLeast(0L)
             val actual = if (len > 0L) time.coerceIn(0L, len) else time.coerceAtLeast(0L)
@@ -155,7 +179,7 @@ class PlayerWatchProgress(
                 done || isEnded -> mirrorLen
                 else -> actual.coerceAtMost(mirrorLen)
             }
-            return listOf(playing, WatchEntry(key, mirrorPos, mirrorLen, at, cid, mirrored = true))
+            return listOf(playing, WatchEntry(key, mirrorPos, mirrorLen, at, mirrorCid, mirrored = true))
         }
     }
 
@@ -179,7 +203,7 @@ class PlayerWatchProgress(
             positions.edit().putString("watch:$urlKey", current).apply()
         }
         val key = current ?: urlKey?.let { positions.getString("watch:$it", null) }
-        val cid = callback.getCanonicalId()
+        val cid = key?.let { callback.getWatchFileIdentity(it) } ?: callback.getCanonicalId()
         val entry = CloudSync.watchFor(context, key, cid, callback.isSeriesOrCollection())
         if (current == null && urlKey != null && positions.getLong("at:$urlKey", 0L) > (entry?.at ?: 0L))
             return positions.getLong(urlKey, 0L)
@@ -195,24 +219,25 @@ class PlayerWatchProgress(
         intent.getLongExtra(PlayerExtras.START_MS, -1L).takeIf { it >= 0L }
             ?: if (intent.getBooleanExtra(PlayerExtras.FROM_START, false)) 0L else savedPosition(url)
 
-    private fun mirroredWatchKey(key: String, variantKey: String?, cid: String?): String? {
-        if (variantKey == null || variantKey == key ||
-            !canShareFileProgress(key, variantKey, callback.isSeriesOrCollection() || cid?.startsWith("s:") == true)) return null
-        val magnetId = key.substringBefore('|', "").toLongOrNull() ?: return null
-        val variantId = variantKey.substringBefore('|', "").toLongOrNull() ?: return null
-        val tid = callback.getWatchTitleId(magnetId)
-        val variantTid = callback.getWatchTitleId(variantId)
-        return variantKey.takeIf { WatchSync.canMirrorTitle(tid, variantTid, cid) }
-    }
+    internal fun mirroredWatchKey(key: String, variantKey: String?, cid: String?): String? =
+        resolveMirroredWatchKey(
+            key = key,
+            variantKey = variantKey,
+            cid = cid,
+            isSeriesOrCollection = callback.isSeriesOrCollection(),
+            canMirrorKeys = callback::canMirrorWatchKeys,
+            titleIdOf = callback::getWatchTitleId
+        )
 
     fun noteAnchor(time: Long, length: Long, seek: Boolean = false, subState: SubtitleState? = null) {
         val key = currentWatchKey() ?: return
         val cid = callback.getCanonicalId()
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
+        val playingCid = callback.getWatchFileIdentity(playingKey) ?: cid
         if (!seek && playingKey == anchoredKey) return
         anchoredKey = playingKey
         CloudSync.noteWatchAnchor(
-            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek,
+            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), playingCid, seek,
             subState = subState, playId = playId, seq = allocateSeq()
         )
     }
@@ -221,8 +246,9 @@ class PlayerWatchProgress(
         val key = currentWatchKey() ?: return
         val cid = callback.getCanonicalId()
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
+        val playingCid = callback.getWatchFileIdentity(playingKey) ?: cid
         CloudSync.noteWatchAnchor(
-            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek = false,
+            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), playingCid, seek = false,
             subState = subState, progress = true, playId = playId, seq = allocateSeq()
         )
     }
@@ -231,8 +257,9 @@ class PlayerWatchProgress(
         val key = currentWatchKey() ?: return
         val cid = callback.getCanonicalId()
         val playingKey = mirroredWatchKey(key, callback.getActiveVariantKey(), cid) ?: key
+        val playingCid = callback.getWatchFileIdentity(playingKey) ?: cid
         CloudSync.noteWatchAnchor(
-            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), cid, seek = false,
+            playingKey, time.coerceAtLeast(0L), length.coerceAtLeast(0L), playingCid, seek = false,
             subState = subState, progress = true, subBoundary = true, playId = playId, seq = allocateSeq()
         )
     }
@@ -269,10 +296,13 @@ class PlayerWatchProgress(
             if (time < 5_000L && !nearEnd) return@let
             val at = System.currentTimeMillis()
             val cid = callback.getCanonicalId()?.takeIf { it.isNotBlank() }
+            val playingKey = mirroredKey ?: wk
+            val playingCid = callback.getWatchFileIdentity(playingKey) ?: cid
+            val mirrorCid = callback.getWatchFileIdentity(wk) ?: cid
             val savedLength = mirroredKey?.let { watchPrefs.getString(wk, null)?.split('|')?.getOrNull(1)?.toLongOrNull() }
             val entries = watchEntries(
-                wk, mirroredKey, time, length, isEnded, at, cid, savedLength,
-                subState = subState, playId = playId, seq = allocateSeq()
+                wk, mirroredKey, time, length, isEnded, at, playingCid, savedLength,
+                subState = subState, playId = playId, seq = allocateSeq(), mirrorCid = mirrorCid
             )
             watchPrefs.edit().apply {
                 for (entry in entries) putString(entry.key, CloudSync.encodeWatch(entry))

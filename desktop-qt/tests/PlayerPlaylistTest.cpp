@@ -1385,6 +1385,145 @@ private slots:
             QCOMPARE(formDecode(lookups.last().queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString()), pathA);
         }
     }
+
+    void collectionStandaloneSwitchingProgressAndRoomVariantChange() {
+        Fixture f;
+        Party party(f.api);
+        PartySync partySync(f.player, party);
+        QJsonArray roomActions;
+        const QString p1 = QStringLiteral("ColA/01. Dune (2021) 1080p.mkv");
+        const QString p2 = QStringLiteral("ColA/02. Dune Part Two (2024) 1080p.mkv");
+        const QString soloPath = QStringLiteral("Dune.2021.2160p.mkv");
+        const QString extPath = QStringLiteral("Dune.2021.Extended.1080p.mkv");
+        const QString colBPath = QStringLiteral("ColB/03. Dune (2021) 720p.mkv");
+        const QString colBFirst = QStringLiteral("ColB/01. Arrival (2016) 720p.mkv");
+
+        f.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path == "/api/library") {
+                const QJsonArray magnets{
+                    QJsonObject{{"id", 100}, {"name", "Dune Trilogy"}, {"statusCode", 4}, {"size", 30000000000LL},
+                        {"aiTitle", QJsonObject{{"base", "Dune Trilogy"}, {"status", "accepted"}, {"kind", "collection"}, {"canonical_id", "m:dune_trilogy"}}},
+                        {"files", QJsonArray{
+                            QJsonObject{{"type", "file"}, {"path", p1}, {"name", "01. Dune (2021) 1080p.mkv"}, {"size", 8000000000LL}, {"sourceLink", link(1, 100)}, {"tid", "tmdb:movie:438631"}},
+                            QJsonObject{{"type", "file"}, {"path", p2}, {"name", "02. Dune Part Two (2024) 1080p.mkv"}, {"size", 9000000000LL}, {"sourceLink", link(2, 100)}, {"tid", "tmdb:movie:693134"}}
+                        }}},
+                    QJsonObject{{"id", 101}, {"name", "Dune 2021 2160p"}, {"statusCode", 4}, {"size", 40000000000LL},
+                        {"tid", "tmdb:movie:438631"},
+                        {"meta", QJsonObject{{"title", "Dune"}, {"year", 2021}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                        {"files", QJsonArray{
+                            QJsonObject{{"type", "file"}, {"path", soloPath}, {"name", soloPath}, {"size", 40000000000LL}, {"sourceLink", link(1, 101)}}
+                        }}},
+                    QJsonObject{{"id", 102}, {"name", "Dune 2021 Extended 1080p"}, {"statusCode", 4}, {"size", 20000000000LL},
+                        {"tid", "tmdb:movie:438631"},
+                        {"meta", QJsonObject{{"title", "Dune"}, {"year", 2021}, {"kind", "movie"}, {"edition", "extended"}, {"source", "tmdb"}}},
+                        {"files", QJsonArray{
+                            QJsonObject{{"type", "file"}, {"path", extPath}, {"name", extPath}, {"size", 20000000000LL}, {"sourceLink", link(1, 102)}}
+                        }}},
+                    QJsonObject{{"id", 103}, {"name", "SciFi Collection"}, {"statusCode", 4}, {"size", 25000000000LL},
+                        {"aiTitle", QJsonObject{{"base", "SciFi Collection"}, {"status", "accepted"}, {"kind", "collection"}}},
+                        {"files", QJsonArray{
+                            QJsonObject{{"type", "file"}, {"path", colBFirst}, {"name", "01. Arrival (2016) 720p.mkv"}, {"size", 4000000000LL}, {"sourceLink", link(1, 103)}, {"tid", "tmdb:movie:329865"}},
+                            QJsonObject{{"type", "file"}, {"path", colBPath}, {"name", "03. Dune (2021) 720p.mkv"}, {"size", 3500000000LL}, {"sourceLink", link(2, 103)}, {"tid", "tmdb:movie:438631"}}
+                        }}}
+                };
+                return json({{"magnets", magnets}});
+            }
+            if (req.path == "/api/file/mirror-urls") return json({{"url", f.server.base() + "/current.iso"}});
+            if (req.path == "/api/file/variant-url") return json({{"url", f.server.base() + "/switched.iso"}});
+            if (req.path == "/api/playlist") {
+                const int mag = QJsonDocument::fromJson(req.body).object().value("magnetId").toInt();
+                return json({{"url", f.server.base() + QStringLiteral("/playlist/%1.m3u").arg(mag)}});
+            }
+            if (req.path == "/playlist/100.m3u") {
+                const QByteArray body = "#EXTM3U\r\n"
+                    "#EXTINF:-1,Dune\r\n" + f.server.base().toUtf8() + "/q1.iso?link=" + QUrl::toPercentEncoding(link(1, 100)) + "\r\n"
+                    "#EXTINF:-1,Dune Part Two\r\n" + f.server.base().toUtf8() + "/q2.iso?link=" + QUrl::toPercentEncoding(link(2, 100)) + "\r\n";
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\n" + body};
+            }
+            if (req.path.endsWith("/123456/join")) {
+                return json({{"room", QJsonObject{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", "host-client"},
+                    {"file", QJsonObject{{"key", QStringLiteral("101|") + soloPath}, {"name", "Dune"}, {"variants", QJsonArray{}}}},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 120}, {"seq", 1}}}
+                }}, {"member", QJsonObject{{"id", "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?"))
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"};
+            if (req.path.endsWith("/123456/action")) {
+                roomActions.append(QJsonDocument::fromJson(req.body).object());
+                return json({});
+            }
+            return json({});
+        };
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(100) && f.library.item(101) && f.library.item(102) && f.library.item(103));
+        f.sync.setUserId(QStringLiteral("u_9"));
+
+        // 1. Progress sharing: standalone <-> collection part allowed; neighboring part & different edition blocked
+        const QString k1 = QStringLiteral("100|") + p1;
+        const QString k2 = QStringLiteral("100|") + p2;
+        const QString kSolo = QStringLiteral("101|") + soloPath;
+        const QString kExt = QStringLiteral("102|") + extPath;
+        const QString kColB = QStringLiteral("103|") + colBPath;
+        f.library.noteWatch(kSolo, 600'000, 3'600'000, QStringLiteral("tmdb:movie:438631"), 1000);
+        const auto wFromSolo = f.library.watchInfoWithFallback(k1);
+        QVERIFY(wFromSolo.has_value());
+        QCOMPARE(wFromSolo->pos, 600'000);
+        // Neighboring part of the same collection MUST NOT inherit progress
+        QVERIFY(!f.library.watchInfoWithFallback(k2).has_value());
+        // Different edition MUST NOT inherit progress
+        QVERIFY(!f.library.watchInfoWithFallback(kExt).has_value());
+        // Collection part in another collection DOES inherit progress
+        const auto wColB = f.library.watchInfoWithFallback(kColB);
+        QVERIFY(wColB.has_value());
+        QCOMPARE(wColB->pos, 600'000);
+
+        // 2. Switching inside PlayerModel preserves original queue and next entry
+        f.play.load(100, p1);
+        QTRY_VERIFY(f.play.canWatch());
+        f.play.play();
+        f.player.start(&f.play);
+        QTRY_COMPARE(f.player.queueState(), State::Ready);
+        QCOMPARE(f.player.watchKeys(), QStringList({k1, k2}));
+        // Variants include standalone + ColA + ColB, excluding Extended
+        QStringList vKeys;
+        for (const auto &v : f.player.requestVariants()) vKeys << v.key;
+        QVERIFY(vKeys.contains(k1));
+        QVERIFY(vKeys.contains(kSolo));
+        QVERIFY(vKeys.contains(kColB));
+        QVERIFY(!vKeys.contains(kExt));
+        QVERIFY(!vKeys.contains(k2));
+
+        // Join room as guest where host only has kSolo (kColB missing from room.file.variants)
+        party.join(QStringLiteral("123456"));
+        QTRY_VERIFY(party.guest());
+        f.player.switchVariant(kColB);
+        QTRY_COMPARE(f.player.activeVariantKey(), kColB);
+        // Queue stays on original collection (p1, p2)
+        QCOMPARE(f.player.watchKeys(), QStringList({k1, k2}));
+        QCOMPARE(f.player.index(), 0);
+        QCOMPARE(f.player.nextEntryTitle(), QStringLiteral("Dune Part Two"));
+        // Verify variant_change sent WITH variant object and NO change_file
+        QTRY_VERIFY(!roomActions.isEmpty());
+        bool sawVariantWithPayload = false;
+        bool sawChangeFile = false;
+        for (const auto &av : roomActions) {
+            const auto o = av.toObject();
+            if (o.value("type").toString() == "change_file") sawChangeFile = true;
+            if (o.value("type").toString() == "variant_change" && o.value("variant_key").toString() == kColB) {
+                sawVariantWithPayload = o.value("variant").isObject() &&
+                    o.value("variant").toObject().value("key").toString() == kColB;
+            }
+        }
+        QVERIFY(sawVariantWithPayload);
+        QVERIFY(!sawChangeFile);
+
+        // Switching to k1 preserves mirror semantics; Extended cannot mirror
+        QVERIFY(f.player.canMirrorWatch(k1));
+        f.player.m_activeVariantKey = kExt;
+        QVERIFY(!f.player.canMirrorWatch(k1));
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerPlaylistTest)

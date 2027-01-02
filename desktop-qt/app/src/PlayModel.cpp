@@ -393,8 +393,7 @@ QString PlayModel::versionLabel() const {
     const LibraryItem *it = item();
     if (!it) return {};
     const MFile cur = currentFile();
-    const auto [w, h] = m_lib->cachedMediaDimensions(m_id, cur.path);
-    const auto pv = core::buildPartyVariant(*it, cur, m_lib->serverProfile(m_id), w, h);
+    const auto pv = m_lib->variantFor(*it, cur);
     if (!pv.label.isEmpty()) return pv.label;
     return versionLine(*it);
 }
@@ -627,45 +626,42 @@ void PlayModel::play() {
 QList<core::PartyVariant> PlayModel::partyVariants(const MFile &cur) const {
     const LibraryItem *it = item();
     QList<core::PartyVariant> vars;
-    if (m_lib) {
-        const auto versions = m_lib->versionsOf(m_id);
-        for (const auto &ver : versions) {
-            core::MFile vFile;
-            if (ver.m.id == m_id) {
-                vFile = cur;
-            } else if (m_collection) {
-                const auto colFilms = collectionFilms(ver);
-                if (m_film >= 0 && m_film < colFilms.size()) vFile = colFilms[m_film].file;
-            } else if (m_series && it) {
-                int curSeasonNum = -1, curEpNum = -1;
-                if (m_season >= 0 && m_season < it->playable.seasons.size()) {
-                    const auto &s = it->playable.seasons[m_season];
-                    curSeasonNum = s.season;
-                    if (m_episode >= 0 && m_episode < s.items.size()) curEpNum = s.items[m_episode].episode;
-                }
-                for (const auto &s : ver.playable.seasons) {
-                    if (s.season == curSeasonNum) {
-                        for (const auto &e : s.items) {
-                            if (e.episode == curEpNum && !e.file.path.isEmpty()) { vFile = e.file; break; }
-                        }
-                    }
-                    if (!vFile.path.isEmpty()) break;
-                }
-            } else {
-                if (auto mf = ver.playable.movieFile()) vFile = *mf;
-                else if (auto mv = mainVideo(ver.m)) vFile = *mv;
+    if (m_lib && it) {
+        if (m_collection || it->playable.isMovie()) {
+            const auto sources = m_lib->filmSourcesOf(*it, cur, VersionGrouping::SameEdition);
+            for (const auto &src : sources) {
+                vars << m_lib->variantFor(src.item, src.file);
             }
-            if (!vFile.path.isEmpty()) {
-                const auto [w, h] = m_lib ? m_lib->cachedMediaDimensions(ver.m.id, vFile.path) : std::pair{0, 0};
-                vars << core::buildPartyVariant(ver, vFile, m_lib->serverProfile(ver.m.id), w, h);
+        } else {
+            const auto versions = m_lib->versionsOf(m_id);
+            for (const auto &ver : versions) {
+                core::MFile vFile;
+                if (ver.m.id == m_id) {
+                    vFile = cur;
+                } else if (m_series) {
+                    int curSeasonNum = -1, curEpNum = -1;
+                    if (m_season >= 0 && m_season < it->playable.seasons.size()) {
+                        const auto &s = it->playable.seasons[m_season];
+                        curSeasonNum = s.season;
+                        if (m_episode >= 0 && m_episode < s.items.size()) curEpNum = s.items[m_episode].episode;
+                    }
+                    for (const auto &s : ver.playable.seasons) {
+                        if (s.season == curSeasonNum) {
+                            for (const auto &e : s.items) {
+                                if (e.episode == curEpNum && !e.file.path.isEmpty()) { vFile = e.file; break; }
+                            }
+                        }
+                        if (!vFile.path.isEmpty()) break;
+                    }
+                }
+                if (!vFile.path.isEmpty()) vars << m_lib->variantFor(ver, vFile);
             }
         }
     }
-    if (vars.isEmpty() && it) {
-        const auto [w, h] = m_lib ? m_lib->cachedMediaDimensions(m_id, cur.path) : std::pair{0, 0};
-        vars << core::buildPartyVariant(*it, cur, m_lib ? m_lib->serverProfile(m_id) : std::nullopt, w, h);
+    if (vars.isEmpty() && it && m_lib) {
+        vars << m_lib->variantFor(*it, cur);
     }
-    std::sort(vars.begin(), vars.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
+    std::stable_sort(vars.begin(), vars.end(), [](const auto &a, const auto &b) { return a.score > b.score; });
     return vars;
 }
 
