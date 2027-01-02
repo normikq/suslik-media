@@ -667,4 +667,56 @@ class PlayerPartyVariantTest {
         assertFalse(guestCoordinator.baseMatchesRoomFile(kExt, "m:dune", emptyList()))
         assertNull(guestCoordinator.onTick(true, kExt, "m:dune", kExt, 6_000_000L, emptyList(), 0.0).report)
     }
+
+    @Test
+    fun clearingRoomFilmClosesBothHostAndGuestButNotUnrelatedPlayer() {
+        val roomKey = "901|RoomFilm.mkv"
+        val otherKey = "902|PersonalFilm.mkv"
+        val roomFile = PartyFileRef(roomKey, "Room Film")
+
+        fun runCase(isHost: Boolean, playingKey: String): Int {
+            var closeCount = 0
+            Party.resetForTest(
+                PartyRoom(file = roomFile, hostId = if (isHost) "me" else "host", hostKey = "host-client"),
+                roomId = "RCLEAR",
+                myUserId = "me",
+                connected = true
+            )
+            val sync = PlayerPartySync(null, object : PlayerPartySync.Callback {
+                override fun watchKey(): String? = playingKey
+                override fun activeVariantKey(): String? = playingKey
+                override fun canonicalId(): String? = null
+                override fun keys(): List<String> = listOf(playingKey)
+                override fun title(): String = "Test"
+                override fun ready(): Boolean = true
+                override fun queueState() = QueueState.Ready
+                override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean = false
+                override fun episodeUnavailable() {}
+                override fun notice(text: String) {}
+                override fun onTick(roomFilmReady: Boolean) {}
+                override fun close() { closeCount++ }
+                override fun variantsFor(key: String): List<PartyVariant> = emptyList()
+            })
+            sync.attachForTest(stubPlayer(6_000_000L))
+            sync.stepForTest()
+            assertEquals(0, closeCount)
+
+            // Фильм убран из комнаты (file = null)
+            Party.applyForTest(
+                RoomUpdate(
+                    id = "RCLEAR", hostId = null, hostKey = null, hostName = "", hostOnly = false,
+                    file = null, state = null, members = null, serverTime = 0L
+                )
+            )
+            sync.stepForTest()
+            return closeCount
+        }
+
+        // И ведущий, и гость, смотревшие фильм комнаты, закрывают плеер
+        assertEquals(1, runCase(isHost = true, playingKey = roomKey))
+        assertEquals(1, runCase(isHost = false, playingKey = roomKey))
+        // Игрок, который смотрит другой фильм, не закрывается
+        assertEquals(0, runCase(isHost = true, playingKey = otherKey))
+        assertEquals(0, runCase(isHost = false, playingKey = otherKey))
+    }
 }

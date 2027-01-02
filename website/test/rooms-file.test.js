@@ -721,3 +721,65 @@ test("series episode matching keeps other episodes when switching releases", () 
   assert.deepEqual(room.candidates.map(c => c.key), [ep2.key]);
   assert.equal(rooms.suggestFile(room.id, epHost, ep1a).error, "Этот фильм уже выбран.");
 });
+
+test("убирание фильма из комнаты сбрасывает воспроизведение, буферизацию и длительность, но сохраняет очередь", () => {
+  const clearHost = { id: "u_clear_host", name: "Ведущий" };
+  const clearGuest = { id: "u_clear_guest", name: "Гость" };
+  const room = rooms.getOrCreateChannelRoom("123456805", clearHost);
+  assert.equal(rooms.joinRoom(room.id, clearHost, "pc_clear_host").ok, true);
+  assert.equal(rooms.joinRoom(room.id, clearGuest, "pc_clear_guest").ok, true);
+  rooms.addWatcher(room, clearHost);
+  rooms.addWatcher(room, clearGuest);
+
+  const current = { key: "850|Current.mkv", name: "Текущий", canonical_id: "m:current_2020:default" };
+  const queued = { key: "851|Queued.mkv", name: "В очереди", canonical_id: "m:queued_2021:default" };
+  const hostSend = body => rooms.handleRoomAction(room.id, clearHost, { ...body, client_id: "pc_clear_host" });
+  const guestSend = body => rooms.handleRoomAction(room.id, clearGuest, { ...body, client_id: "pc_clear_guest" });
+
+  assert.equal(hostSend({ type: "change_file", file: current }).ok, true);
+  assert.equal(rooms.suggestFile(room.id, clearGuest, queued).ok, true);
+  assert.equal(hostSend({ type: "buffering", watching: true }).ok, true);
+  assert.equal(hostSend({ type: "variant_change", variant_key: current.key, duration_ms: 5_400_000 }).ok, true);
+  assert.equal(guestSend({ type: "buffering", watching: true, buffering: true }).ok, true);
+  assert.equal(hostSend({ type: "play", pos: 120 }).ok, true);
+  assert.equal(room.state.playing, true);
+  assert.equal(room.state.waiting, true);
+
+  const seqBefore = room.state.seq;
+  const events = listen(room.id);
+
+  // Гость из Discord Activity (без client_id) не может убрать фильм
+  assert.equal(rooms.handleRoomAction(room.id, clearGuest, { type: "change_file", file: null }).ok, false);
+  assert.equal(room.file.key, current.key);
+  assert.equal(events.length, 0);
+
+  // Ведущий из Discord Activity (без client_id) убирает фильм
+  const res = rooms.handleRoomAction(room.id, clearHost, { type: "change_file", file: null });
+  assert.equal(res.ok, true);
+  assert.equal(room.file, null);
+  assert.equal(room.timeline, null);
+  assert.equal(res.room.file, null);
+  assert.equal(res.room.state.playing, false);
+  assert.equal(res.room.state.waiting, false);
+  assert.equal(res.room.state.pos, 0);
+  assert.equal(res.room.state.current_pos, 0);
+  assert.equal(res.room.state.seq, seqBefore + 1);
+  assert.equal(res.room.host_duration_ms, null);
+  assert.equal(res.room.watch_activity.current, null);
+  assert.deepEqual(room.candidates.map(c => c.key), [queued.key]);
+  assert.equal(room.members.get("pc_clear_host").variant_key, null);
+  assert.equal(room.members.get("pc_clear_host").duration_ms, null);
+  assert.equal(room.members.get("pc_clear_guest").buffering, false);
+  assert.deepEqual(events.map(e => e.event), ["state_changed"]);
+
+  // Убранный фильм снова можно предложить в очередь
+  assert.equal(rooms.suggestFile(room.id, clearGuest, current).ok, true);
+  assert.deepEqual(room.candidates.map(c => c.key), [queued.key, current.key]);
+
+  // Поздний отчёт о закрытии плеера после удаления фильма не ломает состояние комнаты
+  assert.equal(hostSend({ type: "buffering", watching: false, buffering: false }).ok, true);
+  assert.equal(guestSend({ type: "buffering", watching: false, buffering: false }).ok, true);
+  assert.equal(room.file, null);
+  assert.equal(room.state.playing, false);
+  assert.equal(room.state.waiting, false);
+});

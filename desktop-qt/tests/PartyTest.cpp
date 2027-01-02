@@ -525,6 +525,20 @@ private slots:
         const auto body = PartyProtocol::closeFile();
         QCOMPARE(body.value(S("type")).toString(), S("change_file"));
         QVERIFY(body.value(S("file")).isNull());
+
+        // Подтверждение с file: null сбрасывает текущий фильм и сохраняет очередь предложений
+        QJsonObject withQueue = withState(room(), {{S("seq"), 11}, {S("playing"), false}, {S("waiting"), false}});
+        withQueue.insert(S("file"), QJsonValue::Null);
+        withQueue.insert(S("watch_activity"), QJsonObject{
+            {S("current"), QJsonValue::Null},
+            {S("candidates"), QJsonArray{QJsonObject{{S("key"), S("99|Queued.mkv")}, {S("name"), S("В очереди")}}}}
+        });
+        const auto afterClear = r.merge(PartyProtocol::parseRoom(withQueue));
+        QVERIFY(!afterClear.file);
+        QVERIFY(!afterClear.state.playing);
+        QVERIFY(!afterClear.state.waiting);
+        QCOMPARE(afterClear.watchActivity.candidates.size(), 1);
+        QCOMPARE(afterClear.watchActivity.candidates.first().key, S("99|Queued.mkv"));
     }
 
     // ---- PartySyncEngineTest.kt ----
