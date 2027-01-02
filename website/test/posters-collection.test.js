@@ -418,3 +418,64 @@ test("stripCollectionSuffix strips Russian and English collection suffixes with 
     assert.equal(body.scope, "collection", c.name);
   }
 });
+
+test("cold GET /api/poster with part=1 resolves nested collection film from full path and keeps unmatched tid empty", async t => {
+  const neighborPath = "Phase 1/01. Железный человек Iron Man (2008) 1080p.mkv";
+  const targetPath = "Phase 2/02. Тор 2 Царство тьмы Thor The Dark World (2013) BDRip 1080p HEVC/02.mkv";
+  const unmatchedPath = "Phase 3/03. Несуществующий фильм Ghost Entry (2019) WEB-DL 1080p/03.mkv";
+  const m = registerCollection(5001, "Marvel Cinematic Universe Collection (2008-2019) 1080p", [
+    video("01. Железный человек Iron Man (2008) 1080p.mkv", neighborPath),
+    video("02.mkv", targetPath),
+    video("03.mkv", unmatchedPath)
+  ]);
+
+  const queried = [];
+  t.mock.method(axios, "get", async (url, { params }) => {
+    if (url.endsWith("/search/multi") || url.endsWith("/search/movie")) {
+      const q = String(params.query || "");
+      queried.push(q);
+      if (/thor|тор/i.test(q)) {
+        return { data: { results: [
+          { id: 1726, media_type: "movie", title: "Iron Man", original_title: "Iron Man", release_date: "2008-05-02", poster_path: "/im1.jpg", vote_count: 5000 },
+          { id: 76338, media_type: "movie", title: "Тор 2: Царство тьмы", original_title: "Thor: The Dark World", release_date: "2013-11-08", poster_path: "/thor2.jpg", vote_count: 4000 }
+        ] } };
+      }
+      if (/iron man|железный человек/i.test(q)) {
+        return { data: { results: [
+          { id: 1726, media_type: "movie", title: "Железный человек", original_title: "Iron Man", release_date: "2008-05-02", poster_path: "/im1.jpg", vote_count: 5000 }
+        ] } };
+      }
+      // Return only the neighboring film for unmatched queries to ensure no wrong binding.
+      return { data: { results: [
+        { id: 1726, media_type: "movie", title: "Железный человек", original_title: "Iron Man", release_date: "2008-05-02", poster_path: "/im1.jpg", vote_count: 5000 }
+      ] } };
+    }
+    if (url.endsWith("/translations")) return { data: { translations: [] } };
+    if (url.endsWith("/images")) return { data: { backdrops: [], logos: [] } };
+    if (url.endsWith("/movie/76338")) return { data: { id: 76338, runtime: 112, belongs_to_collection: { id: 131296 } } };
+    if (url.endsWith("/movie/1726")) return { data: { id: 1726, runtime: 126, belongs_to_collection: { id: 131292 } } };
+    assert.fail(`Unexpected TMDB call ${url}`);
+  });
+
+  const app = makeApp();
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+
+  const hit = await httpGet(
+    server.address().port,
+    `/api/poster?q=${encodeURIComponent(targetPath)}&magnetId=${m.id}&part=1&type=movie`
+  );
+  assert.equal(hit.status, 200);
+  assert.equal(hit.data.tid, "tmdb:movie:76338");
+  assert.notEqual(hit.data.tid, "tmdb:movie:1726");
+  assert.ok(queried.some(q => /thor|тор/i.test(q)), `Expected query from parent path, got: ${JSON.stringify(queried)}`);
+
+  const miss = await httpGet(
+    server.address().port,
+    `/api/poster?q=${encodeURIComponent(unmatchedPath)}&magnetId=${m.id}&part=1&type=movie`
+  );
+  assert.equal(miss.status, 200);
+  assert.ok(!miss.data.tid, `Expected empty tid for unmatched film, got: ${miss.data.tid}`);
+  assert.equal(miss.data.poster, null);
+});

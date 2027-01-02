@@ -21,6 +21,10 @@ constexpr int PLAYLIST_MAX = 200; // предел сервера (website routes
 
 QString fileName(const MFile &f) { return f.name.isEmpty() ? f.path.section(QLatin1Char('/'), -1) : f.name; }
 
+bool isTmdbMovieTid(const QString &tid) {
+    return tid.startsWith(QLatin1String("tmdb:movie:")) && Library::isTmdbTid(tid);
+}
+
 std::optional<QString> fileCanonicalId(const Library *lib, const LibraryItem &item, const MFile &file) {
     if (isCollection(item.playable, &item.m)) {
         const QString filmId = lib ? lib->collectionFilmId(item, file)
@@ -48,7 +52,10 @@ void PlayModel::setLibrary(Library *l) {
             fetchTid();
             emit changed();
         });
-        connect(m_lib, &Library::heroReady, this, &PlayModel::changed);
+        connect(m_lib, &Library::heroReady, this, [this] {
+            if (m_collection) fetchTid();
+            emit changed();
+        });
     }
 }
 
@@ -432,18 +439,23 @@ void PlayModel::fetchTid() {
     const auto *release = item();
     if (!release || !m_lib) return;
     const auto file = currentFile();
-    const QString key = QString::number(m_id) + S("|") + (m_collection ? file.path : release->m.tid)
+    const QString partQuery = m_collection ? (file.path.isEmpty() ? fileName(file) : file.path) : QString();
+    const QString localTid = m_collection ? m_lib->collectionFilmId(*release, file) : release->m.tid;
+    const QString movieTid = m_collection && isTmdbMovieTid(localTid) ? localTid : QString();
+    const QString key = QString::number(m_id) + S("|")
+        + (m_collection ? partQuery + S("|") + movieTid : release->m.tid)
         + (m_series && !m_collection ? S("|") + QString::number(seasonNumber()) : QString());
     if (m_tidKey == key) return;
     m_tidKey = key;
-    m_tid = m_collection ? QString() : release->m.tid;
     const auto generation = ++m_tidGeneration;
-    if (!m_collection && Library::isTmdbTid(m_tid)) {
+    if (m_collection ? !movieTid.isEmpty() : Library::isTmdbTid(localTid)) {
+        m_tid = m_collection ? movieTid : localTid;
         lookupVersionTids();
         emit changed();
         return;
     }
-    const QString query = m_collection ? fileName(file) : release->posterQueries.value(0, release->baseTitle);
+    m_tid = m_collection ? QString() : release->m.tid;
+    const QString query = m_collection ? partQuery : release->posterQueries.value(0, release->baseTitle);
     m_lib->lookupWatchTitle(m_id, query, m_series && !m_collection, m_collection,
         [self = QPointer(this), generation](const QString &tid) {
             if (!self || generation != self->m_tidGeneration || self->m_tid == tid) return;

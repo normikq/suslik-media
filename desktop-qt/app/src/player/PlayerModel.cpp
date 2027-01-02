@@ -1112,7 +1112,7 @@ void PlayerModel::finishClose() {
         if (!tid.isEmpty() && sameMember) {
             emit ratePromptRequested(tid, title);
         } else {
-            const QString query = m_req.collection ? m_rateKey.section(QLatin1Char('|'), 1).section(QLatin1Char('/'), -1)
+            const QString query = m_req.collection ? m_rateKey.section(QLatin1Char('|'), 1)
                 : m_req.posterQueries.value(0, title);
             m_lib->lookupWatchTitle(m_req.magnetId, query, m_req.series, m_req.collection,
                 [self = QPointer(this), generation = m_gen, title](const QString &resolved) {

@@ -4,6 +4,7 @@
 #include "LibraryPage.h"
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
+#include "suslik/core/UrlCoding.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -1558,6 +1559,107 @@ private slots:
         QVERIFY(has1085 || requestedIds.contains(1085) || library.m_posters.contains(posterCacheKey(library.item(1085)->posterQueries.first(), 1085)));
         QTRY_VERIFY_WITH_TIMEOUT(requestedIds.contains(1085), 10000);
         QVERIFY(maxClassifyInflight <= 2);
+    }
+
+    void lookupWatchTitleUsesPartOneForCollectionAndPreservesMovieAndSeriesContracts() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Store::setDirectory(directory.path());
+        const auto resetStore = qScopeGuard([] { Store::resetForTests(); });
+
+        const QString nestedPath = QStringLiteral("Коллекция/Фаза 2/02. Тор 2 & Царство тьмы + #1 [2013] 1080p.mkv");
+        const QByteArray libraryJson = R"json({"magnets":[
+            {"id":801,"name":"MCU Collection","statusCode":4,"tid":"magnet:801",
+             "meta":{"source":"tmdb","kind":"collection"},
+             "files":[
+                {"name":"01. Iron Man (2008).mkv","path":"01. Iron Man (2008).mkv","size":4000000000},
+                {"name":"02. Тор 2 & Царство тьмы + #1 [2013] 1080p.mkv","path":"Коллекция/Фаза 2/02. Тор 2 & Царство тьмы + #1 [2013] 1080p.mkv","size":4000000000}
+             ]},
+            {"id":802,"name":"Solo Movie (2022)","statusCode":4,"tid":"cid:m:solo",
+             "files":[{"name":"Solo.mkv","path":"Solo.mkv","size":4000000000}]},
+            {"id":803,"name":"Some Series S01","statusCode":4,"tid":"magnet:803",
+             "files":[
+                {"name":"Some.Series.S01E01.mkv","path":"Some.Series.S01E01.mkv","size":1000000000},
+                {"name":"Some.Series.S01E02.mkv","path":"Some.Series.S01E02.mkv","size":1000000000}
+             ]}
+        ]})json";
+
+        int mode = 0; // 0 = valid tid, 1 = empty tid, 2 = http 500
+        QList<QUrlQuery> posterQueries;
+        FakeServer server;
+        server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"authenticated\":true}"};
+            if (req.path == "/api/library")
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + libraryJson};
+            if (req.path.startsWith("/api/poster?")) {
+                const QUrl url(QString::fromUtf8(req.path));
+                posterQueries << QUrlQuery(url);
+                if (mode == 2)
+                    return FakeServer::Response{"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{\"error\":\"fail\"}"};
+                if (mode == 1)
+                    return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"poster\":null,\"tid\":null}"};
+                const QString type = QUrlQuery(url).queryItemValue(QStringLiteral("type"));
+                const QByteArray body = type == QStringLiteral("tv")
+                    ? R"({"tid":"tmdb:tv:500"})"
+                    : R"({"tid":"tmdb:movie:76338"})";
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + body};
+            }
+            return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"};
+        };
+
+        ApiClient api(server.base());
+        CloudSync sync(api);
+        Library library(api, sync);
+        library.refresh();
+        QTRY_VERIFY(library.item(801) && library.item(802) && library.item(803));
+
+        auto lookup = [&](qint64 id, const QString &q, bool series, bool collection) {
+            std::optional<QString> out;
+            library.lookupWatchTitle(id, q, series, collection, [&](const QString &tid) { out = tid; });
+            QTest::qWait(0);
+            for (int i = 0; i < 200 && !out; ++i) QTest::qWait(10);
+            return out.value_or(QStringLiteral("<timeout>"));
+        };
+
+        // Collection: valid response, part=1, type=movie, no tid=, decoded nested q preserved.
+        mode = 0;
+        QCOMPARE(lookup(801, nestedPath, false, true), QStringLiteral("tmdb:movie:76338"));
+        QCOMPARE(posterQueries.size(), 1);
+        const auto colQ = posterQueries.last();
+        QCOMPARE(colQ.queryItemValue(QStringLiteral("magnetId")), QStringLiteral("801"));
+        QCOMPARE(colQ.queryItemValue(QStringLiteral("type")), QStringLiteral("movie"));
+        QCOMPARE(colQ.queryItemValue(QStringLiteral("part")), QStringLiteral("1"));
+        QVERIFY(!colQ.hasQueryItem(QStringLiteral("tid")));
+        QCOMPARE(formDecode(colQ.queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString()), nestedPath);
+
+        // Collection: empty response and HTTP error keep empty fallback (never magnet:801 or release tid).
+        mode = 1;
+        QCOMPARE(lookup(801, nestedPath, false, true), QString());
+        mode = 2;
+        QCOMPARE(lookup(801, nestedPath, false, true), QString());
+
+        // Regular movie: no part=1, type=movie, keeps release tid fallback on empty/error.
+        mode = 0;
+        QCOMPARE(lookup(802, QStringLiteral("Solo Movie"), false, false), QStringLiteral("tmdb:movie:76338"));
+        QVERIFY(!posterQueries.last().hasQueryItem(QStringLiteral("part")));
+        QCOMPARE(posterQueries.last().queryItemValue(QStringLiteral("type")), QStringLiteral("movie"));
+        QCOMPARE(posterQueries.last().queryItemValue(QStringLiteral("magnetId")), QStringLiteral("802"));
+        mode = 1;
+        QCOMPARE(lookup(802, QStringLiteral("Solo Movie"), false, false), QStringLiteral("cid:m:solo"));
+        mode = 2;
+        QCOMPARE(lookup(802, QStringLiteral("Solo Movie"), false, false), QStringLiteral("cid:m:solo"));
+
+        // Series: no part=1, type=tv, keeps magnet:<id> fallback on empty/error.
+        mode = 0;
+        QCOMPARE(lookup(803, QStringLiteral("Some Series"), true, false), QStringLiteral("tmdb:tv:500"));
+        QVERIFY(!posterQueries.last().hasQueryItem(QStringLiteral("part")));
+        QCOMPARE(posterQueries.last().queryItemValue(QStringLiteral("type")), QStringLiteral("tv"));
+        QCOMPARE(posterQueries.last().queryItemValue(QStringLiteral("magnetId")), QStringLiteral("803"));
+        mode = 1;
+        QCOMPARE(lookup(803, QStringLiteral("Some Series"), true, false), QStringLiteral("magnet:803"));
+        mode = 2;
+        QCOMPARE(lookup(803, QStringLiteral("Some Series"), true, false), QStringLiteral("magnet:803"));
     }
 };
 

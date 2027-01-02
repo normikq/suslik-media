@@ -9,6 +9,7 @@
 #include "suslik/core/CloudSync.h"
 #include "suslik/core/Store.h"
 #include "suslik/core/Strings.h"
+#include "suslik/core/UrlCoding.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -1164,6 +1165,225 @@ private slots:
         QCOMPARE(updated->pos, 2'400'000);
         QVERIFY(!updated->watched());
         player.finishClose();
+    }
+
+    void collectionPlayModelResolvesLocalAndRemoteTidsWithDedupAndStaleGuard() {
+        Fixture f;
+        const auto responses = f.server.respond;
+        const QString pathDirect = QStringLiteral("Phase 1/01. Iron Man (2008).mkv");
+        const QString pathHeroCached = QStringLiteral("Phase 1/02. Incredible Hulk (2008).mkv");
+        const QString pathCidOnly = QStringLiteral("Phase 2/03. Тор 2 & Царство тьмы + #1 (2013).mkv");
+        const QString pathTvTid = QStringLiteral("Phase 2/04. What If (2021).mkv");
+        const QString pathHeroLater = QStringLiteral("Phase 2/05. Guardians (2014).mkv");
+        const QString pathSwitchSlow = QStringLiteral("Phase 3/06. Ant-Man (2015).mkv");
+        const QString pathEmpty = QStringLiteral("Phase 3/07. Unknown Empty (2016).mkv");
+        const QString pathError = QStringLiteral("Phase 3/08. Unknown Error (2017).mkv");
+
+        // Seed hero cache for film 2 with a valid tmdb:movie tid.
+        Store::of(QStringLiteral("hero_cache")).put(
+            QStringLiteral("magnet:90|part|0|02. incredible hulk (2008).mkv"),
+            QString::number(QDateTime::currentMSecsSinceEpoch()) + QStringLiteral(
+                R"(|{"poster":"/api/poster/img/w500/hulk.jpg","tid":"tmdb:movie:1724","title_ru":"Халк","details":{"cast":"","country":"","directors":"","details_version":4}})"));
+
+        QList<QUrlQuery> watchLookups;
+        f.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/library") {
+                const QJsonArray files{
+                    QJsonObject{{"type", "file"}, {"path", pathDirect}, {"name", "01. Iron Man (2008).mkv"}, {"size", 2000000000}, {"sourceLink", link(1, 90)}, {"tid", "tmdb:movie:1726"}},
+                    QJsonObject{{"type", "file"}, {"path", pathHeroCached}, {"name", "02. Incredible Hulk (2008).mkv"}, {"size", 2000000000}, {"sourceLink", link(2, 90)}},
+                    QJsonObject{{"type", "file"}, {"path", pathCidOnly}, {"name", "03. Тор 2 & Царство тьмы + #1 (2013).mkv"}, {"size", 2000000000}, {"sourceLink", link(3, 90)}, {"tid", "cid:m:thor2"}},
+                    QJsonObject{{"type", "file"}, {"path", pathTvTid}, {"name", "04. What If (2021).mkv"}, {"size", 2000000000}, {"sourceLink", link(4, 90)}, {"tid", "tmdb:tv:91363"}},
+                    QJsonObject{{"type", "file"}, {"path", pathHeroLater}, {"name", "05. Guardians (2014).mkv"}, {"size", 2000000000}, {"sourceLink", link(5, 90)}},
+                    QJsonObject{{"type", "file"}, {"path", pathSwitchSlow}, {"name", "06. Ant-Man (2015).mkv"}, {"size", 2000000000}, {"sourceLink", link(6, 90)}},
+                    QJsonObject{{"type", "file"}, {"path", pathEmpty}, {"name", "07. Unknown Empty (2016).mkv"}, {"size", 2000000000}, {"sourceLink", link(7, 90)}},
+                    QJsonObject{{"type", "file"}, {"path", pathError}, {"name", "08. Unknown Error (2017).mkv"}, {"size", 2000000000}, {"sourceLink", link(8, 90)}}
+                };
+                const QJsonObject magnet{
+                    {"id", 90}, {"name", "MCU Collection"}, {"statusCode", 4},
+                    {"meta", QJsonObject{{"source", "tmdb"}, {"kind", "collection"}}},
+                    {"files", files}
+                };
+                return json({{"magnets", QJsonArray{magnet}}});
+            }
+            if (req.path.startsWith("/api/poster?")) {
+                const QUrlQuery q(QUrl::fromEncoded(req.path));
+                if (q.queryItemValue(QStringLiteral("hero")) == QStringLiteral("1")) {
+                    if (q.queryItemValue(QStringLiteral("part")) == QStringLiteral("1")) {
+                        const QString name = formDecode(q.queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString());
+                        if (name.contains(QStringLiteral("Guardians")))
+                            return json({{"tid", "tmdb:movie:118340"}, {"poster", "/api/poster/img/w500/gotg.jpg"}, {"title_ru", "Стражи"}}, 200, 40);
+                    }
+                    return json({{"poster", QJsonValue::Null}});
+                }
+                watchLookups << q;
+                const QString path = formDecode(q.queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString());
+                if (path == pathCidOnly) return json({{"tid", "tmdb:movie:76338"}});
+                if (path == pathTvTid) return json({{"tid", "tmdb:movie:999001"}});
+                if (path == pathHeroLater) return json({{"tid", "tmdb:movie:888888"}}, 200, 260);
+                if (path == pathSwitchSlow) return json({{"tid", "tmdb:movie:777777"}}, 200, 260);
+                if (path == pathEmpty) return json({{"poster", QJsonValue::Null}});
+                if (path == pathError) return json({{"error", "fail"}}, 500);
+                return json({{"poster", QJsonValue::Null}});
+            }
+            return responses(req);
+        };
+
+        f.library.refresh();
+        QTRY_VERIFY(f.library.item(90));
+
+        // 1) Local file.tid (tmdb:movie:...) sets tid immediately without lookup.
+        f.play.load(90, pathDirect);
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:1726"));
+        QTest::qWait(40);
+        QCOMPARE(watchLookups.size(), 0);
+
+        // 2) Hero-cached tmdb:movie:... sets tid immediately without lookup.
+        f.play.load(90, pathHeroCached);
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:1724"));
+        QTest::qWait(40);
+        QCOMPARE(watchLookups.size(), 0);
+
+        // 3) cid: does NOT take fast path -> sends full path with part=1, type=movie, magnetId=90.
+        f.play.load(90, pathCidOnly);
+        QTRY_COMPARE(f.play.tid(), QStringLiteral("tmdb:movie:76338"));
+        QCOMPARE(watchLookups.size(), 1);
+        QCOMPARE(watchLookups.last().queryItemValue(QStringLiteral("part")), QStringLiteral("1"));
+        QCOMPARE(watchLookups.last().queryItemValue(QStringLiteral("type")), QStringLiteral("movie"));
+        QCOMPARE(watchLookups.last().queryItemValue(QStringLiteral("magnetId")), QStringLiteral("90"));
+        QCOMPARE(formDecode(watchLookups.last().queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString()), pathCidOnly);
+        // Repeated heroReady/versionChanged with same data must not clear tid or re-request.
+        emit f.library.heroReady();
+        emit f.library.versionChanged();
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:76338"));
+        QTest::qWait(40);
+        QCOMPARE(watchLookups.size(), 1);
+
+        // 4) tmdb:tv:... does NOT take fast path -> runs lookup.
+        watchLookups.clear();
+        f.play.load(90, pathTvTid);
+        QTRY_COMPARE(f.play.tid(), QStringLiteral("tmdb:movie:999001"));
+        QCOMPARE(watchLookups.size(), 1);
+
+        // 5) Delayed lookup vs heroReady arriving with local tmdb:movie:... ID.
+        watchLookups.clear();
+        f.play.load(90, pathHeroLater);
+        QCOMPARE(f.play.tid(), QString());
+        // Trigger hero fetch for film 5 (like PlayDialog reading films).
+        QVERIFY(!f.play.films().isEmpty());
+        QTRY_COMPARE(f.play.tid(), QStringLiteral("tmdb:movie:118340"));
+        // Delayed lookup reply ("tmdb:movie:888888") must NOT overwrite local hero ID.
+        QTest::qWait(320);
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:118340"));
+        QCOMPARE(watchLookups.size(), 1);
+        emit f.library.heroReady();
+        emit f.library.versionChanged();
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:118340"));
+        QCOMPARE(watchLookups.size(), 1);
+
+        // 6) Switching film invalidates delayed reply from previous film.
+        watchLookups.clear();
+        f.play.load(90, pathSwitchSlow);
+        QTRY_COMPARE(watchLookups.size(), 1);
+        f.play.setFilmIndex(0);
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:1726"));
+        QTest::qWait(320);
+        QCOMPARE(f.play.tid(), QStringLiteral("tmdb:movie:1726"));
+        QCOMPARE(watchLookups.size(), 1);
+
+        // 7) Empty and error responses keep tid empty.
+        f.play.load(90, pathEmpty);
+        QTRY_COMPARE(watchLookups.size(), 2);
+        QCOMPARE(f.play.tid(), QString());
+        f.play.load(90, pathError);
+        QTRY_COMPARE(watchLookups.size(), 3);
+        QCOMPARE(f.play.tid(), QString());
+    }
+
+    void collectionRatePromptLooksUpFinishedFilmFullPath() {
+        Fixture f;
+        QTRY_COMPARE(f.library.authenticated(), 1);
+        QTRY_VERIFY(f.library.item(80));
+        f.sync.setUserId(QStringLiteral("u_9"));
+        const QString pathA = QStringLiteral("Phase 1/01. Iron Man (2008).mkv");
+        const QString pathB = QStringLiteral("Phase 2/02. Thor 2 & Dark World (2013).mkv");
+        const QString pathEmpty = QStringLiteral("Phase 3/03. No Match (2016).mkv");
+        QList<QUrlQuery> lookups;
+        const auto responses = f.server.respond;
+        f.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path.startsWith("/api/poster?")) {
+                const QUrlQuery q(QUrl::fromEncoded(req.path));
+                if (!q.hasQueryItem(QStringLiteral("type"))) return json({{"poster", QJsonValue::Null}});
+                lookups << q;
+                const QString decoded = formDecode(q.queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString());
+                if (decoded == pathA) return json({{"tid", "tmdb:movie:1726"}});
+                if (decoded == pathB) return json({{"tid", "tmdb:movie:76338"}});
+                return json({{"poster", QJsonValue::Null}});
+            }
+            return responses(req);
+        };
+
+        auto finishFilm = [&](int idx, const QString &startTid) {
+            lookups.clear();
+            auto &player = f.player;
+            player.m_req.collection = true;
+            player.m_req.series = false;
+            player.m_req.magnetId = 80;
+            player.m_req.tid = startTid;
+            player.m_req.startIndex = 0;
+            player.m_req.watchKeys = {QStringLiteral("80|") + pathA, QStringLiteral("80|") + pathB, QStringLiteral("80|") + pathEmpty};
+            player.m_req.presence = {
+                Presence{QStringLiteral("Iron Man"), std::nullopt},
+                Presence{QStringLiteral("Thor 2"), std::nullopt},
+                Presence{QStringLiteral("No Match"), std::nullopt}
+            };
+            player.m_index = idx;
+            player.m_rateKey.clear();
+            player.m_rateTitle.clear();
+            player.m_rateSampleKey.clear();
+            player.m_rateSampleAt = player.m_ratePlayedMs = 0;
+            const qint64 pos = 2'200'000;
+            for (int i = 0; i <= 121; ++i)
+                player.observeRatePlayback(pos - (121 - i) * 1000, 1000 + i * 1000, true);
+            player.savePos(pos, 2'400'000, idx);
+            player.m_closing = true;
+            player.finishClose();
+        };
+
+        // Started film A (with m_req.tid), finished film B -> lookup uses full path of B and prompts B.
+        {
+            QSignalSpy prompt(&f.player, &PlayerModel::ratePromptRequested);
+            finishFilm(1, QStringLiteral("tmdb:movie:1726"));
+            QTRY_COMPARE(prompt.size(), 1);
+            QCOMPARE(prompt.at(0).at(0).toString(), QStringLiteral("tmdb:movie:76338"));
+            QCOMPARE(prompt.at(0).at(1).toString(), QStringLiteral("Thor 2"));
+            QCOMPARE(lookups.size(), 1);
+            QCOMPARE(lookups.last().queryItemValue(QStringLiteral("part")), QStringLiteral("1"));
+            QCOMPARE(lookups.last().queryItemValue(QStringLiteral("type")), QStringLiteral("movie"));
+            QCOMPARE(formDecode(lookups.last().queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString()), pathB);
+        }
+
+        // Empty lookup response -> no prompt emitted.
+        {
+            QSignalSpy prompt(&f.player, &PlayerModel::ratePromptRequested);
+            finishFilm(2, QStringLiteral("tmdb:movie:1726"));
+            QTRY_COMPARE(lookups.size(), 1);
+            QCOMPARE(formDecode(lookups.last().queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString()), pathEmpty);
+            QTest::qWait(60);
+            QCOMPARE(prompt.size(), 0);
+        }
+
+        // Starting film A with empty m_req.tid and finishing film A -> lookup uses full path of A.
+        {
+            QSignalSpy prompt(&f.player, &PlayerModel::ratePromptRequested);
+            finishFilm(0, QString());
+            QTRY_COMPARE(prompt.size(), 1);
+            QCOMPARE(prompt.at(0).at(0).toString(), QStringLiteral("tmdb:movie:1726"));
+            QCOMPARE(prompt.at(0).at(1).toString(), QStringLiteral("Iron Man"));
+            QCOMPARE(lookups.size(), 1);
+            QCOMPARE(lookups.last().queryItemValue(QStringLiteral("part")), QStringLiteral("1"));
+            QCOMPARE(lookups.last().queryItemValue(QStringLiteral("type")), QStringLiteral("movie"));
+            QCOMPARE(formDecode(lookups.last().queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded)).value_or(QString()), pathA);
+        }
     }
 };
 
