@@ -243,6 +243,32 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
         return false
     }
 
+    fun resolveEntryIndex(keys: List<String>, f: PartyFileRef, canonicalId: String?): Int {
+        val direct = keys.indexOf(f.key)
+        if (direct >= 0) return direct
+        val firstSrc = keys.firstOrNull()?.let { library.filmSource(it) }
+        val isFilmOrCol = firstSrc != null &&
+            (isCollection(firstSrc.item.playable, firstSrc.item.m) || firstSrc.item.playable is Playable.Movie)
+        if (isFilmOrCol) {
+            for (v in f.variants) {
+                val i = keys.indexOf(v.key)
+                if (i >= 0 && matchesRoomFile(f, keys[i], canonicalId, emptyList())) return i
+            }
+            for (i in keys.indices) {
+                if (matchesRoomFile(f, keys[i], canonicalId, emptyList())) return i
+            }
+            return -1
+        }
+        val rfMagId = f.key.substringBefore('|', "").toLongOrNull()
+        val rfCid = f.canonicalId?.trim().orEmpty()
+        if ((rfCid.isNotEmpty() && isMovieId(rfCid)) ||
+            (rfMagId != null && rfMagId > 0L && library.isMovieOrCollectionMagnet(rfMagId))
+        ) {
+            return -1
+        }
+        return f.resolveIndex(keys, canonicalId)
+    }
+
     fun baseMatchesRoomFile(
         baseKey: String?,
         canonicalId: String?,
@@ -423,6 +449,8 @@ class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
         fun canonicalId(): String? = null
         /** Authoritative check against the ORIGINAL queue entry (never trusting stale room variants). */
         fun baseMatchesRoomFile(): Boolean? = null
+        /** Resolves the room file's index inside [keys] using authoritative type, ID, and edition checks. */
+        fun resolveRoomEntryIndex(keys: List<String>, roomFile: PartyFileRef): Int? = null
         /** Builds the exact file-specific PartyFileRef when host advances to another queue entry. */
         fun fileRefFor(watchKey: String, title: String, variants: List<PartyVariant>): PartyFileRef? = null
         /** The playlist's watch keys: index = the playlist's entry. */
@@ -529,7 +557,19 @@ class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
         player?.let { engine.idle(it) }
     }
 
-    private fun findEpisodeIndex(keys: List<String>, f: PartyFileRef): Int = f.resolveIndex(keys, cb.canonicalId())
+    private fun monoMs(): Long = Party.testMonoMs?.invoke() ?: SystemClock.elapsedRealtime()
+
+    private fun findEpisodeIndex(keys: List<String>, f: PartyFileRef): Int {
+        cb.resolveRoomEntryIndex(keys, f)?.let { return it }
+        val direct = keys.indexOf(f.key)
+        if (direct >= 0) return direct
+        val rfCid = f.canonicalId?.trim().orEmpty()
+        val cid = cb.canonicalId()
+        if (rfCid.isNotEmpty() && isMovieId(rfCid) && !cid.isNullOrBlank() && isSeriesId(cid)) {
+            return -1
+        }
+        return f.resolveIndex(keys, cid)
+    }
 
     private fun step() {
         val p = player ?: return
@@ -558,10 +598,15 @@ class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
         val rf = Party.file
         val rk = rf?.key
         val roomEpIdx = if (rf != null) findEpisodeIndex(keys, rf) else -1
-        val matchesFilm = (rf != null && cb.baseMatchesRoomFile()?.let { it } ?: (
-            rf.matches(activeKey, cid) || rf.matches(key, cid) ||
-                (key != null && cb.variantsFor(key).any { rf.matches(it.key, cid) })
-            )) || (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
+        val baseMatch = cb.baseMatchesRoomFile()
+        val matchesFilm = if (baseMatch != null) {
+            baseMatch
+        } else {
+            (rf != null && (
+                rf.matches(activeKey, cid) || rf.matches(key, cid) ||
+                    (key != null && cb.variantsFor(key).any { rf.matches(it.key, cid) })
+                )) || (key != null && roomEpIdx >= 0 && keys.getOrNull(roomEpIdx) == key)
+        }
         Party.reportWatching(Party.inRoom && matchesFilm)
         val roomId = Party.roomId
         episodeRetry.select(if (Party.isGuest && !matchesFilm && roomId != null && rk != null) roomId to rk else null)
@@ -580,9 +625,9 @@ class PlayerPartySync(private val handler: Handler?, private val cb: Callback) {
         } else if (!Party.inRoom) showedRoomFilm = false
 
         if (rk != null && !matchesFilm && Party.isGuest && Party.state.playing && cb.ready() && follow == EpisodeFollow.Switch) {
-            episodeRetry.start(SystemClock.elapsedRealtime())?.let { ticket ->
+            episodeRetry.start(monoMs())?.let { ticket ->
                 val onAborted: (Boolean) -> Unit = { cancelled ->
-                    if (episodeRetry.aborted(ticket, SystemClock.elapsedRealtime(), cancelled)) cb.episodeUnavailable()
+                    if (episodeRetry.aborted(ticket, monoMs(), cancelled)) cb.episodeUnavailable()
                 }
                 AppLog.write("[party] room episode -> $roomEpIdx")
                 val started = cb.playIndex(roomEpIdx, rk, onAborted)

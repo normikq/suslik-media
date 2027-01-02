@@ -1000,6 +1000,8 @@ class PlayerActivity : ComponentActivity() {
                 val wk = watchProgress.currentWatchKey()
                 return baseMatchesRoomFile(wk, cachedOwnVariants(wk))
             }
+            override fun resolveRoomEntryIndex(keys: List<String>, roomFile: ru.suslikovanora.media.core.party.PartyFileRef): Int =
+                roomCoordinator.resolveEntryIndex(keys, roomFile, canonicalId)
             override fun fileRefFor(
                 watchKey: String,
                 title: String,

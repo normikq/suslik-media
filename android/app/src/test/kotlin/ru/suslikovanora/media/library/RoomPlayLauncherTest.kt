@@ -549,4 +549,150 @@ class RoomPlayLauncherTest {
         val seriesTarget = roomPlayTarget(items, seriesRoom)
         assertEquals("Show.S01E02.mkv", seriesTarget?.file?.path)
     }
+
+    @Test
+    fun playerPartySyncStepBlocksStaleEpisodeSwitchForMovieRoom() {
+        val ep1 = MFile(0, "Show.S01E01.mkv", "Show.S01E01.mkv", false, 1_000_000_000L, "https://ad/70a")
+        val ep2 = MFile(1, "Show.S01E02.mkv", "Show.S01E02.mkv", false, 1_000_000_000L, "https://ad/70b")
+        val seriesMagnet = Magnet(
+            id = 70L,
+            name = "Show S01",
+            status = "Ready",
+            statusCode = 4,
+            size = 2_000_000_000L,
+            downloaded = 2_000_000_000L,
+            files = listOf(ep1, ep2),
+            canRemove = true,
+            aiTitle = AiTitle("Show", null, "test", 1L, "accepted", kind = "series", canonicalId = "s:70")
+        )
+        val localMovie = movieMagnet(603L, "Secret", "Secret.2022.Extended.mkv", tid = "tmdb:movie:9001", cid = "m:secret", edition = "extended")
+        val items = prepareItems(listOf(seriesMagnet, localMovie))
+        val coordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(
+            object : RoomVariantLibrary by realLibrary(items) {
+                override fun isMovieOrCollectionMagnet(magnetId: Long): Boolean {
+                    val it = items.firstOrNull { it.m.id == magnetId } ?: return false
+                    return isCollection(it.playable, it.m) || it.playable is Playable.Movie
+                }
+            }
+        )
+        val keys = listOf("70|Show.S01E01.mkv", "70|Show.S01E02.mkv")
+        val switched = ArrayList<Pair<Int, String>>()
+        val syncPlayer = object : ru.suslikovanora.media.core.party.SyncPlayer {
+            override val timeMs: Long = 0L
+            override val busy: Boolean = false
+            override val engineMs: Long = 0L
+            override val seekStamp: Long = 0L
+            override val paused: Boolean = false
+            override val running: Boolean = true
+            override val userRate: Float = 1f
+            override fun applyPaused(paused: Boolean) {}
+            override fun seekTo(ms: Long) {}
+            override fun setRate(rate: Float) {}
+            override val minRoomMs: Long = 0L
+        }
+        val sync = ru.suslikovanora.media.player.PlayerPartySync(null, object : ru.suslikovanora.media.player.PlayerPartySync.Callback {
+            override fun watchKey(): String = keys[0]
+            override fun canonicalId(): String = "s:70"
+            override fun baseMatchesRoomFile(): Boolean = coordinator.baseMatchesRoomFile(keys[0], "s:70", emptyList())
+            override fun resolveRoomEntryIndex(keys: List<String>, roomFile: PartyFileRef): Int =
+                coordinator.resolveEntryIndex(keys, roomFile, "s:70")
+            override fun keys(): List<String> = keys
+            override fun title(): String = "Show"
+            override fun ready(): Boolean = true
+            override fun queueState() = ru.suslikovanora.media.core.party.QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean {
+                switched += i to roomKey
+                return true
+            }
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {}
+            override fun close() {}
+        })
+        sync.attachForTest(syncPlayer)
+
+        fun guestRoom(file: PartyFileRef, seq: Long) {
+            Party.resetForTest(
+                PartyRoom(
+                    id = "ROOM_G",
+                    hostId = "host-user",
+                    hostKey = "other-host",
+                    hostName = "Host",
+                    file = file,
+                    state = PartyState(playing = true, pos = 10.0, rate = 1.0, anchorServerMs = 100_000L, seq = seq)
+                ),
+                roomId = "ROOM_G",
+                myUserId = "guest-user",
+                connected = true
+            )
+        }
+
+        // 1. Remote movie with stale episode 2 variant MUST NOT trigger playIndex()
+        guestRoom(
+            PartyFileRef(
+                key = "999|Remote.Movie.mkv",
+                title = "Movie",
+                canonicalId = "cid:m:unrelated",
+                edition = "extended",
+                variants = listOf(PartyVariant(keys[1], "STALE EP2"))
+            ),
+            seq = 1L
+        )
+        sync.stepForTest()
+        assertTrue(switched.isEmpty(), "Expected no switch for remote movie room, got: $switched")
+
+        // 2. Local movie without canonicalId and stale episode 2 variant MUST NOT trigger playIndex()
+        guestRoom(
+            PartyFileRef(
+                key = "603|Secret.2022.Extended.mkv",
+                title = "Secret",
+                canonicalId = null,
+                edition = null,
+                variants = listOf(PartyVariant(keys[1], "STALE EP2"))
+            ),
+            seq = 2L
+        )
+        sync.stepForTest()
+        assertTrue(switched.isEmpty(), "Expected no switch for local movie room, got: $switched")
+
+        // 3. Fallback without resolveRoomEntryIndex override also rejects movie-vs-series conflict
+        val bareSync = ru.suslikovanora.media.player.PlayerPartySync(null, object : ru.suslikovanora.media.player.PlayerPartySync.Callback {
+            override fun watchKey(): String = keys[0]
+            override fun canonicalId(): String = "s:70"
+            override fun baseMatchesRoomFile(): Boolean = false
+            override fun keys(): List<String> = keys
+            override fun title(): String = "Show"
+            override fun ready(): Boolean = true
+            override fun queueState() = ru.suslikovanora.media.core.party.QueueState.Ready
+            override fun playIndex(i: Int, roomKey: String, onAborted: (Boolean) -> Unit): Boolean {
+                switched += i to roomKey
+                return true
+            }
+            override fun episodeUnavailable() {}
+            override fun notice(text: String) {}
+            override fun onTick(roomFilmReady: Boolean) {}
+            override fun close() {}
+        })
+        bareSync.attachForTest(syncPlayer)
+        guestRoom(
+            PartyFileRef(
+                key = "999|Remote.Movie.mkv",
+                title = "Movie",
+                canonicalId = "cid:m:unrelated",
+                edition = "extended",
+                variants = listOf(PartyVariant(keys[1], "STALE EP2"))
+            ),
+            seq = 3L
+        )
+        bareSync.stepForTest()
+        assertTrue(switched.isEmpty(), "Expected no switch in bare PlayerPartySync, got: $switched")
+
+        // 4. Positive control: matching TV series episode 2 switches to index 1
+        guestRoom(
+            PartyFileRef(key = "971|Show.S01E02.mkv", title = "Show S01E02", canonicalId = "s:70", edition = null),
+            seq = 4L
+        )
+        sync.stepForTest()
+        assertEquals(listOf(1 to "971|Show.S01E02.mkv"), switched)
+    }
 }
