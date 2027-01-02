@@ -799,13 +799,6 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
             || id.startsWith(QLatin1String("cid:s:"))
             || id.startsWith(QLatin1String("tmdb:tv:"));
     };
-    auto reliableMovieId = [&](const QString &raw) -> QString {
-        const QString s = raw.trimmed();
-        if (s.isEmpty() || isSeriesId(s)) return {};
-        if (s.startsWith(QLatin1String("tmdb:movie:")) || (s.startsWith(QLatin1String("cid:")) && !s.startsWith(QLatin1String("cid:s:"))))
-            return s;
-        return {};
-    };
     if (m_lib) {
         if (const auto src = m_lib->filmSource(baseKey)) {
             const bool isCol = isCollection(src->item.playable, &src->item.m);
@@ -818,24 +811,13 @@ bool PlayerModel::baseMatchesRoomFile(int i, const QList<core::PartyVariant> &lo
                 // Main file absent locally: NEVER trust rf.variants, activeVariantKey, or collection-level canonicalId.
                 const qint64 baseMagId = baseKey.section(QLatin1Char('|'), 0, 0).toLongLong();
                 if (rfMagId > 0 && baseMagId > 0 && rfMagId == baseMagId) return false;
-                const QString rfCid = rf.canonicalId ? rf.canonicalId->trimmed() : QString();
-                if (rfCid.isEmpty() || isSeriesId(rfCid)) return false;
                 // Missing edition in an old/incomplete message cannot confirm compatibility with a different key.
                 const QString rfEditionRaw = rf.edition ? rf.edition->trimmed() : QString();
                 if (rfEditionRaw.isEmpty()) return false;
-                QSet<QString> filmIds;
-                if (isCol) {
-                    const QString partId = m_lib->collectionFilmId(src->item, src->file).trimmed();
-                    if (!partId.isEmpty() && !isSeriesId(partId)) filmIds.insert(partId);
-                } else {
-                    if (const auto *ai = src->item.m.acceptedAi(); ai && ai->canonicalId) {
-                        const QString cid = ai->canonicalId->trimmed();
-                        if (!cid.isEmpty() && !isSeriesId(cid)) filmIds.insert(cid);
-                    }
-                    const QString tid = reliableMovieId(src->item.m.tid);
-                    if (!tid.isEmpty()) filmIds.insert(tid);
-                }
-                if (!filmIds.contains(rfCid)) return false;
+                const QString tid = isCol ? m_lib->collectionFilmId(src->item, src->file) : src->item.m.tid;
+                const auto *ai = isCol ? nullptr : src->item.m.acceptedAi();
+                const QString accepted = ai ? ai->canonicalId.value_or(QString()) : QString();
+                if (!core::matchesRoomMovieId(tid, accepted, rf.canonicalId.value_or(QString()))) return false;
                 const QString baseEd = core::effectiveFilmEdition(src->item, src->file);
                 const QString roomEd = core::normalizeFilmEdition(rfEditionRaw);
                 return roomEd == baseEd;
@@ -924,36 +906,14 @@ core::PartyFileRef PlayerModel::roomFileRefForCurrentEntry() const {
     const QString key = watchKey(m_index);
     core::PartyFileRef ref{key, entryLabel()};
     ref.variants = m_req.variants;
-    auto isSeriesId = [](const QString &id) {
-        return id.startsWith(QLatin1String("s:"))
-            || id.startsWith(QLatin1String("cid:s:"))
-            || id.startsWith(QLatin1String("tmdb:tv:"));
-    };
-    auto reliableMovieId = [&](const QString &raw) -> QString {
-        const QString s = raw.trimmed();
-        if (s.isEmpty() || isSeriesId(s)) return {};
-        if (s.startsWith(QLatin1String("tmdb:movie:")) || (s.startsWith(QLatin1String("cid:")) && !s.startsWith(QLatin1String("cid:s:"))))
-            return s;
-        return {};
-    };
     if (m_lib) {
         if (const auto src = m_lib->filmSource(key)) {
-            if (isCollection(src->item.playable, &src->item.m)) {
-                const QString partId = m_lib->collectionFilmId(src->item, src->file).trimmed();
-                if (!partId.isEmpty() && !isSeriesId(partId)) ref.canonicalId = partId;
-                const QString ed = core::effectiveFilmEdition(src->item, src->file);
-                ref.edition = ed.isEmpty() ? S("default") : ed;
-                return ref;
-            }
-            if (src->item.playable.isMovie()) {
-                if (const auto *ai = src->item.m.acceptedAi(); ai && ai->canonicalId) {
-                    const QString cid = ai->canonicalId->trimmed();
-                    if (!cid.isEmpty() && !isSeriesId(cid)) ref.canonicalId = cid;
-                }
-                if (!ref.canonicalId) {
-                    const QString tid = reliableMovieId(src->item.m.tid);
-                    if (!tid.isEmpty()) ref.canonicalId = tid;
-                }
+            const bool isCol = isCollection(src->item.playable, &src->item.m);
+            if (isCol || src->item.playable.isMovie()) {
+                const QString tid = isCol ? m_lib->collectionFilmId(src->item, src->file) : src->item.m.tid;
+                const auto *ai = isCol ? nullptr : src->item.m.acceptedAi();
+                const QString id = core::roomMovieId(tid, ai ? ai->canonicalId.value_or(QString()) : QString());
+                if (!id.isEmpty()) ref.canonicalId = id;
                 const QString ed = core::effectiveFilmEdition(src->item, src->file);
                 ref.edition = ed.isEmpty() ? S("default") : ed;
                 return ref;

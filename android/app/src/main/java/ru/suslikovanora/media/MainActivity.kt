@@ -421,7 +421,7 @@ class MainActivity : ComponentActivity() {
     private fun handlePlayRequest(r: PlayRequest) = handlePlay(
         r.url, r.title, r.playlistRequest, r.subUrls, r.watchKeys, r.audioUrls,
         r.fromStart, r.episodeSides, r.watchKey, r.collection, r.markers,
-        r.startMs, r.roomTitles, r.variants, r.canonicalId, r.series, r.edition
+        r.startMs, r.roomTitles, r.variants, r.canonicalId, r.series, r.edition, r.roomCanonicalId
     )
 
     private fun handlePlay(
@@ -430,7 +430,8 @@ class MainActivity : ComponentActivity() {
         fromStart: Boolean = false, episodeSides: String? = null, watchKey: String? = null,
         collection: Boolean = false, markers: String? = null, startMs: Long? = null, roomTitles: List<String> = emptyList(),
         variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
-        canonicalId: String? = null, series: Boolean = false, edition: String? = null
+        canonicalId: String? = null, series: Boolean = false, edition: String? = null,
+        roomCanonicalId: String? = canonicalId
     ) {
         val current = watchKey ?: watchKeys.firstOrNull()
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
@@ -440,12 +441,12 @@ class MainActivity : ComponentActivity() {
         }
         // Other host playback entry points can still publish their file to the room.
         current?.let { key ->
-            if (Party.isHost && (startMs == null || Party.file?.matches(key, canonicalId) != true)) {
+            if (Party.isHost && (startMs == null || Party.file?.matches(key, roomCanonicalId) != true)) {
                 Party.putFilm(
                     ru.suslikovanora.media.core.party.PartyFileRef(
                         key,
                         roomTitles.getOrNull(watchKeys.indexOf(key)) ?: title ?: tr("main.video"),
-                        canonicalId = canonicalId,
+                        canonicalId = roomCanonicalId,
                         edition = edition,
                         variants = variants
                     )

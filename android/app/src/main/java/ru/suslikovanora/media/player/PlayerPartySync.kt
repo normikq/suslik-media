@@ -10,8 +10,10 @@ import ru.suslikovanora.media.core.Playable
 import ru.suslikovanora.media.core.clockText
 import ru.suslikovanora.media.core.effectiveFilmEdition
 import ru.suslikovanora.media.core.isCollection
+import ru.suslikovanora.media.core.matchesRoomMovieId
 import ru.suslikovanora.media.core.normalizeFilmEdition
 import ru.suslikovanora.media.core.parseEdition
+import ru.suslikovanora.media.core.roomMovieId
 import ru.suslikovanora.media.core.party.PartyFileRef
 import ru.suslikovanora.media.core.watchKey
 import ru.suslikovanora.media.core.party.QueueState
@@ -124,16 +126,10 @@ internal data class RoomVariantTickResult(
 private fun isSeriesId(id: String): Boolean =
     id.startsWith("s:") || id.startsWith("cid:s:") || id.startsWith("tmdb:tv:")
 
-private fun reliableMovieId(raw: String?): String? {
-    val s = raw?.trim().orEmpty()
-    if (s.isEmpty() || isSeriesId(s)) return null
-    return if (s.startsWith("tmdb:movie:") || (s.startsWith("cid:") && !s.startsWith("cid:s:"))) s else null
-}
-
 /**
  * Shared production builder for `PartyFileRef` published in `change_file`.
  * - Collection part: reliable `file.tid` ONLY (null if unknown, never collection's ID) and `effectiveFilmEdition(item, file)`.
- * - Standalone movie: accepted `aiTitle.canonicalId` (non-series) else reliable `m.tid`, and `effectiveFilmEdition(item, file)`.
+ * - Standalone movie: confirmed TMDB ID first, then the accepted canonical ID or another reliable release ID.
  * - For movies and collection parts, unknown/default edition is emitted explicitly as `"default"` so receivers can
  *   distinguish an explicit default edition from an old/incomplete message that omitted `edition`.
  * - Series keep their existing canonical ID and release edition rules.
@@ -149,14 +145,12 @@ internal fun buildRoomFileRef(
     if (item == null) return PartyFileRef(key, title, canonicalId = null, edition = null, variants = variants)
     val isCol = isCollection(item.playable, item.m)
     if (isCol) {
-        val cid = reliableMovieId(file.tid)
+        val cid = roomMovieId(file.tid)
         val ed = effectiveFilmEdition(item, file).ifBlank { "default" }
         return PartyFileRef(key, title, canonicalId = cid, edition = ed, variants = variants)
     }
     if (item.playable is Playable.Movie) {
-        val cid = item.m.aiTitle?.takeIf { it.accepted }?.canonicalId?.trim()
-            ?.takeIf { it.isNotEmpty() && !isSeriesId(it) }
-            ?: reliableMovieId(item.m.tid)
+        val cid = roomMovieId(item.m.tid, item.m.aiTitle?.takeIf { it.accepted }?.canonicalId)
         val ed = effectiveFilmEdition(item, file).ifBlank { "default" }
         return PartyFileRef(key, title, canonicalId = cid, edition = ed, variants = variants)
     }
@@ -211,20 +205,12 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
                 // Main file absent locally: NEVER trust rf.variants, activeVariantKey, or collection-level canonicalId.
                 val baseMagId = baseKey.substringBefore('|', "").toLongOrNull()
                 if (rfMagId != null && baseMagId != null && rfMagId > 0L && rfMagId == baseMagId) return false
-                val rfCid = rf.canonicalId?.trim().orEmpty()
-                if (rfCid.isEmpty() || isSeriesId(rfCid)) return false
                 // Missing edition in an old/incomplete message cannot confirm compatibility with a different key.
                 val rfEditionRaw = rf.edition?.trim().orEmpty()
                 if (rfEditionRaw.isEmpty()) return false
-                val filmIds = HashSet<String>(2)
-                if (isCol) {
-                    reliableMovieId(src.file.tid)?.let { filmIds += it }
-                } else {
-                    src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId?.trim()
-                        ?.takeIf { it.isNotEmpty() && !isSeriesId(it) }?.let { filmIds += it }
-                    reliableMovieId(src.item.m.tid)?.let { filmIds += it }
-                }
-                if (rfCid !in filmIds) return false
+                val tid = if (isCol) src.file.tid else src.item.m.tid
+                val accepted = if (isCol) null else src.item.m.aiTitle?.takeIf { it.accepted }?.canonicalId
+                if (!matchesRoomMovieId(tid, accepted, rf.canonicalId)) return false
                 val baseEd = effectiveFilmEdition(src.item, src.file)
                 val roomEd = normalizeFilmEdition(rfEditionRaw)
                 return roomEd == baseEd

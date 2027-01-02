@@ -1941,6 +1941,25 @@ private fun normalizeMovieId(raw: String?, allowBareCid: Boolean): NormalizedMov
     return NormalizedMovieId("cid:$s", false, false)
 }
 
+/** ID to put on a room file. Keep the existing spelling of an accepted legacy canonical ID. */
+fun roomMovieId(tid: String?, canonicalId: String? = null): String? {
+    val release = normalizeMovieId(tid, allowBareCid = false)
+    if (release.isTmdbMovie) return release.reliableId
+    val accepted = normalizeMovieId(canonicalId, allowBareCid = true)
+    if (accepted.reliableId != null) return canonicalId?.trim()
+    return release.reliableId
+}
+
+/** Match a room movie whose file is unavailable locally, using only independent movie IDs. */
+fun matchesRoomMovieId(tid: String?, canonicalId: String?, roomId: String?): Boolean {
+    val remote = normalizeMovieId(roomId, allowBareCid = true)
+    val remoteId = remote.reliableId ?: return false
+    val release = normalizeMovieId(tid, allowBareCid = false)
+    val accepted = normalizeMovieId(canonicalId, allowBareCid = true)
+    if (remote.isTmdbMovie && release.isTmdbMovie) return remoteId == release.reliableId
+    return remoteId == release.reliableId || remoteId == accepted.reliableId
+}
+
 fun normalizeFilmEdition(raw: String?): String {
     val s = raw?.trim()?.lowercase(Locale.ROOT)?.replace('ё', 'е').orEmpty()
     if (s.isEmpty() || s == "default") return ""

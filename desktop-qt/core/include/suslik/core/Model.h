@@ -338,6 +338,12 @@ struct FilmSource {
     bool operator==(const FilmSource &) const = default;
 };
 
+/// Movie ID to publish in a room, with a confirmed release TMDB ID taking precedence.
+QString roomMovieId(const QString &tid, const QString &canonicalId = {});
+
+/// Match a remote room movie using independent movie IDs, even if its file is unavailable locally.
+bool matchesRoomMovieId(const QString &tid, const QString &canonicalId, const QString &roomId);
+
 /// Нормализованная строка редакции фильма (`default` и пустая строка → пустая строка).
 QString normalizeFilmEdition(const QString &raw);
 

@@ -341,8 +341,18 @@ internal fun roomPlayTarget(items: List<LibraryItem>, file: ru.suslikovanora.med
             else -> emptyList()
         }
         val canonicalId = item.effectiveCanonicalId
-        candidates.firstOrNull { candidate -> file.matches(watchKey(item.m.id, candidate), canonicalId) }
-            ?.let { targetFor(item, it) }
+        val collection = isCollection(playable, item.m)
+        candidates.firstOrNull { candidate ->
+            if (collection || playable is Playable.Movie) {
+                val sameRelease = file.adId == item.m.id
+                val tid = if (collection) candidate.tid else item.m.tid
+                !sameRelease && matchesRoomMovieId(tid, canonicalId, file.canonicalId) &&
+                    (file.edition.isNullOrBlank() ||
+                        effectiveFilmEdition(item, candidate) == normalizeFilmEdition(file.edition))
+            } else {
+                file.matches(watchKey(item.m.id, candidate), canonicalId)
+            }
+        }?.let { targetFor(item, it) }
     }
 }
 

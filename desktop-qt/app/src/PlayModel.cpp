@@ -26,31 +26,15 @@ bool isTmdbMovieTid(const QString &tid) {
 }
 
 std::optional<QString> fileCanonicalId(const Library *lib, const LibraryItem &item, const MFile &file) {
-    auto isSeriesId = [](const QString &id) {
-        return id.startsWith(QLatin1String("s:"))
-            || id.startsWith(QLatin1String("cid:s:"))
-            || id.startsWith(QLatin1String("tmdb:tv:"));
-    };
-    auto reliableMovieId = [&](const QString &raw) -> QString {
-        const QString s = raw.trimmed();
-        if (s.isEmpty() || isSeriesId(s)) return {};
-        if (s.startsWith(QLatin1String("tmdb:movie:")) || (s.startsWith(QLatin1String("cid:")) && !s.startsWith(QLatin1String("cid:s:"))))
-            return s;
-        return {};
-    };
     if (isCollection(item.playable, &item.m)) {
-        const QString filmId = lib ? lib->collectionFilmId(item, file) : reliableMovieId(file.tid);
-        return (filmId.isEmpty() || isSeriesId(filmId)) ? std::nullopt : std::optional<QString>(filmId);
-    }
-    if (item.playable.isMovie()) {
-        if (const auto *ai = item.m.acceptedAi(); ai && ai->canonicalId) {
-            const QString cid = ai->canonicalId->trimmed();
-            if (!cid.isEmpty() && !isSeriesId(cid)) return cid;
-        }
-        const QString tid = reliableMovieId(item.m.tid);
-        return tid.isEmpty() ? std::nullopt : std::optional<QString>(tid);
+        const QString id = core::roomMovieId(lib ? lib->collectionFilmId(item, file) : file.tid);
+        return id.isEmpty() ? std::nullopt : std::optional<QString>(id);
     }
     const auto *ai = item.m.acceptedAi();
+    if (item.playable.isMovie()) {
+        const QString id = core::roomMovieId(item.m.tid, ai ? ai->canonicalId.value_or(QString()) : QString());
+        return id.isEmpty() ? std::nullopt : std::optional<QString>(id);
+    }
     if (!ai) return std::nullopt;
     return ai->canonicalId;
 }
@@ -623,6 +607,11 @@ void PlayModel::play() {
     if (it) {
         r.posterQueries = it->posterQueries;
         r.canonicalId = fileCanonicalId(m_lib, *it, cur);
+        if (it->playable.isMovie()) {
+            const auto *ai = it->m.acceptedAi();
+            const QString legacyId = core::roomMovieId({}, ai ? ai->canonicalId.value_or(QString()) : QString());
+            if (!legacyId.isEmpty()) r.canonicalId = legacyId;
+        }
         r.seriesTitle = it->baseTitle;
     }
     r.queue = queueFiles();

@@ -2126,6 +2126,8 @@ private slots:
         const QString p2 = QStringLiteral("Col/02. Mystery (2022).mkv");
         const QString k1 = QStringLiteral("700|") + p1;
         const QString k2 = QStringLiteral("700|") + p2;
+        const QString soloPath = QStringLiteral("Dune.2160p.Extended.mkv");
+        const QString soloKey = QStringLiteral("703|") + soloPath;
         QString hostKey = hostParty.myKey();
 
         f.server.respond = [&](const FakeServer::Request &req) {
@@ -2133,14 +2135,19 @@ private slots:
             if (req.path == "/api/library") {
                 const QJsonObject meta1{{"title", "Dune"}, {"year", 2021}, {"kind", "movie"}, {"edition", "extended"}, {"source", "tmdb"}};
                 const QJsonObject f1{{"type", "file"}, {"path", p1}, {"name", "01. Dune (2021) Extended.mkv"}, {"size", 8000000000LL},
-                    {"sourceLink", link(1, 700)}, {"tid", "tmdb:movie:7001"}, {"meta", meta1}};
+                    {"sourceLink", link(1, 700)}, {"tid", "cid:m:dune"}, {"meta", meta1}};
                 const QJsonObject f2{{"type", "file"}, {"path", p2}, {"name", "02. Mystery (2022).mkv"}, {"size", 7000000000LL},
                     {"sourceLink", link(2, 700)}};
                 const QJsonObject col{{"id", 700}, {"name", "Dune Collection"}, {"statusCode", 4}, {"tid", "tmdb:movie:999999"},
                     {"meta", QJsonObject{{"title", "Dune Collection"}, {"year", 2021}, {"kind", "collection"}, {"edition", "default"}, {"source", "tmdb"}}},
                     {"aiTitle", QJsonObject{{"base", "Dune Collection"}, {"status", "accepted"}, {"kind", "collection"}, {"canonical_id", "m:col_wrap"}, {"edition", "default"}}},
                     {"files", QJsonArray{f1, f2}}};
-                return json({{"magnets", QJsonArray{col}}});
+                const QJsonObject solo{{"id", 703}, {"name", "Dune 2021 Extended 2160p"}, {"statusCode", 4},
+                    {"tid", "tmdb:movie:7001"}, {"meta", meta1},
+                    {"aiTitle", QJsonObject{{"base", "Dune"}, {"status", "accepted"}, {"kind", "movie"}, {"canonical_id", "m:dune"}}},
+                    {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", soloPath}, {"name", soloPath},
+                        {"size", 12000000000LL}, {"sourceLink", link(1, 703)}}}}};
+                return json({{"magnets", QJsonArray{col, solo}}});
             }
             if (req.path == "/api/file/mirror-urls") return json({{"url", f.server.base() + "/cur.iso"}});
             if (req.path == "/api/playlist") return json({{"url", f.server.base() + "/playlist/700.m3u"}});
@@ -2166,7 +2173,7 @@ private slots:
         };
 
         f.library.refresh();
-        QTRY_VERIFY(f.library.item(700));
+        QTRY_VERIFY(f.library.item(700) && f.library.item(703));
         hostParty.join(QStringLiteral("123456"));
         QTRY_VERIFY(hostParty.isHost());
 
@@ -2179,7 +2186,7 @@ private slots:
         }));
         const QJsonObject part1File = hostActions[0].toObject().value("file").toObject();
         QCOMPARE(part1File.value("key").toString(), k1);
-        QCOMPARE(part1File.value("canonical_id").toString(), QStringLiteral("tmdb:movie:7001"));
+        QCOMPARE(part1File.value("canonical_id").toString(), QStringLiteral("cid:m:dune"));
         QCOMPARE(part1File.value("edition").toString(), QStringLiteral("extended"));
 
         // 2. Host opens collection and advances to part 2 (no reliable file.tid) -> PartySync::onEntry sends no canonical_id
@@ -2203,6 +2210,19 @@ private slots:
         QVERIFY(!part2File.contains("canonical_id"));
         QCOMPARE(part2File.value("edition").toString(), QStringLiteral("default"));
 
+        f.play.load(703, soloPath);
+        QTRY_VERIFY(f.play.canSelectFilm());
+        QVERIFY(f.play.selectFilm());
+        const auto soloAction = [&](const QJsonValue &value) {
+            const auto body = value.toObject();
+            return body.value("type").toString() == "change_file" &&
+                body.value("file").toObject().value("key").toString() == soloKey;
+        };
+        QTRY_VERIFY(std::any_of(hostActions.cbegin(), hostActions.cend(), soloAction));
+        const auto solo = std::find_if(hostActions.cbegin(), hostActions.cend(), soloAction);
+        const QJsonObject soloFile = (*solo).toObject().value("file").toObject();
+        QCOMPARE(soloFile.value("canonical_id").toString(), QStringLiteral("tmdb:movie:7001"));
+
         // 3. Guest without magnet 700 validates exact part1File JSON: extended passes, default & missing-edition fail
         Fixture g;
         Party guestParty(g.api);
@@ -2215,10 +2235,11 @@ private slots:
         g.server.respond = [&](const FakeServer::Request &req) {
             if (req.path == "/api/session") return json({{"authenticated", true}});
             if (req.path == "/api/library") {
-                const QJsonObject ext{{"id", 701}, {"name", "Dune 2021 Extended 1080p"}, {"statusCode", 4}, {"tid", "tmdb:movie:7001"},
+                const QJsonObject ai{{"base", "Dune"}, {"status", "accepted"}, {"kind", "movie"}, {"canonical_id", "m:dune"}};
+                const QJsonObject ext{{"id", 701}, {"name", "Dune 2021 Extended 1080p"}, {"statusCode", 4}, {"tid", "tmdb:movie:7002"}, {"aiTitle", ai},
                     {"meta", QJsonObject{{"title", "Dune"}, {"year", 2021}, {"kind", "movie"}, {"edition", "extended"}, {"source", "tmdb"}}},
                     {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pExt}, {"name", pExt}, {"size", 10000000000LL}, {"sourceLink", link(1, 701)}}}}};
-                const QJsonObject def{{"id", 702}, {"name", "Dune 2021 1080p"}, {"statusCode", 4}, {"tid", "tmdb:movie:7001"},
+                const QJsonObject def{{"id", 702}, {"name", "Dune 2021 1080p"}, {"statusCode", 4}, {"tid", "tmdb:movie:7002"}, {"aiTitle", ai},
                     {"meta", QJsonObject{{"title", "Dune"}, {"year", 2021}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
                     {"files", QJsonArray{QJsonObject{{"type", "file"}, {"path", pDef}, {"name", pDef}, {"size", 9000000000LL}, {"sourceLink", link(1, 702)}}}}};
                 return json({{"magnets", QJsonArray{ext, def}}});
@@ -2281,6 +2302,18 @@ private slots:
         guestSeq = 2;
         QTRY_VERIFY(!guestParty.file()->edition.has_value());
         QVERIFY(!g.player.matchesCurrentRoomFile());
+
+        // Same AI alias and edition, but a different confirmed TMDB ID must block the guest.
+        servedRoomFile = soloFile;
+        guestSeq = 3;
+        QTRY_COMPARE(guestParty.fileKey(), soloKey);
+        g.play.load(701, pExt);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_COMPARE(g.player.activeVariantKey(), QStringLiteral("701|") + pExt);
+        QVERIFY(!g.player.matchesCurrentRoomFile());
+        QVERIFY(!g.player.canReportRoomVariant(QStringLiteral("701|") + pExt, nullptr));
     }
 };
 

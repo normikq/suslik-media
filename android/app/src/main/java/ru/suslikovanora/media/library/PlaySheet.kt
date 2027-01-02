@@ -107,7 +107,8 @@ data class PlayRequest(
     val variants: List<ru.suslikovanora.media.core.party.PartyVariant> = emptyList(),
     val canonicalId: String? = null,
     val series: Boolean = false,
-    val edition: String? = null
+    val edition: String? = null,
+    val roomCanonicalId: String? = canonicalId
 )
 
 /** A collection ID identifies the whole release, so it cannot identify any of its films. */
@@ -135,6 +136,11 @@ internal fun requestFor(
         .put("items", JSONArray(files.map { JSONObject().put("index", it.index).put("link", it.link ?: JSONObject.NULL) }))
         .toString() else null
     val fileRef = ru.suslikovanora.media.player.buildRoomFileRef(item, target.file, target.magnetId, title, variants)
+    val playbackId = if (!collection && item?.playable is Playable.Movie) {
+        roomMovieId(null, canonicalId) ?: fileRef.canonicalId
+    } else {
+        fileRef.canonicalId
+    }
     return PlayRequest(
         url = url,
         title = title,
@@ -149,9 +155,10 @@ internal fun requestFor(
         markers = item?.let { markersJson(it, series, files, collection) },
         roomTitles = files.map(roomTitleOf),
         variants = variants,
-        canonicalId = fileRef.canonicalId,
+        canonicalId = playbackId,
         series = isPlaybackSeries(series, collection, canonicalId),
-        edition = fileRef.edition
+        edition = fileRef.edition,
+        roomCanonicalId = fileRef.canonicalId
     )
 }
 

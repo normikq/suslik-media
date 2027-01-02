@@ -31,6 +31,21 @@ class PlaybackCanonicalIdTest {
     }
 
     @Test
+    fun roomOpeningUsesConfirmedTmdbAndNormalizesLegacyAliases() {
+        val original = release("accepted")
+        val item = original.copy(m = original.m.copy(tid = "tmdb:movie:42"))
+        val target = assertNotNull(targetFor(item, item.m.files.first()))
+        val request = makeRequest(item, target)
+        assertEquals(MOVIE_ID, request.canonicalId)
+        assertEquals("tmdb:movie:42", request.roomCanonicalId)
+
+        val remote = PartyFileRef("2|Other release.mkv", "Room film", request.roomCanonicalId)
+        assertEquals(target, roomPlayTarget(listOf(item), remote))
+        assertEquals(target, roomPlayTarget(listOf(item), remote.copy(canonicalId = "cid:$MOVIE_ID")))
+        assertNull(roomPlayTarget(listOf(item), remote.copy(canonicalId = "tmdb:movie:43")))
+    }
+
+    @Test
     fun acceptedCollectionIdCannotLinkItsFilmsToOtherReleases() {
         val item = release("accepted", kind = "collection", canonicalId = "s:42", path = "Work.S01E02.mkv")
         val target = assertCanonicalLink(item, "s:42", expected = false, otherKey = "2|Other.S01E02.mkv")

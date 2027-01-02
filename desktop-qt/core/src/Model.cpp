@@ -2244,6 +2244,23 @@ bool matchesFilmSourceProfiles(const FilmSourceProfile &target,
 
 } // namespace
 
+QString roomMovieId(const QString &tid, const QString &canonicalId) {
+    const auto release = normalizeMovieId(tid, false);
+    if (release.isTmdbMovie) return release.reliableId;
+    const auto accepted = normalizeMovieId(canonicalId, true);
+    if (!accepted.reliableId.isEmpty()) return canonicalId.trimmed();
+    return release.reliableId;
+}
+
+bool matchesRoomMovieId(const QString &tid, const QString &canonicalId, const QString &roomId) {
+    const auto remote = normalizeMovieId(roomId, true);
+    if (remote.reliableId.isEmpty()) return false;
+    const auto release = normalizeMovieId(tid, false);
+    const auto accepted = normalizeMovieId(canonicalId, true);
+    if (remote.isTmdbMovie && release.isTmdbMovie) return remote.reliableId == release.reliableId;
+    return remote.reliableId == release.reliableId || remote.reliableId == accepted.reliableId;
+}
+
 QString normalizeFilmEdition(const QString &raw) {
     const QString s = raw.trimmed().toLower().replace(QChar(u'ё'), QChar(u'е'));
     if (s.isEmpty() || s == QLatin1String("default")) return {};

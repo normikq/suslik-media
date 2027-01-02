@@ -553,7 +553,7 @@ class PlayerPartyVariantTest {
         // Collection with wrapper cid "m:col_wrap" and default edition; part 1 has file.tid + extended; part 2 has no tid
         val p1 = MFile(
             0, "01. Dune (2021) Extended.mkv", "Col/01. Dune (2021) Extended.mkv", false, 8_000_000_000L, "https://ad/700a",
-            tid = "tmdb:movie:7001",
+            tid = "cid:m:dune",
             meta = MediaMeta("Dune", "Dune", 2021, "movie", "extended", "tmdb", emptyList())
         )
         val p2 = MFile(
@@ -568,7 +568,11 @@ class PlayerPartyVariantTest {
             meta = MediaMeta("Dune Collection", "Dune Collection", 2021, "collection", "default", "tmdb", emptyList()),
             aiTitle = AiTitle("Dune Collection", null, "m", 1, "accepted", kind = "collection", canonicalId = "m:col_wrap", edition = "default")
         )
-        val hostItems = prepareItems(listOf(col))
+        val hostSolo = movieMagnet(
+            703L, "Dune 2021 Extended 2160p", "Dune.2160p.Extended.mkv", 12_000_000_000L,
+            tid = "tmdb:movie:7001", cid = "m:dune", edition = "extended"
+        )
+        val hostItems = prepareItems(listOf(col, hostSolo))
         val hostCoordinator = RoomVariantCoordinator(realLibrary(hostItems))
 
         val k1 = "700|Col/01. Dune (2021) Extended.mkv"
@@ -582,7 +586,7 @@ class PlayerPartyVariantTest {
         Party.putFilm(ref1)
         val part1Json = withTimeout(5_000) { part1Sent.await() }.getJSONObject("file")
         assertEquals(k1, part1Json.optString("key"))
-        assertEquals("tmdb:movie:7001", part1Json.optString("canonical_id"))
+        assertEquals("cid:m:dune", part1Json.optString("canonical_id"))
         assertEquals("extended", part1Json.optString("edition"))
 
         // Parse exact transmitted JSON back through PartyProtocol for the guest
@@ -590,9 +594,9 @@ class PlayerPartyVariantTest {
             JSONObject().put("id", "RPUB").put("host_id", "host").put("host_key", "host-client").put("file", part1Json)
         )!!.file!!
 
-        // 2. Guest lacks magnet 700 locally; has extended release (701) and default release (702)
-        val guestExt = movieMagnet(701L, "Dune 2021 Extended 1080p", "Dune.2021.Extended.mkv", 10_000_000_000L, tid = "tmdb:movie:7001", edition = "extended")
-        val guestDef = movieMagnet(702L, "Dune 2021 1080p", "Dune.2021.mkv", 9_000_000_000L, tid = "tmdb:movie:7001", edition = "default")
+        // The guest only knows the bare AI alias for the part's cid. Edition still has to match.
+        val guestExt = movieMagnet(701L, "Dune 2021 Extended 1080p", "Dune.2021.Extended.mkv", 10_000_000_000L, tid = "tmdb:movie:7002", cid = "m:dune", edition = "extended")
+        val guestDef = movieMagnet(702L, "Dune 2021 1080p", "Dune.2021.mkv", 9_000_000_000L, tid = "tmdb:movie:7002", cid = "m:dune", edition = "default")
         val guestItems = prepareItems(listOf(guestExt, guestDef))
         val guestCoordinator = RoomVariantCoordinator(realLibrary(guestItems))
         val kExt = "701|Dune.2021.Extended.mkv"
@@ -645,5 +649,22 @@ class PlayerPartyVariantTest {
         assertEquals(k2, part2Json.optString("key"))
         assertFalse(part2Json.has("canonical_id"))
         assertEquals("default", part2Json.optString("edition"))
+
+        // A standalone host with a confirmed TMDB ID must publish it ahead of the same AI alias.
+        val soloKey = "703|Dune.2160p.Extended.mkv"
+        val soloSent = CompletableDeferred<JSONObject>()
+        onSent = { b ->
+            if (b.optString("type") == "change_file" && b.optJSONObject("file")?.optString("key") == soloKey)
+                soloSent.complete(b)
+        }
+        Party.putFilm(hostCoordinator.buildFileRefFor(soloKey, "Dune")!!)
+        val soloJson = withTimeout(5_000) { soloSent.await() }.getJSONObject("file")
+        assertEquals("tmdb:movie:7001", soloJson.optString("canonical_id"))
+        val soloRoomFile = ru.suslikovanora.media.core.party.PartyProtocol.parseRoom(
+            JSONObject().put("id", "RPUB").put("file", soloJson)
+        )!!.file!!
+        Party.resetForTest(PartyRoom(file = soloRoomFile, hostId = "host", hostKey = "host-client"), "RPUB", "guest-1")
+        assertFalse(guestCoordinator.baseMatchesRoomFile(kExt, "m:dune", emptyList()))
+        assertNull(guestCoordinator.onTick(true, kExt, "m:dune", kExt, 6_000_000L, emptyList(), 0.0).report)
     }
 }
