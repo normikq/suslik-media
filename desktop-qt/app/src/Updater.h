@@ -1,9 +1,14 @@
 #pragma once
 #include <QObject>
+#include <QPointer>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
 #include <optional>
+
+class QFile;
+class QNetworkReply;
 
 namespace suslik::core {
 class ApiClient;
@@ -44,8 +49,10 @@ public:
     /// Самая новая версия на сервере для канала этого компьютера, новее или нет (nullopt — нет ответа).
     void latest(std::function<void(std::optional<Info>)> done);
     void setAvailable(const std::optional<Info> &info);
-    /// Скачать, проверить и поставить; приложение закроется.
+    /// Скачать (с докачкой и автоповторами), проверить SHA-256 и поставить; приложение закроется.
     Q_INVOKABLE void install();
+    /// Прервать текущую загрузку, сохранив `.part` для продолжения позже.
+    Q_INVOKABLE void cancel();
     /// Окно «Что нового» — один раз на версию.
     Q_INVOKABLE void loadWhatsNew();
     Q_INVOKABLE void whatsNewSeen();
@@ -70,6 +77,12 @@ signals:
 private:
     void installAndExit(const QString &file, bool replace);
     bool needsReinstall(const QString &remote) const;
+    void startAttempt();
+    void scheduleRetry(const QString &reason);
+    void fail(const QString &error, bool removePartial = false);
+    void finishAndVerify(const QString &partPath, const QString &finalPath, const QString &metaPath, qint64 expectedTotal);
+    void closeActiveFile();
+    void stopTimers();
 
     core::ApiClient &m_api;
     QString m_current;
@@ -77,6 +90,27 @@ private:
     double m_progress = -1;
     QString m_error;
     QVariantList m_whatsNew;
+
+    // Состояние текущей докачиваемой загрузки
+    std::optional<Info> m_activeInfo;
+    QString m_partPath;
+    QString m_finalPath;
+    QString m_metaPath;
+    QPointer<QNetworkReply> m_reply;
+    QFile *m_file = nullptr;
+    QTimer m_stallTimer;
+    QTimer m_retryTimer;
+    qint64 m_attemptOffset = 0;
+    qint64 m_attemptBytes = 0;
+    qint64 m_expectedTotal = 0;
+    int m_consecutiveNoProgress = 0;
+    int m_totalAttempts = 0;
+    bool m_stalled = false;
+    bool m_cancelled = false;
+    bool m_saved = true;
+    bool m_fileOpenedForAttempt = false;
+    bool m_attemptFailedHeader = false;
+    bool m_skipBody = false;
 };
 
 } // namespace suslik::app
