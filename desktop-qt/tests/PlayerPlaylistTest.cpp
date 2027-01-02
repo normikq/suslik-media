@@ -2589,6 +2589,125 @@ private slots:
         QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), 1);
         QTRY_COMPARE(g.player.index(), 1);
     }
+
+    void movieRoomFileCannotMatchOrSwitchToSeriesEpisode() {
+        Fixture g;
+        Party guestParty(g.api);
+        PartySync guestSync(g.player, guestParty);
+
+        const QString ep1 = QStringLiteral("Show.S01E01.mkv");
+        const QString ep2 = QStringLiteral("Show.S01E02.mkv");
+        const QString ep1Key = QStringLiteral("80|") + ep1;
+        const QString ep2Key = QStringLiteral("80|") + ep2;
+        const QString moviePath = QStringLiteral("SomeMovie.2022.mkv");
+        const QString movieKey = QStringLiteral("90|") + moviePath;
+
+        QJsonObject servedRoomFile{
+            {"key", ep1Key},
+            {"title", "Show S01E01"},
+            {"canonical_id", "s:80"},
+            {"variants", QJsonArray{}}
+        };
+        int guestSeq = 1;
+        g.server.respond = [&](const FakeServer::Request &req) {
+            if (req.path == "/api/session") return json({{"authenticated", true}});
+            if (req.path == "/api/library") {
+                const QJsonObject show{
+                    {"id", 80}, {"name", "Show S01"}, {"statusCode", 4},
+                    {"aiTitle", QJsonObject{{"base", "Show"}, {"status", "accepted"}, {"kind", "series"}, {"canonical_id", "s:80"}}},
+                    {"files", QJsonArray{
+                        QJsonObject{{"type", "file"}, {"path", ep1}, {"name", ep1}, {"size", 600000000}, {"sourceLink", link(1, 80)}},
+                        QJsonObject{{"type", "file"}, {"path", ep2}, {"name", ep2}, {"size", 600000000}, {"sourceLink", link(2, 80)}}
+                    }}
+                };
+                const QJsonObject movie{
+                    {"id", 90}, {"name", "SomeMovie 2022 1080p"}, {"statusCode", 4},
+                    {"meta", QJsonObject{{"title", "SomeMovie"}, {"year", 2022}, {"kind", "movie"}, {"edition", "default"}, {"source", "tmdb"}}},
+                    {"aiTitle", QJsonObject{{"base", "SomeMovie"}, {"status", "accepted"}, {"kind", "movie"}, {"canonical_id", "m:somemovie"}}},
+                    {"files", QJsonArray{
+                        QJsonObject{{"type", "file"}, {"path", moviePath}, {"name", moviePath}, {"size", 4000000000LL}, {"sourceLink", link(1, 90)}}
+                    }}
+                };
+                return json({{"magnets", QJsonArray{show, movie}}});
+            }
+            if (req.path == "/api/file/mirror-urls") return json({{"url", g.server.base() + "/cur.iso"}});
+            if (req.path == "/api/playlist") return json({{"url", g.server.base() + "/playlist/80.m3u"}});
+            if (req.path == "/playlist/80.m3u") {
+                const QByteArray body = "#EXTM3U\r\n"
+                    "#EXTINF:-1,E1\r\n" + g.server.base().toUtf8() + "/e1.iso?link=" + QUrl::toPercentEncoding(link(1, 80)) + "\r\n"
+                    "#EXTINF:-1,E2\r\n" + g.server.base().toUtf8() + "/e2.iso?link=" + QUrl::toPercentEncoding(link(2, 80)) + "\r\n";
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\n" + body};
+            }
+            if (req.path.endsWith("/123456/join")) {
+                return json({{"room", QJsonObject{
+                    {"id", "123456"}, {"host_id", "host"}, {"host_key", "other-host"},
+                    {"file", servedRoomFile},
+                    {"state", QJsonObject{{"playing", true}, {"pos", 5}, {"seq", guestSeq}}}
+                }}, {"member", QJsonObject{{"id", "guest"}}}});
+            }
+            if (req.path.contains("/123456/events?")) {
+                const QJsonObject snap{{"id", "123456"}, {"host_id", "host"}, {"host_key", "other-host"},
+                    {"file", servedRoomFile}, {"state", QJsonObject{{"playing", true}, {"pos", 5}, {"seq", guestSeq}}}};
+                const QJsonObject ev{{"event", "state_changed"}, {"data", snap}};
+                return FakeServer::Response{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    "data: " + QJsonDocument(ev).toJson(QJsonDocument::Compact) + "\n\n", 20};
+            }
+            return json({});
+        };
+
+        g.library.refresh();
+        QTRY_VERIFY(g.library.item(80) && g.library.item(90));
+        guestParty.join(QStringLiteral("123456"));
+        QTRY_VERIFY(guestParty.guest());
+
+        g.play.load(80, ep1);
+        QTRY_VERIFY(g.play.canWatch());
+        g.play.play();
+        g.player.start(&g.play);
+        QTRY_COMPARE(g.player.queueState(), State::Ready);
+        QCOMPARE(g.player.currentWatchKey(), ep1Key);
+        QVERIFY(g.player.matchesCurrentRoomFile());
+
+        // 1. Remote movie (canonical_id = cid:m:film) with stale ep2Key MUST NOT match or auto-switch
+        servedRoomFile = QJsonObject{
+            {"key", "999|Remote.Film.mkv"},
+            {"title", "Film"},
+            {"canonical_id", "cid:m:film"},
+            {"edition", "extended"},
+            {"variants", QJsonArray{QJsonObject{{"key", ep2Key}, {"label", "STALE EP2"}}}}
+        };
+        guestSeq = 2;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("999|Remote.Film.mkv"));
+        QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), -1);
+        QVERIFY(!g.player.matchesCurrentRoomFile());
+        QVERIFY(!g.player.followsRoomFile());
+        QCOMPARE(g.player.index(), 0);
+
+        // 2. Local movie without canonical_id in room ref with stale ep2Key MUST NOT match or auto-switch
+        servedRoomFile = QJsonObject{
+            {"key", movieKey},
+            {"title", "SomeMovie"},
+            {"variants", QJsonArray{QJsonObject{{"key", ep2Key}, {"label", "STALE EP2"}}}}
+        };
+        guestSeq = 3;
+        QTRY_COMPARE(guestParty.fileKey(), movieKey);
+        QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), -1);
+        QVERIFY(!g.player.matchesCurrentRoomFile());
+        QVERIFY(!g.player.followsRoomFile());
+        QCOMPARE(g.player.index(), 0);
+
+        // 3. Positive control: matching TV series episode by season/episode still auto-switches to index 1
+        servedRoomFile = QJsonObject{
+            {"key", "981|Show.S01E02.mkv"},
+            {"title", "Show S01E02"},
+            {"canonical_id", "s:80"},
+            {"variants", QJsonArray{}}
+        };
+        guestSeq = 4;
+        QTRY_COMPARE(guestParty.fileKey(), QStringLiteral("981|Show.S01E02.mkv"));
+        QCOMPARE(g.player.findEpisodeIndex(*guestParty.file()), 1);
+        QTRY_COMPARE(g.player.index(), 1);
+    }
 };
 
 QTEST_GUILESS_MAIN(PlayerPlaylistTest)

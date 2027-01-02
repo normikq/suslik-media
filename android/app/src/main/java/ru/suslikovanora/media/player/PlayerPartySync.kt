@@ -126,6 +126,12 @@ internal data class RoomVariantTickResult(
 private fun isSeriesId(id: String): Boolean =
     id.startsWith("s:") || id.startsWith("cid:s:") || id.startsWith("tmdb:tv:")
 
+private fun isMovieId(id: String): Boolean {
+    val s = id.trim()
+    return s.startsWith("tmdb:movie:") || s.startsWith("m:") ||
+        s.startsWith("cid:m:") || s.startsWith("cid:tmdb:movie:")
+}
+
 /**
  * Shared production builder for `PartyFileRef` published in `change_file`.
  * - Collection part: reliable `file.tid` ONLY (null if unknown, never collection's ID) and `effectiveFilmEdition(item, file)`.
@@ -168,6 +174,7 @@ internal interface RoomVariantLibrary {
     fun filmSource(watchKey: String): FilmSource?
     fun hasMagnet(magnetId: Long): Boolean
     fun isSeriesMagnet(magnetId: Long): Boolean = false
+    fun isMovieOrCollectionMagnet(magnetId: Long): Boolean = false
     fun canMatchFilmProgress(keyA: String, keyB: String): Boolean?
     fun localVariantsFor(watchKey: String): List<PartyVariant>
 }
@@ -188,17 +195,23 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
         rf: PartyFileRef,
         baseKey: String?,
         canonicalId: String?,
-        localVariants: List<PartyVariant>
+        localVariants: List<PartyVariant>,
+        knownSource: FilmSource? = null
     ): Boolean {
         if (baseKey.isNullOrBlank()) return false
         // Direct full-key match is always authoritative even when local metadata vanished.
         if (rf.key == baseKey) return true
-        val src = library.filmSource(baseKey)
+        val rfMagId = rf.key.substringBefore('|', "").toLongOrNull()
+        val rfCid = rf.canonicalId?.trim().orEmpty()
+        val hasConflictingMovieRoom = {
+            (rfCid.isNotEmpty() && isMovieId(rfCid)) ||
+                (rfMagId != null && rfMagId > 0L && library.isMovieOrCollectionMagnet(rfMagId))
+        }
+        val src = knownSource ?: library.filmSource(baseKey)
         if (src != null) {
             val isCol = isCollection(src.item.playable, src.item.m)
             val isFilmOrCol = isCol || src.item.playable is Playable.Movie
             if (isFilmOrCol) {
-                val rfMagId = rf.key.substringBefore('|', "").toLongOrNull()
                 if (rfMagId != null && rfMagId > 0L && library.hasMagnet(rfMagId)) {
                     return library.canMatchFilmProgress(baseKey, rf.key) == true
                 }
@@ -215,7 +228,8 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
                 val roomEd = normalizeFilmEdition(rfEditionRaw)
                 return roomEd == baseEd
             }
-            // Real TV series: preserve existing season/episode matching.
+            // Real TV series: reject explicit conflict with a movie/collection room file before trusting variants.
+            if (hasConflictingMovieRoom()) return false
             return rf.matches(baseKey, canonicalId) || localVariants.any { rf.matches(it.key, canonicalId) }
         }
         // Source path is missing from current snapshot: NEVER fall back to rf.variants for movies/collections!
@@ -223,6 +237,7 @@ internal class RoomVariantCoordinator(private val library: RoomVariantLibrary) {
         val isConfirmedSeries = (baseMagId != null && library.isSeriesMagnet(baseMagId)) ||
             (!canonicalId.isNullOrBlank() && isSeriesId(canonicalId))
         if (isConfirmedSeries) {
+            if (hasConflictingMovieRoom()) return false
             return rf.matches(baseKey, canonicalId) || localVariants.any { rf.matches(it.key, canonicalId) }
         }
         return false

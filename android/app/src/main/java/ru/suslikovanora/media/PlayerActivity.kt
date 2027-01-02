@@ -968,18 +968,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private val roomCoordinator: ru.suslikovanora.media.player.RoomVariantCoordinator by lazy {
-        ru.suslikovanora.media.player.RoomVariantCoordinator(object : ru.suslikovanora.media.player.RoomVariantLibrary {
-            override fun filmSource(watchKey: String) = libraryStore.filmSource(watchKey)
-            override fun hasMagnet(magnetId: Long): Boolean = libraryStore.items.any { it.m.id == magnetId }
-            override fun isSeriesMagnet(magnetId: Long): Boolean {
-                val it = libraryStore.items.firstOrNull { it.m.id == magnetId } ?: return false
-                return it.playable is Playable.Series && !isCollection(it.playable, it.m)
-            }
-            override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? =
-                libraryStore.canMatchFilmProgress(keyA, keyB)
-            override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
-                cachedOwnVariants(watchKey)
-        })
+        ru.suslikovanora.media.player.RoomVariantCoordinator(libraryStore.roomVariantLibrary(::cachedOwnVariants))
     }
 
     private fun baseMatchesRoomFile(baseKey: String?, localVariants: List<ru.suslikovanora.media.core.party.PartyVariant>): Boolean =

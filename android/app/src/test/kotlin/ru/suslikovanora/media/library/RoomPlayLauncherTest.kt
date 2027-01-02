@@ -492,4 +492,61 @@ class RoomPlayLauncherTest {
         val changeFiles = flushOutboxAndCollect(sent, sentinel)
         assertTrue(changeFiles.isEmpty(), "Expected no change_file, got: $changeFiles")
     }
+
+    @Test
+    fun movieRoomFileCannotMatchStaleSeriesEpisodeVariant() {
+        val ep1 = MFile(0, "Show.S01E01.mkv", "Show.S01E01.mkv", false, 1_000_000_000L, "https://ad/70a")
+        val ep2 = MFile(1, "Show.S01E02.mkv", "Show.S01E02.mkv", false, 1_000_000_000L, "https://ad/70b")
+        val seriesMagnet = Magnet(
+            id = 70L,
+            name = "Show S01",
+            status = "Ready",
+            statusCode = 4,
+            size = 2_000_000_000L,
+            downloaded = 2_000_000_000L,
+            files = listOf(ep1, ep2),
+            canRemove = true,
+            aiTitle = AiTitle("Show", null, "test", 1L, "accepted", kind = "series", canonicalId = "s:70")
+        )
+        val localMovie = movieMagnet(603L, "Secret", "Secret.2022.Extended.mkv", tid = "tmdb:movie:9001", cid = "m:secret", edition = "extended")
+        val items = prepareItems(listOf(seriesMagnet, localMovie))
+
+        // 1. Remote movie (absent locally) with stale episode variant MUST NOT match the series episode
+        val remoteMovieWithStaleEp = PartyFileRef(
+            key = "999|Remote.Movie.mkv",
+            title = "Movie",
+            canonicalId = "cid:m:unrelated",
+            edition = "extended",
+            variants = listOf(PartyVariant("70|Show.S01E01.mkv", "STALE EP"))
+        )
+        assertNull(roomPlayTarget(items, remoteMovieWithStaleEp))
+
+        // 2. Local movie without canonicalId in room ref with stale episode variant MUST NOT match the series episode
+        val coordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(
+            object : RoomVariantLibrary by realLibrary(items) {
+                override fun isMovieOrCollectionMagnet(magnetId: Long): Boolean {
+                    val it = items.firstOrNull { it.m.id == magnetId } ?: return false
+                    return isCollection(it.playable, it.m) || it.playable is Playable.Movie
+                }
+            }
+        )
+        val localMovieNoIdWithStaleEp = PartyFileRef(
+            key = "603|Secret.2022.Extended.mkv",
+            title = "Secret",
+            canonicalId = null,
+            edition = null,
+            variants = listOf(PartyVariant("70|Show.S01E01.mkv", "STALE EP"))
+        )
+        assertTrue(!coordinator.matchesRoomFile(localMovieNoIdWithStaleEp, "70|Show.S01E01.mkv", "s:70", emptyList()))
+
+        // 3. Positive control: matching TV series episode still resolves normally
+        val seriesRoom = PartyFileRef(
+            key = "971|Show.S01E02.mkv",
+            title = "Show S01E02",
+            canonicalId = "s:70",
+            edition = null
+        )
+        val seriesTarget = roomPlayTarget(items, seriesRoom)
+        assertEquals("Show.S01E02.mkv", seriesTarget?.file?.path)
+    }
 }

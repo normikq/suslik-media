@@ -189,7 +189,8 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
         }
         Text(stateText + " · " + roomTimeText(tick.let { Party.targetMs() }, Party.hostDurationMs), color = if (s.playing && s.waiting) Amber else Sm.muted,
             fontFamily = Onest, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
-        val target = remember(store.items, f) { roomPlayTarget(store.items, f) }
+        val roomLib = remember(store) { store.roomVariantLibrary() }
+        val target = remember(store.items, store.structuralVersion, f) { roomPlayTarget(store.items, f, roomLib) }
         val scope = rememberCoroutineScope()
         // «Обновить» начинает проверки заново
         var pollRound by remember(f.key) { mutableIntStateOf(0) }
@@ -202,7 +203,7 @@ private fun FilmPanel(store: LibraryStore, onLibrary: () -> Unit, onOpen: (PlayT
             LaunchedEffect(f.key, pollRound) {
                 repeat(15) {
                     delay(4000)
-                    if (roomPlayTarget(store.items, f) != null) return@LaunchedEffect
+                    if (roomPlayTarget(store.items, f, roomLib) != null) return@LaunchedEffect
                     store.refresh()
                 }
             }

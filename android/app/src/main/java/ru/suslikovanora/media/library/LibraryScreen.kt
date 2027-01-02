@@ -330,21 +330,28 @@ fun targetForKey(items: List<LibraryItem>, key: String): PlayTarget? {
 }
 
 private fun roomTargetLibrary(items: List<LibraryItem>): ru.suslikovanora.media.player.RoomVariantLibrary {
-    val index = FilmSourceIndex(items)
+    val byId = HashMap<Long, LibraryItem>(items.size)
+    for (it in items) byId.putIfAbsent(it.m.id, it)
+    val index by lazy(LazyThreadSafetyMode.NONE) { FilmSourceIndex(items) }
     return object : ru.suslikovanora.media.player.RoomVariantLibrary {
         override fun filmSource(watchKey: String): FilmSource? {
             val id = watchKey.substringBefore('|').toLongOrNull() ?: return null
             val path = watchKey.substringAfter('|', "")
-            val item = items.firstOrNull { it.m.id == id && it.m.ready } ?: return null
+            val item = byId[id]?.takeIf { it.m.ready } ?: return null
             val file = item.m.files.firstOrNull { !it.isFolder && it.path == path } ?: return null
             return FilmSource(item, file)
         }
 
-        override fun hasMagnet(magnetId: Long): Boolean = items.any { it.m.id == magnetId }
+        override fun hasMagnet(magnetId: Long): Boolean = byId.containsKey(magnetId)
 
         override fun isSeriesMagnet(magnetId: Long): Boolean {
-            val it = items.firstOrNull { it.m.id == magnetId } ?: return false
+            val it = byId[magnetId] ?: return false
             return it.playable is Playable.Series && !isCollection(it.playable, it.m)
+        }
+
+        override fun isMovieOrCollectionMagnet(magnetId: Long): Boolean {
+            val it = byId[magnetId] ?: return false
+            return isCollection(it.playable, it.m) || it.playable is Playable.Movie
         }
 
         override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? {
@@ -360,14 +367,26 @@ private fun roomTargetLibrary(items: List<LibraryItem>): ru.suslikovanora.media.
     }
 }
 
-internal fun roomPlayTarget(items: List<LibraryItem>, file: ru.suslikovanora.media.core.party.PartyFileRef): PlayTarget? {
-    targetForKey(items, file.key)?.let { return it }
-    val coordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(roomTargetLibrary(items))
+internal fun roomPlayTarget(
+    items: List<LibraryItem>,
+    file: ru.suslikovanora.media.core.party.PartyFileRef,
+    library: ru.suslikovanora.media.player.RoomVariantLibrary? = null
+): PlayTarget? {
+    val lib = library ?: roomTargetLibrary(items)
+    fun readyTarget(key: String): Pair<LibraryItem, PlayTarget>? {
+        val src = lib.filmSource(key)?.takeIf { it.item.m.ready } ?: return null
+        val target = targetFor(src.item, src.file) ?: return null
+        return src.item to target
+    }
+    readyTarget(file.key)?.let { return it.second }
+    val coordinator = ru.suslikovanora.media.player.RoomVariantCoordinator(lib)
     fun matchesCandidate(item: LibraryItem, candidate: MFile): Boolean =
-        coordinator.matchesRoomFile(file, watchKey(item.m.id, candidate), item.effectiveCanonicalId, emptyList())
+        coordinator.matchesRoomFile(
+            file, watchKey(item.m.id, candidate), item.effectiveCanonicalId, emptyList(),
+            knownSource = FilmSource(item, candidate)
+        )
     file.variants.firstNotNullOfOrNull { variant ->
-        val target = targetForKey(items, variant.key) ?: return@firstNotNullOfOrNull null
-        val item = items.firstOrNull { it.m.id == target.magnetId && it.m.ready } ?: return@firstNotNullOfOrNull null
+        val (item, target) = readyTarget(variant.key) ?: return@firstNotNullOfOrNull null
         target.takeIf { matchesCandidate(item, target.file) }
     }?.let { return it }
     return items.firstNotNullOfOrNull { item ->

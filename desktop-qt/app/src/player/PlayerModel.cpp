@@ -796,6 +796,25 @@ bool PlayerModel::entryMatchesRoomFile(int i, const core::PartyFileRef &rf, cons
             || id.startsWith(QLatin1String("cid:s:"))
             || id.startsWith(QLatin1String("tmdb:tv:"));
     };
+    auto isMovieId = [](const QString &id) {
+        const QString s = id.trimmed();
+        return s.startsWith(QLatin1String("tmdb:movie:"))
+            || s.startsWith(QLatin1String("m:"))
+            || s.startsWith(QLatin1String("cid:m:"))
+            || s.startsWith(QLatin1String("cid:tmdb:movie:"));
+    };
+    auto hasConflictingMovieRoom = [&]() {
+        if (rf.canonicalId && isMovieId(*rf.canonicalId)) return true;
+        if (m_lib) {
+            const qint64 rfMagId = rf.key.section(QLatin1Char('|'), 0, 0).toLongLong();
+            if (rfMagId > 0) {
+                if (const auto *it = m_lib->item(rfMagId)) {
+                    return isCollection(it->playable, &it->m) || it->playable.isMovie();
+                }
+            }
+        }
+        return false;
+    };
     if (m_lib) {
         if (const auto src = m_lib->filmSource(baseKey)) {
             const bool isCol = isCollection(src->item.playable, &src->item.m);
@@ -819,7 +838,8 @@ bool PlayerModel::entryMatchesRoomFile(int i, const core::PartyFileRef &rf, cons
                 const QString roomEd = core::normalizeFilmEdition(rfEditionRaw);
                 return roomEd == baseEd;
             }
-            // Real TV series: preserve existing season/episode matching.
+            // Real TV series: reject explicit conflict with a movie/collection room file before trusting variants.
+            if (hasConflictingMovieRoom()) return false;
             if (rf.matches(baseKey, m_canonicalId)) return true;
             for (const auto &v : localVariants) {
                 if (rf.matches(v.key, m_canonicalId)) return true;
@@ -834,6 +854,7 @@ bool PlayerModel::entryMatchesRoomFile(int i, const core::PartyFileRef &rf, cons
         return it && it->playable.isSeries() && !isCollection(it->playable, &it->m);
     }()) || (!m_canonicalId.isEmpty() && isSeriesId(m_canonicalId));
     if (isConfirmedSeries) {
+        if (hasConflictingMovieRoom()) return false;
         if (rf.matches(baseKey, m_canonicalId)) return true;
         for (const auto &v : localVariants) {
             if (rf.matches(v.key, m_canonicalId)) return true;

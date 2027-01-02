@@ -733,17 +733,24 @@ class LibraryStore(context: Context) {
     private val cachedVersions = java.util.concurrent.ConcurrentHashMap<VersionGrouping, CachedVersions>()
 
     private data class CachedFilmSources(
-        val items: List<LibraryItem>, val structuralVersion: Int, val index: FilmSourceIndex
+        val items: List<LibraryItem>,
+        val structuralVersion: Int,
+        val index: FilmSourceIndex,
+        val byId: Map<Long, LibraryItem>
     )
     @Volatile private var cachedFilmSources: CachedFilmSources? = null
 
-    private fun ensureFilmSourceIndex(all: List<LibraryItem>): FilmSourceIndex {
+    private fun ensureFilmSources(all: List<LibraryItem>): CachedFilmSources {
         val sVer = structuralVersion
-        cachedFilmSources?.takeIf { it.items === all && it.structuralVersion == sVer }?.let { return it.index }
-        val built = FilmSourceIndex(all, ::posterPathOf)
-        cachedFilmSources = CachedFilmSources(all, sVer, built)
+        cachedFilmSources?.takeIf { it.items === all && it.structuralVersion == sVer }?.let { return it }
+        val byId = HashMap<Long, LibraryItem>(all.size)
+        for (it in all) byId.putIfAbsent(it.m.id, it)
+        val built = CachedFilmSources(all, sVer, FilmSourceIndex(all, ::posterPathOf), byId)
+        cachedFilmSources = built
         return built
     }
+
+    private fun ensureFilmSourceIndex(all: List<LibraryItem>): FilmSourceIndex = ensureFilmSources(all).index
 
     fun filmSource(watchKey: String): FilmSource? {
         if (items.isEmpty()) ensureLoadedSync()
@@ -751,9 +758,40 @@ class LibraryStore(context: Context) {
         if (bar <= 0 || bar + 1 >= watchKey.length) return null
         val magId = watchKey.substring(0, bar).toLongOrNull() ?: return null
         val path = watchKey.substring(bar + 1)
-        val it = items.firstOrNull { it.m.id == magId } ?: return null
+        val all = items
+        val it = ensureFilmSources(all).byId[magId] ?: return null
         val file = it.m.files.firstOrNull { !it.isFolder && it.path == path } ?: return null
         return FilmSource(it, file)
+    }
+
+    internal fun roomVariantLibrary(
+        localVariants: (String) -> List<ru.suslikovanora.media.core.party.PartyVariant> = { watchKey ->
+            val src = filmSource(watchKey)
+            if (src == null) emptyList()
+            else filmSourcesOf(src.item, src.file, VersionGrouping.SameEdition)
+                .map { variantFor(it.item, it.file) }
+                .sortedByDescending { it.score }
+        }
+    ): ru.suslikovanora.media.player.RoomVariantLibrary = object : ru.suslikovanora.media.player.RoomVariantLibrary {
+        override fun filmSource(watchKey: String): FilmSource? = this@LibraryStore.filmSource(watchKey)
+        override fun hasMagnet(magnetId: Long): Boolean {
+            if (items.isEmpty()) ensureLoadedSync()
+            return ensureFilmSources(items).byId.containsKey(magnetId)
+        }
+        override fun isSeriesMagnet(magnetId: Long): Boolean {
+            if (items.isEmpty()) ensureLoadedSync()
+            val it = ensureFilmSources(items).byId[magnetId] ?: return false
+            return it.playable is Playable.Series && !isCollection(it.playable, it.m)
+        }
+        override fun isMovieOrCollectionMagnet(magnetId: Long): Boolean {
+            if (items.isEmpty()) ensureLoadedSync()
+            val it = ensureFilmSources(items).byId[magnetId] ?: return false
+            return isCollection(it.playable, it.m) || it.playable is Playable.Movie
+        }
+        override fun canMatchFilmProgress(keyA: String, keyB: String): Boolean? =
+            this@LibraryStore.canMatchFilmProgress(keyA, keyB)
+        override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> =
+            localVariants(watchKey)
     }
 
     fun filmSourcesOf(

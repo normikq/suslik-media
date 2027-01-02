@@ -112,13 +112,27 @@ int PlayerModel::findEpisodeIndex(const core::PartyFileRef &f) const {
         }
         return -1;
     }
+    auto isMovieId = [](const QString &id) {
+        const QString s = id.trimmed();
+        return s.startsWith(QLatin1String("tmdb:movie:"))
+            || s.startsWith(QLatin1String("m:"))
+            || s.startsWith(QLatin1String("cid:m:"))
+            || s.startsWith(QLatin1String("cid:tmdb:movie:"));
+    };
+    const bool roomIsMovieById = f.canonicalId && isMovieId(*f.canonicalId);
+    const qint64 roomMag = f.key.section(QLatin1Char('|'), 0, 0).toLongLong();
+    bool roomIsMovieLocally = false;
+    if (m_lib && roomMag > 0) {
+        if (const auto *it = m_lib->item(roomMag)) {
+            roomIsMovieLocally = isCollection(it->playable, &it->m) || it->playable.isMovie();
+        }
+    }
+    if (roomIsMovieById || roomIsMovieLocally) return -1;
     // Две раздачи, которые медиатека считает версиями одной работы, — та же работа и без canonical_id
     bool hint = false;
-    if (m_lib && m_req.magnetId > 0) {
-        const qint64 roomMag = f.key.section(QLatin1Char('|'), 0, 0).toLongLong();
-        if (roomMag > 0)
-            for (const auto &ver : m_lib->versionsOf(m_req.magnetId))
-                if (ver.m.id == roomMag) { hint = true; break; }
+    if (m_lib && m_req.magnetId > 0 && roomMag > 0) {
+        for (const auto &ver : m_lib->versionsOf(m_req.magnetId))
+            if (ver.m.id == roomMag) { hint = true; break; }
     }
     return f.resolveIndex(m_req.watchKeys, m_canonicalId, hint);
 }

@@ -56,7 +56,7 @@ internal object RoomPlayLauncher {
     ): RoomLaunchResult? {
         val ctx = captureCurrentRoomContext() ?: return null
         if (ctx.roomFileKey != roomFile.key) return RoomLaunchResult.StaleRoomContext
-        val target = roomPlayTarget(items, roomFile) ?: return null
+        val target = roomPlayTarget(items, roomFile, library) ?: return null
         if (Party.isGuest) Party.acknowledgeFilm(ctx.roomFileKey)
         val url = prepareLinks(target) ?: return null
         if (!isCurrent(ctx)) return RoomLaunchResult.StaleRoomContext

@@ -104,21 +104,7 @@ class MainActivity : ComponentActivity() {
     private var playTarget by mutableStateOf<PlayTarget?>(null)
     /** The file to open after tapping «Смотреть вместе». */
     private var followTarget by mutableStateOf<Pair<RoomFilmOpenContext, PlayTarget>?>(null)
-    private val roomVariantLibrary = object : ru.suslikovanora.media.player.RoomVariantLibrary {
-        override fun filmSource(watchKey: String) = store.filmSource(watchKey)
-        override fun hasMagnet(magnetId: Long) = store.items.any { it.m.id == magnetId }
-        override fun isSeriesMagnet(magnetId: Long): Boolean {
-            val it = store.items.firstOrNull { it.m.id == magnetId } ?: return false
-            return it.playable is Playable.Series && !isCollection(it.playable, it.m)
-        }
-        override fun canMatchFilmProgress(keyA: String, keyB: String) = store.canMatchFilmProgress(keyA, keyB)
-        override fun localVariantsFor(watchKey: String): List<ru.suslikovanora.media.core.party.PartyVariant> {
-            val src = store.filmSource(watchKey) ?: return emptyList()
-            return store.filmSourcesOf(src.item, src.file, VersionGrouping.SameEdition)
-                .map { store.variantFor(it.item, it.file) }
-                .sortedByDescending { it.score }
-        }
-    }
+    private val roomVariantLibrary by lazy { store.roomVariantLibrary() }
     private val uiScope = MainScope() // outlives tab switches: searches and download tracking keep going
     // Remote control (Android TV): Back first brings focus to the tabs below, only then leaves the app.
     private val navFocus = FocusRequester()
@@ -302,7 +288,9 @@ class MainActivity : ComponentActivity() {
         val currentRoomId = Party.roomId
         val roomFile = Party.file
         val roomKey = roomFile?.key
-        val roomTarget = remember(store.items, roomFile) { roomFile?.let { roomPlayTarget(store.items, it) } }
+        val roomTarget = remember(store.items, store.structuralVersion, roomFile) {
+            roomFile?.let { roomPlayTarget(store.items, it, roomVariantLibrary) }
+        }
         LaunchedEffect(guest, currentRoomId, roomKey) {
             if (followTarget?.first?.let { it.roomId != currentRoomId || it.roomFileKey != roomKey } == true) {
                 followTarget = null
