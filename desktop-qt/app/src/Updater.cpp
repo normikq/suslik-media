@@ -187,21 +187,32 @@ void Updater::check() {
     return; // отладочная сборка — отдельное приложение, ставится с ПК
 #endif
     QPointer<Updater> self(this);
-    latest([self](std::optional<Info> info) {
+    m_api.get(S("/api/app/update?platform=desktop"), [self](const ApiResult &r) {
         if (!self) return;
-        if (!info) {
+        // При временном сетевом сбое (.ok() == false) не трогаем сохранённые .part/.meta.
+        if (!r.ok()) return;
+        if (!r.json.value(S("available")).toBool()) {
             if (self->m_progress < 0) cleanup();
             return;
         }
+        Info i;
+        i.version = r.json.value(S("version")).toString();
+        i.size = qint64(r.json.value(S("size")).toDouble());
+        i.notes = r.json.value(S("notes")).toString();
+        i.url = r.json.value(S("url")).toString();
+        i.file = r.json.value(S("file")).toString();
+        i.beta = r.json.value(S("channel")).toString() == S("beta");
+        i.sha256 = r.json.value(S("sha256")).toString().toLower();
+        i.replace = !PlaybackSettings::betaChannel() && self->m_current != S("0") && Versions::compare(i.version, self->m_current) < 0;
         prefs().put(S("checkedAt"), QString::number(QDateTime::currentMSecsSinceEpoch()));
         if (self->m_current == S("0")) return; // запуск без версии: не предлагать
-        const auto v = UpdateChannel::verdict(info->version, self->m_current, !PlaybackSettings::betaChannel());
+        const auto v = UpdateChannel::verdict(i.version, self->m_current, !PlaybackSettings::betaChannel());
         if (!UpdateChannel::offers(v)) {
             if (self->m_progress < 0) cleanup();
             return;
         }
-        if (prefs().get(S("skipped")) == info->version) return;
-        self->setAvailable(info);
+        if (prefs().get(S("skipped")) == i.version) return;
+        self->setAvailable(i);
     });
 }
 
@@ -454,12 +465,13 @@ void Updater::startAttempt() {
     });
 
     connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 done, qint64 total) {
-        if (m_cancelled) return;
+        if (m_cancelled || m_attemptFailedHeader || m_skipBody) return;
         if (done > 0) m_stallTimer.start();
-        if (total <= 0) total = m_expectedTotal;
+        // Для HTTP 206 `total` — размер оставшегося куска, а не всего файла: считаем от полного размера.
+        const qint64 fullTotal = m_expectedTotal > 0 ? m_expectedTotal : (total > 0 ? m_attemptOffset + total : 0);
+        if (fullTotal <= 0) return;
         const qint64 absDone = m_attemptOffset + done;
-        if (total <= 0) return;
-        const double p = qBound(0.0, std::floor(double(absDone) * 100.0 / double(total)) / 100.0, 0.99);
+        const double p = qBound(0.0, std::floor(double(absDone) * 100.0 / double(fullTotal)) / 100.0, 0.99);
         if (p != m_progress) {
             m_progress = p;
             emit stateChanged();
