@@ -312,9 +312,15 @@ ListView {
         Item {
             id: rowItem
             width: parent.width
-            height: 120
+            height: Math.max(120, infoCol.implicitHeight + 28)
             readonly property var entry: groupWrap.modelData
-            readonly property bool isCompleted: Boolean(entry.currentCompleted ?? (entry.completed && !entry.rewatching))
+            readonly property bool isMovie: entry.e == null && (entry.kind === "movie" || entry.kind == null || entry.kind === "")
+            readonly property bool isRewatching: Boolean(entry.rewatching)
+            readonly property bool isMovieRewatch: isMovie && Boolean(entry.completed) && isRewatching
+            readonly property bool isCompleted: isMovieRewatch
+                || (entry.currentCompleted != null
+                    ? Boolean(entry.currentCompleted)
+                    : (Boolean(entry.completed) && !isRewatching))
             readonly property bool hovered: rowHover.hovered
 
             HoverHandler { id: rowHover }
@@ -412,7 +418,7 @@ ListView {
                     }
                 }
 
-                // Статус «Досмотрено» (зелёная капсула) ИЛИ «Не досмотрено» + прогресс-бар
+                // Статус «Досмотрено» (зелёная капсула)
                 Rectangle {
                     visible: rowItem.isCompleted
                     height: 24
@@ -433,18 +439,19 @@ ListView {
                         Text {
                             text: Ui.tx("mine_tabs.completed")
                             color: "#6FE2A3"
-                        font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
+                            font.family: Theme.onest; font.weight: Font.Medium; font.pixelSize: 13
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
                 }
 
+                // Статус текущего просмотра и прогресс-бар
                 Column {
-                    visible: !rowItem.isCompleted
+                    visible: !rowItem.isCompleted || rowItem.isMovieRewatch
                     width: parent.width
                     spacing: 6
                     Text {
-                        text: Ui.tx(rowItem.entry.rewatching ? "mine_tabs.rewatching" : "mine_tabs.in_progress")
+                        text: Ui.tx(rowItem.isRewatching ? "mine_tabs.rewatching" : "mine_tabs.in_progress")
                         color: "#9A9CB0"
                         font.family: Theme.onest; font.pixelSize: 13
                     }

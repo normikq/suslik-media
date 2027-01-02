@@ -19,8 +19,12 @@ router.get("/api/history", requireLogin, requireDiscord, apiLimiter, async (req,
   const { limit, offset } = pagination;
   const items = history.all(req.user.id)
     .map(({ episodes, ...item }) => {
+      const movie = item.e == null && (item.kind === "movie" || !item.kind);
       const current = item.e == null ? item : episodes?.[`S${item.s ?? 1}E${item.e}`];
-      return { ...item, currentCompleted: Boolean(item.manualTitleAt || (current?.completed && !current.rewatching)) };
+      const currentCompleted = Boolean(
+        item.manualTitleAt || (movie ? item.completed : current?.completed && !current.rewatching)
+      );
+      return { ...item, currentCompleted };
     })
     .filter(item => filter === "all" || item.currentCompleted === (filter === "completed"))
     .sort((a, b) => b.lastWatchedAt - a.lastWatchedAt || a.tid.localeCompare(b.tid))

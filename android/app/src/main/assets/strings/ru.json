@@ -821,6 +821,7 @@
   "history.search": "Название или год выпуска",
   "history.all": "Все",
   "history.inProgress": "В процессе",
+  "history.rewatching": "Пересматриваю",
   "history.completed": "Досмотрено",
   "history.allYears": "Все годы",
   "history.refresh": "Обновить",

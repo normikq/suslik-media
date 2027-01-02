@@ -44,20 +44,29 @@ internal fun JSONObject.years(): List<Int> = optJSONArray("years")?.let { array 
     (0 until array.length()).map { array.optInt(it) }.filter { it in 1000..9999 }.distinct()
 }.orEmpty()
 
-private data class HistoryEntry(
+internal data class HistoryEntry(
     val id: String, val title: String, val poster: String?, val lastWatched: Long,
-    val progress: Float, val completed: Boolean, val season: Int?, val episode: Int?,
+    val progress: Float, val completed: Boolean, val rewatching: Boolean, val movieRewatch: Boolean,
+    val season: Int?, val episode: Int?,
     val magnet: Long, val path: String?, val releaseYear: Int, val rating: Int
 ) {
     companion object {
         fun parse(json: JSONObject): HistoryEntry? {
             val id = json.stringOrNull("tid") ?: return null
+            val kind = json.stringOrNull("kind")
+            val season = if (json.isNull("s")) null else json.optInt("s", -1).takeIf { it >= 0 }
+            val episode = if (json.isNull("e")) null else json.optInt("e", -1).takeIf { it >= 0 }
+            val rawCompleted = json.optBoolean("completed", false)
+            val rewatching = json.optBoolean("rewatching", false)
+            val isMovie = episode == null && (kind == null || kind == "movie")
+            val movieRewatch = isMovie && rawCompleted && rewatching
+            val currentCompleted = if (json.isNull("currentCompleted")) null else json.optBoolean("currentCompleted")
+            val completed = movieRewatch || (currentCompleted ?: (rawCompleted && !rewatching))
             return HistoryEntry(
                 id, json.stringOrNull("title") ?: id,
                 json.stringOrNull("poster")?.takeIf { it.startsWith("/api/poster/img/") },
                 json.optLong("lastWatchedAt"), json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
-                json.optBoolean("currentCompleted", json.optBoolean("completed") && !json.optBoolean("rewatching")),
-                json.optInt("s", -1).takeIf { it >= 0 }, json.optInt("e", -1).takeIf { it >= 0 },
+                completed, rewatching, movieRewatch, season, episode,
                 json.optLong("magnetId").takeIf { json.optBoolean("inLibrary") } ?: 0L,
                 json.stringOrNull("targetPath"), json.optInt("year"), json.optInt("myRating")
             )
@@ -315,10 +324,11 @@ private fun HistoryRow(entry: HistoryEntry, onOpen: (() -> Unit)?, onRemove: () 
                         entry.releaseYear.takeIf { it > 0 }?.toString(),
                         entry.episode?.let { tr("history.episode", "s" to (entry.season ?: 1), "e" to it) },
                         entry.rating.takeIf { it > 0 }?.let { "★ $it" },
-                        tr(if (entry.completed) "history.completed" else "history.inProgress")
+                        tr(if (entry.completed) "history.completed" else "history.inProgress"),
+                        tr("history.rewatching").takeIf { entry.movieRewatch }
                     )
                     Text(details.joinToString(" · "), color = Sm.muted, style = MaterialTheme.typography.bodySmall)
-                    if (!entry.completed && entry.progress > 0f) {
+                    if ((!entry.completed || entry.movieRewatch) && entry.progress > 0f) {
                         LinearProgressIndicator(progress = { entry.progress }, modifier = Modifier.fillMaxWidth(),
                             color = Sm.accent, trackColor = Sm.line2)
                     }

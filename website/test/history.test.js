@@ -893,3 +893,171 @@ test("POST /api/history/:tid/watched reports progressReset from actual unmark ou
   assert.deepEqual(rowB.serverRating, { avg: 8, count: 2 });
   assert.deepEqual(rowB.friendsRating, { avg: 6, count: 1 });
 });
+
+test("GET /api/history keeps rewatching movies in completed with progress and preserves episode filtering", async t => {
+  const users = require("../src/services/users");
+  const user = users.findOrCreateUser({ id: 31500, username: "Rewatch History User" });
+  const allowed = config.DISCORD_ALLOWED_USERS;
+  config.DISCORD_ALLOWED_USERS = [...allowed, "31500"];
+  t.after(() => { config.DISCORD_ALLOWED_USERS = allowed; });
+  t.mock.method(require("../src/services/library"), "getCachedLibrary", async () => ({ data: { magnets: [] } }));
+  const uid = user.id;
+
+  // 1. Completed movie with active rewatch
+  const rewatchingMovieTid = "tmdb:movie:31501";
+  const rewatchingKey = "31501|Rewatch.Movie.mkv";
+  titles.linkAlias("magnet:31501", rewatchingMovieTid);
+  titles.snapshot(rewatchingMovieTid, { name: "Rewatch Movie", kind: "movie" });
+  send(uid, rewatchingKey, 120_000, now);
+  send(uid, rewatchingKey, 2_900_000, now + 1_300_000);
+  send(uid, rewatchingKey, 5_700_000, now + 2_650_000);
+  const firstCompletedAt = history.get(uid, rewatchingMovieTid).completedAt;
+  const firstWatchCount = history.get(uid, rewatchingMovieTid).watchCount;
+  assert.equal(firstWatchCount, 1);
+  const rewatchStart = now + 3_000_000;
+  sync.apply(uid, { watchAnchors: [{ key: rewatchingKey, pos: 0, len, at: rewatchStart }] }, rewatchStart);
+  send(uid, rewatchingKey, 180_000, rewatchStart + 180_000);
+  const rewatchingState = history.get(uid, rewatchingMovieTid);
+  assert.equal(rewatchingState.completed, true);
+  assert.equal(rewatchingState.rewatching, true);
+  assert.equal(rewatchingState.completedAt, firstCompletedAt);
+  assert.equal(rewatchingState.watchCount, firstWatchCount);
+
+  // 2. Completed movie without rewatch
+  const completedMovieTid = "tmdb:movie:31502";
+  const completedKey = "31502|Completed.Movie.mkv";
+  titles.linkAlias("magnet:31502", completedMovieTid);
+  titles.snapshot(completedMovieTid, { name: "Completed Movie", kind: "movie" });
+  send(uid, completedKey, 120_000, now);
+  send(uid, completedKey, 2_900_000, now + 1_300_000);
+  send(uid, completedKey, 5_700_000, now + 2_650_000);
+  assert.equal(history.get(uid, completedMovieTid).completed, true);
+  assert.equal(history.get(uid, completedMovieTid).rewatching, false);
+
+  // 3. First-time started movie
+  const inProgressMovieTid = "tmdb:movie:31503";
+  const inProgressKey = "31503|Started.Movie.mkv";
+  titles.linkAlias("magnet:31503", inProgressMovieTid);
+  titles.snapshot(inProgressMovieTid, { name: "Started Movie", kind: "movie" });
+  send(uid, inProgressKey, 180_000, now + 180_000);
+  assert.equal(history.get(uid, inProgressMovieTid).completed, false);
+  assert.equal(history.get(uid, inProgressMovieTid).rewatching, false);
+
+  // 4. Rewatch after manual completion
+  const manualRewatchTid = "tmdb:movie:31504";
+  const manualKey = "31504|Manual.Movie.mkv";
+  titles.linkAlias("magnet:31504", manualRewatchTid);
+  titles.snapshot(manualRewatchTid, { name: "Manual Movie", kind: "movie" });
+  history.markWatched(uid, manualRewatchTid, { completed: true }, now);
+  const manualCompletedAt = history.get(uid, manualRewatchTid).completedAt;
+  const manualWatchCount = history.get(uid, manualRewatchTid).watchCount;
+  assert.equal(manualWatchCount, 1);
+  sync.apply(uid, { watchAnchors: [{ key: manualKey, pos: 0, len, at: now + 1000 }] }, now + 1000);
+  send(uid, manualKey, 240_000, now + 241_000);
+  const manualRewatchState = history.get(uid, manualRewatchTid);
+  assert.equal(manualRewatchState.completed, true);
+  assert.equal(manualRewatchState.rewatching, true);
+  assert.equal(manualRewatchState.completedAt, manualCompletedAt);
+  assert.equal(manualRewatchState.watchCount, manualWatchCount);
+
+  // 5. Series with completed earlier episode and partial current episode (top-level completed is true)
+  const seriesTid = "tmdb:tv:31505";
+  const ep1Key = "31505|Series.S01E01.mkv";
+  const ep2Key = "31505|Series.S01E02.mkv";
+  titles.linkAlias("magnet:31505", seriesTid);
+  titles.snapshot(seriesTid, { name: "Partial Current Ep Series", kind: "tv" });
+  send(uid, ep1Key, 120_000, now, null, 1_200_000);
+  send(uid, ep1Key, 1_100_000, now + 980_000, null, 1_200_000);
+  send(uid, ep2Key, 180_000, now + 1_200_000, null, 1_200_000);
+  const seriesItem = history.get(uid, seriesTid);
+  assert.equal(seriesItem.completed, true);
+  assert.equal(seriesItem.e, 2);
+  assert.equal(seriesItem.episodes.S1E2.completed, false);
+
+  // 6. Legacy movie entry without kind and without e
+  const legacyMovieTid = "magnet:31506";
+  const legacyKey = "31506|Legacy.Movie.mkv";
+  send(uid, legacyKey, 120_000, now);
+  send(uid, legacyKey, 2_900_000, now + 1_300_000);
+  send(uid, legacyKey, 5_700_000, now + 2_650_000);
+  sync.apply(uid, { watchAnchors: [{ key: legacyKey, pos: 0, len, at: rewatchStart }] }, rewatchStart);
+  send(uid, legacyKey, 300_000, rewatchStart + 300_000);
+  const legacyItem = history.get(uid, legacyMovieTid);
+  delete legacyItem.kind;
+  assert.equal(legacyItem.kind, undefined);
+  assert.equal(legacyItem.e, null);
+  assert.equal(legacyItem.completed, true);
+  assert.equal(legacyItem.rewatching, true);
+
+  const server = require("../src/app").createApp().listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once("listening", resolve));
+  const pairing = users.createDevicePairing();
+  users.authorizeDevicePairing(pairing.user_code, uid);
+  const headers = { "X-Device-Token": users.pollDevicePairing(pairing.code).device_token };
+  const getFilter = async filter => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/history?filter=${filter}`, { headers });
+    assert.equal(response.status, 200);
+    return (await response.json()).items;
+  };
+
+  const allItems = await getFilter("all");
+  const completedItems = await getFilter("completed");
+  const inProgressItems = await getFilter("in_progress");
+
+  const sorted = ids => [...ids].sort();
+  assert.deepEqual(
+    sorted(allItems.map(item => item.tid)),
+    sorted([rewatchingMovieTid, completedMovieTid, inProgressMovieTid, manualRewatchTid, seriesTid, legacyMovieTid])
+  );
+  assert.deepEqual(
+    sorted(completedItems.map(item => item.tid)),
+    sorted([rewatchingMovieTid, completedMovieTid, manualRewatchTid, legacyMovieTid])
+  );
+  assert.deepEqual(
+    sorted(inProgressItems.map(item => item.tid)),
+    sorted([inProgressMovieTid, seriesTid])
+  );
+
+  const rewatchRow = completedItems.find(item => item.tid === rewatchingMovieTid);
+  assert.equal(rewatchRow.currentCompleted, true);
+  assert.equal(rewatchRow.completed, true);
+  assert.equal(rewatchRow.rewatching, true);
+  assert.equal(rewatchRow.progress, 180_000 / len);
+
+  const manualRow = completedItems.find(item => item.tid === manualRewatchTid);
+  assert.equal(manualRow.currentCompleted, true);
+  assert.equal(manualRow.completed, true);
+  assert.equal(manualRow.rewatching, true);
+  assert.equal(manualRow.progress, 240_000 / len);
+
+  const seriesRow = inProgressItems.find(item => item.tid === seriesTid);
+  assert.equal(seriesRow.completed, true);
+  assert.equal(seriesRow.currentCompleted, false);
+
+  const legacyRow = completedItems.find(item => item.tid === legacyMovieTid);
+  assert.equal(legacyRow.currentCompleted, true);
+  assert.equal(legacyRow.completed, true);
+  assert.equal(legacyRow.rewatching, true);
+  assert.equal(legacyRow.progress, 300_000 / len);
+
+  // Completing the rewatch updates completedAt, increments watchCount once, clears rewatching, stays in completed
+  let finishAt = rewatchStart + 1_000_000;
+  for (let pos = 1_000_000; pos <= 5_000_000; pos += 1_000_000) {
+    send(uid, rewatchingKey, pos, finishAt);
+    finishAt += 1_000_000;
+  }
+  send(uid, rewatchingKey, 5_700_000, finishAt);
+  const finished = history.get(uid, rewatchingMovieTid);
+  assert.ok(finished.completedAt > firstCompletedAt);
+  assert.equal(finished.watchCount, 2);
+  assert.equal(finished.rewatching, false);
+  const completedAfter = await getFilter("completed");
+  const inProgressAfter = await getFilter("in_progress");
+  const finishedRow = completedAfter.find(item => item.tid === rewatchingMovieTid);
+  assert.ok(finishedRow);
+  assert.equal(finishedRow.currentCompleted, true);
+  assert.equal(finishedRow.completed, true);
+  assert.equal(finishedRow.rewatching, false);
+  assert.equal(inProgressAfter.some(item => item.tid === rewatchingMovieTid), false);
+});
