@@ -55,9 +55,12 @@ Sheet {
                         }
                     }
                     Row {
+                        width: list.width
                         spacing: 10
                         Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
+                            id: verBadge
+                            anchors.top: parent.top
+                            anchors.topMargin: 1
                             width: ver.implicitWidth + 18; height: ver.implicitHeight + 6
                             radius: 8
                             color: rel.latest ? Theme.accent : Theme.glassFill
@@ -70,9 +73,11 @@ Sheet {
                             }
                         }
                         Text {
-                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, parent.width - verBadge.width - parent.spacing)
                             text: rel.modelData.title
                             color: Theme.text
+                            wrapMode: Text.WordWrap
+                            lineHeight: 1.15
                             font.family: Theme.onest; font.weight: Font.DemiBold; font.pixelSize: 16
                         }
                     }
